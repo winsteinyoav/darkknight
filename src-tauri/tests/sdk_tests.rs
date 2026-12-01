@@ -17,7 +17,8 @@ use darkknight_lib::models::{
     SuperResolutionOptions,
 };
 use darkknight_lib::sdk::{
-    BatchExportConfig, Catalog, CullSummary, ExportConfig, SimilarGroupKind, SimilarityConfig,
+    lensfun_profile_count, parse_lensfun_xml, total_builtin_lens_profile_count, BatchExportConfig,
+    Catalog, CullSummary, ExportConfig, SimilarGroupKind, SimilarityConfig,
 };
 use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use tempfile::TempDir;
@@ -1305,4 +1306,415 @@ fn sdk_v34_exif_accessors_and_cull_summary_display() {
     assert!(rendered.contains("4 total, 3 active, 1 removed"));
     assert!(rendered.contains("1 picked, 1 rejected, 1 unflagged, 1 edited"));
     assert!(rendered.contains("5★=1"));
+}
+
+fn seed_exif_photo(db: &CatalogDb, id: &str, path: &Path, exif: ExifData) {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("photo.png")
+        .to_string();
+    let folder_path = path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let rec = PhotoRecord {
+        id: id.to_string(),
+        file_path: path.to_string_lossy().to_string(),
+        file_name,
+        folder_path,
+        width: 96,
+        height: 64,
+        file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        format: "png".to_string(),
+        captured_at: Some("2026-07-01T12:00:00Z".to_string()),
+        imported_at: Utc::now().to_rfc3339(),
+        rating: 0,
+        flag: Flag::None,
+        color_label: ColorLabel::None,
+        exif,
+        edits: EditSettings::default(),
+        is_virtual_copy: false,
+        parent_photo_id: None,
+        copy_name: None,
+        keywords: Vec::new(),
+        iptc: None,
+        stack_id: None,
+        stack_order: 0,
+    };
+    assert!(db.insert_photo_if_new(&rec).expect("insert exif photo"));
+}
+
+#[test]
+fn sdk_v36_worldwide_lensfun_db_and_auto_lens_profile_multi_brand() {
+    assert!(
+        total_builtin_lens_profile_count() >= 1400,
+        "expected >= 1400 total built-in lens profiles, got {}",
+        total_builtin_lens_profile_count()
+    );
+    assert!(
+        lensfun_profile_count() >= 1400,
+        "expected >= 1400 bundled worldwide Lensfun profiles, got {}",
+        lensfun_profile_count()
+    );
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+    let img_path = dir.path().join("worldwide.png");
+    write_png(&img_path, &make_gradient_frame(96, 64, 0));
+
+    let fixtures: [(&str, &str, &str, &str, f64, f64); 8] = [
+        (
+            "canon",
+            "Canon",
+            "Canon EOS R5",
+            "RF24-70mm F2.8 L IS USM",
+            24.0,
+            2.8,
+        ),
+        (
+            "sony",
+            "Sony",
+            "ILCE-7M4",
+            "Sony FE 24-70mm f/4 ZA OSS",
+            24.0,
+            4.0,
+        ),
+        (
+            "nikon",
+            "Nikon",
+            "NIKON Z 8",
+            "Nikon Nikkor Z 24-70mm f/2.8 S",
+            24.0,
+            2.8,
+        ),
+        (
+            "fuji",
+            "FUJIFILM",
+            "X-T5",
+            "Fujifilm XF23mmF1.4 R",
+            23.0,
+            1.4,
+        ),
+        (
+            "sigma",
+            "Nikon",
+            "NIKON D850",
+            "Sigma 35mm f/1.4 DG HSM | A",
+            35.0,
+            1.4,
+        ),
+        (
+            "olympus",
+            "OM Digital Solutions",
+            "OM-1",
+            "Olympus M.Zuiko Digital ED 12-40mm f/2.8 Pro",
+            12.0,
+            2.8,
+        ),
+        (
+            "leica",
+            "Leica Camera AG",
+            "Leica SL2",
+            "Leica Camera AG Summilux-TL 1:1.4/35 Asph.",
+            35.0,
+            1.4,
+        ),
+        (
+            "pentax",
+            "RICOH IMAGING",
+            "PENTAX K-3 III",
+            "Pentax smc Pentax-DA 12-24mm f/4 ED AL IF",
+            12.0,
+            4.0,
+        ),
+    ];
+
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        for (id, make, model, lens, focal, aperture) in fixtures {
+            seed_exif_photo(
+                &db,
+                id,
+                &img_path,
+                ExifData {
+                    camera_make: Some(make.to_string()),
+                    camera_model: Some(model.to_string()),
+                    lens: Some(lens.to_string()),
+                    focal_length: Some(focal),
+                    aperture: Some(aperture),
+                    iso: Some(400),
+                    shutter_speed: Some("1/250".to_string()),
+                    as_shot_kelvin: Some(5500),
+                },
+            );
+        }
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    for (id, _, _, lens, _, _) in fixtures {
+        let photo = catalog.by_id_mut(id).expect("seeded photo");
+        let resolved = photo
+            .auto_lens_profile()
+            .unwrap_or_else(|| panic!("expected built-in profile match for {lens}"));
+        assert_eq!(photo.lens_distortion(), resolved.lens_distortion);
+        assert_eq!(photo.lens_distortion_k2(), resolved.lens_distortion_k2);
+        assert_eq!(photo.edits().lens_vignette, resolved.lens_vignette);
+        assert_eq!(
+            photo.edits().lens_chromatic_aberration,
+            resolved.lens_chromatic_aberration
+        );
+        assert!(photo.lens_constrain_crop());
+    }
+}
+
+#[test]
+fn sdk_v36_apply_lensfun_xml_custom_calibration_and_aperture_attenuation() {
+    let custom_xml = r#"
+    <lensdatabase version="2">
+      <lens>
+        <maker>Voigtlander</maker>
+        <model>Nokton 40mm f/1.2 Aspherical</model>
+        <mount>Sony E</mount>
+        <cropfactor>1.0</cropfactor>
+        <calibration>
+          <distortion model="ptlens" focal="40" a="0.012" b="-0.032" c="0.004" />
+          <vignetting model="pa" focal="40" aperture="1.2" distance="1000" k1="-0.40" k2="0.10" k3="0.0" />
+          <tca model="linear" focal="40" kr="1.0012" kb="0.9988" />
+        </calibration>
+      </lens>
+    </lensdatabase>
+    "#;
+
+    let parsed = parse_lensfun_xml(custom_xml).expect("parse custom lensfun xml");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].mount, "Sony E");
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+    let img_path = dir.path().join("nokton.png");
+    write_png(&img_path, &make_gradient_frame(96, 64, 0));
+
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        seed_exif_photo(
+            &db,
+            "wide-open",
+            &img_path,
+            ExifData {
+                camera_make: Some("Sony".to_string()),
+                camera_model: Some("ILCE-7M4".to_string()),
+                lens: Some("Voigtlander Nokton 40mm f/1.2 Aspherical".to_string()),
+                focal_length: Some(40.0),
+                aperture: Some(1.4),
+                iso: Some(200),
+                ..ExifData::default()
+            },
+        );
+        seed_exif_photo(
+            &db,
+            "stopped-down",
+            &img_path,
+            ExifData {
+                camera_make: Some("Sony".to_string()),
+                camera_model: Some("ILCE-7M4".to_string()),
+                lens: Some("Voigtlander Nokton 40mm f/1.2 Aspherical".to_string()),
+                focal_length: Some(40.0),
+                aperture: Some(5.6),
+                iso: Some(200),
+                ..ExifData::default()
+            },
+        );
+        seed_exif_photo(
+            &db,
+            "other-lens",
+            &img_path,
+            ExifData {
+                lens: Some("Unrelated Vintage 58mm f/2".to_string()),
+                focal_length: Some(58.0),
+                aperture: Some(2.0),
+                ..ExifData::default()
+            },
+        );
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+
+    let wide = catalog.by_id_mut("wide-open").expect("wide-open");
+    wide.set_lens_constrain_crop(false);
+    let r_wide = wide
+        .apply_lensfun_xml(custom_xml)
+        .expect("valid xml")
+        .expect("wide-open match");
+    assert_eq!(r_wide.lens_distortion, -20.0);
+    assert_eq!(r_wide.lens_distortion_k2, 25.0);
+    assert_eq!(r_wide.lens_vignette, 66.0);
+    assert_eq!(r_wide.lens_chromatic_aberration, 20.0);
+    assert_eq!(wide.lens_distortion(), -20.0);
+    assert_eq!(wide.lens_distortion_k2(), 25.0);
+    assert_eq!(wide.edits().lens_vignette, 66.0);
+    assert_eq!(wide.edits().lens_chromatic_aberration, 20.0);
+    assert!(wide.lens_constrain_crop());
+
+    let stopped = catalog.by_id_mut("stopped-down").expect("stopped-down");
+    let r_stopped = stopped
+        .apply_lensfun_xml(custom_xml)
+        .expect("valid xml")
+        .expect("stopped-down match");
+    assert_eq!(r_stopped.lens_distortion, -20.0);
+    assert_eq!(r_stopped.lens_distortion_k2, 25.0);
+    assert_eq!(r_stopped.lens_vignette, 43.0);
+    assert_eq!(r_stopped.lens_chromatic_aberration, 20.0);
+    assert!(
+        r_stopped.lens_vignette < r_wide.lens_vignette,
+        "f/5.6 aperture must attenuate vignette vs f/1.4"
+    );
+
+    let other = catalog.by_id_mut("other-lens").expect("other-lens");
+    assert!(other
+        .apply_lensfun_xml(custom_xml)
+        .expect("valid xml")
+        .is_none());
+    assert!(other
+        .apply_lensfun_xml("<lensdatabase></lensdatabase>")
+        .is_err());
+    assert!(other.apply_lensfun_xml("not xml").is_err());
+}
+
+#[test]
+fn sdk_v36_catalog_filters_and_apply_auto_lens_profiles() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+    let img_path = dir.path().join("multi.png");
+    write_png(&img_path, &make_gradient_frame(96, 64, 0));
+
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        seed_exif_photo(
+            &db,
+            "p-canon",
+            &img_path,
+            ExifData {
+                camera_make: Some("Canon".to_string()),
+                camera_model: Some("EOS R5".to_string()),
+                lens: Some("RF24-70mm F2.8 L IS USM".to_string()),
+                focal_length: Some(35.0),
+                aperture: Some(2.8),
+                iso: Some(100),
+                ..ExifData::default()
+            },
+        );
+        seed_exif_photo(
+            &db,
+            "p-sony",
+            &img_path,
+            ExifData {
+                camera_make: Some("Sony".to_string()),
+                camera_model: Some("ILCE-7M4".to_string()),
+                lens: Some("Sony FE 24-70mm f/4 ZA OSS".to_string()),
+                focal_length: Some(50.0),
+                aperture: Some(4.0),
+                iso: Some(3200),
+                ..ExifData::default()
+            },
+        );
+        seed_exif_photo(
+            &db,
+            "p-nikon",
+            &img_path,
+            ExifData {
+                camera_make: Some("Nikon".to_string()),
+                camera_model: Some("NIKON Z 8".to_string()),
+                lens: Some("Nikon Nikkor Z 24-70mm f/2.8 S".to_string()),
+                focal_length: Some(70.0),
+                aperture: Some(2.8),
+                iso: Some(6400),
+                ..ExifData::default()
+            },
+        );
+        seed_exif_photo(
+            &db,
+            "p-unknown",
+            &img_path,
+            ExifData {
+                camera_make: Some("CustomLab".to_string()),
+                camera_model: Some("Pinhole 01".to_string()),
+                lens: Some("Custom Uncalibrated 50mm".to_string()),
+                focal_length: Some(50.0),
+                aperture: Some(8.0),
+                iso: Some(800),
+                ..ExifData::default()
+            },
+        );
+        seed_exif_photo(
+            &db,
+            "p-removed",
+            &img_path,
+            ExifData {
+                camera_make: Some("Sony".to_string()),
+                camera_model: Some("ILCE-7M4".to_string()),
+                lens: Some("Sony FE 24-70mm f/4 ZA OSS".to_string()),
+                focal_length: Some(24.0),
+                aperture: Some(4.0),
+                iso: Some(3200),
+                ..ExifData::default()
+            },
+        );
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    catalog
+        .by_id_mut("p-removed")
+        .expect("p-removed")
+        .remove_from_catalog();
+
+    let by_lens: Vec<&str> = catalog
+        .filter_by_lens("24-70MM")
+        .into_iter()
+        .map(|p| p.id())
+        .collect();
+    assert_eq!(by_lens.len(), 3);
+    assert!(by_lens.contains(&"p-canon"));
+    assert!(by_lens.contains(&"p-sony"));
+    assert!(by_lens.contains(&"p-nikon"));
+    assert!(!by_lens.contains(&"p-removed"));
+    assert!(catalog.filter_by_lens("   ").is_empty());
+
+    let by_camera_make: Vec<&str> = catalog
+        .filter_by_camera("sony")
+        .into_iter()
+        .map(|p| p.id())
+        .collect();
+    assert_eq!(by_camera_make, vec!["p-sony"]);
+
+    let by_camera_combined: Vec<&str> = catalog
+        .filter_by_camera("canon eos r5")
+        .into_iter()
+        .map(|p| p.id())
+        .collect();
+    assert_eq!(by_camera_combined, vec!["p-canon"]);
+
+    let high_iso: Vec<&str> = catalog
+        .filter_by_iso_range(800, 3200)
+        .into_iter()
+        .map(|p| p.id())
+        .collect();
+    assert_eq!(high_iso.len(), 2);
+    assert!(high_iso.contains(&"p-sony"));
+    assert!(high_iso.contains(&"p-unknown"));
+    assert!(!high_iso.contains(&"p-removed"));
+    assert!(catalog.filter_by_iso_range(6401, 12800).is_empty());
+
+    let matched = catalog.apply_auto_lens_profiles();
+    assert_eq!(
+        matched, 3,
+        "only the 3 active photos with known Canon/Sony/Nikon profiles should match"
+    );
+    assert!(catalog.by_id("p-canon").expect("canon").is_edited());
+    assert!(catalog.by_id("p-sony").expect("sony").is_edited());
+    assert!(catalog.by_id("p-nikon").expect("nikon").is_edited());
+    assert!(!catalog.by_id("p-unknown").expect("unknown").is_edited());
 }

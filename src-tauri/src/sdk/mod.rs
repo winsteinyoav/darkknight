@@ -40,18 +40,21 @@
 
 pub mod catalog;
 pub mod photo;
+pub mod reports;
 pub mod similarity;
 
-pub use catalog::{
-    BatchExportConfig, Catalog, CommitSummary, CullSummary, DryRunPhotoChange, DryRunReport,
-};
+pub use catalog::Catalog;
 pub use photo::{ExportConfig, Photo};
+pub use reports::{BatchExportConfig, CommitSummary, CullSummary, DryRunPhotoChange, DryRunReport};
 pub use similarity::{SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig};
 
 pub use crate::imaging::auto_adjust::AutoStyle;
 pub use crate::imaging::exposure_analysis::{ExposureAnalysis, ExposureVerdict};
 pub use crate::imaging::focus_analysis::{FocusAnalysis, FocusVerdict};
-pub use crate::imaging::lens_profiles::ResolvedLensCorrection;
+pub use crate::imaging::lens_profiles::{
+    total_builtin_lens_profile_count, LensProfileEntry, ResolvedLensCorrection,
+};
+pub use crate::imaging::lensfun::{lensfun_profile_count, parse_lensfun_xml};
 pub use crate::imaging::perceptual_hash::PerceptualFingerprint;
 pub use crate::imaging::photo_metrics::{PhotoHistogram, PhotoMetrics, SceneClass};
 pub use crate::models::{

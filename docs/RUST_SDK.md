@@ -53,15 +53,16 @@ Catalog::open_default() / open(db, cache) / from_folder(dir)
 
 ---
 
-## 3. Complete API Reference (`v0.31.0`–`v0.34.0`)
+## 3. Complete API Reference (`v0.31.0`–`v0.36.0`)
 
-All primary SDK types are re-exported from `darkknight_lib::sdk`:
+All primary SDK types and Lensfun helpers are re-exported from `darkknight_lib::sdk`:
 
 ```rust
 use darkknight_lib::sdk::{
-    AutoStyle, BatchExportConfig, Catalog, ColorLabel, CullSummary, ExportConfig, ExportFormat,
-    ExposureVerdict, FocusVerdict, PerceptualFingerprint, Photo, SceneClass, SimilarGroupKind,
-    SimilarPhotoGroup, SimilarityConfig,
+    lensfun_profile_count, parse_lensfun_xml, total_builtin_lens_profile_count, AutoStyle,
+    BatchExportConfig, Catalog, ColorLabel, CullSummary, ExportConfig, ExportFormat,
+    ExposureVerdict, FocusVerdict, PerceptualFingerprint, Photo, ResolvedLensCorrection,
+    SceneClass, SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
 };
 ```
 
@@ -80,6 +81,10 @@ use darkknight_lib::sdk::{
 | `rejected` | `rejected(&self)` | Iterator over active photos currently flagged `Reject`. |
 | `unflagged_mut` | `unflagged_mut(&mut self)` | Mutable iterator over active photos with flag `None` (ideal for multi-pass culling). |
 | `by_id` / `by_id_mut` | `by_id(&self, id: &str) -> Option<&Photo>` / `by_id_mut(&mut self, id: &str) -> Option<&mut Photo>` | Look up a single photo by its catalog UUID. |
+| `filter_by_lens` | `filter_by_lens(&self, query: &str) -> Vec<&Photo>` | Case-insensitive substring filter over active photos' EXIF `lens_model()`. |
+| `filter_by_camera` | `filter_by_camera(&self, query: &str) -> Vec<&Photo>` | Case-insensitive substring filter over active photos' EXIF `camera_make()` / `camera_model()`. |
+| `filter_by_iso_range` | `filter_by_iso_range(&self, min_iso: u32, max_iso: u32) -> Vec<&Photo>` | Inclusive EXIF ISO sensitivity range filter across active photos (`min_iso..=max_iso`). |
+| `apply_auto_lens_profiles` | `apply_auto_lens_profiles(&mut self) -> usize` | Batch-match and apply curated + worldwide Lensfun optical profiles (`1,493` total profiles) across all active photos, returning the matched count. |
 | `similar_photo_iteration` | `similar_photo_iteration(&mut self, cfg: SimilarityConfig) -> Result<Vec<SimilarPhotoGroup<'_>>, String>` | Reuses cached `PerceptualFingerprint`s with zero re-decode (or computes & caches them via `rayon`) and clusters duplicates/bursts via Bounded-Diameter Complete-Linkage Clustering (`64-bit dHash` + spatial `4×4` `(Cb, Cr)` chroma veto + time bounds). |
 | `stack_group` | `stack_group(&mut self, photo_ids: &[&str])` | Stage a collapsible DarkKnight Desktop photo stack (first ID becomes the stack cover on `commit()`). |
 | `dry_run_summary` | `dry_run_summary(&self) -> DryRunReport` | Compute a complete read-only diff report of staged picks, rejects, ratings, edits, stacks, and removals without touching SQLite. |
@@ -132,7 +137,7 @@ All mutating methods stage changes cleanly in memory and support method chaining
 | --- | --- | --- |
 | **Flags & Ratings** | `pick()`, `reject()`, `unflag()`, `rate(0..=5)` | Set DarkKnight culling flags (`Pick` / `Reject` / `None`) and 0–5 star ratings. |
 | **Organization** | `set_color_label(ColorLabel)`, `tag(&str)`, `untag(&str)`, `remove_from_catalog()` | Assign color labels (`None`/`Red`/`Yellow`/`Green`/`Blue`/`Purple`), manage keywords, or stage catalog removal (never deletes files on disk). |
-| **Auto Develop** | `auto_adjust(strength)`, `auto_adjust_with_style(strength, AutoStyle)`, `auto_tone()`, `auto_lens_profile()` | Run DarkKnight's scene-aware auto enhance (`Balanced`/`Natural`/`Vivid`/`Filmic`/`Portrait`, `strength` `0.0..=1.5`), auto tonal balance, or manufacturer optical profile matching (`k1`/`k2` + Constrain Crop) from the shared 18-lens DB. |
+| **Auto Develop** | `auto_adjust(strength)`, `auto_adjust_with_style(strength, AutoStyle)`, `auto_tone()`, `auto_lens_profile()`, `apply_lensfun_xml(xml)` | Run DarkKnight's scene-aware auto enhance (`Balanced`/`Natural`/`Vivid`/`Filmic`/`Portrait`, `strength` `0.0..=1.5`), auto tonal balance, worldwide optical profile matching (`1,493` total built-in profiles: 18 curated flagship + `1,475` bundled Lensfun profiles), or custom Lensfun `.xml` calibration matching (`k1`/`k2` + aperture-attenuated vignette + CA + Constrain Crop). |
 | **Optical Lens** | `lens_distortion` / `set_lens_distortion`, `lens_distortion_k2` / `set_lens_distortion_k2`, `lens_constrain_crop` / `set_lens_constrain_crop` | Aspect-normalized Brown-Conrady `k1`/`k2` radial distortion correction and automatic Constrain Crop framing scale. |
 | **Tone & Presence** | `exposure` / `set_exposure`, `contrast` / `set_contrast`, `highlights` / `set_highlights`, `shadows` / `set_shadows`, `whites` / `set_whites`, `blacks` / `set_blacks`, `texture` / `set_texture`, `clarity` / `set_clarity`, `dehaze` / `set_dehaze` | Direct typed getters & clamped setters matching the exact Develop slider ranges. |
 | **Color & Film** | `temperature` / `set_temperature`, `tint` / `set_tint`, `vibrance` / `set_vibrance`, `saturation` / `set_saturation`, `halation_amount` / `set_halation_amount`, `apply_lut(id, intensity)` | White balance, color intensity, 35mm physical film halation bloom, and built-in or `.cube` 3D LUT application (`0..=100` intensity). |
@@ -162,6 +167,46 @@ Configure clustering with `SimilarityConfig` presets or custom thresholds, then 
 | `best_overall()` | `Result<&Photo, String>` | Composite relative burst/duplicate keeper combining sharpness (`55%`), low overexposure (`25%`), low underexposure (`10%`), low noise (`10%`), plus a `+0.08` RAW format fidelity bonus (`RAW > TIFF > PNG > JPEG`). |
 | `keep_only(winner_id)` | `bool` | Marks `winner_id` as `Pick` and marks every other photo in the group as `Reject`. |
 | `keep_only_safe(winner_id, preserve_min_rating)` | `bool` | Marks `winner_id` as `Pick` and rejects other unpicked members while preserving any photo already flagged `Pick` or rated `>= preserve_min_rating` (when `> 0`). |
+
+### 3.5 Worldwide Lensfun Optical Database & Custom `.xml` (`v0.35.0`–`v0.36.0`)
+
+DarkKnight bundles **1,493** calibrated optical profiles (`18` curated flagship profiles + `1,475` worldwide CC BY-SA 3.0 Lensfun profiles covering Canon, Sony, Nikon, Fujifilm, Sigma, Tamron, Olympus/OM System, Leica, Panasonic, Pentax, Voigtländer, Zeiss, and more) plus a zero-dependency pure-Rust `.xml` parser:
+
+| Function / Method | Signature | Description |
+| --- | --- | --- |
+| `total_builtin_lens_profile_count()` | `() -> usize` | Total calibrated profiles across curated flagship + worldwide Lensfun databases (`1,493`). |
+| `lensfun_profile_count()` | `() -> usize` | Number of bundled worldwide Lensfun profiles (`1,475`). |
+| `parse_lensfun_xml(xml)` | `(&str) -> Result<Vec<LensProfileEntry>, String>` | Parse any custom Lensfun `.xml` file (`ptlens`, `poly3`, `poly5` distortion; `pa` vignetting; `linear`/`poly3` TCA) into DarkKnight optical profiles. |
+| `Photo::apply_lensfun_xml(xml)` | `(&mut self, &str) -> Result<Option<ResolvedLensCorrection>, String>` | Parse a custom Lensfun `.xml` string, match the photo's EXIF lens/focal/aperture/aspect ratio, and stage `(k1, k2, vignette, CA, constrain_crop = true)`. Returns `Err` if the XML contains zero valid calibrated lenses. |
+| `Catalog::apply_auto_lens_profiles()` | `(&mut self) -> usize` | Batch-apply `auto_lens_profile()` across all active catalog photos and return the count of matched frames. |
+
+```rust
+use darkknight_lib::sdk::{total_builtin_lens_profile_count, Catalog};
+
+let mut catalog = Catalog::from_folder("./multi_body_shoot")?;
+println!("Built-in optical profiles: {}", total_builtin_lens_profile_count());
+
+// One-liner worldwide lens calibration across Canon, Sony, Nikon, Fuji, Sigma, OM, Leica, Pentax
+let matched = catalog.apply_auto_lens_profiles();
+println!("Auto-calibrated {matched} active photos");
+
+// Filter multi-body / multi-lens shoots cleanly in memory
+let sony_frames = catalog.filter_by_camera("Sony");
+let zoom_frames = catalog.filter_by_lens("24-70mm");
+let high_iso = catalog.filter_by_iso_range(3200, 25600);
+println!(
+    "Sony: {}, 24-70mm: {}, High-ISO: {}",
+    sony_frames.len(),
+    zoom_frames.len(),
+    high_iso.len()
+);
+
+// Apply a custom Lensfun .xml calibration file for newly released or specialty glass
+let custom_xml = std::fs::read_to_string("./custom_lens.xml")?;
+for photo in catalog.photos_mut() {
+    let _ = photo.apply_lensfun_xml(&custom_xml)?;
+}
+```
 
 ---
 
