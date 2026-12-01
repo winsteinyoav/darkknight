@@ -80,7 +80,8 @@ export default defineConfig({
           if (
             normalized.includes("/src/engine/") ||
             normalized.includes("/shared/lens_profiles.json") ||
-            normalized.endsWith("/src/services/sourceAnalysisChannel.ts")
+            normalized.endsWith("/src/services/sourceAnalysisChannel.ts") ||
+            normalized.includes("vite/preload-helper")
           ) {
             return "engine-core";
           }

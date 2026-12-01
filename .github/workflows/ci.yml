@@ -146,6 +146,7 @@ jobs:
           npx playwright test \
             --config "$RUNNER_TEMP/playwright.ci.config.mjs" \
             tests/e2e/importDevelopResilience.spec.ts \
+            tests/e2e/sadFaceBlindSpot.spec.ts \
             tests/e2e/webglParity.spec.ts
 
   rust-headless-sdk:
