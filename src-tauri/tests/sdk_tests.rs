@@ -17,7 +17,7 @@ use darkknight_lib::models::{
     SuperResolutionOptions,
 };
 use darkknight_lib::sdk::{
-    BatchExportConfig, Catalog, ExportConfig, SimilarGroupKind, SimilarityConfig,
+    BatchExportConfig, Catalog, CullSummary, ExportConfig, SimilarGroupKind, SimilarityConfig,
 };
 use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use tempfile::TempDir;
@@ -1123,4 +1123,186 @@ fn sdk_v31_optics_monotonicity_patterns_hdr16_and_super_res() {
         mn >= 50 && mx <= 205,
         "Super-Res step edge must stay halo-free in [50, 205], got [{mn}, {mx}]"
     );
+}
+
+#[test]
+fn sdk_v34_fingerprint_cache_reuse_and_similarity_to_chroma_veto() {
+    let dir = TempDir::new().expect("tempdir");
+    let make_tinted = |warm: bool| -> RgbImage {
+        ImageBuffer::from_fn(96, 64, |x, y| {
+            let l = ((x as f32 / 95.0) * 0.55 + ((63 - y) as f32 / 63.0) * 0.45).clamp(0.15, 0.90);
+            let (r, g, b) = if warm {
+                (l * 1.60, l * 0.85, l * 0.15)
+            } else {
+                (l * 0.15, l * 0.85, l * 1.65)
+            };
+            Rgb([
+                (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ])
+        })
+    };
+
+    let warm_a = make_tinted(true);
+    let warm_b = box_blur_rgb(&warm_a, 1);
+    let cool_c = make_tinted(false);
+    let p_a = dir.path().join("01_warm_a.png");
+    let p_b = dir.path().join("02_warm_b.png");
+    let p_c = dir.path().join("03_cool_c.png");
+    write_png(&p_a, &warm_a);
+    write_png(&p_b, &warm_b);
+    write_png(&p_c, &cool_c);
+
+    // 1. precompute_metrics() warms cached_fingerprint in a single decode; deleting files proves zero re-decode.
+    let mut catalog = Catalog::from_folder(dir.path()).expect("from_folder");
+    assert_eq!(catalog.precompute_metrics(), 3);
+    std::fs::remove_file(&p_a).expect("remove a");
+    std::fs::remove_file(&p_b).expect("remove b");
+    std::fs::remove_file(&p_c).expect("remove c");
+
+    let groups = catalog
+        .similar_photo_iteration(SimilarityConfig::default())
+        .expect("cached similar_photo_iteration");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].len(), 2);
+    drop(groups);
+
+    let photos = catalog.photos_mut();
+    photos.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+    let fp_a = photos[0].fingerprint().expect("cached fp a");
+    assert_eq!(photos[0].dhash().expect("dhash"), fp_a.h_hash);
+
+    let (first, rest) = photos.split_at_mut(1);
+    let (second, third) = rest.split_at_mut(1);
+    let sim_ab = first[0]
+        .similarity_to(&mut second[0])
+        .expect("similarity warm pair");
+    assert!(
+        sim_ab >= 90,
+        "near-identical warm pair should have >= 90 similarity, got {sim_ab}"
+    );
+    let sim_ac = first[0]
+        .similarity_to(&mut third[0])
+        .expect("similarity chroma-vetoed pair");
+    assert_eq!(
+        sim_ac, 0,
+        "warm vs cool chroma distance > 0.22 must trigger chroma veto (got {sim_ac})"
+    );
+
+    // 2. Lazy similar_photo_iteration() without precompute_metrics() also populates cached_fingerprint.
+    let dir2 = TempDir::new().expect("tempdir2");
+    let q_a = dir2.path().join("dup_a.png");
+    let q_b = dir2.path().join("dup_b.png");
+    write_png(&q_a, &warm_a);
+    write_png(&q_b, &warm_a);
+    let mut cat2 = Catalog::from_folder(dir2.path()).expect("from_folder2");
+    assert_eq!(
+        cat2.similar_photo_iteration(SimilarityConfig::default())
+            .expect("first pass")
+            .len(),
+        1
+    );
+    std::fs::remove_file(&q_a).expect("remove q_a");
+    std::fs::remove_file(&q_b).expect("remove q_b");
+    assert_eq!(
+        cat2.similar_photo_iteration(SimilarityConfig::duplicates_only())
+            .expect("second cached pass")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn sdk_v34_exif_accessors_and_cull_summary_display() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+    let img_path = dir.path().join("exif_sample.png");
+    write_png(&img_path, &make_gradient_frame(64, 64, 0));
+
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        let rec = PhotoRecord {
+            id: "exif-1".to_string(),
+            file_path: img_path.to_string_lossy().to_string(),
+            file_name: "exif_sample.png".to_string(),
+            folder_path: dir.path().to_string_lossy().to_string(),
+            width: 64,
+            height: 64,
+            file_size: std::fs::metadata(&img_path).expect("meta").len(),
+            format: "png".to_string(),
+            captured_at: Some("2026-06-01T10:00:00Z".to_string()),
+            imported_at: Utc::now().to_rfc3339(),
+            rating: 0,
+            flag: Flag::None,
+            color_label: ColorLabel::None,
+            exif: ExifData {
+                camera_make: Some("Sony".to_string()),
+                camera_model: Some("ILCE-7M4".to_string()),
+                lens: Some("FE 35mm F1.4 GM".to_string()),
+                iso: Some(1600),
+                shutter_speed: Some("1/500".to_string()),
+                aperture: Some(1.4),
+                focal_length: Some(35.0),
+                as_shot_kelvin: Some(5200),
+            },
+            edits: EditSettings::default(),
+            is_virtual_copy: false,
+            parent_photo_id: None,
+            copy_name: None,
+            keywords: Vec::new(),
+            iptc: None,
+            stack_id: None,
+            stack_order: 0,
+        };
+        assert!(db.insert_photo_if_new(&rec).expect("insert exif-1"));
+        seed_photo_record(&db, "p-2", &img_path, 64, 64, "png", None);
+        seed_photo_record(&db, "p-3", &img_path, 64, 64, "png", None);
+        seed_photo_record(&db, "p-4", &img_path, 64, 64, "png", None);
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    let p1 = catalog.by_id("exif-1").expect("exif-1");
+    assert_eq!(p1.camera_make(), Some("Sony"));
+    assert_eq!(p1.camera_model(), Some("ILCE-7M4"));
+    assert_eq!(p1.lens_model(), Some("FE 35mm F1.4 GM"));
+    assert_eq!(p1.focal_length_mm(), Some(35.0));
+    assert_eq!(p1.aperture(), Some(1.4));
+    assert_eq!(p1.iso(), Some(1600));
+    assert_eq!(p1.shutter_speed(), Some("1/500"));
+
+    catalog
+        .by_id_mut("exif-1")
+        .expect("exif-1")
+        .pick()
+        .rate(5)
+        .set_exposure(0.4);
+    catalog.by_id_mut("p-2").expect("p-2").reject().rate(1);
+    catalog.by_id_mut("p-3").expect("p-3").rate(3);
+    catalog
+        .by_id_mut("p-4")
+        .expect("p-4")
+        .pick()
+        .rate(4)
+        .remove_from_catalog();
+
+    let summary = catalog.cull_summary();
+    assert_eq!(
+        summary,
+        CullSummary {
+            total: 4,
+            active: 3,
+            picked: 1,
+            rejected: 1,
+            unflagged: 1,
+            edited: 1,
+            removed: 1,
+            rated_counts: [0, 1, 0, 1, 0, 1],
+        }
+    );
+    let rendered = summary.to_string();
+    assert!(rendered.contains("4 total, 3 active, 1 removed"));
+    assert!(rendered.contains("1 picked, 1 rejected, 1 unflagged, 1 edited"));
+    assert!(rendered.contains("5★=1"));
 }

@@ -21,6 +21,13 @@ playwright/.cache/
 *.db-wal
 .darkknight/
 
+# Local SDK eval & calibration artifacts
+eval_report.html
+eval_metrics.json
+labels.json
+sdk_eval_out/
+thumbs/
+
 # OS / Editor
 .DS_Store
 Thumbs.db

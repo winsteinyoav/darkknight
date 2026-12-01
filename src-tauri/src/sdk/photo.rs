@@ -15,9 +15,11 @@ use crate::imaging::photo_metrics::{
     analyze_dynamic_image_metrics, PhotoHistogram, PhotoMetrics, SceneClass,
 };
 use crate::imaging::{
-    compute_dhash_image, dhash_to_hex, encode_jpeg_bytes, export_photo_file, hamming_distance,
-    is_cache_entry_fresh, open_dynamic_image, preview_cache_paths, resize_down_only_owned,
-    resolve_builtin_lens_profile_with_options, PREVIEW_MAX_EDGE,
+    compute_fingerprint_image, dhash_to_hex, encode_jpeg_bytes, export_photo_file,
+    fingerprint_chroma_distance, fingerprint_hamming_distance, is_cache_entry_fresh,
+    open_dynamic_image, preview_cache_paths, resize_down_only_owned,
+    resolve_builtin_lens_profile_with_options, similarity_pct_from_hamming, PerceptualFingerprint,
+    PREVIEW_MAX_EDGE,
 };
 use crate::models::{
     ColorLabel, EditSettings, ExifData, ExportBorderOptions, ExportColorSpace, ExportFormat,
@@ -105,7 +107,7 @@ pub struct Photo {
     original: PhotoRecord,
     cache_dir: PathBuf,
     cached_metrics: Option<PhotoMetrics>,
-    cached_dhash: Option<u64>,
+    cached_fingerprint: Option<PerceptualFingerprint>,
     removed: bool,
 }
 
@@ -113,6 +115,8 @@ macro_rules! impl_photo_accessors {
     (
         ref: $([$rn:ident, $rf:ident, $rt:ty]),*;
         opt_str: $([$on:ident, $of:ident]),*;
+        exif_str: $([$esn:ident, $esf:ident]),*;
+        exif_copy: $([$ecn:ident, $ecf:ident, $ect:ty]),*;
         copy: $([$cn:ident, $cf:ident, $ct:ty]),*;
         metric: $([$mn:ident, $mf:ident]),*;
         sub_metric: $([$smn:ident, $sg1:ident, $sg2:ident, $smt:ty]),*;
@@ -122,6 +126,8 @@ macro_rules! impl_photo_accessors {
     ) => {
         $(pub fn $rn(&self) -> $rt { &self.record.$rf })*
         $(pub fn $on(&self) -> Option<&str> { self.record.$of.as_deref() })*
+        $(pub fn $esn(&self) -> Option<&str> { self.record.exif.$esf.as_deref() })*
+        $(pub fn $ecn(&self) -> Option<$ect> { self.record.exif.$ecf })*
         $(pub fn $cn(&self) -> $ct { self.record.$cf })*
         $(pub fn $mn(&mut self) -> Result<f64, String> { Ok(self.metrics()?.$mf) })*
         $(pub fn $smn(&mut self) -> Result<$smt, String> { Ok(self.metrics()?.$sg1.$sg2) })*
@@ -144,7 +150,7 @@ impl Photo {
             record,
             cache_dir,
             cached_metrics: None,
-            cached_dhash: None,
+            cached_fingerprint: None,
             removed: false,
         }
     }
@@ -154,6 +160,9 @@ impl Photo {
              [format, format, &str], [exif, exif, &ExifData], [keywords, keywords, &[String]],
              [edits, edits, &EditSettings];
         opt_str: [captured_at, captured_at], [stack_id, stack_id];
+        exif_str: [camera_make, camera_make], [camera_model, camera_model],
+                  [lens_model, lens], [shutter_speed, shutter_speed];
+        exif_copy: [focal_length_mm, focal_length, f64], [aperture, aperture, f64], [iso, iso, u32];
         copy: [width, width, u32], [height, height, u32], [flag, flag, Flag],
               [rating, rating, u8], [color_label, color_label, ColorLabel];
         metric: [sharpness, sharpness], [blurriness, blurriness], [overexposed, overexposed_pct],
@@ -233,7 +242,7 @@ impl Photo {
     }
 
     pub(crate) fn precompute_analysis(&mut self) -> bool {
-        if self.cached_metrics.is_some() && self.cached_dhash.is_some() {
+        if self.cached_metrics.is_some() && self.cached_fingerprint.is_some() {
             return true;
         }
         let Ok(img) = self.load_analysis_image() else {
@@ -241,26 +250,39 @@ impl Photo {
         };
         self.cached_metrics
             .get_or_insert_with(|| analyze_dynamic_image_metrics(&img));
-        self.cached_dhash
-            .get_or_insert_with(|| compute_dhash_image(&img));
+        self.cached_fingerprint
+            .get_or_insert_with(|| compute_fingerprint_image(&img));
         true
     }
 
-    pub(crate) fn ensure_dhash(&mut self) -> Result<u64, String> {
-        if let Some(hash) = self.cached_dhash {
-            return Ok(hash);
+    pub(crate) fn cached_fingerprint(&self) -> Option<PerceptualFingerprint> {
+        self.cached_fingerprint
+    }
+
+    pub(crate) fn set_cached_fingerprint(&mut self, fp: PerceptualFingerprint) {
+        self.cached_fingerprint = Some(fp);
+    }
+
+    /// Computes (or returns cached) multi-axis [`PerceptualFingerprint`] for this photo.
+    pub fn fingerprint(&mut self) -> Result<PerceptualFingerprint, String> {
+        if let Some(fp) = self.cached_fingerprint {
+            return Ok(fp);
         }
-        let hash = compute_dhash_image(&self.load_analysis_image()?);
-        self.cached_dhash = Some(hash);
-        Ok(hash)
+        let fp = compute_fingerprint_image(&self.load_analysis_image()?);
+        self.cached_fingerprint = Some(fp);
+        Ok(fp)
+    }
+
+    pub(crate) fn ensure_dhash(&mut self) -> Result<u64, String> {
+        Ok(self.fingerprint()?.h_hash)
     }
 
     /// Computes (or returns cached) technical quality metrics and histogram for this photo.
     pub fn metrics(&mut self) -> Result<&PhotoMetrics, String> {
         if self.cached_metrics.is_none() {
             let img = self.load_analysis_image()?;
-            self.cached_dhash
-                .get_or_insert_with(|| compute_dhash_image(&img));
+            self.cached_fingerprint
+                .get_or_insert_with(|| compute_fingerprint_image(&img));
             self.cached_metrics = Some(analyze_dynamic_image_metrics(&img));
         }
         Ok(self.cached_metrics.as_ref().expect("metrics populated"))
@@ -305,10 +327,17 @@ impl Photo {
         Ok(dhash_to_hex(self.dhash()?))
     }
 
-    /// Returns normalized perceptual similarity in `0.0..=1.0` (`(64 - hamming) / 64.0`).
-    pub fn similarity_to(&mut self, other: &mut Photo) -> Result<f64, String> {
-        let dist = hamming_distance(self.dhash()?, other.dhash()?);
-        Ok((64 - dist.min(64)) as f64 / 64.0)
+    /// Returns perceptual similarity percentage (`0..=100`) using multi-axis fingerprint
+    /// Hamming distance with spatial `(Cb, Cr)` chroma veto (`> 0.22` returns `0`).
+    pub fn similarity_to(&mut self, other: &mut Photo) -> Result<u8, String> {
+        let a = self.fingerprint()?;
+        let b = other.fingerprint()?;
+        if fingerprint_chroma_distance(&a, &b) > 0.22 {
+            return Ok(0);
+        }
+        Ok(similarity_pct_from_hamming(fingerprint_hamming_distance(
+            &a, &b,
+        )))
     }
 
     /// Renders a downscaled in-memory JPEG of this photo (`max_edge` px, `quality` `1..=100`).
@@ -356,8 +385,8 @@ impl Photo {
         style: AutoStyle,
     ) -> Result<SceneClass, String> {
         let img = self.load_analysis_image()?;
-        self.cached_dhash
-            .get_or_insert_with(|| compute_dhash_image(&img));
+        self.cached_fingerprint
+            .get_or_insert_with(|| compute_fingerprint_image(&img));
         let output = compute_auto_adjust_styled_dynamic(&img, &self.record.edits, strength, style);
         self.record.edits = output.edits.clamped();
         self.cached_metrics = Some(output.metrics);

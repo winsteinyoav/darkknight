@@ -41,10 +41,10 @@ DarkKnight gates its desktop GUI stack behind `default = ["desktop"]` (`desktop 
 
 ```text
 Catalog::open_default() / open(db, cache) / from_folder(dir)
-   └─▶ precompute_metrics()           // parallel RAW/preview decode + focus/exposure verdicts + dHash
-   └─▶ photos_mut() / picked_mut()    // inspect metrics & verdicts, cull, rate, edit non-destructively
-   └─▶ similar_photo_iteration(cfg)   // cluster bursts/duplicates, pick best_overall(), keep_only_safe()
-   └─▶ dry_run_summary()              // audit DryRunReport before writing anything
+   └─▶ precompute_metrics()           // single-decode parallel RAW/preview metrics + PerceptualFingerprint
+   └─▶ photos_mut() / picked_mut()    // inspect metrics, verdicts & EXIF, cull, rate, edit non-destructively
+   └─▶ similar_photo_iteration(cfg)   // zero-redecode cached clustering, pick best_overall(), keep_only_safe()
+   └─▶ cull_summary() / dry_run_summary() // inspect CullSummary & DryRunReport before writing anything
    └─▶ commit()                       // atomic SQLite write (instantly visible in DarkKnight Desktop)
    └─▶ export_xmp_sidecars() / export_picked() / export_photos() / photo.export(ExportConfig)
 ```
@@ -53,15 +53,15 @@ Catalog::open_default() / open(db, cache) / from_folder(dir)
 
 ---
 
-## 3. Complete API Reference (`v0.31.0`–`v0.33.0`)
+## 3. Complete API Reference (`v0.31.0`–`v0.34.0`)
 
 All primary SDK types are re-exported from `darkknight_lib::sdk`:
 
 ```rust
 use darkknight_lib::sdk::{
-    AutoStyle, BatchExportConfig, Catalog, ColorLabel, ExportConfig, ExportFormat,
-    ExposureVerdict, FocusVerdict, Photo, SceneClass, SimilarGroupKind, SimilarPhotoGroup,
-    SimilarityConfig,
+    AutoStyle, BatchExportConfig, Catalog, ColorLabel, CullSummary, ExportConfig, ExportFormat,
+    ExposureVerdict, FocusVerdict, PerceptualFingerprint, Photo, SceneClass, SimilarGroupKind,
+    SimilarPhotoGroup, SimilarityConfig,
 };
 ```
 
@@ -73,13 +73,14 @@ use darkknight_lib::sdk::{
 | `Catalog::open_default` | `open_default() -> Result<Catalog, String>` | Open the default DarkKnight desktop SQLite catalog and cache directory. |
 | `Catalog::from_folder` | `from_folder(path) -> Result<Catalog, String>` | Open or create a folder-scoped catalog under `<folder>/.darkknight/` and immediately import all supported photos from `path`. |
 | `import_folder` | `import_folder(&mut self, path) -> Result<ImportFolderResult, String>` | Recursively scan and ingest RAW/raster photos from `path` into the catalog (skipping already-imported paths). |
-| `precompute_metrics` | `precompute_metrics(&mut self) -> usize` | Warm focus/exposure verdicts, sharpness, clipping, noise, scene class, histogram, and `64-bit dHash` across all active photos in parallel using `rayon`. |
+| `precompute_metrics` | `precompute_metrics(&mut self) -> usize` | Single-decode parallel warming (`rayon`) of focus/exposure verdicts, sharpness, clipping, noise, scene class, histogram, and full `PerceptualFingerprint` across all active photos. |
+| `cull_summary` | `cull_summary(&self) -> CullSummary` | Snapshot of current `total`, `active`, `picked`, `rejected`, `unflagged`, `edited`, `removed`, and `rated_counts: [usize; 6]` (0–5★) with `Display` formatting. |
 | `photos` / `photos_mut` | `photos(&self) -> &[Photo]` / `photos_mut(&mut self) -> &mut [Photo]` | Iterate or mutate every active photo in the catalog. |
 | `picked` / `picked_mut` | `picked(&self)` / `picked_mut(&mut self)` | Iterator over active photos currently flagged `Pick`. |
 | `rejected` | `rejected(&self)` | Iterator over active photos currently flagged `Reject`. |
 | `unflagged_mut` | `unflagged_mut(&mut self)` | Mutable iterator over active photos with flag `None` (ideal for multi-pass culling). |
 | `by_id` / `by_id_mut` | `by_id(&self, id: &str) -> Option<&Photo>` / `by_id_mut(&mut self, id: &str) -> Option<&mut Photo>` | Look up a single photo by its catalog UUID. |
-| `similar_photo_iteration` | `similar_photo_iteration(&mut self, cfg: SimilarityConfig) -> Result<Vec<SimilarPhotoGroup<'_>>, String>` | Cluster visually near-identical frames and burst sequences using Bounded-Diameter Complete-Linkage Clustering (`64-bit dHash` + spatial `4×4` `(Cb, Cr)` chroma veto + time bounds). |
+| `similar_photo_iteration` | `similar_photo_iteration(&mut self, cfg: SimilarityConfig) -> Result<Vec<SimilarPhotoGroup<'_>>, String>` | Reuses cached `PerceptualFingerprint`s with zero re-decode (or computes & caches them via `rayon`) and clusters duplicates/bursts via Bounded-Diameter Complete-Linkage Clustering (`64-bit dHash` + spatial `4×4` `(Cb, Cr)` chroma veto + time bounds). |
 | `stack_group` | `stack_group(&mut self, photo_ids: &[&str])` | Stage a collapsible DarkKnight Desktop photo stack (first ID becomes the stack cover on `commit()`). |
 | `dry_run_summary` | `dry_run_summary(&self) -> DryRunReport` | Compute a complete read-only diff report of staged picks, rejects, ratings, edits, stacks, and removals without touching SQLite. |
 | `commit` | `commit(&mut self) -> Result<CommitSummary, String>` | Atomically persist all staged metadata, culling flags, stacks, removals, and non-destructive edits to SQLite. |
@@ -115,9 +116,12 @@ Metrics are lazily computed on first access and cached on the `Photo` handle (or
 | `noise_level()` | `Result<f64, String>` | High-frequency flat-patch sensor noise estimate (useful alongside EXIF ISO). |
 | `scene_class()` | `Result<SceneClass, String>` | Deterministic scene classifier: `Monochrome`, `Night`, `Sunset`, `Backlit`, `Flat`, `WellExposed`, or `General`. |
 | `histogram()` | `Result<PhotoHistogram, String>` | 256-bin R, G, B, and Rec.709 luminance distributions. |
-| `dhash()` / `dhash_hex()` | `Result<u64, String>` / `Result<String, String>` | Bit-exact `9×8` Rec.709 luminance `64-bit dHash` fingerprint and 16-character lowercase hex string. |
-| `similarity_to(&mut other)` | `Result<f64, String>` (`0.0..=1.0`) | Normalized perceptual similarity derived from Hamming distance: `(64 - hamming) / 64.0`. |
-| `exif()` | `&ExifData` | Parsed camera make/model, lens model, focal length, aperture, shutter speed, ISO, capture timestamp, and Canon `.CR3` as-shot Kelvin. |
+| `fingerprint()` | `Result<PerceptualFingerprint, String>` | Cached multi-axis perceptual fingerprint (`h_hash`, `v_hash`, activity masks, luminance entropy, `4×4` spatial `(Cb, Cr)` chroma grid, aspect ratio). Populated alongside `metrics()` in a single decode. |
+| `dhash()` / `dhash_hex()` | `Result<u64, String>` / `Result<String, String>` | Bit-exact `9×8` Rec.709 luminance `64-bit dHash` (`fingerprint()?.h_hash`) and 16-character lowercase hex string. |
+| `similarity_to(&mut other)` | `Result<u8, String>` (`0..=100`) | Perceptual similarity percentage derived from `fingerprint_hamming_distance` with spatial `(Cb, Cr)` chroma veto (`> 0.22` returns `0`). |
+| `exif()` | `&ExifData` | Full parsed EXIF struct (camera, lens, exposure triangle, capture timestamp, and Canon `.CR3` as-shot Kelvin). |
+| `camera_make()` / `camera_model()` / `lens_model()` | `Option<&str>` | Direct EXIF convenience getters for camera manufacturer, body model, and lens model. |
+| `focal_length_mm()` / `aperture()` / `iso()` / `shutter_speed()` | `Option<f64>` / `Option<f64>` / `Option<u32>` / `Option<&str>` | Direct EXIF convenience getters for focal length (mm), f-number, ISO sensitivity, and formatted shutter speed. |
 | `preview_jpeg_bytes(max_edge, quality)` | `Result<Vec<u8>, String>` | Decode (or reuse cache), downscale long edge to `max_edge`, and encode an in-memory JPEG at `quality` (`1..=100`). |
 
 ### 3.3 `Photo` — Culling & Non-Destructive Editing
@@ -389,6 +393,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 5. Performance, Calibration & Determinism Notes
 
+- **Single-decode analysis + fingerprint caching (`v0.34.0`):** `catalog.precompute_metrics()` computes both `PhotoMetrics` and `PerceptualFingerprint` from a single decoded image per photo. Subsequent `catalog.similar_photo_iteration(...)`, `photo.fingerprint()`, and `photo.similarity_to(...)` calls reuse the in-memory `PerceptualFingerprint` with zero disk I/O and zero image re-decoding; calling `similar_photo_iteration(...)` lazily also populates the cache for follow-up passes with different configs.
 - **Parallel by default:** `catalog.precompute_metrics()`, `similar_photo_iteration()`, `export_picked()`, `export_photos()`, and `export_xmp_sidecars()` execute across all CPU cores via `rayon`.
 - **Exact pipeline parity:** Every Develop slider, lens profile, 3D LUT, DCP dehaze, Patch-NLM night denoise, and film halation adjustment rendered by `photo.export(...)` uses the identical Rust imaging engine verified against DarkKnight's 108 canonical WebGL2/TS/Rust golden parity vectors.
 - **Non-destructive by design:** `photo.reject()` and `photo.remove_from_catalog()` never delete original RAW files from disk.
