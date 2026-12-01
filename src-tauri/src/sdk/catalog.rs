@@ -20,6 +20,9 @@ use crate::models::{
     BatchEditUpdateItem, BatchExportOptions, BatchExportResult, Flag, ImportFolderResult,
     PhotoRecord,
 };
+use crate::sdk::brackets::{
+    detect_brackets_from_entries, BracketConfig, BracketEntry, ExposureBracketGroup,
+};
 use crate::sdk::photo::Photo;
 pub use crate::sdk::reports::{
     BatchExportConfig, CommitSummary, CullSummary, DryRunPhotoChange, DryRunReport, RankedPhoto,
@@ -545,5 +548,32 @@ impl Catalog {
         winners.sort_by(RankedPhoto::cmp_desc);
         winners.truncate(limit);
         Ok(winners)
+    }
+
+    /// Detects Auto-Exposure-Bracketing (AEB) photo sequences using single-decode cached
+    /// perceptual fingerprints and linear-light `global_exposure_ev` metrics.
+    ///
+    /// Excludes removed and `Flag::Reject` photos.
+    pub fn detect_exposure_brackets(
+        &mut self,
+        config: BracketConfig,
+    ) -> Result<Vec<ExposureBracketGroup>, String> {
+        self.precompute_metrics();
+        let mut entries = Vec::with_capacity(self.photos.len());
+        for photo in &mut self.photos {
+            if photo.is_removed() || photo.flag() == Flag::Reject {
+                continue;
+            }
+            let global_exposure_ev = photo.metrics()?.exposure.global_exposure_ev as f32;
+            let fingerprint = photo.fingerprint()?;
+            entries.push(BracketEntry {
+                photo_id: photo.id().to_string(),
+                file_name: photo.file_name().to_string(),
+                fingerprint,
+                global_exposure_ev,
+                capture_epoch_secs: photo.captured_at().and_then(parse_timestamp_epoch_seconds),
+            });
+        }
+        Ok(detect_brackets_from_entries(&entries, config))
     }
 }

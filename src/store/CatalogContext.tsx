@@ -18,13 +18,10 @@ import { pickInitialCompareCandidate } from "./selectionHelpers";
 import {
   CatalogContextValue,
   INITIAL_FILTERS,
-  IptcMetadataLocal,
-  PhotoWithStack,
-  ShiftCaptureTimeResultLocal,
-  StackOperationResultLocal,
   checkHasActiveFilters,
 } from "./storeTypes";
 import { useStoreInternals } from "./UiContext";
+import { createCatalogBatchActions } from "./catalogBatchActions";
 import { createCatalogLibraryActions } from "./catalogLibraryActions";
 import { createCatalogSelectionActions } from "./catalogSelectionActions";
 
@@ -312,74 +309,6 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
     void refreshCatalog(INITIAL_FILTERS);
   }, [refreshCatalog]);
 
-  const updatePhotoIptcBatch = useCallback(
-    async (
-      photoIds: string[],
-      iptc: IptcMetadataLocal
-    ): Promise<PhotoRecord[]> => {
-      const uniqueIds = Array.from(new Set(photoIds.filter(Boolean)));
-      if (uniqueIds.length === 0) return [];
-      const norm = (v: string | null | undefined): string | null => {
-        if (typeof v !== "string") return null;
-        const trimmed = v.trim();
-        return trimmed.length > 0 ? trimmed : null;
-      };
-      const cleanIptc: IptcMetadataLocal = {
-        title: norm(iptc.title),
-        caption: norm(iptc.caption),
-        creator: norm(iptc.creator),
-        copyright: norm(iptc.copyright),
-      };
-
-      try {
-        const iptcBackend = backend as unknown as {
-          updatePhotoIptcBatch?: (
-            ids: string[],
-            meta: IptcMetadataLocal
-          ) => Promise<PhotoRecord[]>;
-        };
-        let updated: PhotoRecord[];
-        if (typeof iptcBackend.updatePhotoIptcBatch === "function") {
-          updated = await iptcBackend.updatePhotoIptcBatch(uniqueIds, cleanIptc);
-        } else {
-          const idSet = new Set(uniqueIds);
-          const sourceList =
-            allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
-          updated = sourceList
-            .filter((p) => idSet.has(p.id))
-            .map((p) => ({ ...p, iptc: cleanIptc }) as PhotoRecord);
-        }
-
-        if (updated.length > 0) {
-          const updatedMap = new Map(updated.map((p) => [p.id, p]));
-          allPhotosRef.current = allPhotosRef.current.map(
-            (p) => updatedMap.get(p.id) ?? p
-          );
-          photosRef.current = photosRef.current.map(
-            (p) => updatedMap.get(p.id) ?? p
-          );
-          setAllPhotos(allPhotosRef.current);
-          setPhotos(photosRef.current);
-          if (updated.length === 1) {
-            showToast("IPTC metadata saved", updated[0].fileName, "success");
-          } else {
-            showToast(
-              `IPTC metadata applied to ${updated.length} photos`,
-              cleanIptc.copyright ?? cleanIptc.creator ?? cleanIptc.title ?? undefined,
-              "success"
-            );
-          }
-        }
-        return updated;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        showToast("Failed to save IPTC metadata", msg, "error");
-        return [];
-      }
-    },
-    [backend, showToast]
-  );
-
   const selectionActions = useMemo(
     () =>
       createCatalogSelectionActions({
@@ -416,72 +345,6 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
     ]
   );
 
-  const shiftCaptureTimeBatch = useCallback(
-    async (photoIds: string[], offsetSeconds: number): Promise<ShiftCaptureTimeResultLocal | null> => {
-      const uniqueIds = Array.from(new Set(photoIds.filter(Boolean)));
-      const cleanOffset = Math.round(offsetSeconds);
-      if (uniqueIds.length === 0 || !Number.isFinite(cleanOffset)) return null;
-      try {
-        const fn = (backend as unknown as {
-          shiftCaptureTimeBatch?: (
-            ...args: [{ photoIds: string[]; offsetSeconds: number }] | [string[], number]
-          ) => Promise<ShiftCaptureTimeResultLocal | PhotoRecord[]>;
-        }).shiftCaptureTimeBatch;
-        let res: ShiftCaptureTimeResultLocal;
-        if (typeof fn === "function") {
-          const raw = fn.length >= 2 ? await fn(uniqueIds, cleanOffset) : await fn({ photoIds: uniqueIds, offsetSeconds: cleanOffset });
-          res = Array.isArray(raw) ? { updatedCount: raw.length, photos: raw } : raw;
-        } else {
-          const idSet = new Set(uniqueIds);
-          const source = allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
-          const updated = source.filter((p) => idSet.has(p.id)).map((p) => {
-            const baseMs = Date.parse(p.capturedAt ?? p.importedAt);
-            return { ...p, capturedAt: new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + cleanOffset * 1000).toISOString() };
-          });
-          res = { updatedCount: updated.length, photos: updated };
-        }
-        patchLocalPhotos(res.photos);
-        const abs = Math.abs(cleanOffset);
-        const detail = `${cleanOffset >= 0 ? "+" : "-"}${Math.floor(abs / 3600)}h ${Math.floor((abs % 3600) / 60)}m`;
-        showToast(`Shifted capture time for ${res.updatedCount} photo${res.updatedCount === 1 ? "" : "s"}`, detail, "success");
-        return res;
-      } catch (err) {
-        showToast("Failed to shift capture time", err instanceof Error ? err.message : String(err), "error");
-        return null;
-      }
-    },
-    [backend, patchLocalPhotos, showToast]
-  );
-
-  const unstackPhotos = useCallback(
-    async (stackId: string): Promise<StackOperationResultLocal | null> => {
-      if (!stackId) return null;
-      try {
-        const fn = (backend as unknown as {
-          unstackPhotos?: (sid: string) => Promise<StackOperationResultLocal>;
-        }).unstackPhotos;
-        let res: StackOperationResultLocal;
-        if (typeof fn === "function") {
-          res = await fn(stackId);
-        } else {
-          const source = allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
-          const updated = source
-            .filter((p) => (p as PhotoWithStack).stackId === stackId)
-            .map((p) => ({ ...p, stackId: null, stackOrder: 0 }) as PhotoWithStack);
-          res = { stackId, count: updated.length, photos: updated };
-        }
-        patchLocalPhotos(res.photos);
-        setExpandedStackIds((prev) => { if (!prev.has(stackId)) return prev; const next = new Set(prev); next.delete(stackId); return next; });
-        showToast(`Unstacked ${res.count} photo${res.count === 1 ? "" : "s"}`, undefined, "info");
-        return res;
-      } catch (err) {
-        showToast("Failed to unstack photos", err instanceof Error ? err.message : String(err), "error");
-        return null;
-      }
-    },
-    [backend, patchLocalPhotos, showToast]
-  );
-
   const libraryActions = useMemo(
     () =>
       createCatalogLibraryActions({
@@ -500,27 +363,21 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
     ]
   );
 
-  const toggleStackSelected = useCallback(async () => {
-    const rawIds = selectedPhotoIdsRef.current.length > 0
-      ? selectedPhotoIdsRef.current
-      : selectedPhotoIdRef.current ? [selectedPhotoIdRef.current] : [];
-    const ids = Array.from(new Set(rawIds.filter(Boolean)));
-    if (ids.length === 0) return;
-    const source = allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
-    const byId = new Map(source.map((p) => [p.id, p]));
-    const selected = ids.map((id) => byId.get(id)).filter((p): p is PhotoRecord => Boolean(p));
-    const firstSid = (selected[0] as PhotoWithStack | undefined)?.stackId ?? null;
-    if (selected.length === 1) {
-      if (firstSid) { await unstackPhotos(firstSid); return; }
-      showToast("Select 2 or more photos to stack", "Use Shift+Click or Ctrl/Cmd+Click in Library Grid", "info");
-      return;
-    }
-    if (firstSid && selected.every((p) => (p as PhotoWithStack).stackId === firstSid)) {
-      await unstackPhotos(firstSid);
-      return;
-    }
-    await libraryActions.stackSelectedPhotos();
-  }, [libraryActions, showToast, unstackPhotos]);
+  const batchActions = useMemo(
+    () =>
+      createCatalogBatchActions({
+        backend,
+        allPhotosRef,
+        photosRef,
+        selectedPhotoIdRef,
+        selectedPhotoIdsRef,
+        setExpandedStackIds,
+        patchLocalPhotos,
+        stackSelectedPhotos: libraryActions.stackSelectedPhotos,
+        showToast,
+      }),
+    [backend, libraryActions.stackSelectedPhotos, patchLocalPhotos, showToast]
+  );
 
   // Register catalog bridge hooks synchronously
   bridgeRef.current.findPhotoById = findPhotoById;
@@ -581,11 +438,8 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       clearFilters,
       ensureThumbnail,
       ensurePreview,
-      updatePhotoIptcBatch,
-      shiftCaptureTimeBatch,
       toggleStackExpanded,
-      unstackPhotos,
-      toggleStackSelected,
+      ...batchActions,
       ...selectionActions,
       ...libraryActions,
     }),
@@ -593,9 +447,8 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       isLoading, allPhotos, photos, selectedPhotoId, selectedPhoto, filters,
       hasActiveFilters, collections, selectedPhotoIds, compareCandidateId,
       compareCandidatePhoto, keywords, smartCollections, surveyPhotoIds, expandedStackIds,
-      setFilters, clearFilters, ensureThumbnail, ensurePreview, updatePhotoIptcBatch,
-      shiftCaptureTimeBatch, toggleStackExpanded, unstackPhotos, toggleStackSelected,
-      selectionActions, libraryActions,
+      setFilters, clearFilters, ensureThumbnail, ensurePreview, toggleStackExpanded,
+      batchActions, selectionActions, libraryActions,
     ]
   );
 

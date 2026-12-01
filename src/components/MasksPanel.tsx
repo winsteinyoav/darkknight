@@ -1,29 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Brush, ChevronDown, ChevronRight, CloudSun, Eraser, Focus, Layers, Pipette, RotateCcw, Trash2,
+  ChevronDown, ChevronRight, CloudSun, Focus, Layers, RotateCcw,
 } from "lucide-react";
 import { useDevelop } from "../store/DevelopContext";
 import { useOptionalViewport } from "../store/ViewportContext";
 import { runAutoSkyMaskClick } from "../engine/autoSkyMask";
 import { runAutoSubjectMaskClick } from "../engine/autoSubjectMask";
 import {
-  DEFAULT_COLOR_FEATHER, DEFAULT_COLOR_HUE, DEFAULT_COLOR_RANGE, DEFAULT_COLOR_SAT_MIN,
-  DEFAULT_LUMA_MAX, DEFAULT_LUMA_MIN, DEFAULT_LUMINANCE_FEATHER, DEFAULT_RADIAL_FEATHER,
   MASK_ADJUSTMENT_SPECS, MAX_MASK_LAYERS, MaskAdjustmentKey, MaskGeometryPatch, MaskLayer,
   MaskType, clampMaskAdjustmentValue, formatMaskAdjustmentValue, hasMaskAdjustments,
 } from "../types/maskTypes";
 import { MaskLayerList } from "./MaskLayerList";
 import { MaskIntersectControls } from "./MaskIntersectControls";
-import { PrecisionSlider } from "./PrecisionSlider";
-import {
-  DEFAULT_BRUSH_TOOL_SETTINGS,
-  getMaskBrushStrokes,
-  isBrushMask,
-  setBrushToolSettings,
-  useBrushToolSettings,
-} from "./brushPaintHelper";
-
-const ARROW_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
+import { MaskRangeControls, MaskSliderRow } from "./MaskRangeControls";
 
 export interface MasksPanelProps {
   masks: readonly MaskLayer[];
@@ -45,76 +34,6 @@ export interface MasksPanelProps {
   onToggleMaskColorPicker?: () => void;
   defaultOpen?: boolean;
 }
-
-interface MaskSliderRowProps {
-  id: string;
-  testKey: string;
-  label: string;
-  value: number;
-  displayValue: string;
-  min: number;
-  max: number;
-  step: number;
-  modified: boolean;
-  disabled: boolean;
-  commitLabel: string;
-  rowClassName?: string;
-  trackClass?: string;
-  isBipolar?: boolean;
-  onChange: (val: number) => void;
-  onCommit: (label: string) => void;
-  onReset: () => void;
-}
-
-const MaskSliderRow: React.FC<MaskSliderRowProps> = ({
-  id, testKey, label, value, displayValue, min, max, step, modified, disabled,
-  commitLabel, rowClassName = "", trackClass = "", isBipolar = false,
-  onChange, onCommit, onReset,
-}) => (
-  <div className={`slider-row ${rowClassName} ${modified ? "is-modified" : ""}`.trim()}>
-    <div className="slider-row-top">
-      <label
-        htmlFor={id}
-        data-testid={`slider-label-mask-${testKey}`}
-        className="slider-label"
-        onDoubleClick={onReset}
-        title={`Double-click to reset ${label}`}
-      >
-        {label}
-      </label>
-      <span
-        data-testid={`slider-value-mask-${testKey}`}
-        className="slider-value tabular-nums"
-        onDoubleClick={onReset}
-        title="Double-click to reset"
-      >
-        {displayValue}
-      </span>
-    </div>
-    <div className="slider-track-wrap">
-      {isBipolar && <div className="slider-center-tick" aria-hidden="true" />}
-      <input
-        id={id}
-        type="range"
-        data-testid={`slider-mask-${testKey}`}
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        disabled={disabled}
-        className={`dk-range develop-range ${trackClass}`.trim()}
-        onChange={(e) => onChange(Number(e.target.value))}
-        onPointerUp={() => onCommit(commitLabel)}
-        onMouseUp={() => onCommit(commitLabel)}
-        onBlur={() => onCommit(commitLabel)}
-        onKeyUp={(e) => {
-          if (ARROW_KEYS.has(e.key)) onCommit(commitLabel);
-        }}
-        onDoubleClick={onReset}
-      />
-    </div>
-  </div>
-);
 
 interface AutoMaskBtnsProps {
   masks: readonly MaskLayer[];
@@ -182,59 +101,11 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
 
   const activeMask = masks.find((layer) => layer.id === activeMaskId) ?? null;
   const activeHasAdjustments = activeMask ? hasMaskAdjustments(activeMask.adjustments) : false;
-  const brushSettings = useBrushToolSettings();
-  const activeBrushStrokes = getMaskBrushStrokes(activeMask);
 
   const resetSingleLocalSlider = (maskId: string, key: MaskAdjustmentKey, label: string) => {
     if (disabled) return;
     onChangeAdjustment(maskId, key, 0);
     onCommit(`Reset Mask ${label}`);
-  };
-
-  const handleFeatherReset = (mask: MaskLayer) => {
-    if (disabled) return;
-    const defaultFeather =
-      mask.type === "luminance" ? DEFAULT_LUMINANCE_FEATHER : DEFAULT_RADIAL_FEATHER;
-    onChangeGeometry(mask.id, { feather: defaultFeather });
-    onCommit("Reset Mask Feather");
-  };
-
-  const handleLumaMinChange = (mask: MaskLayer, rawValue: number) => {
-    const nextMin = Math.min(1, Math.max(0, Number(rawValue)));
-    onChangeGeometry(
-      mask.id,
-      nextMin > mask.lumaMax ? { lumaMin: nextMin, lumaMax: nextMin } : { lumaMin: nextMin }
-    );
-  };
-
-  const handleLumaMaxChange = (mask: MaskLayer, rawValue: number) => {
-    const nextMax = Math.min(1, Math.max(0, Number(rawValue)));
-    onChangeGeometry(
-      mask.id,
-      nextMax < mask.lumaMin ? { lumaMin: nextMax, lumaMax: nextMax } : { lumaMax: nextMax }
-    );
-  };
-
-  const handleLumaMinReset = (mask: MaskLayer) => {
-    if (disabled) return;
-    onChangeGeometry(mask.id, { lumaMin: Math.min(DEFAULT_LUMA_MIN, mask.lumaMax) });
-    onCommit("Reset Luminance Min");
-  };
-
-  const handleLumaMaxReset = (mask: MaskLayer) => {
-    if (disabled) return;
-    onChangeGeometry(mask.id, { lumaMax: Math.max(DEFAULT_LUMA_MAX, mask.lumaMin) });
-    onCommit("Reset Luminance Max");
-  };
-
-  const resetColorRangeField = (
-    mask: MaskLayer,
-    patch: MaskGeometryPatch,
-    label: string
-  ) => {
-    if (disabled) return;
-    onChangeGeometry(mask.id, patch);
-    onCommit(label);
   };
 
   return (
@@ -333,208 +204,14 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
                 <kbd className="mask-shortcut-kbd">O</kbd>
               </label>
 
-              {activeMask.type === "radial" && (
-                <div className="mask-geometry-block">
-                  <div className="mask-sub-header">Radial Geometry</div>
-                  <MaskSliderRow
-                    id="dk-slider-mask-feather" testKey="feather" label="Feather"
-                    value={activeMask.feather} displayValue={String(Math.round(activeMask.feather))}
-                    min={0} max={100} step={1} disabled={disabled}
-                    modified={Math.abs(activeMask.feather - DEFAULT_RADIAL_FEATHER) > 1e-4}
-                    commitLabel="Mask Feather" onCommit={onCommit}
-                    onChange={(feather) => onChangeGeometry(activeMask.id, { feather })}
-                    onReset={() => handleFeatherReset(activeMask)}
-                  />
-                </div>
-              )}
-
-              {activeMask.type === "luminance" && (
-                <div className="mask-geometry-block">
-                  <div className="mask-sub-header">Luminance Range</div>
-                  <div
-                    className="mask-luma-bar" aria-hidden="true"
-                    title={`Target luminance: ${Math.round(activeMask.lumaMin * 100)}%–${Math.round(activeMask.lumaMax * 100)}%`}
-                  >
-                    <div
-                      className="mask-luma-selection"
-                      style={{
-                        left: `${activeMask.lumaMin * 100}%`,
-                        width: `${Math.max(2, (activeMask.lumaMax - activeMask.lumaMin) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                  <MaskSliderRow
-                    id="dk-slider-mask-lumaMin" testKey="lumaMin" label="Range Min"
-                    value={activeMask.lumaMin} displayValue={`${Math.round(activeMask.lumaMin * 100)}%`}
-                    min={0} max={1} step={0.01} disabled={disabled}
-                    modified={Math.abs(activeMask.lumaMin - DEFAULT_LUMA_MIN) > 1e-4}
-                    commitLabel="Luminance Range Min" onCommit={onCommit}
-                    onChange={(v) => handleLumaMinChange(activeMask, v)}
-                    onReset={() => handleLumaMinReset(activeMask)}
-                  />
-                  <MaskSliderRow
-                    id="dk-slider-mask-lumaMax" testKey="lumaMax" label="Range Max"
-                    value={activeMask.lumaMax} displayValue={`${Math.round(activeMask.lumaMax * 100)}%`}
-                    min={0} max={1} step={0.01} disabled={disabled}
-                    modified={Math.abs(activeMask.lumaMax - DEFAULT_LUMA_MAX) > 1e-4}
-                    commitLabel="Luminance Range Max" onCommit={onCommit}
-                    onChange={(v) => handleLumaMaxChange(activeMask, v)}
-                    onReset={() => handleLumaMaxReset(activeMask)}
-                  />
-                  <MaskSliderRow
-                    id="dk-slider-mask-feather" testKey="feather" label="Feather"
-                    value={activeMask.feather} displayValue={String(Math.round(activeMask.feather))}
-                    min={0} max={100} step={1} disabled={disabled}
-                    modified={Math.abs(activeMask.feather - DEFAULT_LUMINANCE_FEATHER) > 1e-4}
-                    commitLabel="Mask Feather" onCommit={onCommit}
-                    onChange={(feather) => onChangeGeometry(activeMask.id, { feather })}
-                    onReset={() => handleFeatherReset(activeMask)}
-                  />
-                </div>
-              )}
-
-              {activeMask.type === "colorRange" && (
-                <div className="mask-geometry-block">
-                  <div className="mask-color-range-header">
-                    <div className="mask-sub-header">Color Range</div>
-                    <button
-                      type="button"
-                      data-testid="btn-mask-color-picker"
-                      className={`mask-color-picker-btn ${isColorPickerActive ? "is-active" : ""}`.trim()}
-                      aria-pressed={isColorPickerActive}
-                      disabled={disabled}
-                      onClick={() => handleToggleColorPicker?.()}
-                      title="Sample target color directly from the photo (Esc to cancel)"
-                    >
-                      <Pipette size={11} />
-                      <span>{isColorPickerActive ? "Click photo to pick…" : "Pick Color"}</span>
-                    </button>
-                  </div>
-                  <div
-                    className="mask-color-hue-bar"
-                    aria-hidden="true"
-                    title={`Target Hue: ${Math.round(activeMask.colorHue)}° ±${Math.round(activeMask.colorRange)}°`}
-                    style={{
-                      position: "relative", height: 6, borderRadius: 3, marginBottom: 8,
-                      background: "linear-gradient(to right,#ff3333,#ffff33,#33ff33,#33ffff,#3333ff,#ff33ff,#ff3333)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: "absolute", top: -2, width: 4, height: 10, marginLeft: -2,
-                        borderRadius: 2, background: "#fff", border: "1px solid #141414",
-                        left: `${(activeMask.colorHue / 360) * 100}%`,
-                      }}
-                    />
-                  </div>
-                  <MaskSliderRow
-                    id="dk-slider-mask-colorHue" testKey="colorHue" label="Target Hue"
-                    value={activeMask.colorHue} displayValue={`${Math.round(activeMask.colorHue)}°`}
-                    min={0} max={360} step={1} disabled={disabled}
-                    modified={Math.abs(activeMask.colorHue - DEFAULT_COLOR_HUE) > 1e-4}
-                    commitLabel="Color Range Hue" onCommit={onCommit}
-                    onChange={(colorHue) => onChangeGeometry(activeMask.id, { colorHue })}
-                    onReset={() => resetColorRangeField(activeMask, { colorHue: DEFAULT_COLOR_HUE }, "Reset Color Range Hue")}
-                  />
-                  <MaskSliderRow
-                    id="dk-slider-mask-colorRange" testKey="colorRange" label="Hue Range"
-                    value={activeMask.colorRange} displayValue={`±${Math.round(activeMask.colorRange)}°`}
-                    min={5} max={90} step={1} disabled={disabled}
-                    modified={Math.abs(activeMask.colorRange - DEFAULT_COLOR_RANGE) > 1e-4}
-                    commitLabel="Color Range Width" onCommit={onCommit}
-                    onChange={(colorRange) => onChangeGeometry(activeMask.id, { colorRange })}
-                    onReset={() => resetColorRangeField(activeMask, { colorRange: DEFAULT_COLOR_RANGE }, "Reset Color Range Width")}
-                  />
-                  <MaskSliderRow
-                    id="dk-slider-mask-colorSatMin" testKey="colorSatMin" label="Min Saturation"
-                    value={activeMask.colorSatMin} displayValue={`${Math.round(activeMask.colorSatMin * 100)}%`}
-                    min={0} max={1} step={0.01} disabled={disabled}
-                    modified={Math.abs(activeMask.colorSatMin - DEFAULT_COLOR_SAT_MIN) > 1e-4}
-                    commitLabel="Color Range Min Saturation" onCommit={onCommit}
-                    onChange={(colorSatMin) => onChangeGeometry(activeMask.id, { colorSatMin })}
-                    onReset={() => resetColorRangeField(activeMask, { colorSatMin: DEFAULT_COLOR_SAT_MIN }, "Reset Color Range Min Saturation")}
-                  />
-                  <MaskSliderRow
-                    id="dk-slider-mask-colorFeather" testKey="colorFeather" label="Feather"
-                    value={activeMask.colorFeather} displayValue={String(Math.round(activeMask.colorFeather))}
-                    min={0} max={100} step={1} disabled={disabled}
-                    modified={Math.abs(activeMask.colorFeather - DEFAULT_COLOR_FEATHER) > 1e-4}
-                    commitLabel="Color Range Feather" onCommit={onCommit}
-                    onChange={(colorFeather) => onChangeGeometry(activeMask.id, { colorFeather })}
-                    onReset={() => resetColorRangeField(activeMask, { colorFeather: DEFAULT_COLOR_FEATHER }, "Reset Color Range Feather")}
-                  />
-                </div>
-              )}
-
-              {isBrushMask(activeMask) && (
-                <div className="mask-geometry-block mask-brush-controls">
-                  <div className="mask-brush-header">
-                    <div className="mask-sub-header">Freehand Brush</div>
-                    <span className="mask-brush-count-badge tabular-nums">
-                      {activeBrushStrokes.length}/32 segs
-                    </span>
-                  </div>
-                  <div className="mask-brush-actions-row">
-                    <button
-                      type="button"
-                      data-testid="btn-brush-erase-toggle"
-                      aria-pressed={brushSettings.erase}
-                      disabled={disabled}
-                      className={`mask-brush-toggle-btn ${brushSettings.erase ? "is-erase" : ""}`}
-                      onClick={() => setBrushToolSettings({ erase: !brushSettings.erase })}
-                      title="Toggle Paint / Erase brush mode (or hold Alt while dragging)"
-                    >
-                      {brushSettings.erase ? <Eraser size={11} /> : <Brush size={11} />}
-                      <span>{brushSettings.erase ? "Erase (Alt)" : "Paint"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="btn-brush-clear-strokes"
-                      disabled={disabled || activeBrushStrokes.length === 0}
-                      className="mask-brush-clear-btn"
-                      onClick={() => {
-                        onChangeGeometry(
-                          activeMask.id,
-                          { brushStrokes: [] } as unknown as MaskGeometryPatch
-                        );
-                        onCommit("Clear Brush Strokes");
-                      }}
-                      title="Clear all painted brush strokes on this mask"
-                    >
-                      <Trash2 size={11} />
-                      <span>Clear</span>
-                    </button>
-                  </div>
-                  <PrecisionSlider
-                    id="dk-slider-brush-radius" sliderKey="brush-radius" label="Size"
-                    value={brushSettings.radiusPct} min={1} max={25} step={1}
-                    defaultValue={DEFAULT_BRUSH_TOOL_SETTINGS.radiusPct}
-                    formatValue={(v) => `${Math.round(v)}%`} disabled={disabled}
-                    labelTitle="Brush radius (% of image height) — [ / ] to resize, double-click to reset"
-                    sliderTitle="Brush Size ([ / ] to resize)"
-                    onChange={(radiusPct) => setBrushToolSettings({ radiusPct })}
-                    onReset={() => setBrushToolSettings({ radiusPct: DEFAULT_BRUSH_TOOL_SETTINGS.radiusPct })}
-                  />
-                  <PrecisionSlider
-                    id="dk-slider-brush-feather" sliderKey="brush-feather" label="Feather"
-                    value={brushSettings.feather} min={0} max={100} step={1}
-                    defaultValue={DEFAULT_BRUSH_TOOL_SETTINGS.feather}
-                    formatValue={(v) => String(Math.round(v))} disabled={disabled}
-                    labelTitle="Brush edge softness — double-click to reset"
-                    onChange={(feather) => setBrushToolSettings({ feather })}
-                    onReset={() => setBrushToolSettings({ feather: DEFAULT_BRUSH_TOOL_SETTINGS.feather })}
-                  />
-                  <PrecisionSlider
-                    id="dk-slider-brush-flow" sliderKey="brush-flow" label="Flow"
-                    value={brushSettings.flow} min={1} max={100} step={1}
-                    defaultValue={DEFAULT_BRUSH_TOOL_SETTINGS.flow}
-                    formatValue={(v) => `${Math.round(v)}%`} disabled={disabled}
-                    labelTitle="Brush opacity per pass — double-click to reset"
-                    onChange={(flow) => setBrushToolSettings({ flow })}
-                    onReset={() => setBrushToolSettings({ flow: DEFAULT_BRUSH_TOOL_SETTINGS.flow })}
-                  />
-                </div>
-              )}
+              <MaskRangeControls
+                activeMask={activeMask}
+                disabled={disabled}
+                isColorPickerActive={isColorPickerActive}
+                onToggleColorPicker={handleToggleColorPicker}
+                onChangeGeometry={onChangeGeometry}
+                onCommit={onCommit}
+              />
 
               <MaskIntersectControls
                 mask={activeMask}

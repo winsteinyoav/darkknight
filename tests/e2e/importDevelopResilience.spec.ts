@@ -113,19 +113,28 @@ async function createRealColorImageBytes(
     height: number;
     mimeType: "image/jpeg" | "image/png" | "image/webp";
     fillHex: string;
+    splitFillHex?: string;
     borderHex?: string;
   }
 ): Promise<Uint8Array> {
   const b64 = await page.evaluate(
-    ({ width, height, mimeType, fillHex, borderHex }) => {
+    ({ width, height, mimeType, fillHex, splitFillHex, borderHex }) => {
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("2D canvas context unavailable");
 
-      ctx.fillStyle = fillHex;
-      ctx.fillRect(0, 0, width, height);
+      if (splitFillHex) {
+        const halfW = Math.floor(width / 2);
+        ctx.fillStyle = fillHex;
+        ctx.fillRect(0, 0, halfW, height);
+        ctx.fillStyle = splitFillHex;
+        ctx.fillRect(halfW, 0, width - halfW, height);
+      } else {
+        ctx.fillStyle = fillHex;
+        ctx.fillRect(0, 0, width, height);
+      }
 
       if (borderHex) {
         ctx.strokeStyle = borderHex;
@@ -228,6 +237,112 @@ function buildDngWithTrailingFakeEoi(embeddedJpeg: Uint8Array): Uint8Array {
   trailingRaw[trailingRaw.length - 1] = 0xd9;
 
   return concatBytes(tiffPrefix, embeddedJpeg, trailingRaw);
+}
+
+/**
+ * Injects a valid EXIF APP1 (`Exif\0\0`) segment carrying IFD0 Orientation (`0x0112`)
+ * immediately after the JPEG SOI (`0xFF 0xD8`) marker.
+ */
+function injectJpegApp1Orientation(
+  jpeg: Uint8Array,
+  orientation: number
+): Uint8Array {
+  if (jpeg.byteLength < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) {
+    throw new Error("Expected valid JPEG bytes starting with 0xFF 0xD8");
+  }
+  const tiff = new Uint8Array(26);
+  const dv = new DataView(tiff.buffer);
+  tiff[0] = 0x49;
+  tiff[1] = 0x49;
+  dv.setUint16(2, 42, true);
+  dv.setUint32(4, 8, true);
+  dv.setUint16(8, 1, true);
+  dv.setUint16(10, 0x0112, true);
+  dv.setUint16(12, 3, true);
+  dv.setUint32(14, 1, true);
+  dv.setUint16(18, orientation, true);
+  dv.setUint32(22, 0, true);
+
+  const exifHdr = new Uint8Array([0x45, 0x78, 0x69, 0x66, 0x00, 0x00]);
+  const segLen = 2 + exifHdr.byteLength + tiff.byteLength;
+  const app1 = concatBytes(
+    new Uint8Array([0xff, 0xe1, (segLen >> 8) & 0xff, segLen & 0xff]),
+    exifHdr,
+    tiff
+  );
+  return concatBytes(jpeg.subarray(0, 2), app1, jpeg.subarray(2));
+}
+
+/**
+ * Builds a valid Fujifilm `.RAF` container (`"FUJIFILMCCD-RAW "` magic + BE u32
+ * preview offset/length at bytes `84..92`) wrapping an embedded JPEG preview.
+ */
+function buildSyntheticRaf(
+  embeddedJpeg: Uint8Array,
+  trailingSensorBytes = 1024
+): Uint8Array {
+  const jpegOffset = 160;
+  const out = new Uint8Array(jpegOffset + embeddedJpeg.byteLength + trailingSensorBytes);
+  out.set(asciiBytes("FUJIFILMCCD-RAW "), 0);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(84, jpegOffset, false);
+  dv.setUint32(88, embeddedJpeg.byteLength, false);
+  out.set(embeddedJpeg, jpegOffset);
+  for (let i = 0; i < trailingSensorBytes; i++) {
+    out[jpegOffset + embeddedJpeg.byteLength + i] = (i * 53 + 11) & 0xff;
+  }
+  return out;
+}
+
+/**
+ * Builds a valid Sony `.ARW` (Little-Endian TIFF `II\x2A\x00`) with IFD0
+ * `Orientation` (`0x0112`) and `SubIFDs` (`0x014A`) pointing to a SubIFD carrying
+ * `JPEGInterchangeFormat` (`0x0201`) and `JPEGInterchangeFormatLength` (`0x0202`).
+ */
+function buildSyntheticSonyArw(
+  previewJpeg: Uint8Array,
+  orientation = 6
+): Uint8Array {
+  const ifd0Off = 8;
+  const subIfdOff = 40;
+  const jpegOff = 72;
+  const trailingSensorBytes = 512;
+  const out = new Uint8Array(jpegOff + previewJpeg.byteLength + trailingSensorBytes);
+  const dv = new DataView(out.buffer);
+
+  out[0] = 0x49;
+  out[1] = 0x49;
+  dv.setUint16(2, 42, true);
+  dv.setUint32(4, ifd0Off, true);
+
+  const writeEntry = (pos: number, tag: number, type: number, cnt: number, val: number) => {
+    dv.setUint16(pos, tag, true);
+    dv.setUint16(pos + 2, type, true);
+    dv.setUint32(pos + 4, cnt, true);
+    if (type === 3) {
+      dv.setUint16(pos + 8, val, true);
+    } else {
+      dv.setUint32(pos + 8, val, true);
+    }
+  };
+
+  // IFD0: Orientation (0x0112) + SubIFDs (0x014A) -> SubIFD at offset 40
+  dv.setUint16(ifd0Off, 2, true);
+  writeEntry(ifd0Off + 2, 0x0112, 3, 1, orientation);
+  writeEntry(ifd0Off + 14, 0x014a, 4, 1, subIfdOff);
+  dv.setUint32(ifd0Off + 26, 0, true);
+
+  // SubIFD: JPEGInterchangeFormat (0x0201) + JPEGInterchangeFormatLength (0x0202)
+  dv.setUint16(subIfdOff, 2, true);
+  writeEntry(subIfdOff + 2, 0x0201, 4, 1, jpegOff);
+  writeEntry(subIfdOff + 14, 0x0202, 4, 1, previewJpeg.byteLength);
+  dv.setUint32(subIfdOff + 26, 0, true);
+
+  out.set(previewJpeg, jpegOff);
+  for (let i = 0; i < trailingSensorBytes; i++) {
+    out[jpegOff + previewJpeg.byteLength + i] = (i * 41 + 7) & 0xff;
+  }
+  return out;
 }
 
 // ============================================================================
@@ -372,6 +487,96 @@ async function sampleDevelopCanvasCenter(
       r: sumR / n,
       g: sumG / n,
       b: sumB / n,
+      nonZeroPixels,
+    };
+  });
+}
+
+interface PortraitVarianceSample {
+  width: number;
+  height: number;
+  topR: number;
+  topG: number;
+  topB: number;
+  botR: number;
+  botG: number;
+  botB: number;
+  stdDev: number;
+  nonZeroPixels: number;
+}
+
+async function sampleDevelopCanvasPortraitAndVariance(
+  page: Page
+): Promise<PortraitVarianceSample> {
+  return page.evaluate(() => {
+    const canvas = document.querySelector(
+      '[data-testid="develop-canvas"]'
+    ) as HTMLCanvasElement | null;
+    if (!canvas || canvas.width === 0 || canvas.height === 0) {
+      throw new Error("develop-canvas is missing or has zero dimensions");
+    }
+
+    const tmp = document.createElement("canvas");
+    tmp.width = canvas.width;
+    tmp.height = canvas.height;
+    const ctx = tmp.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Failed to acquire 2D context for readback");
+    ctx.drawImage(canvas, 0, 0);
+
+    const { data, width, height } = ctx.getImageData(0, 0, tmp.width, tmp.height);
+
+    const samplePatch = (cx: number, cy: number) => {
+      const half = Math.max(3, Math.min(12, Math.floor(Math.min(width, height) * 0.1)));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let y = Math.max(0, cy - half); y <= Math.min(height - 1, cy + half); y += 2) {
+        for (let x = Math.max(0, cx - half); x <= Math.min(width - 1, cx + half); x += 2) {
+          const idx = (y * width + x) * 4;
+          r += data[idx];
+          g += data[idx + 1];
+          b += data[idx + 2];
+          n++;
+        }
+      }
+      const denom = Math.max(1, n);
+      return { r: r / denom, g: g / denom, b: b / denom };
+    };
+
+    const top = samplePatch(Math.floor(width / 2), Math.floor(height * 0.25));
+    const bot = samplePatch(Math.floor(width / 2), Math.floor(height * 0.75));
+
+    const vals: number[] = [];
+    let nonZeroPixels = 0;
+    const stepX = Math.max(1, Math.floor(width / 20));
+    const stepY = Math.max(1, Math.floor(height / 20));
+    for (let y = 0; y < height; y += stepY) {
+      for (let x = 0; x < width; x += stepX) {
+        const idx = (y * width + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        if (r > 0 || g > 0 || b > 0) nonZeroPixels++;
+        vals.push(r, g, b);
+      }
+    }
+
+    const mean = vals.reduce((acc, v) => acc + v, 0) / Math.max(1, vals.length);
+    const variance =
+      vals.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) /
+      Math.max(1, vals.length);
+
+    return {
+      width,
+      height,
+      topR: top.r,
+      topG: top.g,
+      topB: top.b,
+      botR: bot.r,
+      botG: bot.g,
+      botB: bot.b,
+      stdDev: Math.sqrt(variance),
       nonZeroPixels,
     };
   });
@@ -943,5 +1148,129 @@ test.describe("DarkKnight v0.28.1 QA Escapee Gate — Real Binary Import, Zero-B
     await assertAllVisibleImagesDecoded(page, 1);
     await page.getByTestId("btn-close-duplicate-review").click();
     await expect(page.getByTestId("duplicate-review-modal")).toHaveCount(0);
+  });
+
+  test("Escapee-5: Worldwide RAW Binary Import (Fujifilm .RAF + Sony .ARW with Portrait EXIF Orientation 6) -> Upright Pixels & Zero Broken Images", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    const initialCount = await page
+      .locator('[data-testid^="photo-card-"]')
+      .count();
+
+    // Synthesize genuine 160x80 landscape JPEGs with vivid left/right asymmetric colors.
+    // Under EXIF Orientation 6 (90° CW), left half maps to TOP and right half maps to BOTTOM,
+    // turning the 160x80 landscape frame into an 80x160 upright portrait (height > width).
+    const rafBaseJpeg = await createRealColorImageBytes(page, {
+      width: 160,
+      height: 80,
+      mimeType: "image/jpeg",
+      fillHex: "#e83018",
+      splitFillHex: "#1470e8",
+    });
+    const rafBytes = buildSyntheticRaf(
+      injectJpegApp1Orientation(rafBaseJpeg, 6),
+      1024
+    );
+
+    const arwPreviewJpeg = await createRealColorImageBytes(page, {
+      width: 160,
+      height: 80,
+      mimeType: "image/jpeg",
+      fillHex: "#16c44c",
+      splitFillHex: "#d820c8",
+    });
+    const arwBytes = buildSyntheticSonyArw(arwPreviewJpeg, 6);
+
+    const fileInput = page.getByTestId("browser-file-input");
+    await expect(fileInput).toBeAttached();
+    await fileInput.setInputFiles([
+      {
+        name: "Fuji_XT5_Portrait.RAF",
+        mimeType: "application/octet-stream",
+        buffer: toPlaywrightBuffer(rafBytes),
+      },
+      {
+        name: "Sony_A7IV_Portrait.ARW",
+        mimeType: "application/octet-stream",
+        buffer: toPlaywrightBuffer(arwBytes),
+      },
+    ]);
+
+    // 1. Both worldwide RAW cards appear in Library Grid with zero broken <img> elements
+    await expect(page.locator('[data-testid^="photo-card-"]')).toHaveCount(
+      initialCount + 2,
+      { timeout: 15_000 }
+    );
+    for (const fileName of ["Fuji_XT5_Portrait.RAF", "Sony_A7IV_Portrait.ARW"]) {
+      await expect(photoCardByFileName(page, fileName)).toBeVisible();
+    }
+    await assertAllVisibleImagesDecoded(page, initialCount + 2);
+
+    // 2. Enter Develop for each RAW -> assert upright portrait aspect (height > width) + real pixel variance
+    const rawChecks: ReadonlyArray<{
+      fileName: string;
+      label: string;
+      checkColors: (s: PortraitVarianceSample) => boolean;
+    }> = [
+      {
+        fileName: "Fuji_XT5_Portrait.RAF",
+        label: "upright portrait (top crimson-orange, bottom cobalt-blue, stdDev > 20)",
+        checkColors: (s) =>
+          s.topR > 150 &&
+          s.topR > s.topB + 70 &&
+          s.botB > 150 &&
+          s.botB > s.botR + 70,
+      },
+      {
+        fileName: "Sony_A7IV_Portrait.ARW",
+        label: "upright portrait (top emerald-green, bottom vivid-magenta, stdDev > 20)",
+        checkColors: (s) =>
+          s.topG > 140 &&
+          s.topG > s.topR + 60 &&
+          s.botR > 140 &&
+          s.botB > 140 &&
+          s.botR > s.botG + 60,
+      },
+    ];
+
+    for (const item of rawChecks) {
+      await enterDevelopForFileName(page, item.fileName);
+
+      await expect(page.getByTestId("preview-error-overlay")).toHaveCount(0);
+      await expect(page.getByTestId("navigator-preview-img")).toBeVisible({
+        timeout: 10_000,
+      });
+      await assertAllVisibleImagesDecoded(page, 2);
+
+      await expect
+        .poll(
+          async () => {
+            try {
+              const sample = await sampleDevelopCanvasPortraitAndVariance(page);
+              return (
+                sample.width >= 60 &&
+                sample.height >= 120 &&
+                sample.height > sample.width &&
+                sample.height >= sample.width * 1.5 &&
+                sample.nonZeroPixels > 10 &&
+                sample.stdDev > 20 &&
+                item.checkColors(sample)
+              );
+            } catch {
+              return false;
+            }
+          },
+          {
+            timeout: 15_000,
+            message: `Expected develop-canvas for ${item.fileName} to render ${item.label}`,
+          }
+        )
+        .toBe(true);
+
+      await page.getByTestId("nav-library").click();
+      await expect(page.getByTestId("library-grid")).toBeVisible();
+    }
   });
 });

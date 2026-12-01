@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use image::imageops::FilterType;
-use image::ImageReader;
+use image::{DynamicImage, ImageReader};
 use uuid::Uuid;
 
 use crate::imaging::{
@@ -21,6 +21,10 @@ pub const THUMBNAIL_MAX_EDGE: u32 = 400;
 pub const THUMBNAIL_JPEG_QUALITY: u8 = 82;
 pub const PREVIEW_MAX_EDGE: u32 = 2048;
 pub const PREVIEW_JPEG_QUALITY: u8 = 92;
+
+/// Minimum longest-edge pixel dimension required to accept an embedded worldwide RAW JPEG
+/// directly for Develop preview generation; smaller icon thumbnails fall back to `open_dynamic_image`.
+pub const MIN_EMBEDDED_PREVIEW_MAX_EDGE: u32 = 160;
 
 /// Default maximum size of the on-disk thumbnail + preview cache (2 GB).
 pub const DEFAULT_DISK_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -260,6 +264,39 @@ fn try_serve_cached_file(
     ))
 }
 
+fn open_thumbnail_source_image(source_path: &Path) -> Result<DynamicImage, String> {
+    // Fast path for Canon `.CR3`: extract embedded `THMB` (falling back to `PRVW`) JPEG in O(1)
+    // via streaming `Seek` without demosaicing the full 24MP CRX sensor buffer.
+    if raw::raw_format_for_path(source_path) == Some("cr3") {
+        if let Some(embedded) = cr3::extract_cr3_thumbnail_jpeg_from_path(source_path)
+            .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
+        {
+            return Ok(embedded);
+        }
+        return open_dynamic_image(source_path);
+    }
+    // Fast path for worldwide RAWs (`.RAF`, `.ARW`, `.NEF`, `.CR2`, `.DNG`, `.ORF`, `.RW2`,
+    // `.PEF`, `.SRW`): decode upright, orientation-corrected embedded JPEG preview in O(1).
+    if let Some(embedded) = raw::decode_worldwide_raw_preview_image(source_path) {
+        return Ok(embedded);
+    }
+    open_dynamic_image(source_path)
+}
+
+fn open_preview_source_image(source_path: &Path) -> Result<DynamicImage, String> {
+    // Fast path for worldwide RAWs (`.RAF`, `.ARW`, `.NEF`, `.CR2`, `.DNG`, `.ORF`, `.RW2`,
+    // `.PEF`, `.SRW`): decode upright, orientation-corrected embedded JPEG preview in O(1)
+    // when large enough for Develop viewing; tiny icon previews fall back to `open_dynamic_image`.
+    match raw::decode_worldwide_raw_preview_image(source_path) {
+        Some(embedded)
+            if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE =>
+        {
+            Ok(embedded)
+        }
+        _ => open_dynamic_image(source_path),
+    }
+}
+
 /// Generates (or loads from disk cache) a fast JPEG thumbnail (max 400px longest edge, q82),
 /// optionally omitting Base64 `data_url` when `include_data_url == false` and `cache_path` succeeds.
 pub fn get_or_generate_thumbnail_with_options(
@@ -280,18 +317,7 @@ pub fn get_or_generate_thumbnail_with_options(
         return Ok(hit);
     }
 
-    // Fast path for Canon `.CR3`: extract embedded `THMB` (falling back to `PRVW`) JPEG in O(1)
-    // via streaming `Seek` without demosaicing the full 24MP CRX sensor buffer.
-    let img = if raw::raw_format_for_path(source_path) == Some("cr3") {
-        match cr3::extract_cr3_thumbnail_jpeg_from_path(source_path)
-            .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
-        {
-            Some(embedded) => embedded,
-            None => open_dynamic_image(source_path)?,
-        }
-    } else {
-        open_dynamic_image(source_path)?
-    };
+    let img = open_thumbnail_source_image(source_path)?;
     let resized = resize_down_only_owned(img, THUMBNAIL_MAX_EDGE, FilterType::Triangle);
     let width = resized.width();
     let height = resized.height();
@@ -362,7 +388,7 @@ pub fn get_or_generate_preview_with_options(
         return Ok(hit);
     }
 
-    let img = open_dynamic_image(source_path)?;
+    let img = open_preview_source_image(source_path)?;
     let resized = resize_down_only_owned(img, PREVIEW_MAX_EDGE, FilterType::CatmullRom);
     let width = resized.width();
     let height = resized.height();

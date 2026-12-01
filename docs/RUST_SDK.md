@@ -53,17 +53,17 @@ Catalog::open_default() / open(db, cache) / from_folder(dir)
 
 ---
 
-## 3. Complete API Reference (`v0.31.0`–`v0.40.0`)
+## 3. Complete API Reference (`v0.31.0`–`v0.41.0`)
 
 All primary SDK types and Lensfun helpers are re-exported from `darkknight_lib::sdk`:
 
 ```rust
 use darkknight_lib::sdk::{
     detect_auto_straighten_angle, lensfun_profile_count, parse_lensfun_xml,
-    total_builtin_lens_profile_count, AutoStraightenResult, AutoStyle, BatchExportConfig, Catalog,
-    ColorLabel, CullSummary, ExportConfig, ExportFormat, ExposureVerdict, FocusVerdict,
-    PerceptualFingerprint, Photo, RankedPhoto, ResolvedLensCorrection, SceneClass,
-    SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
+    total_builtin_lens_profile_count, AutoStraightenResult, AutoStyle, BatchExportConfig,
+    BracketConfig, BracketFrame, Catalog, ColorLabel, CullSummary, ExportConfig, ExportFormat,
+    ExposureBracketGroup, ExposureVerdict, FocusVerdict, PerceptualFingerprint, Photo, RankedPhoto,
+    ResolvedLensCorrection, SceneClass, SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
 };
 ```
 
@@ -88,6 +88,7 @@ use darkknight_lib::sdk::{
 | `apply_auto_lens_profiles` | `apply_auto_lens_profiles(&mut self) -> usize` | Batch-match and apply curated + worldwide Lensfun optical profiles (`1,493` total profiles) across all active photos, returning the matched count. |
 | `similar_photo_iteration` | `similar_photo_iteration(&mut self, cfg: SimilarityConfig) -> Result<Vec<SimilarPhotoGroup<'_>>, String>` | Reuses cached `PerceptualFingerprint`s with zero re-decode (or computes & caches them via `rayon`) and clusters duplicates/bursts via Bounded-Diameter Complete-Linkage Clustering (`64-bit dHash` + spatial `4×4` `(Cb, Cr)` chroma veto + time bounds). |
 | `best_photos` | `best_photos(&mut self, limit: usize) -> Result<Vec<RankedPhoto>, String>` | Single-decode composite keeper ranking (`0..=100` `quality_score` blending noise-compensated sharpness, `FocusVerdict`, verdict-aware `ExposureVerdict` health, and low noise). Excludes `Flag::Reject` frames, deduplicates burst clusters (keeping the highest-ranked keeper per group plus all singletons), sorts descending with deterministic `photo_id` tie-breaking, and truncates to `limit`. |
+| `detect_exposure_brackets` | `detect_exposure_brackets(&mut self, config: BracketConfig) -> Result<Vec<ExposureBracketGroup>, String>` | Detects Auto-Exposure-Bracketing (AEB) sequences (`2`-, `3`-, `5`-, `7`-shot) via exposure-invariant `dHash` clustering (without chroma veto) + temporal adjacency + linear-light `min_ev_spread` gating (`>= 1.2` stops by default) so identical-exposure bursts are cleanly excluded. Reuses the single-decode metrics/fingerprint cache and excludes removed & `Flag::Reject` photos. |
 | `stack_group` | `stack_group(&mut self, photo_ids: &[&str])` | Stage a collapsible DarkKnight Desktop photo stack (first ID becomes the stack cover on `commit()`). |
 | `dry_run_summary` | `dry_run_summary(&self) -> DryRunReport` | Compute a complete read-only diff report of staged picks, rejects, ratings, edits, stacks, and removals without touching SQLite. |
 | `commit` | `commit(&mut self) -> Result<CommitSummary, String>` | Atomically persist all staged metadata, culling flags, stacks, removals, and non-destructive edits to SQLite. |
@@ -242,6 +243,43 @@ for (rank, item) in top_keepers.iter().enumerate() {
             println!("  ↳ auto-straightened by {:+.2}° (conf {:.2})", level.angle_deg, level.confidence);
         }
     }
+}
+
+catalog.commit()?;
+```
+
+### 3.7 Auto-Exposure-Bracketing (AEB) Group Detection (`v0.41.0`)
+
+`Catalog::detect_exposure_brackets(BracketConfig)` identifies multi-exposure HDR / AEB sequences (`2`-, `3`-, `5`-, or `7`-shot brackets) directly from your catalog without double-decoding images. It uses exposure-invariant structural `dHash` clustering (`max_hamming_distance = 14`, intentionally omitting the `(Cb, Cr)` chroma veto so clipped highlights/deep shadows across `-2..+2 EV` do not break links), temporal adjacency (`max_gap_secs = 15`, `require_timestamps = false`), and a linear-light EV-spread gate (`min_ev_spread = 1.2` stops) that cleanly rejects same-exposure bursts:
+
+```rust
+use darkknight_lib::sdk::{BracketConfig, Catalog, ExposureBracketGroup};
+
+let mut catalog = Catalog::from_folder("./sunset_hdr_shoot")?;
+let groups: Vec<ExposureBracketGroup> =
+    catalog.detect_exposure_brackets(BracketConfig::default())?;
+
+for group in &groups {
+    println!(
+        "AEB group (base {}, spread {:.2} EV, max hamming {}):",
+        group.base_photo_id, group.ev_spread, group.max_internal_hamming
+    );
+    for frame in &group.frames {
+        let marker = if frame.is_base_frame { " [BASE]" } else { "" };
+        println!(
+            "  {} — {:+.2} EV (offset {:+.2} EV){}",
+            frame.file_name, frame.global_exposure_ev, frame.ev_offset_from_base, marker
+        );
+    }
+
+    // Stack each detected bracket in DarkKnight Desktop with the 0 EV base frame as the cover
+    let mut stack_ids = vec![group.base_photo_id.as_str()];
+    for frame in &group.frames {
+        if frame.photo_id != group.base_photo_id {
+            stack_ids.push(frame.photo_id.as_str());
+        }
+    }
+    catalog.stack_group(&stack_ids);
 }
 
 catalog.commit()?;

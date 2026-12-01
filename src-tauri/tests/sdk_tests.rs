@@ -18,8 +18,9 @@ use darkknight_lib::models::{
 };
 use darkknight_lib::sdk::{
     lensfun_profile_count, parse_lensfun_xml, total_builtin_lens_profile_count,
-    AutoStraightenResult, BatchExportConfig, Catalog, CullSummary, ExportConfig, ExposureVerdict,
-    FocusVerdict, RankedPhoto, SimilarGroupKind, SimilarityConfig,
+    AutoStraightenResult, BatchExportConfig, BracketConfig, Catalog, CullSummary, ExportConfig,
+    ExposureBracketGroup, ExposureVerdict, FocusVerdict, RankedPhoto, SimilarGroupKind,
+    SimilarityConfig,
 };
 use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use tempfile::TempDir;
@@ -1957,4 +1958,264 @@ fn sdk_v40_catalog_best_photos_ranks_sharp_well_exposed_above_blurry_and_clipped
         .iter()
         .all(|r| (0.0..=100.0).contains(&r.quality_score)
             && (0.0..=100.0).contains(&r.exposure_score)));
+}
+
+fn linear_to_srgb_u8(lin: f64) -> u8 {
+    let c = lin.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn make_aeb_landscape(w: u32, h: u32, exposure_scale: f64) -> RgbImage {
+    let wf = w.saturating_sub(1).max(1) as f64;
+    let hf = h.saturating_sub(1).max(1) as f64;
+    ImageBuffer::from_fn(w, h, |x, y| {
+        let u = x as f64 / wf;
+        let v = y as f64 / hf;
+        let ridge = 0.42 + 0.16 * (u * 5.0).sin() + 0.08 * (u * 11.0).cos();
+        let (lr, lg, lb) = if v < ridge {
+            let sky = 0.16 + 0.24 * u + 0.10 * (1.0 - v);
+            (sky * 0.90, sky * 0.98, sky * 1.15)
+        } else {
+            let slope = 0.04
+                + 0.14 * (1.0 - u)
+                + 0.09 * (v - ridge)
+                + 0.05 * ((u * 8.0 + v * 4.0).sin() * 0.5 + 0.5);
+            (slope * 0.95, slope * 1.05, slope * 0.72)
+        };
+        Rgb([
+            linear_to_srgb_u8(lr * exposure_scale),
+            linear_to_srgb_u8(lg * exposure_scale),
+            linear_to_srgb_u8(lb * exposure_scale),
+        ])
+    })
+}
+
+#[test]
+fn sdk_v41_detect_exposure_brackets_groups_aeb_3shot_and_excludes_normal_burst_and_unrelated() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+
+    // 1. 3-shot AEB bracket of the same high-contrast landscape: 0.25x (~-2 EV), 1.0x (0 EV), 2.4x (~+1.3+ EV).
+    let aeb_dark = make_aeb_landscape(128, 96, 0.25);
+    let aeb_mid = make_aeb_landscape(128, 96, 1.0);
+    let aeb_bright = make_aeb_landscape(128, 96, 2.4);
+
+    // 2. 2-shot same-exposure burst of a different composition (ev_spread < 0.2).
+    let make_burst_scene = |scale: f64| -> RgbImage {
+        ImageBuffer::from_fn(128, 96, |x, y| {
+            let u = x as f64 / 127.0;
+            let v = y as f64 / 95.0;
+            let base = 0.06 + 0.26 * (1.0 - u) + 0.18 * v;
+            let stripe = if (x / 16) % 2 == 0 { 0.08 } else { 0.0 };
+            let l = (base + stripe) * scale;
+            Rgb([
+                linear_to_srgb_u8(l * 1.15),
+                linear_to_srgb_u8(l * 0.85),
+                linear_to_srgb_u8(l * 0.70),
+            ])
+        })
+    };
+    let burst_1 = make_burst_scene(1.0);
+    let burst_2 = make_burst_scene(1.04);
+
+    // 3. Unrelated radial composition.
+    let unrelated = ImageBuffer::from_fn(128, 96, |x, y| {
+        let dx = (x as f64 - 64.0) / 64.0;
+        let dy = (y as f64 - 48.0) / 48.0;
+        let r = (dx * dx + dy * dy).sqrt().min(1.0);
+        let l = 0.03 + 0.45 * (1.0 - r).powi(2);
+        Rgb([
+            linear_to_srgb_u8(l * 0.8),
+            linear_to_srgb_u8(l * 1.0),
+            linear_to_srgb_u8(l * 1.2),
+        ])
+    });
+
+    let fixtures = [
+        (
+            "aeb-bright",
+            "aeb_bright.png",
+            &aeb_bright,
+            "2026-06-01T10:00:02Z",
+        ),
+        (
+            "aeb-dark",
+            "aeb_dark.png",
+            &aeb_dark,
+            "2026-06-01T10:00:00Z",
+        ),
+        ("aeb-mid", "aeb_mid.png", &aeb_mid, "2026-06-01T10:00:01Z"),
+        ("burst-1", "burst_1.png", &burst_1, "2026-06-01T10:00:03Z"),
+        ("burst-2", "burst_2.png", &burst_2, "2026-06-01T10:00:04Z"),
+        (
+            "unrelated-1",
+            "unrelated.png",
+            &unrelated,
+            "2026-06-01T10:00:05Z",
+        ),
+    ];
+
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        for (id, name, img, ts) in fixtures {
+            let p = dir.path().join(name);
+            write_png(&p, img);
+            seed_photo_record(&db, id, &p, 128, 96, "png", Some(ts));
+        }
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    let groups: Vec<ExposureBracketGroup> = catalog
+        .detect_exposure_brackets(BracketConfig::default())
+        .expect("detect_exposure_brackets");
+
+    assert_eq!(
+        groups.len(),
+        1,
+        "expected exactly 1 AEB group (burst & unrelated must be excluded), got {groups:?}"
+    );
+    let group = &groups[0];
+    assert_eq!(group.frames.len(), 3);
+    assert_eq!(group.base_photo_id, "aeb-mid");
+    assert!(
+        group.ev_spread >= 1.2,
+        "expected ev_spread >= 1.2 stops, got {}",
+        group.ev_spread
+    );
+    assert!(
+        group.max_internal_hamming <= BracketConfig::default().max_hamming_distance,
+        "expected compact internal hamming <= {}, got {}",
+        BracketConfig::default().max_hamming_distance,
+        group.max_internal_hamming
+    );
+
+    // Frames must be ordered strictly dark-to-bright with only the middle frame marked as base.
+    assert_eq!(group.frames[0].photo_id, "aeb-dark");
+    assert_eq!(group.frames[1].photo_id, "aeb-mid");
+    assert_eq!(group.frames[2].photo_id, "aeb-bright");
+    assert!(!group.frames[0].is_base_frame);
+    assert!(group.frames[1].is_base_frame);
+    assert!(!group.frames[2].is_base_frame);
+    assert!(group.frames[0].global_exposure_ev < group.frames[1].global_exposure_ev);
+    assert!(group.frames[1].global_exposure_ev < group.frames[2].global_exposure_ev);
+    assert!(group.frames[0].ev_offset_from_base < -1.0);
+    assert!(group.frames[1].ev_offset_from_base.abs() < 1e-6);
+    assert!(group.frames[2].ev_offset_from_base > 0.8);
+}
+
+#[test]
+fn sdk_v41_detect_exposure_brackets_respects_timestamps_reject_flag_and_min_frame_count() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+
+    let dark = make_aeb_landscape(128, 96, 0.25);
+    let bright = make_aeb_landscape(128, 96, 2.2);
+
+    // Two separate 2-shot AEB brackets of the same scene captured 60 seconds apart (> max_gap_secs=15).
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        let seeded = [
+            (
+                "b2-dark",
+                "b2_dark.png",
+                &dark,
+                Some("2026-06-01T10:01:00Z"),
+            ),
+            (
+                "b2-bright",
+                "b2_bright.png",
+                &bright,
+                Some("2026-06-01T10:01:01Z"),
+            ),
+            (
+                "b1-dark",
+                "b1_dark.png",
+                &dark,
+                Some("2026-06-01T10:00:00Z"),
+            ),
+            (
+                "b1-bright",
+                "b1_bright.png",
+                &bright,
+                Some("2026-06-01T10:00:01Z"),
+            ),
+        ];
+        for (id, name, img, ts) in seeded {
+            let p = dir.path().join(name);
+            write_png(&p, img);
+            seed_photo_record(&db, id, &p, 128, 96, "png", ts);
+        }
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    let two_groups = catalog
+        .detect_exposure_brackets(BracketConfig::default())
+        .expect("detect two temporal groups");
+    assert_eq!(
+        two_groups.len(),
+        2,
+        "60s gap must separate two 2-shot brackets"
+    );
+    assert!(
+        two_groups[0].base_photo_id < two_groups[1].base_photo_id,
+        "groups must be sorted deterministically by base_photo_id"
+    );
+
+    // min_frame_count = 3 filters out 2-shot brackets.
+    let min3 = catalog
+        .detect_exposure_brackets(BracketConfig {
+            min_frame_count: 3,
+            ..BracketConfig::default()
+        })
+        .expect("min_frame_count 3");
+    assert!(min3.is_empty());
+
+    // Flag::Reject excludes rejected frames before clustering.
+    catalog.by_id_mut("b1-dark").expect("b1-dark").reject();
+    let after_reject = catalog
+        .detect_exposure_brackets(BracketConfig::default())
+        .expect("after reject");
+    assert_eq!(after_reject.len(), 1);
+    assert!(after_reject[0]
+        .frames
+        .iter()
+        .all(|f| f.photo_id.starts_with("b2-")));
+
+    // Timestamp-less frames group when require_timestamps == false, excluded when true.
+    let dir_nots = TempDir::new().expect("tempdir no-ts");
+    let db_nots = dir_nots.path().join("catalog.db");
+    let cache_nots = dir_nots.path().join("cache");
+    {
+        let db = CatalogDb::open(&db_nots).expect("open db no-ts");
+        for (id, name, img) in [
+            ("nots-dark", "nots_dark.png", &dark),
+            ("nots-bright", "nots_bright.png", &bright),
+        ] {
+            let p = dir_nots.path().join(name);
+            write_png(&p, img);
+            seed_photo_record(&db, id, &p, 128, 96, "png", None);
+        }
+    }
+    let mut cat_nots = Catalog::open(&db_nots, &cache_nots).expect("open cat no-ts");
+    assert_eq!(
+        cat_nots
+            .detect_exposure_brackets(BracketConfig::default())
+            .expect("require_timestamps false")
+            .len(),
+        1
+    );
+    assert!(cat_nots
+        .detect_exposure_brackets(BracketConfig {
+            require_timestamps: true,
+            ..BracketConfig::default()
+        })
+        .expect("require_timestamps true")
+        .is_empty());
 }

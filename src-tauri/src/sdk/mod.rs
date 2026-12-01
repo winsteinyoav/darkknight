@@ -39,12 +39,14 @@
 //! ```
 
 pub mod auto_straighten;
+pub mod brackets;
 pub mod catalog;
 pub mod photo;
 pub mod reports;
 pub mod similarity;
 
 pub use auto_straighten::detect_auto_straighten_angle;
+pub use brackets::{BracketConfig, BracketFrame, ExposureBracketGroup};
 pub use catalog::Catalog;
 pub use photo::{ExportConfig, Photo};
 pub use reports::{

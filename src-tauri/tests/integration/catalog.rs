@@ -10,8 +10,9 @@ use darkknight_lib::commands::CatalogService;
 use darkknight_lib::db::{parse_timestamp_epoch_seconds, shift_timestamp_by_seconds, CatalogDb};
 use darkknight_lib::imaging::{
     cluster_dhashes, compute_dhash_image, compute_dhash_rgb8, dhash_to_hex, extract_exif,
-    hamming_distance, preview_cache_paths, similarity_pct_from_hamming, thumbnail_cache_path,
-    DEFAULT_MAX_HAMMING, DUPLICATE_HAMMING_THRESHOLD,
+    get_or_generate_preview, get_or_generate_thumbnail, hamming_distance, preview_cache_paths,
+    similarity_pct_from_hamming, thumbnail_cache_path, DEFAULT_MAX_HAMMING,
+    DUPLICATE_HAMMING_THRESHOLD,
 };
 use darkknight_lib::migrations::CURRENT_SCHEMA_VERSION;
 use darkknight_lib::models::{
@@ -24,7 +25,8 @@ use darkknight_lib::models::{
 };
 
 use crate::common::{
-    create_alpha_rgba_image, create_colorful_rgb_image, setup_service, sha256_file,
+    create_alpha_rgba_image, create_colorful_rgb_image, encode_test_jpeg, setup_service,
+    sha256_file,
 };
 
 #[test]
@@ -1545,4 +1547,292 @@ fn test_v0281_desktop_asset_protocol_and_fast_cache_contract() {
         assert_eq!(decoded.width(), resp.width);
         assert_eq!(decoded.height(), resp.height);
     }
+}
+
+#[test]
+fn test_v041_desktop_cache_worldwide_raw_fast_path_thumbnails_and_previews() {
+    // 1. Landscape 480x240 four-quadrant color bar source:
+    //    TL=Red, TR=Green, BL=Blue, BR=Yellow.
+    //    After EXIF Orientation=6 (90° CW), upright 240x480 must have:
+    //    TL=Blue, TR=Red, BL=Yellow, BR=Green.
+    let make_quadrant_bars = |width: u32, height: u32| -> RgbImage {
+        let mut img = RgbImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let px = match (x < width / 2, y < height / 2) {
+                    (true, true) => Rgb([230, 30, 30]),    // TL: Red
+                    (false, true) => Rgb([30, 220, 40]),   // TR: Green
+                    (true, false) => Rgb([30, 60, 230]),   // BL: Blue
+                    (false, false) => Rgb([235, 220, 30]), // BR: Yellow
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        img
+    };
+
+    let inject_app1_orientation_le = |jpeg: &[u8], orientation: u16| -> Vec<u8> {
+        assert!(jpeg.len() >= 2 && jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+        let mut tiff = Vec::with_capacity(26);
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes()); // 1 IFD0 entry
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&orientation.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+        let seg_len = (2 + 6 + tiff.len()) as u16;
+        let mut out = Vec::with_capacity(jpeg.len() + seg_len as usize + 2);
+        out.extend_from_slice(&jpeg[..2]);
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&seg_len.to_be_bytes());
+        out.extend_from_slice(b"Exif\0\0");
+        out.extend_from_slice(&tiff);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    };
+
+    let build_synthetic_raf = |jpeg: &[u8], trailing_sensor_bytes: usize| -> Vec<u8> {
+        let jpeg_offset: u32 = 160;
+        let mut out = vec![0u8; jpeg_offset as usize + jpeg.len() + trailing_sensor_bytes];
+        out[0..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+        out[84..88].copy_from_slice(&jpeg_offset.to_be_bytes());
+        out[88..92].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        let start = jpeg_offset as usize;
+        out[start..start + jpeg.len()].copy_from_slice(jpeg);
+        out
+    };
+
+    let build_synthetic_le_arw_subifd = |orientation: u16,
+                                         small_thumb_jpeg: &[u8],
+                                         large_preview_jpeg: &[u8],
+                                         sensor_gap_bytes: usize|
+     -> Vec<u8> {
+        let ifd0_off: u32 = 8;
+        let ifd1_off: u32 = 40;
+        let subifd_off: u32 = 72;
+        let small_off: u32 = 104;
+        let large_off: u32 = small_off + small_thumb_jpeg.len() as u32 + sensor_gap_bytes as u32;
+
+        let mut out = vec![0u8; large_off as usize + large_preview_jpeg.len()];
+        out[0..2].copy_from_slice(b"II");
+        out[2..4].copy_from_slice(&42u16.to_le_bytes());
+        out[4..8].copy_from_slice(&ifd0_off.to_le_bytes());
+
+        let write_entry = |buf: &mut [u8], pos: usize, tag: u16, ty: u16, cnt: u32, val: u32| {
+            buf[pos..pos + 2].copy_from_slice(&tag.to_le_bytes());
+            buf[pos + 2..pos + 4].copy_from_slice(&ty.to_le_bytes());
+            buf[pos + 4..pos + 8].copy_from_slice(&cnt.to_le_bytes());
+            buf[pos + 8..pos + 12].copy_from_slice(&val.to_le_bytes());
+        };
+
+        // IFD0: Orientation (0x0112) + SubIFDs (0x014A) -> next IFD1
+        let p0 = ifd0_off as usize;
+        out[p0..p0 + 2].copy_from_slice(&2u16.to_le_bytes());
+        write_entry(&mut out, p0 + 2, 0x0112, 3, 1, u32::from(orientation));
+        write_entry(&mut out, p0 + 14, 0x014A, 4, 1, subifd_off);
+        out[p0 + 26..p0 + 30].copy_from_slice(&ifd1_off.to_le_bytes());
+
+        // IFD1: tiny thumbnail JPEG
+        let p1 = ifd1_off as usize;
+        out[p1..p1 + 2].copy_from_slice(&2u16.to_le_bytes());
+        write_entry(&mut out, p1 + 2, 0x0201, 4, 1, small_off);
+        write_entry(
+            &mut out,
+            p1 + 14,
+            0x0202,
+            4,
+            1,
+            small_thumb_jpeg.len() as u32,
+        );
+        out[p1 + 26..p1 + 30].copy_from_slice(&0u32.to_le_bytes());
+
+        // SubIFD: full preview JPEG (must be selected over smaller IFD1 thumbnail)
+        let ps = subifd_off as usize;
+        out[ps..ps + 2].copy_from_slice(&2u16.to_le_bytes());
+        write_entry(&mut out, ps + 2, 0x0201, 4, 1, large_off);
+        write_entry(
+            &mut out,
+            ps + 14,
+            0x0202,
+            4,
+            1,
+            large_preview_jpeg.len() as u32,
+        );
+        out[ps + 26..ps + 30].copy_from_slice(&0u32.to_le_bytes());
+
+        out[small_off as usize..small_off as usize + small_thumb_jpeg.len()]
+            .copy_from_slice(small_thumb_jpeg);
+        out[large_off as usize..large_off as usize + large_preview_jpeg.len()]
+            .copy_from_slice(large_preview_jpeg);
+        out
+    };
+
+    let assert_upright_rotated_quadrants = |img: &RgbImage, label: &str| {
+        let (w, h) = img.dimensions();
+        assert!(
+            h > w,
+            "{label}: expected upright portrait dimensions (height > width), got {w}x{h}"
+        );
+        let tl = img.get_pixel(w / 4, h / 4).0;
+        let tr = img.get_pixel(3 * w / 4, h / 4).0;
+        let bl = img.get_pixel(w / 4, 3 * h / 4).0;
+        let br = img.get_pixel(3 * w / 4, 3 * h / 4).0;
+
+        assert!(
+            tl[2] > 180 && tl[0] < 80 && tl[1] < 100,
+            "{label}: upright TL quadrant must be blue (rotated from BL), got {tl:?}"
+        );
+        assert!(
+            tr[0] > 180 && tr[1] < 80 && tr[2] < 80,
+            "{label}: upright TR quadrant must be red (rotated from TL), got {tr:?}"
+        );
+        assert!(
+            bl[0] > 180 && bl[1] > 170 && bl[2] < 80,
+            "{label}: upright BL quadrant must be yellow (rotated from BR), got {bl:?}"
+        );
+        assert!(
+            br[1] > 170 && br[0] < 80 && br[2] < 90,
+            "{label}: upright BR quadrant must be green (rotated from TR), got {br:?}"
+        );
+    };
+
+    let large_jpeg = encode_test_jpeg(&make_quadrant_bars(480, 240), 95);
+    let small_thumb_jpeg = encode_test_jpeg(&create_colorful_rgb_image(16, 12), 70);
+    assert!(
+        large_jpeg.len() > small_thumb_jpeg.len() && small_thumb_jpeg.len() >= 128,
+        "Synthetic preview JPEG must exceed thumbnail JPEG and 128-byte minimum"
+    );
+
+    let media_dir = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+
+    // Write synthetic Fujifilm `.RAF` (APP1 Orientation=6) and Sony `.ARW` (LE TIFF SubIFDs + Orientation=6)
+    let raf_path = media_dir.path().join("XT5_Portrait.RAF");
+    let raf_jpeg = inject_app1_orientation_le(&large_jpeg, 6);
+    fs::write(&raf_path, build_synthetic_raf(&raf_jpeg, 256 * 1024)).unwrap();
+
+    let arw_path = media_dir.path().join("A7IV_Portrait.ARW");
+    fs::write(
+        &arw_path,
+        build_synthetic_le_arw_subifd(6, &small_thumb_jpeg, &large_jpeg, 256 * 1024),
+    )
+    .unwrap();
+
+    let make_raw_record = |id: &str, path: &Path, name: &str, format: &str| PhotoRecord {
+        id: id.to_string(),
+        file_path: path.to_string_lossy().to_string(),
+        file_name: name.to_string(),
+        folder_path: media_dir.path().to_string_lossy().to_string(),
+        width: 480,
+        height: 240,
+        file_size: fs::metadata(path).unwrap().len(),
+        format: format.to_string(),
+        captured_at: None,
+        imported_at: "2026-12-01T12:00:00Z".to_string(),
+        rating: 0,
+        flag: Flag::None,
+        color_label: ColorLabel::None,
+        exif: ExifData::default(),
+        edits: EditSettings::default(),
+        is_virtual_copy: false,
+        parent_photo_id: None,
+        copy_name: None,
+        keywords: Vec::new(),
+        iptc: None,
+        stack_id: None,
+        stack_order: 0,
+    };
+
+    let cases = [
+        (
+            "raf",
+            make_raw_record("v041-raf-1", &raf_path, "XT5_Portrait.RAF", "raf"),
+        ),
+        (
+            "arw",
+            make_raw_record("v041-arw-1", &arw_path, "A7IV_Portrait.ARW", "arw"),
+        ),
+    ];
+
+    for (label, photo) in &cases {
+        // Library thumbnail (max edge 400 -> upright 200x400)
+        let thumb = get_or_generate_thumbnail(photo, cache_dir.path())
+            .unwrap_or_else(|e| panic!("{label}: get_or_generate_thumbnail must succeed: {e}"));
+        assert_eq!(thumb.photo_id, photo.id);
+        assert_eq!(thumb.mime_type, "image/jpeg");
+        assert!(thumb.data_url.starts_with("data:image/jpeg;base64,"));
+        assert!(thumb.cache_path.is_some());
+        assert_eq!((thumb.width, thumb.height), (200, 400));
+
+        let thumb_disk_path = thumbnail_cache_path(cache_dir.path(), &photo.id);
+        assert!(
+            thumb_disk_path.is_file(),
+            "{label}: thumbnail JPEG must be written on disk"
+        );
+        let thumb_disk_img = image::open(&thumb_disk_path)
+            .unwrap_or_else(|e| panic!("{label}: cached thumbnail JPEG must decode cleanly: {e}"))
+            .to_rgb8();
+        assert_eq!(thumb_disk_img.dimensions(), (200, 400));
+        assert_upright_rotated_quadrants(&thumb_disk_img, &format!("{label} thumbnail disk"));
+
+        let thumb_b64 = thumb
+            .data_url
+            .strip_prefix("data:image/jpeg;base64,")
+            .unwrap();
+        let thumb_data_img = image::load_from_memory(&BASE64_STANDARD.decode(thumb_b64).unwrap())
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(thumb_data_img.dimensions(), (200, 400));
+
+        // Develop preview (max edge 2048 -> upright 240x480)
+        let preview = get_or_generate_preview(photo, cache_dir.path())
+            .unwrap_or_else(|e| panic!("{label}: get_or_generate_preview must succeed: {e}"));
+        assert_eq!(preview.photo_id, photo.id);
+        assert_eq!(preview.mime_type, "image/jpeg");
+        assert!(preview.data_url.starts_with("data:image/jpeg;base64,"));
+        assert!(preview.cache_path.is_some());
+        assert_eq!((preview.width, preview.height), (240, 480));
+
+        let (prev_jpg_path, prev_png_path) = preview_cache_paths(cache_dir.path(), &photo.id);
+        assert!(
+            prev_jpg_path.is_file(),
+            "{label}: preview JPEG must be written on disk"
+        );
+        assert!(!prev_png_path.exists());
+        let prev_disk_img = image::open(&prev_jpg_path)
+            .unwrap_or_else(|e| panic!("{label}: cached preview JPEG must decode cleanly: {e}"))
+            .to_rgb8();
+        assert_eq!(prev_disk_img.dimensions(), (240, 480));
+        assert_upright_rotated_quadrants(&prev_disk_img, &format!("{label} preview disk"));
+
+        let prev_b64 = preview
+            .data_url
+            .strip_prefix("data:image/jpeg;base64,")
+            .unwrap();
+        let prev_data_img = image::load_from_memory(&BASE64_STANDARD.decode(prev_b64).unwrap())
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(prev_data_img.dimensions(), (240, 480));
+    }
+
+    // 2. Tiny icon (< 160px max edge) still generates an upright Library thumbnail, while
+    //    Develop preview rejects the tiny icon and falls back cleanly to `open_dynamic_image`.
+    let tiny_jpeg =
+        inject_app1_orientation_le(&encode_test_jpeg(&make_quadrant_bars(64, 32), 95), 6);
+    let tiny_raf_path = media_dir.path().join("XT5_TinyIcon.RAF");
+    fs::write(&tiny_raf_path, build_synthetic_raf(&tiny_jpeg, 16 * 1024)).unwrap();
+    let tiny_photo = make_raw_record("v041-raf-tiny", &tiny_raf_path, "XT5_TinyIcon.RAF", "raf");
+
+    let tiny_thumb = get_or_generate_thumbnail(&tiny_photo, cache_dir.path())
+        .expect("tiny embedded .RAF preview must still produce upright thumbnail");
+    assert_eq!((tiny_thumb.width, tiny_thumb.height), (32, 64));
+    assert!(
+        get_or_generate_preview(&tiny_photo, cache_dir.path()).is_err(),
+        "Develop preview must reject <160px icon previews and fall back to open_dynamic_image"
+    );
 }
