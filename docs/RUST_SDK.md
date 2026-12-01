@@ -1,0 +1,366 @@
+# DarkKnight Headless Rust Photo & Catalog SDK (`darkknight_lib::sdk`)
+
+Automate RAW ingestion, technical quality culling, perceptual burst deduplication, non-destructive Develop grading, and wide-gamut archival export directly from Rust — with **zero GUI, WebView2, or Tauri dependencies**.
+
+Because `darkknight_lib::sdk` reads and writes the exact same SQLite catalog, `EditSettings` schema, and `rayon`-parallel imaging engine used by the DarkKnight desktop application, anything your script picks, rejects, rates, stacks, or edits appears immediately the moment you open DarkKnight Desktop.
+
+---
+
+## 1. Adding DarkKnight as a Headless Dependency
+
+Add `darkknight` to your `Cargo.toml` with **`default-features = false`**:
+
+```toml
+[dependencies]
+darkknight = { git = "https://github.com/winsteinyoav/darkknight", default-features = false }
+```
+
+> **Crate name note:** The Cargo package is `darkknight` and the Rust library target is `darkknight_lib`, so import items via `use darkknight_lib::sdk::*;`.
+
+### What `default-features = false` Compiles (and What It Excludes)
+
+DarkKnight gates its desktop GUI stack behind `default = ["desktop"]` (`desktop = ["dep:tauri", "dep:tauri-plugin-dialog"]`):
+
+| Included with `default-features = false` | Excluded (Zero Overhead) |
+| --- | --- |
+| Native RAW decoding (`.CR3`, `.CR2`, `.DNG`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, JPEG, PNG, WebP, 16-bit TIFF) | Tauri v2 runtime & IPC macros |
+| Full 8-bit & 16-bit HDR non-destructive Develop pipeline (`rayon`-parallel) | WebView2 / WebKitGTK / WKWebView |
+| Image quality metrics (sharpness, blur, clipping, noise, scene classification, histograms) | `tauri-plugin-dialog` & OS windowing crates |
+| `64-bit dHash` perceptual duplicate & burst clustering | Frontend bundler / Node.js toolchain |
+| Embedded SQLite catalog (`rusqlite` bundled), XMP sidecar export, ICC v2.1 & EXIF/IPTC codecs | Any network or telemetry runtime |
+
+### Desktop Catalog Interoperability
+
+- **Same SQLite database:** `Catalog::open_default()` targets DarkKnight's standard desktop catalog and preview cache directory.
+- **Same non-destructive edits:** All mutations stay staged in memory on the `Catalog` handle until you explicitly call `catalog.commit()`, which persists picks, rejects, ratings, color labels, keywords, stacks, and Develop settings atomically to SQLite.
+- **Zero-friction handoff:** Run your Rust culling script right after copying an SD card, then launch DarkKnight Desktop to review only the surviving picks with your baseline lens profile, auto-tone, and high-ISO denoise already applied.
+
+---
+
+## 2. Quick Mental Model
+
+```text
+Catalog::open_default() / open(db, cache) / from_folder(dir)
+   └─▶ precompute_metrics()           // parallel RAW/preview decode + sharpness/clipping/dHash
+   └─▶ photos_mut() / picked_mut()    // inspect quality metrics, cull, rate, edit non-destructively
+   └─▶ similar_photo_iteration(cfg)   // cluster duplicates & bursts, keep sharpest frame, stack group
+   └─▶ dry_run_summary()              // audit pending changes before writing anything
+   └─▶ commit()                       // atomic SQLite write (instantly visible in DarkKnight Desktop)
+   └─▶ export_xmp_sidecars() / photo.export(ExportConfig)
+```
+
+---
+
+## 3. Complete API Reference
+
+All primary SDK types are re-exported from `darkknight_lib::sdk`:
+
+```rust
+use darkknight_lib::sdk::{
+    Catalog, ColorLabel, ExportConfig, ExportFormat, Photo, SceneClass,
+    SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
+};
+```
+
+### 3.1 `Catalog`
+
+| Method | Signature / Notes | Description |
+| --- | --- | --- |
+| `Catalog::open` | `open(db_path, cache_dir) -> Result<Catalog, SdkError>` | Open (or initialize) a specific SQLite catalog file and disk cache directory. |
+| `Catalog::open_default` | `open_default() -> Result<Catalog, SdkError>` | Open the default DarkKnight desktop SQLite catalog and cache directory. |
+| `Catalog::from_folder` | `from_folder(path) -> Result<Catalog, SdkError>` | Create an ephemeral or folder-scoped catalog and immediately import all supported photos from `path`. |
+| `import_folder` | `import_folder(&mut self, path) -> Result<ImportSummary, SdkError>` | Recursively scan and ingest RAW/raster photos from `path` into the catalog (skipping already-imported paths). |
+| `precompute_metrics` | `precompute_metrics(&mut self) -> &mut Self` | Warm sharpness, exposure clipping, noise, scene class, histogram, and `64-bit dHash` across all photos in parallel using `rayon`. |
+| `photos` / `photos_mut` | `photos(&self) -> &[Photo]` / `photos_mut(&mut self) -> &mut [Photo]` | Iterate or mutate every active photo in the catalog. |
+| `picked` / `picked_mut` | `picked(&self)` / `picked_mut(&mut self)` | Iterator over photos currently flagged `Pick`. |
+| `rejected` | `rejected(&self)` | Iterator over photos currently flagged `Reject`. |
+| `unflagged_mut` | `unflagged_mut(&mut self)` | Mutable iterator over photos with flag `None` (ideal for multi-pass culling). |
+| `by_id` / `by_id_mut` | `by_id(&self, id: &str) -> Option<&Photo>` / `by_id_mut(&mut self, id: &str) -> Option<&mut Photo>` | Look up a single photo by its catalog UUID. |
+| `similar_photo_iteration` | `similar_photo_iteration(&mut self, cfg: SimilarityConfig) -> Vec<SimilarPhotoGroup>` | Cluster visually near-identical frames and burst sequences using `64-bit dHash` Hamming distance + Union-Find. |
+| `stack_group` | `stack_group(&mut self, photo_ids: &[&str]) -> Result<String, SdkError>` | Group photo IDs into a collapsible DarkKnight Desktop photo stack (first ID becomes the stack cover). |
+| `dry_run_summary` | `dry_run_summary(&self) -> DryRunSummary` | Compute a complete diff summary of staged picks, rejects, ratings, edits, stacks, and removals without touching SQLite. |
+| `commit` | `commit(&mut self) -> Result<CommitSummary, SdkError>` | Atomically persist all staged metadata, culling flags, stacks, removals, and non-destructive edits to SQLite. |
+| `export_xmp_sidecars` | `export_xmp_sidecars(&self) -> Result<usize, SdkError>` | Write `.xmp` sidecar files alongside source photos in parallel (`rayon`) for cross-tool archival portability. |
+
+### 3.2 `Photo` — Inspection & Quality Metrics
+
+Metrics are lazily computed on first access and cached on the `Photo` handle (or warmed across all CPU cores upfront via `catalog.precompute_metrics()`).
+
+| Method | Return / Range | Description |
+| --- | --- | --- |
+| `sharpness()` | `f32` (`0.0..=100.0`) | High-frequency focus acuity score (Laplacian / gradient energy). Higher = crisper focus. |
+| `blurriness()` | `f32` (`0.0..=100.0`) | Inverse focus score (`100.0 - sharpness()`). Higher = stronger motion blur or missed focus. |
+| `overexposed()` | `f32` (`0.0..=100.0`) | Percentage (`%`) of pixels clipped at highlight ceiling. |
+| `is_overexposed(threshold_pct)` | `bool` | Returns `true` when `overexposed() >= threshold_pct`. |
+| `underexposed()` | `f32` (`0.0..=100.0`) | Percentage (`%`) of pixels crushed at shadow floor. |
+| `is_underexposed(threshold_pct)` | `bool` | Returns `true` when `underexposed() >= threshold_pct`. |
+| `brightness()` | `f32` | Mean Rec.709 perceived luminance of the frame. |
+| `contrast_score()` | `f32` | Tonal spread / dynamic contrast metric across the frame. |
+| `noise_level()` | `f32` | High-frequency flat-patch sensor noise estimate (useful alongside EXIF ISO). |
+| `scene_class()` | `SceneClass` | Deterministic scene classifier: `Monochrome`, `Night`, `Sunset`, `Backlit`, `Flat`, `WellExposed`, or `General`. |
+| `histogram()` | `&Histogram` | 256-bin R, G, B, and Rec.709 luminance distributions. |
+| `dhash()` | `u64` | Bit-exact `9×8` Rec.709 luminance `64-bit dHash` fingerprint. |
+| `dhash_hex()` | `String` | 16-character lowercase hexadecimal string representation of `dhash()`. |
+| `similarity_to(&mut other)` | `f32` (`0.0..=100.0`) | Perceptual similarity percentage derived from Hamming distance between `self.dhash()` and `other.dhash()`. |
+| `exif()` | `&ExifData` | Parsed camera make/model, lens model, focal length, aperture, shutter speed, ISO, capture timestamp, and Canon `.CR3` as-shot Kelvin. |
+| `preview_jpeg_bytes(max_edge, quality)` | `Result<Vec<u8>, SdkError>` | Decode (or reuse cache), downscale long edge to `max_edge`, and encode an in-memory JPEG at `quality` (`1..=100`). |
+
+### 3.3 `Photo` — Culling & Non-Destructive Editing
+
+All mutating methods stage changes cleanly in memory and support method chaining where appropriate. Nothing modifies your original RAW files on disk.
+
+| Category | Methods | Description |
+| --- | --- | --- |
+| **Flags & Ratings** | `pick()`, `reject()`, `unflag()`, `rate(0..=5)` | Set DarkKnight culling flags (`Pick` / `Reject` / `None`) and 0–5 star ratings. |
+| **Organization** | `set_color_label(ColorLabel)`, `tag(&str)`, `untag(&str)`, `remove_from_catalog()` | Assign color labels (`None`/`Red`/`Yellow`/`Green`/`Blue`/`Purple`), manage keywords, or stage catalog removal (never deletes files on disk). |
+| **Auto Develop** | `auto_adjust(strength)`, `auto_tone()`, `auto_lens_profile()` | Run DarkKnight's 2D scene-aware auto enhance (`strength` `0.0..=1.5`), auto tonal balance, or automatic camera/lens optical profile matching from the shared 12-lens DB. |
+| **Tone & Presence** | `exposure` / `set_exposure`, `contrast` / `set_contrast`, `highlights` / `set_highlights`, `shadows` / `set_shadows`, `whites` / `set_whites`, `blacks` / `set_blacks`, `texture` / `set_texture`, `clarity` / `set_clarity`, `dehaze` / `set_dehaze` | Direct typed getters & clamped setters matching the exact Develop slider ranges. |
+| **Color & Film** | `temperature` / `set_temperature`, `tint` / `set_tint`, `vibrance` / `set_vibrance`, `saturation` / `set_saturation`, `halation_amount` / `set_halation_amount`, `apply_lut(id, intensity)` | White balance, color intensity, 35mm physical film halation bloom, and built-in or `.cube` 3D LUT application (`0..=100` intensity). |
+| **Noise Reduction** | `noise_reduction` / `set_noise_reduction`, `night_denoise` / `set_night_denoise` | Standard luminance/color denoise and star-preserving Patch-NLM Night Denoise. |
+| **Full Edit Access** | `edits()`, `edits_mut()`, `reset_edits()` | Direct read/write access to the complete `EditSettings` struct (curves, HSL, B&W mixer, 3-way color grading, masks, crop, perspective) or full reset to neutral defaults. |
+| **Export** | `export(ExportConfig)` | Render the full non-destructive pipeline to 8-bit JPEG/PNG/WebP or 16-bit HDR TIFF with optional resize, output sharpening, wide-gamut ICC (`sRGB` / `Display P3` / `Adobe RGB 1998`), borders, watermarks, and EXIF/IPTC embedding. |
+
+### 3.4 `SimilarPhotoGroup`
+
+Returned by `catalog.similar_photo_iteration(SimilarityConfig)` to inspect and cull duplicate takes and continuous-shutter bursts.
+
+| Method | Return | Description |
+| --- | --- | --- |
+| `id()` | `&str` | Deterministic group identifier. |
+| `kind()` | `SimilarGroupKind` | `SimilarGroupKind::Duplicate` (near-identical framing) or `SimilarGroupKind::Burst` (rapid sequence with slight motion/expression drift). |
+| `similarity_pct()` | `f32` | Average or minimum perceptual similarity percentage across the cluster. |
+| `max_hamming()` | `u32` | Maximum 64-bit dHash Hamming distance observed between members in the group. |
+| `len()` | `usize` | Number of photos in the cluster (`>= 2`). |
+| `photos()` / `photos_mut()` | `&[Photo]` / `&mut [Photo]` | Access member photos within the group. |
+| `sharpest()` | `Option<&Photo>` | Member photo with the highest `sharpness()` score (ideal burst hero picker). |
+| `lowest_noise()` | `Option<&Photo>` | Member photo with the lowest `noise_level()` (ideal for multi-shot night/low-light sets). |
+| `keep_only(winner_id)` | `Result<(), SdkError>` | Marks `winner_id` as `Pick` and marks every other photo in the group as `Reject`. |
+
+---
+
+## 4. Real-World Copy-Paste Recipes
+
+### Recipe 1: Technical Culling + Burst Sharpest-Frame Picker + Personal Auto-Adjust & High-ISO Night Denoise
+
+Run DarkKnight's bundled headless example directly from `src-tauri/`:
+
+```bash
+cd src-tauri
+cargo run --no-default-features --example auto_cull_pipeline -- ./shoot
+```
+
+Or drop this complete pipeline into your own Rust binary (`src/main.rs`):
+
+```rust
+use std::path::Path;
+use darkknight_lib::sdk::{Catalog, ColorLabel, SceneClass, SimilarityConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let shoot_dir = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "./shoot".to_string());
+
+    // 1. Open DarkKnight's desktop catalog & import the fresh shoot folder
+    let mut catalog = Catalog::open_default()?;
+    catalog.import_folder(Path::new(&shoot_dir))?;
+
+    // 2. Parallel quality metrics + 64-bit dHash computation across all CPU cores
+    catalog.precompute_metrics();
+
+    // 3. Stage 1 — Reject obvious technical misses (motion blur or severe clipping)
+    for photo in catalog.unflagged_mut() {
+        if photo.blurriness() > 68.0 {
+            photo.reject();
+            photo.tag("auto-blur");
+            continue;
+        }
+        if photo.is_overexposed(12.0) || photo.is_underexposed(25.0) {
+            photo.reject();
+            photo.tag("auto-clipped");
+            continue;
+        }
+    }
+
+    // 4. Stage 2 — Deduplicate bursts: keep the sharpest frame and stack the sequence
+    let mut stack_groups: Vec<Vec<String>> = Vec::new();
+    for mut group in catalog.similar_photo_iteration(SimilarityConfig::default()) {
+        if let Some(winner_id) = group.sharpest().map(|p| p.id().to_string()) {
+            let mut ids: Vec<String> = vec![winner_id.clone()];
+            for member in group.photos() {
+                if member.id() != winner_id {
+                    ids.push(member.id().to_string());
+                }
+            }
+            group.keep_only(&winner_id)?;
+            stack_groups.push(ids);
+        }
+    }
+    for ids in &stack_groups {
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        catalog.stack_group(&refs)?;
+    }
+
+    // 5. Stage 3 — Pick remaining unflagged frames & apply personal baseline grade
+    for photo in catalog.unflagged_mut() {
+        photo.pick();
+    }
+
+    for photo in catalog.picked_mut() {
+        photo.rate(3);
+        photo.auto_lens_profile();
+        photo.auto_adjust(0.75); // Gentle 75% scene-aware baseline
+
+        let iso = photo.exif().iso.unwrap_or(100);
+        let scene = photo.scene_class();
+
+        if scene == SceneClass::Night || iso >= 3200 {
+            photo.set_night_denoise(45.0);
+            photo.set_noise_reduction(25.0);
+            photo.set_color_label(ColorLabel::Blue);
+            photo.tag("high-iso-denoised");
+        } else if scene == SceneClass::Sunset {
+            photo.set_halation_amount(18.0);
+            photo.set_color_label(ColorLabel::Yellow);
+        }
+    }
+
+    // 6. Commit atomically to DarkKnight's SQLite catalog + write XMP sidecars
+    let summary = catalog.commit()?;
+    let xmp_count = catalog.export_xmp_sidecars()?;
+    println!("Committed {summary:?} and exported {xmp_count} XMP sidecars.");
+    Ok(())
+}
+```
+
+---
+
+### Recipe 2: Dry-Run Audit Before Committing (`catalog.dry_run_summary()`)
+
+Never trust an untuned culling threshold blindly on a 2,000-photo wedding or wildlife card. Because all `Catalog` mutations are staged in memory until `commit()`, you can inspect `catalog.dry_run_summary()` first and gate persistence behind `--apply`:
+
+```rust
+use std::path::Path;
+use darkknight_lib::sdk::{Catalog, SimilarityConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let apply = args.iter().any(|a| a == "--apply");
+    let shoot_dir = args
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
+        .map(String::as_str)
+        .unwrap_or("./shoot");
+
+    let mut catalog = Catalog::open_default()?;
+    catalog.import_folder(Path::new(shoot_dir))?;
+    catalog.precompute_metrics();
+
+    for photo in catalog.unflagged_mut() {
+        if photo.sharpness() < 35.0 || photo.is_overexposed(10.0) {
+            photo.reject();
+        } else {
+            photo.pick();
+            photo.auto_tone();
+        }
+    }
+
+    for mut group in catalog.similar_photo_iteration(SimilarityConfig::default()) {
+        if let Some(winner_id) = group.sharpest().map(|p| p.id().to_string()) {
+            group.keep_only(&winner_id)?;
+        }
+    }
+
+    // Inspect exact counts BEFORE touching SQLite
+    let preview = catalog.dry_run_summary();
+    println!("=== Dry-Run Audit ===");
+    println!("{preview:#?}");
+
+    if apply {
+        catalog.commit()?;
+        println!("Changes committed to DarkKnight SQLite catalog.");
+    } else {
+        println!("Dry-run complete — SQLite untouched. Re-run with --apply to commit.");
+    }
+
+    Ok(())
+}
+```
+
+---
+
+### Recipe 3: Two-Stage Hybrid Pipeline with `photo.preview_jpeg_bytes(768, 82)`
+
+DarkKnight stays **100% pure photography** — zero bundled ML runtimes, zero cloud lock-in. When you *do* want to plug in an external crate or local inference service (eye/blink detection, wildlife species tagging, aesthetic scoring, or face clustering), let DarkKnight eliminate 70–85% of blurry and duplicate RAWs first, then feed compact `768px` JPEG buffers via `photo.preview_jpeg_bytes(768, 82)` for **only the Stage-1 survivors**:
+
+```rust
+use std::path::Path;
+use darkknight_lib::sdk::{Catalog, ColorLabel, ExportConfig, ExportFormat, SimilarityConfig};
+
+/// Replace with any external Rust crate, local ONNX/Candle model, or localhost vision endpoint.
+fn score_with_external_model(jpeg_bytes: &[u8]) -> Result<(f32, Vec<String>), String> {
+    // Example placeholder returning an aesthetic score (0.0..=1.0) and semantic tags
+    let _payload_len = jpeg_bytes.len();
+    Ok((0.88, vec!["hero-candidate".to_string()]))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut catalog = Catalog::from_folder(Path::new("./wildlife_shoot"))?;
+    catalog.precompute_metrics();
+
+    // Stage 1: Pure-Rust DarkKnight technical cull & burst deduplication
+    for photo in catalog.unflagged_mut() {
+        if photo.blurriness() > 60.0 || photo.is_overexposed(8.0) {
+            photo.reject();
+        } else {
+            photo.pick();
+        }
+    }
+    for mut group in catalog.similar_photo_iteration(SimilarityConfig::default()) {
+        if let Some(winner_id) = group.sharpest().map(|p| p.id().to_string()) {
+            group.keep_only(&winner_id)?;
+        }
+    }
+
+    // Stage 2: Feed compact 768px JPEGs of ONLY the surviving picks to your custom scorer
+    for photo in catalog.picked_mut() {
+        let jpeg_768 = photo.preview_jpeg_bytes(768, 82)?;
+        let (score, labels) = score_with_external_model(&jpeg_768)?;
+
+        for label in labels {
+            photo.tag(&label);
+        }
+
+        if score >= 0.85 {
+            photo.rate(5);
+            photo.set_color_label(ColorLabel::Green);
+            photo.auto_lens_profile();
+            photo.auto_adjust(0.80);
+            photo.apply_lut("kodak-2383", 35.0);
+
+            // Optionally export 5-star keepers directly from the same script
+            let out_path = Path::new("./exports").join(format!("{}.jpg", photo.id()));
+            photo.export(ExportConfig {
+                format: ExportFormat::Jpeg,
+                quality: 92,
+                max_edge: Some(2560),
+                output_path: out_path,
+                ..ExportConfig::default()
+            })?;
+        } else if score < 0.40 {
+            photo.reject();
+        }
+    }
+
+    catalog.commit()?;
+    Ok(())
+}
+```
+
+---
+
+## 5. Performance & Determinism Notes
+
+- **Parallel by default:** `catalog.precompute_metrics()`, `similar_photo_iteration()`, and `export_xmp_sidecars()` execute across all CPU cores via `rayon`.
+- **Exact pipeline parity:** Every Develop slider, lens profile, 3D LUT, DCP dehaze, Patch-NLM night denoise, and film halation adjustment rendered by `photo.export(...)` uses the identical Rust imaging engine verified against DarkKnight's 108 canonical WebGL2/TS/Rust golden parity vectors.
+- **Non-destructive by design:** `photo.reject()` and `photo.remove_from_catalog()` never delete original RAW files from disk.

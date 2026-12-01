@@ -19,6 +19,43 @@ A fast, non-destructive desktop RAW photo catalog and darkroom editor built with
   - Native Canon `.CR3` (including EOS R50), `.CR2`, `.DNG`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, JPEG, PNG, WebP, and 16-bit TIFF support
   - Wide-gamut export (`sRGB`, `Display P3`, `Adobe RGB 1998`) with embedded ICC v2.1 profiles, 8-bit JPEG/PNG/WebP & 16-bit HDR TIFF, Smart Post-Resize Output Sharpening, Watermarks, Fine-Art Gallery Borders & EXIF Mat frames, and Multi-Photo Print Contact Sheets (`2×2`–`5×5`)
 
+## Rust Automation & Culling SDK (`darkknight_lib::sdk`)
+
+Use DarkKnight as a **headless Rust dependency** (`default-features = false`) to automate RAW ingestion, blur/clipping culling, `64-bit dHash` burst deduplication, non-destructive Develop grading, and wide-gamut export with **zero GUI, WebView2, or Tauri dependencies**. All commits write directly to DarkKnight's SQLite catalog so picks, rejects, ratings, stacks, and edits appear immediately when you open the desktop app.
+
+```rust
+use std::path::Path;
+use darkknight_lib::sdk::{Catalog, SimilarityConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut catalog = Catalog::open_default()?;
+    catalog.import_folder(Path::new("./shoot"))?;
+    catalog.precompute_metrics();
+
+    for photo in catalog.unflagged_mut() {
+        if photo.blurriness() > 68.0 || photo.is_overexposed(12.0) {
+            photo.reject();
+        } else {
+            photo.pick();
+            photo.auto_lens_profile();
+            photo.auto_adjust(0.75);
+        }
+    }
+
+    for mut group in catalog.similar_photo_iteration(SimilarityConfig::default()) {
+        if let Some(winner_id) = group.sharpest().map(|p| p.id().to_string()) {
+            group.keep_only(&winner_id)?;
+        }
+    }
+
+    println!("{:#?}", catalog.dry_run_summary());
+    catalog.commit()?;
+    Ok(())
+}
+```
+
+See the full API reference and copy-paste recipes in **[docs/RUST_SDK.md](docs/RUST_SDK.md)**.
+
 ## Development
 
 ```bash
