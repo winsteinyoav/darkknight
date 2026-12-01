@@ -78,7 +78,7 @@ impl CloseFlushState {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlushState>) {
+fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlushState>) {
     if state.acknowledge_flush() {
         let _ = window.close();
     }

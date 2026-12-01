@@ -92,22 +92,22 @@ pub fn apply_watermark_in_place(img: &mut DynamicImage, watermark: &ExportWaterm
     match img {
         DynamicImage::ImageRgb8(rgb) => {
             let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-            stamp_with_shadow(&mut rgb[..], w, h, 3, &layout);
+            stamp_with_shadow(rgb.as_mut(), w, h, 3, &layout);
         }
         DynamicImage::ImageRgba8(rgba) => {
             let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-            stamp_with_shadow(&mut rgba[..], w, h, 4, &layout);
+            stamp_with_shadow(rgba.as_mut(), w, h, 4, &layout);
         }
         _ if img.color().has_alpha() => {
             let mut rgba = img.to_rgba8();
             let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-            stamp_with_shadow(&mut rgba[..], w, h, 4, &layout);
+            stamp_with_shadow(rgba.as_mut(), w, h, 4, &layout);
             *img = DynamicImage::ImageRgba8(rgba);
         }
         _ => {
             let mut rgb = img.to_rgb8();
             let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-            stamp_with_shadow(&mut rgb[..], w, h, 3, &layout);
+            stamp_with_shadow(rgb.as_mut(), w, h, 3, &layout);
             *img = DynamicImage::ImageRgb8(rgb);
         }
     }
