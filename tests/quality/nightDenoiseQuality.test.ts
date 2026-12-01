@@ -364,6 +364,173 @@ describe("Deepening Sprint D1 — Night Denoise Patch-NLM Quantitative Image Qua
     expect(invalidChannels).toBe(0);
     expect(alphaMismatches).toBe(0);
   });
+
+  it("preserves faint magnitude 4–6 (Y=0.22) 2x2 Milky Way stars >= 82% peak contrast above noisy sky (Critic #5 D-P0-3)", () => {
+    const width = 128;
+    const height = 96;
+    const noisy = new Uint8ClampedArray(width * height * 4);
+    const faintStars: StarCoord[] = [
+      { x: 28, y: 24, size: 2 },
+      { x: 64, y: 48, size: 2 },
+      { x: 98, y: 32, size: 2 },
+    ];
+    const isFaintStar = (x: number, y: number): boolean =>
+      faintStars.some((s) => x >= s.x && x < s.x + s.size && y >= s.y && y < s.y + s.size);
+
+    const randn = createSeededGaussian(0xfa1a_4060);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i4 = (y * width + x) << 2;
+        if (isFaintStar(x, y)) {
+          const yS = clamp01(0.22 + randn() * 0.008);
+          const v = Math.round(yS * 255);
+          noisy[i4] = v;
+          noisy[i4 + 1] = v;
+          noisy[i4 + 2] = v;
+          noisy[i4 + 3] = 255;
+        } else {
+          const yN = clamp01(0.04 + randn() * 0.035);
+          const cbN = randn() * 0.018;
+          const crN = randn() * 0.018;
+          const [r, g, b] = yCbCrToRgb(yN, cbN, crN);
+          noisy[i4] = Math.round(r * 255);
+          noisy[i4 + 1] = Math.round(g * 255);
+          noisy[i4 + 2] = Math.round(b * 255);
+          noisy[i4 + 3] = 255;
+        }
+      }
+    }
+
+    const denoised = applyPatchNlmNightDenoise(noisy, width, height, nightOpts);
+
+    const measureSkyStats = (buf: Uint8ClampedArray) => {
+      const ys: number[] = [];
+      let sum = 0;
+      for (let y = 6; y < height - 6; y++) {
+        for (let x = 6; x < width - 6; x++) {
+          const near = faintStars.some(
+            (s) => x >= s.x - 5 && x <= s.x + s.size + 4 && y >= s.y - 5 && y <= s.y + s.size + 4
+          );
+          if (near) continue;
+          const i4 = (y * width + x) << 2;
+          const [yv] = rgbToYCbCr(buf[i4] / 255, buf[i4 + 1] / 255, buf[i4 + 2] / 255);
+          ys.push(yv);
+          sum += yv;
+        }
+      }
+      return { mean: sum / ys.length, varY: variance(ys) };
+    };
+
+    const skyIn = measureSkyStats(noisy);
+    const skyOut = measureSkyStats(denoised);
+    const skyLumaDropPct = ((skyIn.varY - skyOut.varY) / skyIn.varY) * 100;
+
+    const retentions = faintStars.map((star) => {
+      const contrastIn = measureStarPeakY(noisy, width, star) - skyIn.mean;
+      const contrastOut = measureStarPeakY(denoised, width, star) - skyOut.mean;
+      return (contrastOut / contrastIn) * 100;
+    });
+    const minFaintStarRetentionPct = Math.min(...retentions);
+
+    console.info(
+      `[NightDenoise FaintStars] minFaint2x2Contrast=${minFaintStarRetentionPct.toFixed(1)}% | skyLumaDrop=${skyLumaDropPct.toFixed(1)}%`
+    );
+
+    expect(minFaintStarRetentionPct).toBeGreaterThanOrEqual(82);
+    expect(skyLumaDropPct).toBeGreaterThanOrEqual(60);
+  });
+
+  it("crushes 20px APS-C purple/green shadow blotches >= 75% while preserving adjacent red object chroma >= 85% without cross-edge bleed", () => {
+    const width = 128;
+    const height = 96;
+    const splitX = 80;
+    const noisy = new Uint8ClampedArray(width * height * 4);
+    const randn = createSeededGaussian(0x24b1_07c4);
+
+    // Clean red object (right side, x >= splitX)
+    const [redY, redCb, redCr] = rgbToYCbCr(0.72, 0.09, 0.09);
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i4 = (y * width + x) << 2;
+        if (x < splitX) {
+          // Dark shadow (Y = 0.08) with 20px-wavelength magenta/green chroma blotches
+          const blotchCb =
+            0.032 * Math.sin((2 * Math.PI * x) / 20) * Math.cos((2 * Math.PI * y) / 20) +
+            0.018 * Math.cos((2 * Math.PI * (x + y)) / 24);
+          const blotchCr =
+            0.036 * Math.cos((2 * Math.PI * x) / 20) * Math.sin((2 * Math.PI * y) / 20) -
+            0.020 * Math.sin((2 * Math.PI * (x - y)) / 24);
+          const yVal = clamp01(0.08 + randn() * 0.022);
+          const cbVal = blotchCb + randn() * 0.012;
+          const crVal = blotchCr + randn() * 0.012;
+          const [r, g, b] = yCbCrToRgb(yVal, cbVal, crVal);
+          noisy[i4] = Math.round(r * 255);
+          noisy[i4 + 1] = Math.round(g * 255);
+          noisy[i4 + 2] = Math.round(b * 255);
+          noisy[i4 + 3] = 255;
+        } else {
+          const yVal = clamp01(redY + randn() * 0.012);
+          const [r, g, b] = yCbCrToRgb(yVal, redCb, redCr);
+          noisy[i4] = Math.round(r * 255);
+          noisy[i4 + 1] = Math.round(g * 255);
+          noisy[i4 + 2] = Math.round(b * 255);
+          noisy[i4 + 3] = 255;
+        }
+      }
+    }
+
+    const denoised = applyPatchNlmNightDenoise(noisy, width, height, nightOpts);
+
+    const measureShadowChromaVar = (buf: Uint8ClampedArray) => {
+      const cbs: number[] = [];
+      const crs: number[] = [];
+      for (let y = 8; y < height - 8; y++) {
+        for (let x = 8; x < splitX - 8; x++) {
+          const i4 = (y * width + x) << 2;
+          const [, cb, cr] = rgbToYCbCr(buf[i4] / 255, buf[i4 + 1] / 255, buf[i4 + 2] / 255);
+          cbs.push(cb);
+          crs.push(cr);
+        }
+      }
+      return variance(cbs) + variance(crs);
+    };
+
+    const measureMeanCr = (buf: Uint8ClampedArray, x0: number, x1: number) => {
+      let sum = 0;
+      let count = 0;
+      for (let y = 8; y < height - 8; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i4 = (y * width + x) << 2;
+          const [, , cr] = rgbToYCbCr(buf[i4] / 255, buf[i4 + 1] / 255, buf[i4 + 2] / 255);
+          sum += cr;
+          count++;
+        }
+      }
+      return sum / count;
+    };
+
+    const shadowVarIn = measureShadowChromaVar(noisy);
+    const shadowVarOut = measureShadowChromaVar(denoised);
+    const blotchDropPct = ((shadowVarIn - shadowVarOut) / shadowVarIn) * 100;
+
+    const redCrIn = measureMeanCr(noisy, splitX, width - 6);
+    const redCrOut = measureMeanCr(denoised, splitX, width - 6);
+    const redEdgeCrOut = measureMeanCr(denoised, splitX, splitX + 4);
+    const shadowEdgeCrOut = Math.abs(measureMeanCr(denoised, splitX - 4, splitX));
+
+    const redRetentionPct = (redCrOut / redCrIn) * 100;
+    const redEdgeRetentionPct = (redEdgeCrOut / redCrIn) * 100;
+
+    console.info(
+      `[NightDenoise ChromaPyramid] blotch20pxDrop=${blotchDropPct.toFixed(1)}% | redRetention=${redRetentionPct.toFixed(1)}% | redEdgeRetention=${redEdgeRetentionPct.toFixed(1)}% | shadowEdgeBleedCr=${shadowEdgeCrOut.toFixed(4)}`
+    );
+
+    expect(blotchDropPct).toBeGreaterThanOrEqual(75);
+    expect(redRetentionPct).toBeGreaterThanOrEqual(85);
+    expect(redEdgeRetentionPct).toBeGreaterThanOrEqual(85);
+    expect(shadowEdgeCrOut).toBeLessThan(0.03);
+  });
 });
 
 describe("Deepening Sprint D1 — renderDetailLoupeCrop (Before/After, NR, Sharpness, Grain)", () => {

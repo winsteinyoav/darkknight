@@ -1,10 +1,10 @@
 /**
- * Deepening Sprint D1 (`v0.11.0`) — Studio-Grade Pure-TS Night Denoise & 1:1 Detail Loupe Engine
+ * Deepening Sprint D1 / v0.33.0 — Studio-Grade Pure-TS Night Denoise & 1:1 Detail Loupe Engine
  * Zero external dependencies. Implements:
- *  - Guardrail #1: Outer r=2 Chebyshev ring (16-pixel) Point-Star Mask
+ *  - Guardrail #1: Scaled Chebyshev ring (r=2..5) Faint & Bright Point-Star Mask
  *  - Guardrail #2: 3×3 box pre-smoothed Sobel Micro-Edge Mask
- *  - Guardrail #3: Cascaded 2-scale 9-tap luminance-guided (sigmaY=0.11) YCbCr Chroma Denoise
- *  - 3×3 Patch-Based NLM Luminance Denoise + `renderDetailLoupeCrop` (Before/After, NR, Sharpness, Grain)
+ *  - Guardrail #3: Fine 9-tap + Dense 2-level Luminance-Guided Chroma Pyramid (crushes 16–36px blotches)
+ *  - Shadow-Adaptive 3×3 Patch-Based NLM Luminance Denoise + `renderDetailLoupeCrop`
  */
 
 import type { EditSettings } from "../types/darkknight";
@@ -19,6 +19,9 @@ const clampIdx = (v: number, maxVal: number): number => (v <= 0 ? 0 : v >= maxVa
 const clamp100 = (v: number | undefined, fallback: number): number =>
   typeof v !== "number" || !Number.isFinite(v) ? fallback : v <= 0 ? 0 : v >= 100 ? 100 : v;
 
+// Separable 1D Gaussian spatial weights for quarter-res 5×5 dense chroma bilateral (sigma_sp = 2.0)
+const SP5_1D = [0.60653066, 0.8824969, 1.0, 0.8824969, 0.60653066];
+
 function smoothstep(e0: number, e1: number, x: number): number {
   const span = e1 - e0;
   if (span <= 1e-8) return x >= e1 ? 1 : 0;
@@ -26,11 +29,19 @@ function smoothstep(e0: number, e1: number, x: number): number {
   return t * t * (3.0 - 2.0 * t);
 }
 
+function starRingRadiusPx(w: number, h: number): number {
+  const r = Math.round(0.0008 * Math.max(w, h));
+  return r < 2 ? 2 : r > 5 ? 5 : r;
+}
+
+function chromaGuideSigmaY(yVal: number): number {
+  return 0.03 + 0.085 * Math.sqrt(yVal > 0 ? yVal : 0);
+}
+
 function computeStarEdgeProtectMap(
   yPlane: Float32Array,
   w: number,
   h: number,
-  r1: number,
   detail: number
 ): Float32Array {
   const total = w * h, maxX = w - 1, maxY = h - 1;
@@ -51,29 +62,51 @@ function computeStarEdgeProtectMap(
   }
 
   const edgeLo = 0.18 - 0.10 * detail, edgeHi = 0.42 - 0.15 * detail;
-  const edgeWeight = 0.45 + 0.55 * detail, ring2 = 2 * r1, inv16 = 1.0 / 16.0;
+  const edgeWeight = 0.45 + 0.55 * detail;
+  const ringR = starRingRadiusPx(w, h), invRing = 1.0 / (8 * ringR);
 
   for (let y = 0; y < h; y++) {
     const rC = y * w, yU = (y > 0 ? y - 1 : 0) * w, yD = (y < maxY ? y + 1 : maxY) * w;
-    const rM2 = clampIdx(y - ring2, maxY) * w, rM1 = clampIdx(y - r1, maxY) * w;
-    const rP1 = clampIdx(y + r1, maxY) * w, rP2 = clampIdx(y + ring2, maxY) * w;
+    const rTop = clampIdx(y - ringR, maxY) * w, rBot = clampIdx(y + ringR, maxY) * w;
     for (let x = 0; x < w; x++) {
       const idx = rC + x, lumP = yPlane[idx];
+      const xL = x > 0 ? x - 1 : 0, xR = x < maxX ? x + 1 : maxX;
       let starMask = 0.0;
-      if (lumP > 0.30) {
-        // Guardrail #1: Outer r=2 Chebyshev ring mean (16 pixels at max(|dx|,|dy|) == 2)
-        const xM2 = clampIdx(x - ring2, maxX), xM1 = clampIdx(x - r1, maxX);
-        const xP1 = clampIdx(x + r1, maxX), xP2 = clampIdx(x + ring2, maxX);
-        const ringSum =
-          yPlane[rM2 + xM2] + yPlane[rM2 + xM1] + yPlane[rM2 + x] + yPlane[rM2 + xP1] + yPlane[rM2 + xP2] +
-          yPlane[rM1 + xM2] + yPlane[rM1 + xP2] + yPlane[rC + xM2] + yPlane[rC + xP2] +
-          yPlane[rP1 + xM2] + yPlane[rP1 + xP2] +
-          yPlane[rP2 + xM2] + yPlane[rP2 + xM1] + yPlane[rP2 + x] + yPlane[rP2 + xP1] + yPlane[rP2 + xP2];
-        const peakExcess = lumP - ringSum * inv16;
-        if (peakExcess > 0.15) starMask = smoothstep(0.15, 0.35, peakExcess);
+      if (lumP > 0.12) {
+        // Guardrail #1: Scaled Chebyshev ring mean & std (8*ringR pixels) for faint & bright stars
+        const xRingL = clampIdx(x - ringR, maxX), xRingR = clampIdx(x + ringR, maxX);
+        let ringSum = 0.0, ringSq = 0.0;
+        for (let dx = -ringR; dx <= ringR; dx++) {
+          const rx = clampIdx(x + dx, maxX);
+          const vt = yPlane[rTop + rx], vb = yPlane[rBot + rx];
+          ringSum += vt + vb;
+          ringSq += vt * vt + vb * vb;
+        }
+        for (let dy = -(ringR - 1); dy <= ringR - 1; dy++) {
+          const ry = clampIdx(y + dy, maxY) * w;
+          const vl = yPlane[ry + xRingL], vr = yPlane[ry + xRingR];
+          ringSum += vl + vr;
+          ringSq += vl * vl + vr * vr;
+        }
+        const ringMean = ringSum * invRing;
+        const peakExcess = lumP - ringMean;
+        if (peakExcess > 0.08) {
+          if (lumP > 0.35 && peakExcess > 0.15) {
+            starMask = smoothstep(0.15, 0.35, peakExcess);
+          }
+          const max4Nbr = Math.max(
+            yPlane[yU + x], yPlane[yD + x], yPlane[rC + xL], yPlane[rC + xR]
+          );
+          if (max4Nbr > ringMean + 0.25 * peakExcess) {
+            const ringVar = ringSq * invRing - ringMean * ringMean;
+            const ringStd = Math.sqrt(ringVar > 0 ? ringVar : 0);
+            const snr = peakExcess / (ringStd > 0.015 ? ringStd : 0.015);
+            const faintMask = smoothstep(0.08, 0.16, peakExcess) * smoothstep(2.6, 4.0, snr);
+            if (faintMask > starMask) starMask = faintMask;
+          }
+        }
       }
       // Guardrail #2b: 3×3 Sobel gradient on pre-smoothed luminance
-      const xL = x > 0 ? x - 1 : 0, xR = x < maxX ? x + 1 : maxX;
       const tl = ySmooth[yU + xL], tm = ySmooth[yU + x], tr = ySmooth[yU + xR];
       const ml = ySmooth[rC + xL], mr = ySmooth[rC + xR];
       const bl = ySmooth[yD + xL], bm = ySmooth[yD + x], br = ySmooth[yD + xR];
@@ -99,15 +132,15 @@ function runGuidedChroma9TapPass(
 ): void {
   const maxX = w - 1, maxY = h - 1, invSigmaYSq = 1.0 / (0.11 * 0.11);
   for (let y = 0; y < h; y++) {
-    const rows = [clampIdx(y - stride, maxY) * w, y * w, clampIdx(y + stride, maxY) * w];
+    const r0 = clampIdx(y - stride, maxY) * w, r1 = y * w, r2 = clampIdx(y + stride, maxY) * w;
     for (let x = 0; x < w; x++) {
-      const pIdx = rows[1] + x, yP = yPlane[pIdx];
-      const cols = [clampIdx(x - stride, maxX), x, clampIdx(x + stride, maxX)];
+      const pIdx = r1 + x, yP = yPlane[pIdx];
+      const c0 = clampIdx(x - stride, maxX), c2 = clampIdx(x + stride, maxX);
       let sumCb = 0.0, sumCr = 0.0, sumW = 0.0;
       for (let ry = 0; ry < 3; ry++) {
-        const ro = rows[ry];
+        const ro = ry === 0 ? r0 : ry === 1 ? r1 : r2;
         for (let rx = 0; rx < 3; rx++) {
-          const q = ro + cols[rx];
+          const q = ro + (rx === 0 ? c0 : rx === 1 ? x : c2);
           const dy = yPlane[q] - yP;
           const wt = dy === 0 ? 1.0 : Math.exp(-(dy * dy) * invSigmaYSq);
           sumCb += wt * cbIn[q];
@@ -118,6 +151,126 @@ function runGuidedChroma9TapPass(
       const invW = 1.0 / sumW;
       cbOut[pIdx] = sumCb * invW;
       crOut[pIdx] = sumCr * invW;
+    }
+  }
+}
+
+function boxDownsample2x(
+  yIn: Float32Array, cbIn: Float32Array, crIn: Float32Array,
+  yOut: Float32Array, cbOut: Float32Array, crOut: Float32Array,
+  w: number, h: number, w2: number, h2: number
+): void {
+  const maxX = w - 1, maxY = h - 1;
+  for (let y = 0; y < h2; y++) {
+    const sy0 = y << 1, sy1 = sy0 < maxY ? sy0 + 1 : maxY;
+    const row0 = sy0 * w, row1 = sy1 * w, dstRow = y * w2;
+    for (let x = 0; x < w2; x++) {
+      const sx0 = x << 1, sx1 = sx0 < maxX ? sx0 + 1 : maxX;
+      const i00 = row0 + sx0, i10 = row0 + sx1, i01 = row1 + sx0, i11 = row1 + sx1;
+      const dst = dstRow + x;
+      yOut[dst] = 0.25 * (yIn[i00] + yIn[i10] + yIn[i01] + yIn[i11]);
+      cbOut[dst] = 0.25 * (cbIn[i00] + cbIn[i10] + cbIn[i01] + cbIn[i11]);
+      crOut[dst] = 0.25 * (crIn[i00] + crIn[i10] + crIn[i01] + crIn[i11]);
+    }
+  }
+}
+
+function runDense5x5GuidedChromaPass(
+  yBuf: Float32Array, cbIn: Float32Array, crIn: Float32Array,
+  cbOut: Float32Array, crOut: Float32Array, w: number, h: number
+): void {
+  const maxX = w - 1, maxY = h - 1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const idx = row + x, y0 = yBuf[idx];
+      const sigY = chromaGuideSigmaY(y0), inv2SigSq = 1.0 / (2.0 * sigY * sigY);
+      let sumW = 0.0, sumCb = 0.0, sumCr = 0.0;
+      for (let dy = -2; dy <= 2; dy++) {
+        const qRow = clampIdx(y + dy, maxY) * w, spY = SP5_1D[dy + 2];
+        for (let dx = -2; dx <= 2; dx++) {
+          const qi = qRow + clampIdx(x + dx, maxX);
+          const dLum = yBuf[qi] - y0;
+          const wt = spY * SP5_1D[dx + 2] * Math.exp(-(dLum * dLum) * inv2SigSq);
+          sumW += wt;
+          sumCb += wt * cbIn[qi];
+          sumCr += wt * crIn[qi];
+        }
+      }
+      const invW = 1.0 / (sumW > 1e-6 ? sumW : 1e-6);
+      cbOut[idx] = sumCb * invW;
+      crOut[idx] = sumCr * invW;
+    }
+  }
+}
+
+function applyGuidedChromaPyramid(
+  yPlane: Float32Array,
+  cbPlane: Float32Array,
+  crPlane: Float32Array,
+  w: number,
+  h: number,
+  r1: number,
+  nrColor: number,
+  nrSmoothness: number
+): void {
+  const total = w * h;
+  const cbS1 = acquireFloat32Scratch("nightDenoise.cbS1", total);
+  const crS1 = acquireFloat32Scratch("nightDenoise.crS1", total);
+  runGuidedChroma9TapPass(yPlane, cbPlane, crPlane, cbS1, crS1, w, h, r1);
+
+  const w2 = (w + 1) >> 1, h2 = (h + 1) >> 1, n2 = w2 * h2;
+  const w4 = (w2 + 1) >> 1, h4 = (h2 + 1) >> 1, n4 = w4 * h4;
+  const y2 = acquireFloat32Scratch("nightDenoise.pyrY2", n2);
+  const cb2 = acquireFloat32Scratch("nightDenoise.pyrCb2", n2);
+  const cr2 = acquireFloat32Scratch("nightDenoise.pyrCr2", n2);
+  const y4 = acquireFloat32Scratch("nightDenoise.pyrY4", n4);
+  const cb4A = acquireFloat32Scratch("nightDenoise.pyrCb4A", n4);
+  const cr4A = acquireFloat32Scratch("nightDenoise.pyrCr4A", n4);
+  const cb4B = acquireFloat32Scratch("nightDenoise.pyrCb4B", n4);
+  const cr4B = acquireFloat32Scratch("nightDenoise.pyrCr4B", n4);
+
+  boxDownsample2x(yPlane, cbS1, crS1, y2, cb2, cr2, w, h, w2, h2);
+  boxDownsample2x(y2, cb2, cr2, y4, cb4A, cr4A, w2, h2, w4, h4);
+  runDense5x5GuidedChromaPass(y4, cb4A, cr4A, cb4B, cr4B, w4, h4);
+  runDense5x5GuidedChromaPass(y4, cb4B, cr4B, cb4A, cr4A, w4, h4);
+
+  const smoothW = 0.35 + 0.55 * (nrSmoothness / 100.0);
+  const blendC = Math.min(0.99, (nrColor / 100.0) * (0.88 + 0.11 * (nrSmoothness / 100.0)));
+  const scaleX = w4 / w, scaleY = h4 / h, maxX4 = w4 - 1, maxY4 = h4 - 1;
+
+  for (let y = 0; y < h; y++) {
+    const gy = (y + 0.5) * scaleY - 0.5;
+    const cy0 = clampIdx(Math.floor(gy), maxY4), cy1 = cy0 < maxY4 ? cy0 + 1 : maxY4;
+    const fy = clamp01(gy - cy0), iy = 1.0 - fy;
+    const r0 = cy0 * w4, r1c = cy1 * w4, dstRow = y * w;
+    for (let x = 0; x < w; x++) {
+      const idx = dstRow + x, yFull = yPlane[idx];
+      const sigY = chromaGuideSigmaY(yFull), inv2SigSq = 1.0 / (2.0 * sigY * sigY);
+      const gx = (x + 0.5) * scaleX - 0.5;
+      const cx0 = clampIdx(Math.floor(gx), maxX4), cx1 = cx0 < maxX4 ? cx0 + 1 : maxX4;
+      const fx = clamp01(gx - cx0), ix = 1.0 - fx;
+
+      const q00 = r0 + cx0, q10 = r0 + cx1, q01 = r1c + cx0, q11 = r1c + cx1;
+      const d00 = yFull - y4[q00], d10 = yFull - y4[q10];
+      const d01 = yFull - y4[q01], d11 = yFull - y4[q11];
+      const w00 = ix * iy * Math.exp(-(d00 * d00) * inv2SigSq);
+      const w10 = fx * iy * Math.exp(-(d10 * d10) * inv2SigSq);
+      const w01 = ix * fy * Math.exp(-(d01 * d01) * inv2SigSq);
+      const w11 = fx * fy * Math.exp(-(d11 * d11) * inv2SigSq);
+      const sumW = w00 + w10 + w01 + w11;
+
+      let cbM = cbS1[idx], crM = crS1[idx];
+      if (sumW > 1e-5) {
+        const invW = 1.0 / sumW;
+        const cbUp = (w00 * cb4A[q00] + w10 * cb4A[q10] + w01 * cb4A[q01] + w11 * cb4A[q11]) * invW;
+        const crUp = (w00 * cr4A[q00] + w10 * cr4A[q10] + w01 * cr4A[q01] + w11 * cr4A[q11]) * invW;
+        const wCoarse = smoothW * (sumW > 1.0 ? 1.0 : sumW);
+        cbM = cbM + (cbUp - cbM) * wCoarse;
+        crM = crM + (crUp - crM) * wCoarse;
+      }
+      cbPlane[idx] = cbPlane[idx] + (cbM - cbPlane[idx]) * blendC;
+      crPlane[idx] = crPlane[idx] + (crM - crPlane[idx]) * blendC;
     }
   }
 }
@@ -159,33 +312,14 @@ export function applyPatchNlmNightDenoise(
   }
 
   const r1 = Math.max(1, Math.round(0.0015 * Math.max(width, height)));
-  const r2 = Math.max(3, Math.round(r1 * (2.2 + nrSmoothness / 28.0)));
 
-  // Guardrail #3: Cascaded 2-Scale 9-Tap Guided YCbCr Chroma Denoise
-  let cbFinal = cbPlane, crFinal = crPlane;
-  if (nrColor > 1e-6) {
-    const cbS1 = acquireFloat32Scratch("nightDenoise.cbS1", total);
-    const crS1 = acquireFloat32Scratch("nightDenoise.crS1", total);
-    const cbS2 = acquireFloat32Scratch("nightDenoise.cbS2", total);
-    const crS2 = acquireFloat32Scratch("nightDenoise.crS2", total);
-    runGuidedChroma9TapPass(yPlane, cbPlane, crPlane, cbS1, crS1, width, height, r1);
-    runGuidedChroma9TapPass(yPlane, cbS1, crS1, cbS2, crS2, width, height, r2);
-    const blendC = Math.min(0.99, (nrColor / 100.0) * (0.88 + 0.11 * (nrSmoothness / 100.0)));
-    for (let i = 0; i < total; i++) {
-      cbS2[i] = cbPlane[i] + (cbS2[i] - cbPlane[i]) * blendC;
-      crS2[i] = crPlane[i] + (crS2[i] - crPlane[i]) * blendC;
-    }
-    cbFinal = cbS2;
-    crFinal = crS2;
-  }
-
-  // 3×3 Patch-Based NLM Luminance Denoise modulated by Star/Edge Protection
+  // Shadow-Adaptive 3×3 Patch-Based NLM Luminance Denoise modulated by Star/Edge Protection
+  // Runs first so the denoised, edge-sharp luminance guides the multi-scale chroma pyramid cleanly.
   let yFinal = yPlane;
   if (nrLuminance > 1e-6) {
     const detailNorm = nrDetail / 100.0, lumaNorm = nrLuminance / 100.0;
-    const protect = computeStarEdgeProtectMap(yPlane, width, height, r1, detailNorm);
-    const hBw = (0.03 + lumaNorm * 0.16) * (1.30 - detailNorm * 0.70);
-    const inv9HSq = 1.0 / (9.0 * Math.max(hBw * hBw, 1e-5));
+    const protect = computeStarEdgeProtectMap(yPlane, width, height, detailNorm);
+    const hBase = (0.03 + lumaNorm * 0.16) * (1.30 - detailNorm * 0.70);
     const baseBlend = lumaNorm * 0.94, maxX = width - 1, maxY = height - 1;
     const yOut = acquireFloat32Scratch("nightDenoise.yOut", total);
 
@@ -193,6 +327,8 @@ export function applyPatchNlmNightDenoise(
       const pyM = (y > 0 ? y - 1 : 0) * width, py0 = y * width, pyP = (y < maxY ? y + 1 : maxY) * width;
       for (let x = 0; x < width; x++) {
         const pIdx = py0 + x, yP = yPlane[pIdx];
+        const hEff = hBase * (1.18 - 0.38 * smoothstep(0.08, 0.65, yP));
+        const inv9HSq = 1.0 / (9.0 * Math.max(hEff * hEff, 1e-5));
         const pxM = x > 0 ? x - 1 : 0, pxP = x < maxX ? x + 1 : maxX;
         const p00 = yPlane[pyM + pxM], p01 = yPlane[pyM + x], p02 = yPlane[pyM + pxP];
         const p10 = yPlane[py0 + pxM], p12 = yPlane[py0 + pxP];
@@ -225,8 +361,13 @@ export function applyPatchNlmNightDenoise(
     yFinal = yOut;
   }
 
+  // Guardrail #3: Fine 9-Tap + Dense 2-Level Luminance-Guided Chroma Pyramid
+  if (nrColor > 1e-6) {
+    applyGuidedChromaPyramid(yFinal, cbPlane, crPlane, width, height, r1, nrColor, nrSmoothness);
+  }
+
   for (let i = 0; i < total; i++) {
-    const yV = yFinal[i], cbV = cbFinal[i], crV = crFinal[i], i4 = i << 2;
+    const yV = yFinal[i], cbV = cbPlane[i], crV = crPlane[i], i4 = i << 2;
     out[i4] = (clamp01(yV + 1.402 * crV) * 255.0 + 0.5) | 0;
     out[i4 + 1] = (clamp01(yV - 0.344136 * cbV - 0.714136 * crV) * 255.0 + 0.5) | 0;
     out[i4 + 2] = (clamp01(yV + 1.772 * cbV) * 255.0 + 0.5) | 0;
