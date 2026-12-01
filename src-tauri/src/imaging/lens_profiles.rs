@@ -9,6 +9,9 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::imaging::lens::compute_lens_auto_scale;
+use crate::imaging::lensfun::{
+    index_profile, lensfun_profile_count, match_lensfun_profile, IndexedLensProfile,
+};
 
 pub const BUILTIN_LENS_PROFILES_JSON: &str = include_str!("../../../shared/lens_profiles.json");
 
@@ -191,29 +194,12 @@ fn attenuate_vignette_for_aperture(vignette: f64, aperture_f_stop: Option<f64>) 
     round_clamped(vignette * factor)
 }
 
-/// Matches an EXIF lens model string against `profiles` and evaluates piecewise-linear
-/// optical corrections at `focal_length_mm` with optional aperture vignette attenuation
-/// and aspect-aware inscribed framing scale.
-pub fn match_lens_profile_with_options(
-    profiles: &[LensProfileEntry],
-    lens_model: &str,
+fn resolve_matched_entry(
+    profile: &LensProfileEntry,
     focal_length_mm: Option<f64>,
     aperture_f_stop: Option<f64>,
     aspect_ratio: Option<f64>,
 ) -> Option<ResolvedLensCorrection> {
-    let normalized = normalize_lens_name(lens_model);
-    if normalized.is_empty() {
-        return None;
-    }
-    let compact = strip_spaces(&normalized);
-
-    let profile = profiles.iter().find(|entry| {
-        entry.match_patterns.iter().any(|pattern| {
-            let pat = normalize_lens_name(pattern);
-            !pat.is_empty() && (normalized.contains(&pat) || compact.contains(&strip_spaces(&pat)))
-        })
-    })?;
-
     let first_focal = profile.focal_points.first()?.focal_mm;
     let requested_focal = focal_length_mm
         .filter(|v| v.is_finite())
@@ -242,6 +228,32 @@ pub fn match_lens_profile_with_options(
 }
 
 /// Matches an EXIF lens model string against `profiles` and evaluates piecewise-linear
+/// optical corrections at `focal_length_mm` with optional aperture vignette attenuation
+/// and aspect-aware inscribed framing scale.
+pub fn match_lens_profile_with_options(
+    profiles: &[LensProfileEntry],
+    lens_model: &str,
+    focal_length_mm: Option<f64>,
+    aperture_f_stop: Option<f64>,
+    aspect_ratio: Option<f64>,
+) -> Option<ResolvedLensCorrection> {
+    let normalized = normalize_lens_name(lens_model);
+    if normalized.is_empty() {
+        return None;
+    }
+    let compact = strip_spaces(&normalized);
+
+    let profile = profiles.iter().find(|entry| {
+        entry.match_patterns.iter().any(|pattern| {
+            let pat = normalize_lens_name(pattern);
+            !pat.is_empty() && (normalized.contains(&pat) || compact.contains(&strip_spaces(&pat)))
+        })
+    })?;
+
+    resolve_matched_entry(profile, focal_length_mm, aperture_f_stop, aspect_ratio)
+}
+
+/// Matches an EXIF lens model string against `profiles` and evaluates piecewise-linear
 /// optical corrections at `focal_length_mm` (defaulting to the profile's minimum focal length).
 pub fn match_lens_profile(
     profiles: &[LensProfileEntry],
@@ -259,30 +271,58 @@ fn builtin_profiles_cached() -> &'static [LensProfileEntry] {
     })
 }
 
-/// Returns all 18 canonical built-in optical lens profiles.
+fn builtin_indexed_cached() -> &'static [IndexedLensProfile] {
+    static INDEXED: OnceLock<Vec<IndexedLensProfile>> = OnceLock::new();
+    INDEXED.get_or_init(|| {
+        builtin_profiles_cached()
+            .iter()
+            .cloned()
+            .map(index_profile)
+            .collect()
+    })
+}
+
+/// Returns all 18 canonical curated flagship optical lens profiles.
 pub fn builtin_lens_profiles() -> Vec<LensProfileEntry> {
     builtin_profiles_cached().to_vec()
 }
 
-/// Resolves optical lens corrections against the built-in 18-lens profile database
-/// with optional aperture vignette attenuation (`aperture_f_stop > 2.8`) and
-/// aspect-aware `framing_scale` (`aspect_ratio` clamped to `0.25..4.0`).
+/// Returns total built-in lens profiles across the 18 curated flagship profiles
+/// plus the bundled worldwide Lensfun optical database.
+pub fn total_builtin_lens_profile_count() -> usize {
+    builtin_profiles_cached().len() + lensfun_profile_count()
+}
+
+/// Resolves optical lens corrections against the 18 curated flagship profiles first,
+/// falling back seamlessly to the worldwide Lensfun optical database, with optional
+/// aperture vignette attenuation (`aperture_f_stop > 2.8`) and aspect-aware
+/// `framing_scale` (`aspect_ratio` clamped to `0.25..4.0`).
 pub fn resolve_builtin_lens_profile_with_options(
     lens_model: &str,
     focal_length_mm: Option<f64>,
     aperture_f_stop: Option<f64>,
     aspect_ratio: Option<f64>,
 ) -> Option<ResolvedLensCorrection> {
-    match_lens_profile_with_options(
-        builtin_profiles_cached(),
-        lens_model,
-        focal_length_mm,
-        aperture_f_stop,
-        aspect_ratio,
-    )
+    let normalized = normalize_lens_name(lens_model);
+    if normalized.is_empty() {
+        return None;
+    }
+    let compact = strip_spaces(&normalized);
+
+    let curated = builtin_indexed_cached()
+        .iter()
+        .find(|item| {
+            item.norm_patterns
+                .iter()
+                .any(|(pat, pat_compact)| normalized.contains(pat) || compact.contains(pat_compact))
+        })
+        .map(|item| &item.entry);
+
+    let profile = curated.or_else(|| match_lensfun_profile(&normalized, &compact))?;
+    resolve_matched_entry(profile, focal_length_mm, aperture_f_stop, aspect_ratio)
 }
 
-/// Resolves optical lens corrections against the built-in 18-lens profile database.
+/// Resolves optical lens corrections against the built-in curated + worldwide Lensfun database.
 pub fn resolve_builtin_lens_profile(
     lens_model: &str,
     focal_length_mm: Option<f64>,
