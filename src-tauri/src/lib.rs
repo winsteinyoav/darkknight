@@ -4,15 +4,20 @@ pub mod imaging;
 pub mod migrations;
 pub mod models;
 pub mod raw;
+pub mod sdk;
 pub mod smart_collections;
 pub mod xmp;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use std::time::Duration;
 
+#[cfg(feature = "desktop")]
 use tauri::{Emitter, Manager, WindowEvent};
 
+#[cfg(feature = "desktop")]
 use crate::commands::{AppState, CatalogService};
 
 /// Tauri event emitted on the first `CloseRequested` event so the frontend can
@@ -71,6 +76,7 @@ impl CloseFlushState {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlushState>) {
     if state.acknowledge_flush() {
@@ -78,6 +84,7 @@ pub fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseF
     }
 }
 
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

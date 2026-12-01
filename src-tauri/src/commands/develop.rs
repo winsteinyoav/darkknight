@@ -1,6 +1,9 @@
+#[cfg(feature = "desktop")]
 use tauri::State;
 
-use super::{run_blocking, AppState, CatalogService};
+use super::CatalogService;
+#[cfg(feature = "desktop")]
+use super::{run_blocking, AppState};
 use crate::models::{
     BatchEditUpdateItem, BatchSyncEditsResult, CreatePresetInput, CreateSnapshotInput,
     EditSettings, PhotoRecord, PresetRecord, SnapshotRecord,
@@ -51,6 +54,7 @@ impl CatalogService {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_photo_edits(
     state: State<'_, AppState>,
@@ -63,6 +67,7 @@ pub async fn update_photo_edits(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn sync_photo_edits_batch(
     state: State<'_, AppState>,
@@ -74,6 +79,7 @@ pub async fn sync_photo_edits_batch(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn reset_photo_edits(
     state: State<'_, AppState>,
@@ -85,11 +91,13 @@ pub async fn reset_photo_edits(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_presets(state: State<'_, AppState>) -> Result<Vec<PresetRecord>, String> {
     run_blocking(state, "List presets", |svc| svc.list_presets()).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn create_preset(
     state: State<'_, AppState>,
@@ -98,6 +106,7 @@ pub async fn create_preset(
     run_blocking(state, "Create preset", move |svc| svc.create_preset(input)).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_preset(state: State<'_, AppState>, preset_id: String) -> Result<bool, String> {
     run_blocking(state, "Delete preset", move |svc| {
@@ -106,6 +115,7 @@ pub async fn delete_preset(state: State<'_, AppState>, preset_id: String) -> Res
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_snapshots(
     state: State<'_, AppState>,
@@ -117,6 +127,7 @@ pub async fn list_snapshots(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn create_snapshot(
     state: State<'_, AppState>,
@@ -128,6 +139,7 @@ pub async fn create_snapshot(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_snapshot(
     state: State<'_, AppState>,

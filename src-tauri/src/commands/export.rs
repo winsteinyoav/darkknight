@@ -3,10 +3,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chrono::Utc;
+#[cfg(feature = "desktop")]
 use tauri::State;
 use uuid::Uuid;
 
-use super::{run_blocking, AppState, CatalogService};
+use super::CatalogService;
+#[cfg(feature = "desktop")]
+use super::{run_blocking, AppState};
 use crate::imaging;
 use crate::models::{
     BatchExportOptions, BatchExportResult, ContactSheetOptions, ContactSheetResult,
@@ -210,6 +213,7 @@ impl CatalogService {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn export_photo(
     state: State<'_, AppState>,
@@ -222,6 +226,7 @@ pub async fn export_photo(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn export_batch(
     state: State<'_, AppState>,
@@ -230,6 +235,7 @@ pub async fn export_batch(
     run_blocking(state, "Batch export", move |svc| svc.export_batch(options)).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_export_presets(
     state: State<'_, AppState>,
@@ -240,6 +246,7 @@ pub async fn list_export_presets(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn create_export_preset(
     state: State<'_, AppState>,
@@ -251,6 +258,7 @@ pub async fn create_export_preset(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_export_preset(
     state: State<'_, AppState>,
@@ -262,6 +270,7 @@ pub async fn delete_export_preset(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn enhance_photo_super_res(
     state: State<'_, AppState>,
@@ -274,6 +283,7 @@ pub async fn enhance_photo_super_res(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn export_contact_sheet(
     state: State<'_, AppState>,
