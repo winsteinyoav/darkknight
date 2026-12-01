@@ -1,17 +1,29 @@
-import { ClippingThresholdMode, EditSettings, HdrFboMode, SplitOrientation, hasLut3dEdits, normalizeEditSettings } from "../types/darkknight";
-import {
-  HistogramData, applyFullPipelineToRgba, computeHistogramFromRgba,
-  getOutputDimensions, mapOutputUvToSourceUv,
-} from "./colorPipeline";
+import { EditSettings, HdrFboMode, hasLut3dEdits, normalizeEditSettings } from "../types/darkknight";
+import { HistogramData, computeHistogramFromRgba, getOutputDimensions } from "./colorPipeline";
 import { resolveLut3dData } from "./lut3dEngine";
 import { computeHiDpiBackingSize, getEffectiveDpr } from "./hidpi";
 import { computePass1Signature } from "./pass1Signature";
-import { computeSourceHistogramFromImage, mountSiblingFallbackCanvas2d, rasterizeImageToData } from "./previewImageCache";
-import { applySoftProofOverlay2d } from "./shaders/spatialDisplayPass.frag";
+import { computeSourceHistogramFromImage } from "./previewImageCache";
 import { bindPass1Uniforms, bindPass2Uniforms, createUniformScratch } from "./webglUniformBinders";
 import { HISTOGRAM_FBO_HEIGHT, HISTOGRAM_FBO_WIDTH, WebglFboManager } from "./webglFboManager";
 import { WebglProgramCache } from "./webglProgramCache";
 import { publishScopeReadbackFrame } from "../store/histogramChannel";
+import {
+  CpuImageInput,
+  CpuRenderOptions,
+  ResizeSurfaceState,
+  computeHistogramFromCpuFallback,
+  ensureResizeSurface2d,
+  mountSiblingFallbackCanvas2d,
+  normalizeDevelopRenderOptions,
+  prepareCpuFallbackBuffers,
+  rasterizeSampleBufferForEyedropper,
+  renderCpu2dFrame,
+  sampleAnalysisBuffer,
+  samplePixelFromCpuFallback,
+  sampleSourcePixelRgbFromData,
+  unmountSiblingFallbackCanvas2d,
+} from "./webglCpuFallback";
 
 export {
   DECODED_IMAGE_CACHE_MAX_ENTRIES, DecodedImageLruCache, clearDecodedImageCache,
@@ -21,18 +33,7 @@ export {
 export { renderEditedBlob, stampWatermarkOnCanvas } from "./blobExporter";
 export { HISTOGRAM_FBO_HEIGHT, HISTOGRAM_FBO_WIDTH } from "./webglFboManager";
 
-export interface DevelopRenderOptions {
-  applyCrop?: boolean;
-  showShadowClipping?: boolean;
-  showHighlightClipping?: boolean;
-  clippingThresholdMode?: ClippingThresholdMode;
-  showMaskOverlay?: boolean;
-  activeMaskId?: string | null;
-  softProofMode?: boolean;
-  splitOrientation?: SplitOrientation;
-}
-
-type ImageInput = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
+export type DevelopRenderOptions = CpuRenderOptions;
 
 export class DevelopRenderer {
   private canvas: HTMLCanvasElement;
@@ -44,8 +45,7 @@ export class DevelopRenderer {
   private readonly programCache = new WebglProgramCache();
   private readonly uniformScratch = createUniformScratch();
 
-  private resizeCanvas: HTMLCanvasElement | null = null;
-  private resizeCtx: CanvasRenderingContext2D | null = null;
+  private readonly resizeSurface: ResizeSurfaceState = { canvas: null, ctx: null };
   private sourceImageData: ImageData | null = null;
   private sourceSampleImageData: ImageData | null = null;
   private sourceAnalysisCache: {
@@ -65,7 +65,7 @@ export class DevelopRenderer {
   private cachedCssHeight = 0;
   private hasMeasuredCssSize = false;
   private resizeObserver: ResizeObserver | null = null;
-  private lastImageSource: ImageInput | null = null;
+  private lastImageSource: CpuImageInput | null = null;
   private lastMaxDimension = 1600;
   private lastRenderState: {
     edits: EditSettings; showBefore: boolean; splitPosition: number; options?: DevelopRenderOptions;
@@ -83,7 +83,13 @@ export class DevelopRenderer {
     this.contextLost = true;
     this.clearGlHandleRefs(true);
     this.mode = "canvas2d";
-    this.mountFallbackCanvas2d();
+    if (!this.ctx2d && !this.fallbackCtx2d) {
+      const mounted = mountSiblingFallbackCanvas2d(this.canvas);
+      if (mounted) {
+        this.fallbackCanvas = mounted.canvas;
+        this.fallbackCtx2d = mounted.ctx;
+      }
+    }
     this.prepareCpuFallbackFromLastImage();
     this.onModeChange?.("canvas2d");
     if (this.lastRenderState) {
@@ -96,7 +102,8 @@ export class DevelopRenderer {
     this.contextLost = false;
     this.initWebGL2();
     if (this.gl && this.mode === "webgl2") {
-      this.unmountFallbackCanvas2d();
+      unmountSiblingFallbackCanvas2d(this.fallbackCanvas);
+      this.fallbackCanvas = this.fallbackCtx2d = null;
       this.onModeChange?.("webgl2");
       if (this.lastImageSource) {
         this.setImage(this.lastImageSource, this.lastMaxDimension, this.sourceHistogram ?? undefined);
@@ -115,11 +122,7 @@ export class DevelopRenderer {
       this.canvas.addEventListener("webglcontextlost", this.handleContextLost, false);
       this.canvas.addEventListener("webglcontextrestored", this.handleContextRestored, false);
     }
-    if (
-      typeof ResizeObserver !== "undefined" &&
-      typeof Element !== "undefined" &&
-      this.canvas instanceof Element
-    ) {
+    if (typeof ResizeObserver !== "undefined" && typeof Element !== "undefined" && this.canvas instanceof Element) {
       this.resizeObserver = new ResizeObserver((entries) => {
         const entry = entries[entries.length - 1];
         if (!entry) return;
@@ -164,20 +167,6 @@ export class DevelopRenderer {
     this.fboManager.clearGlHandleRefs(notifyHdrChange);
   }
 
-  private ensureResizeCtx(width: number, height: number): CanvasRenderingContext2D | null {
-    if (typeof document === "undefined") return null;
-    if (!this.resizeCanvas) {
-      this.resizeCanvas = document.createElement("canvas");
-      this.resizeCtx = this.resizeCanvas.getContext("2d");
-    }
-    if (!this.resizeCtx) return null;
-    if (this.resizeCanvas.width !== width || this.resizeCanvas.height !== height) {
-      this.resizeCanvas.width = width;
-      this.resizeCanvas.height = height;
-    }
-    return this.resizeCtx;
-  }
-
   private initWebGL2(): void {
     try {
       const gl = this.canvas.getContext("webgl2", {
@@ -199,30 +188,14 @@ export class DevelopRenderer {
     }
   }
 
-  private mountFallbackCanvas2d(): void {
-    if (this.ctx2d || this.fallbackCtx2d) return;
-    const mounted = mountSiblingFallbackCanvas2d(this.canvas);
-    if (!mounted) return;
-    this.fallbackCanvas = mounted.canvas;
-    this.fallbackCtx2d = mounted.ctx;
-  }
-
-  private unmountFallbackCanvas2d(): void {
-    if (this.fallbackCanvas) {
-      this.fallbackCanvas.remove();
-      this.fallbackCanvas.width = this.fallbackCanvas.height = 0;
-    }
-    this.fallbackCanvas = this.fallbackCtx2d = null;
-  }
-
   private prepareCpuFallbackFromLastImage(): void {
-    if (!this.lastImageSource || this.imageWidth <= 0 || this.imageHeight <= 0) return;
-    const data = rasterizeImageToData(this.lastImageSource, this.imageWidth, this.imageHeight);
-    if (!data) return;
-    this.sourceImageData = data;
-    const active2d = this.ctx2d ?? this.fallbackCtx2d;
-    if (active2d) this.destImageData = active2d.createImageData(this.imageWidth, this.imageHeight);
-    this.unclipped2dBuffer = new Uint8ClampedArray(this.imageWidth * this.imageHeight * 4);
+    const prepared = prepareCpuFallbackBuffers(
+      this.lastImageSource, this.imageWidth, this.imageHeight, this.ctx2d ?? this.fallbackCtx2d
+    );
+    if (!prepared) return;
+    this.sourceImageData = prepared.sourceImageData;
+    if (prepared.destImageData) this.destImageData = prepared.destImageData;
+    this.unclipped2dBuffer = prepared.unclipped2dBuffer;
   }
 
   private getMaxTextureSize(): number | null {
@@ -231,7 +204,30 @@ export class DevelopRenderer {
     return Number.isFinite(raw) && raw > 0 ? raw : null;
   }
 
-  public setImage(img: ImageInput, maxDimension = 1600, cachedSourceHistogram?: HistogramData | null): void {
+  private resolvePass2Program(
+    gl: WebGL2RenderingContext, edits: EditSettings, showBefore: boolean, enableSoftProof: boolean
+  ) {
+    const needNightDenoise = !showBefore && edits.nrNightMode && (edits.nrLuminance > 0 || edits.nrColor > 0);
+    const needMasks = !showBefore && edits.masks.length > 0;
+    const needBrushMask = needMasks && edits.masks.some((m) => m.type === "brush");
+    const needDcpDehaze = !showBefore && edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4;
+    const resolvedLut = !showBefore && hasLut3dEdits(edits.lut3d) ? resolveLut3dData(edits.lut3d) : null;
+    const lut3dTexture = resolvedLut ? this.fboManager.ensureLut3dTexture(gl, resolvedLut) : null;
+    const needHalation = !showBefore && edits.halationAmount > 1e-4;
+    const pass2Base = this.programCache.getPass2Base()!;
+    const activePass2 =
+      this.programCache.getPass2Variant(
+        gl, needNightDenoise, needMasks, enableSoftProof, needBrushMask, needDcpDehaze, Boolean(lut3dTexture), needHalation
+      ) ?? pass2Base;
+    return {
+      activePass2,
+      lut3dTexture,
+      lut3dSize: resolvedLut?.size ?? 0,
+      lut3dIntensity: resolvedLut ? edits.lut3d.intensity / 100 : 0,
+    };
+  }
+
+  public setImage(img: CpuImageInput, maxDimension = 1600, cachedSourceHistogram?: HistogramData | null): void {
     const naturalW = "naturalWidth" in img ? img.naturalWidth : img.width;
     const naturalH = "naturalHeight" in img ? img.naturalHeight : img.height;
     if (naturalW <= 0 || naturalH <= 0) return;
@@ -263,10 +259,10 @@ export class DevelopRenderer {
     if (this.gl && sourceTexture && !this.isContextLost()) {
       let uploadSource: TexImageSource = img;
       if (naturalW > targetW || naturalH > targetH) {
-        const ctx = this.ensureResizeCtx(targetW, targetH);
-        if (ctx && this.resizeCanvas) {
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-          uploadSource = this.resizeCanvas;
+        const surface = ensureResizeSurface2d(this.resizeSurface, targetW, targetH);
+        if (surface) {
+          surface.ctx.drawImage(img, 0, 0, targetW, targetH);
+          uploadSource = surface.canvas;
         }
       }
       this.gl.viewport(0, 0, targetW, targetH);
@@ -291,68 +287,26 @@ export class DevelopRenderer {
       const { data, width, height } = this.sourceAnalysisCache;
       return { data, width, height };
     }
-    if (this.imageWidth <= 0 || this.imageHeight <= 0) return null;
-
-    const scale = Math.min(1, capW / this.imageWidth, capH / this.imageHeight);
-    const aw = Math.max(1, Math.round(this.imageWidth * scale));
-    const ah = Math.max(1, Math.round(this.imageHeight * scale));
-
-    if (this.lastImageSource) {
-      const imgData = rasterizeImageToData(this.lastImageSource, aw, ah);
-      if (imgData) {
-        this.sourceAnalysisCache = { data: imgData.data, width: aw, height: ah, maxW: capW, maxH: capH };
-        return { data: imgData.data, width: aw, height: ah };
-      }
-    }
-    if (!this.sourceImageData) return null;
-
-    const { data: sData, width: sW, height: sH } = this.sourceImageData;
-    const out = new Uint8ClampedArray(aw * ah * 4);
-    for (let y = 0; y < ah; y++) {
-      const sy = Math.min(sH - 1, Math.floor((y * sH) / ah));
-      for (let x = 0; x < aw; x++) {
-        const si = (sy * sW + Math.min(sW - 1, Math.floor((x * sW) / aw))) << 2;
-        const di = (y * aw + x) << 2;
-        out[di] = sData[si]; out[di + 1] = sData[si + 1];
-        out[di + 2] = sData[si + 2]; out[di + 3] = sData[si + 3];
-      }
-    }
-    this.sourceAnalysisCache = { data: out, width: aw, height: ah, maxW: capW, maxH: capH };
-    return { data: out, width: aw, height: ah };
+    const sampled = sampleAnalysisBuffer(
+      this.lastImageSource, this.sourceImageData, this.imageWidth, this.imageHeight, capW, capH
+    );
+    if (!sampled) return null;
+    this.sourceAnalysisCache = { ...sampled, maxW: capW, maxH: capH };
+    return sampled;
   }
 
   public sampleSourcePixelRgb(normX: number, normY: number): { r: number; g: number; b: number } | null {
-    if (!this.sourceImageData && !this.sourceSampleImageData && this.lastImageSource && this.imageWidth > 0 && this.imageHeight > 0) {
-      const scale = Math.min(1, 512 / Math.max(this.imageWidth, this.imageHeight));
-      this.sourceSampleImageData = rasterizeImageToData(
-        this.lastImageSource,
-        Math.max(1, Math.round(this.imageWidth * scale)),
-        Math.max(1, Math.round(this.imageHeight * scale))
+    if (!this.sourceImageData && !this.sourceSampleImageData) {
+      this.sourceSampleImageData = rasterizeSampleBufferForEyedropper(
+        this.lastImageSource, this.imageWidth, this.imageHeight
       );
     }
-    const buf = this.sourceImageData ?? this.sourceSampleImageData;
-    if (!buf || buf.width <= 0 || buf.height <= 0) return null;
-
-    const uOut = Math.max(0, Math.min(1, Number.isFinite(normX) ? normX : 0.5));
-    const vOut = Math.max(0, Math.min(1, Number.isFinite(normY) ? normY : 0.5));
-    const [srcU, srcV] = this.lastRenderState
-      ? mapOutputUvToSourceUv(uOut, vOut, this.imageWidth, this.imageHeight, this.lastRenderState.edits, this.lastRenderState.options?.applyCrop ?? true)
-      : [uOut, vOut];
-
-    const cx = Math.max(0, Math.min(buf.width - 1, Math.round(srcU * (buf.width - 1))));
-    const cy = Math.max(0, Math.min(buf.height - 1, Math.round(srcV * (buf.height - 1))));
-    let sumR = 0, sumG = 0, sumB = 0, count = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      const rowOff = Math.max(0, Math.min(buf.height - 1, cy + dy)) * buf.width;
-      for (let dx = -1; dx <= 1; dx++) {
-        const idx = (rowOff + Math.max(0, Math.min(buf.width - 1, cx + dx))) << 2;
-        sumR += buf.data[idx]; sumG += buf.data[idx + 1]; sumB += buf.data[idx + 2];
-        count++;
-      }
-    }
-    if (count === 0) return null;
-    const inv = 1.0 / (count * 255.0);
-    return { r: sumR * inv, g: sumG * inv, b: sumB * inv };
+    return sampleSourcePixelRgbFromData(
+      this.sourceImageData ?? this.sourceSampleImageData,
+      normX, normY, this.imageWidth, this.imageHeight,
+      this.lastRenderState?.edits ?? null,
+      this.lastRenderState?.options?.applyCrop ?? true
+    );
   }
 
   private computeBackingSize(outW: number, outH: number, dpr: number): { width: number; height: number } {
@@ -399,23 +353,11 @@ export class DevelopRenderer {
   }
 
   public render(
-    rawEdits: EditSettings,
-    showBefore = false,
-    splitPosition = -1,
-    options?: DevelopRenderOptions
+    rawEdits: EditSettings, showBefore = false, splitPosition = -1, options?: DevelopRenderOptions
   ): void {
     if (this.imageWidth <= 0 || this.imageHeight <= 0) return;
     const edits = normalizeEditSettings(rawEdits);
-    const normOpts: Required<DevelopRenderOptions> = {
-      applyCrop: options?.applyCrop ?? true,
-      showShadowClipping: options?.showShadowClipping ?? false,
-      showHighlightClipping: options?.showHighlightClipping ?? false,
-      clippingThresholdMode: options?.clippingThresholdMode ?? "off",
-      showMaskOverlay: options?.showMaskOverlay ?? false,
-      activeMaskId: options?.activeMaskId ?? null,
-      softProofMode: options?.softProofMode ?? false,
-      splitOrientation: options?.splitOrientation ?? "vertical",
-    };
+    const normOpts = normalizeDevelopRenderOptions(options);
     this.lastRenderState = { edits, showBefore, splitPosition, options: normOpts };
 
     const {
@@ -448,9 +390,7 @@ export class DevelopRenderer {
     ) {
       const gl = this.gl;
       const vao = this.fboManager.getVao();
-      const pass1Sig = computePass1Signature(
-        this.sourceVersion, outW, outH, applyCrop, showBefore, edits
-      );
+      const pass1Sig = computePass1Signature(this.sourceVersion, outW, outH, applyCrop, showBefore, edits);
       if (pass1Sig !== this.lastPass1Signature || !this.fboManager.hasValidPass1()) {
         const activePass1 = this.programCache.getPass1Variant(gl, !showBefore && edits.spots.length > 0) ?? pass1Base;
         gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
@@ -458,8 +398,7 @@ export class DevelopRenderer {
         bindPass1Uniforms({
           gl, program: activePass1.program, vao, sourceTexture,
           pointCurveLutTex: this.fboManager.getPointCurveLutTex(), u1: activePass1.uniforms,
-          scratch: this.uniformScratch, edits, showBefore, applyCrop,
-          outW, outH, rotWidth, rotHeight,
+          scratch: this.uniformScratch, edits, showBefore, applyCrop, outW, outH, rotWidth, rotHeight,
         });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.fboManager.markPass1Valid();
@@ -467,16 +406,9 @@ export class DevelopRenderer {
         this.pass1RenderCount += 1;
       }
 
-      const needNightDenoise = !showBefore && edits.nrNightMode && (edits.nrLuminance > 0 || edits.nrColor > 0);
-      const needMasks = !showBefore && edits.masks.length > 0;
-      const needBrushMask = needMasks && edits.masks.some((m) => m.type === "brush");
-      const needDcpDehaze = !showBefore && edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4;
-      const resolvedLut = !showBefore && hasLut3dEdits(edits.lut3d) ? resolveLut3dData(edits.lut3d) : null;
-      const lut3dTexture = resolvedLut ? this.fboManager.ensureLut3dTexture(gl, resolvedLut) : null;
-      const needHalation = !showBefore && edits.halationAmount > 1e-4;
-      const activePass2 =
-        this.programCache.getPass2Variant(gl, needNightDenoise, needMasks, enableSoftProof, needBrushMask, needDcpDehaze, Boolean(lut3dTexture), needHalation) ??
-        pass2Base;
+      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity } = this.resolvePass2Program(
+        gl, edits, showBefore, enableSoftProof
+      );
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, backingW, backingH);
       bindPass2Uniforms({
@@ -484,7 +416,7 @@ export class DevelopRenderer {
         scratch: this.uniformScratch, edits, showBefore, activeSplit, splitOrientation, applyCrop,
         outW, outH, rotWidth, rotHeight, targetW: outW, targetH: outH, showShadowClipping, showHighlightClipping,
         clippingThresholdMode, showMaskOverlay, activeMaskId, softProofMode: enableSoftProof,
-        lut3dTexture, lut3dSize: resolvedLut?.size ?? 0, lut3dIntensity: resolvedLut ? edits.lut3d.intensity / 100 : 0,
+        lut3dTexture, lut3dSize, lut3dIntensity,
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       this.pass2RenderCount += 1;
@@ -492,46 +424,17 @@ export class DevelopRenderer {
     }
 
     if (!this.sourceImageData) return;
-    const needed = outW * outH * 4;
-    if (!this.unclipped2dBuffer || this.unclipped2dBuffer.length !== needed) {
-      this.unclipped2dBuffer = new Uint8ClampedArray(needed);
-    }
-
-    const active2d = this.ctx2d ?? this.fallbackCtx2d;
-    if (!active2d) {
-      applyFullPipelineToRgba(
-        this.sourceImageData.data, this.imageWidth, this.imageHeight, this.unclipped2dBuffer, outW, outH, edits,
-        { showBefore, splitX: activeSplit, splitOrientation, applyCrop, showShadowClipping: false, showHighlightClipping: false, clippingThresholdMode: "off", showMaskOverlay: false, activeMaskId: null }
-      );
-      return;
-    }
-    const targetCanvas = this.ctx2d ? this.canvas : this.fallbackCanvas!;
-    if (targetCanvas.width !== backingW || targetCanvas.height !== backingH) {
-      targetCanvas.width = backingW;
-      targetCanvas.height = backingH;
-    }
-    if (!this.destImageData || this.destImageData.width !== outW || this.destImageData.height !== outH) {
-      this.destImageData = active2d.createImageData(outW, outH);
-    }
-    applyFullPipelineToRgba(
-      this.sourceImageData.data, this.imageWidth, this.imageHeight, this.destImageData.data, outW, outH, edits,
-      { showBefore, splitX: activeSplit, splitOrientation, applyCrop, showShadowClipping, showHighlightClipping, clippingThresholdMode, showMaskOverlay, activeMaskId, unclippedDst: this.unclipped2dBuffer }
-    );
-    if (enableSoftProof && clippingThresholdMode === "off") {
-      applySoftProofOverlay2d(
-        this.destImageData.data, this.unclipped2dBuffer, outW, outH, activeSplit, showShadowClipping, showHighlightClipping, splitOrientation
-      );
-    }
-    if (backingW !== outW || backingH !== outH) {
-      const ctx = this.ensureResizeCtx(outW, outH);
-      if (ctx && this.resizeCanvas) {
-        ctx.putImageData(this.destImageData, 0, 0);
-        active2d.imageSmoothingEnabled = true;
-        active2d.drawImage(this.resizeCanvas, 0, 0, backingW, backingH);
-        return;
-      }
-    }
-    active2d.putImageData(this.destImageData, 0, 0);
+    const cpuResult = renderCpu2dFrame({
+      sourceImageData: this.sourceImageData, imageWidth: this.imageWidth, imageHeight: this.imageHeight,
+      outW, outH, backingW, backingH, edits, showBefore, activeSplit, splitOrientation, applyCrop,
+      showShadowClipping, showHighlightClipping, clippingThresholdMode, showMaskOverlay, activeMaskId,
+      enableSoftProof, active2d: this.ctx2d ?? this.fallbackCtx2d,
+      targetCanvas: this.ctx2d ? this.canvas : this.fallbackCanvas,
+      unclipped2dBuffer: this.unclipped2dBuffer, destImageData: this.destImageData,
+      resizeSurface: this.resizeSurface,
+    });
+    this.unclipped2dBuffer = cpuResult.unclipped2dBuffer;
+    this.destImageData = cpuResult.destImageData;
   }
 
   public computeHistogram(): HistogramData | null {
@@ -546,19 +449,10 @@ export class DevelopRenderer {
       const gl = this.gl;
       const { edits, showBefore, splitPosition, options } = this.lastRenderState;
       const activeSplit = !showBefore && splitPosition >= 0 && splitPosition <= 1 ? splitPosition : -1;
-      const needNightDenoise = !showBefore && edits.nrNightMode && (edits.nrLuminance > 0 || edits.nrColor > 0);
-      const needMasks = !showBefore && edits.masks.length > 0;
-      const needBrushMask = needMasks && edits.masks.some((m) => m.type === "brush");
-      const needDcpDehaze = !showBefore && edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4;
-      const resolvedLut = !showBefore && hasLut3dEdits(edits.lut3d) ? resolveLut3dData(edits.lut3d) : null;
-      const lut3dTexture = resolvedLut ? this.fboManager.ensureLut3dTexture(gl, resolvedLut) : null;
-      const needHalation = !showBefore && edits.halationAmount > 1e-4;
-      // Display-only soft-proof gamut warning NEVER runs on the 160x120 Histogram FBO
-      const activePass2 =
-        this.programCache.getPass2Variant(gl, needNightDenoise, needMasks, false, needBrushMask, needDcpDehaze, Boolean(lut3dTexture), needHalation) ??
-        pass2Base;
+      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity } = this.resolvePass2Program(
+        gl, edits, showBefore, false
+      );
       const readback = this.fboManager.getHistReadbackBuffer();
-
       const { rotWidth, rotHeight } = getOutputDimensions(
         this.imageWidth, this.imageHeight, edits, options?.applyCrop ?? true
       );
@@ -568,12 +462,11 @@ export class DevelopRenderer {
         gl, program: activePass2.program, vao: this.fboManager.getVao(), pass1Tex,
         sourceTexture: this.fboManager.getSourceTexture(), u2: activePass2.uniforms,
         scratch: this.uniformScratch, edits, showBefore, activeSplit,
-        splitOrientation: options?.splitOrientation ?? "vertical",
-        applyCrop: options?.applyCrop ?? true,
+        splitOrientation: options?.splitOrientation ?? "vertical", applyCrop: options?.applyCrop ?? true,
         outW: w, outH: h, rotWidth, rotHeight, targetW: HISTOGRAM_FBO_WIDTH, targetH: HISTOGRAM_FBO_HEIGHT,
         showShadowClipping: false, showHighlightClipping: false, clippingThresholdMode: "off",
         showMaskOverlay: false, activeMaskId: null, softProofMode: false,
-        lut3dTexture, lut3dSize: resolvedLut?.size ?? 0, lut3dIntensity: resolvedLut ? edits.lut3d.intensity / 100 : 0,
+        lut3dTexture, lut3dSize, lut3dIntensity,
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.readPixels(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, readback);
@@ -584,11 +477,7 @@ export class DevelopRenderer {
       return computeHistogramFromRgba(readback, 1);
     }
 
-    const buf = this.unclipped2dBuffer ?? this.destImageData?.data;
-    if (!buf) return null;
-    publishScopeReadbackFrame(buf, w, h);
-    const totalPixels = w * h;
-    return computeHistogramFromRgba(buf, totalPixels > 400_000 ? 4 : totalPixels > 120_000 ? 2 : 1);
+    return computeHistogramFromCpuFallback(this.unclipped2dBuffer ?? this.destImageData?.data, w, h);
   }
 
   public sampleRenderedPixelAtUv(u: number, v: number): [number, number, number] | null {
@@ -599,18 +488,15 @@ export class DevelopRenderer {
       const i = (Math.round((1 - cv) * (HISTOGRAM_FBO_HEIGHT - 1)) * HISTOGRAM_FBO_WIDTH + Math.round(cu * (HISTOGRAM_FBO_WIDTH - 1))) << 2;
       return [buf[i], buf[i + 1], buf[i + 2]];
     }
-    const buf = this.unclipped2dBuffer ?? this.destImageData?.data;
-    const w = this.renderWidth || this.imageWidth, h = this.renderHeight || this.imageHeight;
-    if (!buf || w <= 0 || h <= 0 || buf.length < w * h * 4) return null;
-    const i = (Math.round(cv * (h - 1)) * w + Math.round(cu * (w - 1))) << 2;
-    return [buf[i], buf[i + 1], buf[i + 2]];
+    return samplePixelFromCpuFallback(
+      this.unclipped2dBuffer ?? this.destImageData?.data,
+      this.renderWidth || this.imageWidth, this.renderHeight || this.imageHeight, cu, cv
+    );
   }
 
   public dispose(releaseContext = false): void {
-    if (this.resizeObserver) {
-      this.resizeObserver.disconnect();
-      this.resizeObserver = null;
-    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("webglcontextlost", this.handleContextLost, false);
       this.canvas.removeEventListener("webglcontextrestored", this.handleContextRestored, false);
@@ -622,11 +508,11 @@ export class DevelopRenderer {
     if (gl && glAlive && releaseContext) gl.getExtension("WEBGL_lose_context")?.loseContext();
 
     this.clearGlHandleRefs(false);
-    this.unmountFallbackCanvas2d();
-    this.ctx2d = null;
+    unmountSiblingFallbackCanvas2d(this.fallbackCanvas);
+    this.fallbackCanvas = this.fallbackCtx2d = this.ctx2d = null;
     this.sourceImageData = this.sourceSampleImageData = this.destImageData = null;
     this.sourceAnalysisCache = this.unclipped2dBuffer = this.sourceHistogram = null;
-    this.lastImageSource = this.lastRenderState = this.resizeCanvas = this.resizeCtx = null;
+    this.lastImageSource = this.lastRenderState = this.resizeSurface.canvas = this.resizeSurface.ctx = null;
     this.onModeChange = undefined;
   }
 }

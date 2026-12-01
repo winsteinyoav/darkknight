@@ -3,7 +3,7 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createBrowserBackend } from "../../services/backend";
 import {
   DarkKnightProvider,
@@ -147,6 +147,26 @@ describe("ARCH-073: storeTypes.ts Modular Split & 100% Re-Export Parity", () => 
   });
 });
 
+const HydrationProbe: React.FC = () => {
+  const { isLoading, selectedPhotoId } = useCatalog();
+  return (
+    <div
+      data-testid="provider-hydrated"
+      data-ready={!isLoading && Boolean(selectedPhotoId) ? "true" : "false"}
+    />
+  );
+};
+
+async function waitForProviderHydration(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.getByTestId("provider-hydrated").getAttribute("data-ready")).toBe("true");
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 describe("ARCH-070: Broadcast BT.709 Vectorscope & 123° Skin-Tone I-Line", () => {
   it("maps Rec.709 primaries to exact BT.709 angles and classifies skin-tone casts accurately", () => {
     const red = analyzeVectorscopePixels(makeSolidRgba(255, 0, 0, 16));
@@ -205,23 +225,33 @@ describe("ARCH-070: Broadcast BT.709 Vectorscope & 123° Skin-Tone I-Line", () =
     const backend = createBrowserBackend({ storage: new MemoryStorage() });
     render(
       <DarkKnightProvider backend={backend}>
+        <HydrationProbe />
         <Histogram data={makeSampleHistogram()} />
       </DarkKnightProvider>
     );
+
+    await waitForProviderHydration();
 
     const vecBtn = await screen.findByTestId("btn-histogram-mode-vectorscope");
     expect(screen.getByTestId("develop-histogram").getAttribute("data-scope-mode")).toBe("overlay");
 
     fireEvent.click(vecBtn);
-    expect(vecBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("develop-histogram").getAttribute("data-scope-mode")).toBe("vectorscope");
+    await waitFor(() => {
+      expect(vecBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByTestId("develop-histogram").getAttribute("data-scope-mode")).toBe("vectorscope");
+    });
     expect(screen.getByTestId("vectorscope-canvas")).toBeTruthy();
     expect(screen.getByTestId("vectorscope-skin-hint")).toBeTruthy();
 
     // Switch back to overlay
     fireEvent.click(screen.getByTestId("btn-scope-overlay"));
-    expect(screen.getByTestId("develop-histogram").getAttribute("data-scope-mode")).toBe("overlay");
-    expect(screen.queryByTestId("vectorscope-canvas")).toBeNull();
+    await waitFor(() => {
+      expect(screen.getByTestId("develop-histogram").getAttribute("data-scope-mode")).toBe("overlay");
+      expect(screen.queryByTestId("vectorscope-canvas")).toBeNull();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
   });
 });
 
@@ -230,6 +260,7 @@ describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () =
     const { allPhotos } = useCatalog();
     return (
       <>
+        <HydrationProbe />
         <TopBar />
         <DuplicateReviewModal />
         <Toast />
@@ -275,6 +306,8 @@ describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () =
       </DarkKnightProvider>
     );
 
+    await waitForProviderHydration();
+
     fireEvent.click(await screen.findByTestId("btn-open-duplicate-review"));
     const modal = await screen.findByTestId("duplicate-review-modal");
     expect(modal.getAttribute("role")).toBe("dialog");
@@ -295,12 +328,16 @@ describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () =
       expect(flags).toContain(`${keepId}:none`);
     });
     expect(screen.getByTestId("status-toast").textContent).toContain("Kept best frame");
+    await act(async () => {
+      await Promise.resolve();
+    });
   });
 });
 
 describe("ARCH-072: Lazy ContactSheetModal & Export Toast Flow", () => {
   const ContactSheetHarness: React.FC = () => (
     <>
+      <HydrationProbe />
       <TopBar />
       <ContactSheetModal />
       <Toast />
@@ -329,6 +366,8 @@ describe("ARCH-072: Lazy ContactSheetModal & Export Toast Flow", () => {
         <ContactSheetHarness />
       </DarkKnightProvider>
     );
+
+    await waitForProviderHydration();
 
     fireEvent.click(await screen.findByTestId("btn-open-contact-sheet"));
     const modal = await screen.findByTestId("contact-sheet-modal");
@@ -362,5 +401,8 @@ describe("ARCH-072: Lazy ContactSheetModal & Export Toast Flow", () => {
       expect(screen.getByTestId("export-toast")).toBeTruthy();
     });
     expect(screen.getByTestId("export-toast").textContent).toContain("Contact sheet exported");
+    await act(async () => {
+      await Promise.resolve();
+    });
   });
 });
