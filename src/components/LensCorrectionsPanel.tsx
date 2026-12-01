@@ -16,6 +16,7 @@ import { useCatalog } from "../store/CatalogContext";
 import { useOptionalViewport } from "../store/ViewportContext";
 import { detectVerticalKeystone } from "../engine/autoStraighten";
 import { matchLensProfile } from "../engine/lensProfiles";
+import { computeLensAutoScale } from "../engine/lensWatermarkMath";
 import { getSourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
 import { PrecisionSlider } from "./PrecisionSlider";
 
@@ -77,8 +78,10 @@ const OpticalProfileHeader: React.FC<OpticalProfileHeaderProps> = ({
     onApplyProfile(
       {
         lensDistortion: matchedProfile.distortion,
+        lensDistortionK2: matchedProfile.distortionK2,
         lensVignette: matchedProfile.vignette,
         lensChromaticAberration: matchedProfile.chromaticAberration,
+        lensConstrainCrop: true,
       },
       `Auto Lens Profile: ${matchedProfile.shortName}`
     );
@@ -177,6 +180,18 @@ export const LensCorrectionsPanel: React.FC<LensCorrectionsPanelProps> = ({
 
   const clamped = clampLensCorrections(edits);
   const modified = hasLensCorrectionsEdits(clamped);
+  const framingScale = useMemo(
+    () =>
+      clamped.lensConstrainCrop
+        ? computeLensAutoScale(1.5, clamped.lensDistortion, clamped.lensDistortionK2)
+        : 1.0,
+    [clamped.lensConstrainCrop, clamped.lensDistortion, clamped.lensDistortionK2]
+  );
+  const hasFramingScale =
+    clamped.lensConstrainCrop &&
+    (Math.abs(clamped.lensDistortion) > 1e-4 ||
+      Math.abs(clamped.lensDistortionK2) > 1e-4) &&
+    Math.abs(framingScale - 1.0) > 0.002;
   const perspV = clampLensSigned100(edits.perspectiveVertical);
   const perspH = clampLensSigned100(edits.perspectiveHorizontal);
   const perspectiveModified =
@@ -280,6 +295,62 @@ export const LensCorrectionsPanel: React.FC<LensCorrectionsPanelProps> = ({
                 onResetAll={handleResetAll}
               />
             )}
+
+            <div
+              className="slider-row"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: "4px 0 2px",
+              }}
+            >
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 11,
+                  color: "#d4d8e0",
+                  cursor: disabled ? "not-allowed" : "pointer",
+                  userSelect: "none",
+                }}
+                title="Automatically scale warped frame to the largest inscribed rectangle with zero black borders"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="toggle-lens-constrain-crop"
+                  checked={clamped.lensConstrainCrop}
+                  disabled={disabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    onChange({ lensConstrainCrop: next });
+                    onCommit(next ? "Enable Constrain Crop" : "Disable Constrain Crop");
+                  }}
+                />
+                <span>Constrain Crop (Auto-Scale)</span>
+              </label>
+              {hasFramingScale && (
+                <span
+                  data-testid="lens-framing-scale-badge"
+                  className="tabular-nums"
+                  title="Active inscribed-frame optical auto-scale multiplier"
+                  style={{
+                    padding: "1px 6px",
+                    borderRadius: 3,
+                    background: "#1f2735",
+                    border: "1px solid #354764",
+                    color: "#a7c4f2",
+                    fontSize: 10,
+                    fontWeight: 600,
+                    flexShrink: 0,
+                  }}
+                >
+                  {`Frame ${framingScale.toFixed(2)}×`}
+                </span>
+              )}
+            </div>
 
             <div className="color-sliders-list lens-sliders-list">
               {LENS_SLIDER_SPECS.map((spec) => {

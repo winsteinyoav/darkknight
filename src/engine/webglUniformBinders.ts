@@ -31,7 +31,8 @@ export const PASS1_SCALAR_UNIFORMS = [
   "u_straightenRad", "u_straightenScale", "u_rotAspect", "u_rotation",
   "u_flipH", "u_flipV", "u_perspectiveVertical", "u_perspectiveHorizontal",
   "u_curve", "u_hasHsl", "u_bwEnabled", "u_dehaze",
-  "u_lensDistortion", "u_lensChromaticAberration", "u_lensDefringe",
+  "u_lensDistortion", "u_lensDistortionK2", "u_lensConstrainCrop", "u_imageAspect",
+  "u_lensChromaticAberration", "u_lensDefringe",
   "u_lensVignette", "u_pointCurveLut", "u_hasPointCurve",
   "u_hasCalibration", "u_calShadowTint", "u_calMatrix",
   "u_spotCount", "u_outputAspect",
@@ -225,7 +226,13 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
   }
 
   gl.uniform1f(u1.u_dehaze, edits.dehaze);
+  const srcW = edits.rotation === 90 || edits.rotation === 270 ? rotHeight : rotWidth;
+  const srcH = edits.rotation === 90 || edits.rotation === 270 ? rotWidth : rotHeight;
+  const imageAspect = srcH > 0 ? Math.max(srcW / srcH, 0.01) : 1.0;
   gl.uniform1f(u1.u_lensDistortion, edits.lensDistortion);
+  gl.uniform1f(u1.u_lensDistortionK2, edits.lensDistortionK2);
+  gl.uniform1i(u1.u_lensConstrainCrop, edits.lensConstrainCrop ? 1 : 0);
+  gl.uniform1f(u1.u_imageAspect, imageAspect);
   gl.uniform1f(u1.u_lensChromaticAberration, edits.lensChromaticAberration);
   gl.uniform1f(u1.u_lensDefringe, edits.lensDefringe);
   gl.uniform1f(u1.u_lensVignette, edits.lensVignette);

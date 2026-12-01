@@ -78,7 +78,12 @@ export function applyPanelBypasses(
   }
   if (bypassed.has("lens")) {
     Object.assign(next, {
-      lensDistortion: 0, lensChromaticAberration: 0, lensDefringe: 0, lensVignette: 0,
+      lensDistortion: 0,
+      lensDistortionK2: 0,
+      lensConstrainCrop: true,
+      lensChromaticAberration: 0,
+      lensDefringe: 0,
+      lensVignette: 0,
     });
   }
   if (bypassed.has("calibration")) {

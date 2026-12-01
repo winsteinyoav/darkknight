@@ -29,6 +29,100 @@ pub fn warp_lens_uv(u: f32, v: f32, lens_distortion: f32) -> (f32, f32) {
     (uw, vw)
 }
 
+/// Computes the exact closed-form inscribed-rectangle auto-scale factor for
+/// aspect-normalized Brown-Conrady `1 + k1*r^2 + k2*r^4` optical distortion so
+/// zero out-of-bounds borders occur for barrel, pincushion, or mustache profiles.
+#[inline]
+pub fn compute_lens_auto_scale(aspect: f32, lens_distortion: f32, lens_distortion_k2: f32) -> f32 {
+    let d1 = if lens_distortion.is_finite() {
+        lens_distortion.clamp(-100.0, 100.0)
+    } else {
+        0.0
+    };
+    let d2 = if lens_distortion_k2.is_finite() {
+        lens_distortion_k2.clamp(-100.0, 100.0)
+    } else {
+        0.0
+    };
+    if d1.abs() <= 1e-4 && d2.abs() <= 1e-4 {
+        return 1.0;
+    }
+    let a = if aspect.is_finite() {
+        aspect.max(0.01)
+    } else {
+        1.0
+    };
+    let inv_diag_sq = 1.0 / (a * a + 1.0);
+    let ax2 = a * a * inv_diag_sq;
+    let ay2 = inv_diag_sq;
+    let r2_min = ax2.min(ay2);
+
+    let k1 = (d1 / 100.0) * 0.30;
+    let k2 = (d2 / 100.0) * 0.14;
+    let poly = |r2: f32| 1.0 + k1 * r2 + k2 * r2 * r2;
+
+    let mut max_poly = poly(r2_min).max(poly(1.0)).max(poly(ax2.max(ay2)));
+    for t2 in [0.0625_f32, 0.25, 0.5625] {
+        max_poly = max_poly.max(poly(ay2 + t2 * ax2)).max(poly(ax2 + t2 * ay2));
+    }
+    if k2.abs() > 1e-6 {
+        let r2_crit = (-k1 / (2.0 * k2)).clamp(r2_min, 1.0);
+        max_poly = max_poly.max(poly(r2_crit));
+    }
+    1.0 / max_poly.max(0.25)
+}
+
+/// Computes aspect-normalized Brown-Conrady `1 + k1*r^2 + k2*r^4` optical UV warp
+/// (`r = 1.0` at all 4 image corners, circularly symmetric in physical sensor space)
+/// with optional exact inscribed-rectangle auto-scale (`constrain_crop`).
+#[inline]
+pub fn warp_lens_uv_optical(
+    u: f32,
+    v: f32,
+    aspect: f32,
+    lens_distortion: f32,
+    lens_distortion_k2: f32,
+    constrain_crop: bool,
+) -> (f32, f32) {
+    let su = if u.is_finite() { u } else { 0.5 };
+    let sv = if v.is_finite() { v } else { 0.5 };
+    let d1 = if lens_distortion.is_finite() {
+        lens_distortion.clamp(-100.0, 100.0)
+    } else {
+        0.0
+    };
+    let d2 = if lens_distortion_k2.is_finite() {
+        lens_distortion_k2.clamp(-100.0, 100.0)
+    } else {
+        0.0
+    };
+    if d1.abs() <= 1e-4 && d2.abs() <= 1e-4 {
+        return (su.clamp(0.0, 1.0), sv.clamp(0.0, 1.0));
+    }
+    let a = if aspect.is_finite() {
+        aspect.max(0.01)
+    } else {
+        1.0
+    };
+    let inv_diag = 1.0 / (a * a + 1.0).sqrt();
+    let ax = a * inv_diag;
+    let ay = inv_diag;
+    let px = (su - 0.5) * 2.0 * ax;
+    let py = (sv - 0.5) * 2.0 * ay;
+    let r2 = px * px + py * py;
+    let k1 = (d1 / 100.0) * 0.30;
+    let k2 = (d2 / 100.0) * 0.14;
+    let scale = if constrain_crop {
+        compute_lens_auto_scale(a, d1, d2)
+    } else {
+        1.0
+    };
+    let factor = (1.0 + k1 * r2 + k2 * r2 * r2) * scale;
+    let uw = ((su - 0.5) * factor + 0.5).clamp(0.0, 1.0);
+    let vw = ((sv - 0.5) * factor + 0.5).clamp(0.0, 1.0);
+    (uw, vw)
+}
+
 /// Resolution-normalized Edge-Gated Defringe neighbor tap radius (`ARCH-049`):
 /// `rad = max(1, round(0.0015 * max(width, height)))`.
 #[inline]
@@ -299,13 +393,16 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
     let inv_w = 1.0 / (w as f32);
     let inv_h = 1.0 / (h as f32);
     let dist = e.lens_distortion as f32;
+    let dist_k2 = e.lens_distortion_k2 as f32;
+    let constrain_crop = e.lens_constrain_crop;
+    let has_dist = dist.abs() > 1e-4 || dist_k2.abs() > 1e-4;
     let ca = (e.lens_chromatic_aberration as f32 / 100.0) * 0.006;
     let vig = e.lens_vignette as f32;
     let defringe = e.lens_defringe as f32;
     let use_v2_defringe = e.process_version >= 2 && defringe > 0.0;
     let inline_defringe = if use_v2_defringe { 0.0 } else { defringe };
 
-    if dist == 0.0 && ca == 0.0 {
+    if !has_dist && ca == 0.0 {
         if vig != 0.0 || inline_defringe > 0.0 {
             // Pure color-domain optical pass (Lens Vignette + legacy v1 Defringe): zero-allocation in-place!
             raw.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
@@ -334,15 +431,39 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
         return;
     }
 
+    let aspect = (w as f32 / (h as f32).max(1.0)).max(0.01);
+    let inv_diag = 1.0 / (aspect * aspect + 1.0).sqrt();
+    let ax = aspect * inv_diag;
+    let ay = inv_diag;
+    let k1 = (dist.clamp(-100.0, 100.0) / 100.0) * 0.30;
+    let k2 = (dist_k2.clamp(-100.0, 100.0) / 100.0) * 0.14;
+    let auto_scale = if has_dist && constrain_crop {
+        compute_lens_auto_scale(aspect, dist, dist_k2)
+    } else {
+        1.0
+    };
+
     let src: &[u8] = raw;
     let mut dst = vec![0u8; raw.len()];
     dst.par_chunks_mut(stride)
         .enumerate()
         .for_each(|(y, dst_row)| {
             let v = (y as f32 + 0.5) * inv_h;
+            let py = (v - 0.5) * 2.0 * ay;
+            let py2 = py * py;
             for x in 0..w {
                 let u = (x as f32 + 0.5) * inv_w;
-                let (uw, vw) = warp_lens_uv(u, v, dist);
+                let (uw, vw) = if has_dist {
+                    let px = (u - 0.5) * 2.0 * ax;
+                    let r2 = px * px + py2;
+                    let factor = (1.0 + k1 * r2 + k2 * r2 * r2) * auto_scale;
+                    (
+                        ((u - 0.5) * factor + 0.5).clamp(0.0, 1.0),
+                        ((v - 0.5) * factor + 0.5).clamp(0.0, 1.0),
+                    )
+                } else {
+                    (u, v)
+                };
 
                 let (r, g, b, a) = if ca != 0.0 {
                     let ur = ((uw - 0.5) * (1.0 + ca) + 0.5).clamp(0.0, 1.0);

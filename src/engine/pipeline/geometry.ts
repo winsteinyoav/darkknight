@@ -6,6 +6,9 @@ import {
 } from "../../types/darkknight";
 import { U8_TO_F32, clamp01, smoothstep } from "./luts";
 import { CropRect } from "./types";
+import { computeLensAutoScale, warpLensUvOptical } from "../lensWatermarkMath";
+
+export { computeLensAutoScale, warpLensUvOptical };
 
 // ============================================================================
 // Stage A — Geometry Helpers (Rotate -> Flip -> Straighten -> Crop)
@@ -333,7 +336,9 @@ export function runGeometryAndLensStage(
   splitCol: number,
   hasGeometry: boolean
 ): void {
-  const hasLensDistortion = !showBefore && Math.abs(edits.lensDistortion) > 1e-4;
+  const hasLensDistortion =
+    !showBefore &&
+    (Math.abs(edits.lensDistortion) > 1e-4 || Math.abs(edits.lensDistortionK2) > 1e-4);
   const hasLensCa = !showBefore && Math.abs(edits.lensChromaticAberration) > 1e-4;
   const hasLensDefringe = !showBefore && edits.lensDefringe > 1e-4;
   const hasLegacyV1Defringe = hasLensDefringe && edits.processVersion <= 1;
@@ -358,8 +363,16 @@ export function runGeometryAndLensStage(
     return;
   }
 
-  const lensK = (edits.lensDistortion / 100.0) * 0.25;
-  const lensScale = lensK < 0 ? 1.0 / (1.0 + lensK * 2.0) : 1.0;
+  const srcAspect = srcH > 0 ? Math.max(srcW / srcH, 0.01) : 1.0;
+  const invDiag = 1.0 / Math.sqrt(srcAspect * srcAspect + 1.0);
+  const lensAx = srcAspect * invDiag;
+  const lensAy = invDiag;
+  const lensK1 = (edits.lensDistortion / 100.0) * 0.30;
+  const lensK2 = (edits.lensDistortionK2 / 100.0) * 0.14;
+  const lensScale =
+    hasLensDistortion && edits.lensConstrainCrop
+      ? computeLensAutoScale(srcAspect, edits.lensDistortion, edits.lensDistortionK2)
+      : 1.0;
   const lensCaAmt = (edits.lensChromaticAberration / 100.0) * 0.006;
   const lensVigFactor = (edits.lensVignette / 100.0) * 0.65;
   const lensDefringeFactor = (edits.lensDefringe / 100.0) * 3.5;
@@ -436,10 +449,12 @@ export function runGeometryAndLensStage(
       } else {
         let sampleU = srcU, sampleV = srcV;
         if (!isBefore && hasLensDistortion) {
-          const px = (srcU - 0.5) * 2.0, py = (srcV - 0.5) * 2.0;
-          const mult = (1.0 + lensK * (px * px + py * py)) * lensScale;
-          sampleU = clamp01(px * mult * 0.5 + 0.5);
-          sampleV = clamp01(py * mult * 0.5 + 0.5);
+          const px = (srcU - 0.5) * 2.0 * lensAx;
+          const py = (srcV - 0.5) * 2.0 * lensAy;
+          const r2 = px * px + py * py;
+          const mult = (1.0 + lensK1 * r2 + lensK2 * r2 * r2) * lensScale;
+          sampleU = clamp01((srcU - 0.5) * mult + 0.5);
+          sampleV = clamp01((srcV - 0.5) * mult + 0.5);
         }
         const fx = sampleU * srcWMinus1, fy = sampleV * srcHMinus1;
         const x0 = fx | 0, y0 = fy | 0;

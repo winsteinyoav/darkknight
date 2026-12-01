@@ -14,6 +14,10 @@ pub fn default_legacy_process_version_v1() -> u8 {
     1
 }
 
+pub fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HslBandValues {
@@ -222,17 +226,15 @@ pub struct EditSettings {
     pub grain_amount: f64,
 
     // --- Sprint 5 Local Adjustments & Selective Masking ---
-    #[serde(default)]
     pub masks: Vec<MaskLayer>,
 
-    // --- Sprint 6 Optical Lens Corrections ---
-    #[serde(default)]
+    // --- Sprint 6 & v0.30 Optical Lens Corrections ---
     pub lens_distortion: f64,
-    #[serde(default)]
+    pub lens_distortion_k2: f64,
+    #[serde(default = "default_true")]
+    pub lens_constrain_crop: bool,
     pub lens_chromatic_aberration: f64,
-    #[serde(default)]
     pub lens_defringe: f64,
-    #[serde(default)]
     pub lens_vignette: f64,
 
     // --- Sprint 7 Pro Darkroom Mastery ---
@@ -244,31 +246,20 @@ pub struct EditSettings {
     pub point_curve_green: Vec<CurvePoint>,
     #[serde(default = "default_identity_curve")]
     pub point_curve_blue: Vec<CurvePoint>,
-    #[serde(default)]
     pub spots: Vec<SpotRemoval>,
-    #[serde(default)]
     pub cal_shadow_tint: f64,
-    #[serde(default)]
     pub cal_red_hue: f64,
-    #[serde(default)]
     pub cal_red_sat: f64,
-    #[serde(default)]
     pub cal_green_hue: f64,
-    #[serde(default)]
     pub cal_green_sat: f64,
-    #[serde(default)]
     pub cal_blue_hue: f64,
-    #[serde(default)]
     pub cal_blue_sat: f64,
 
     // --- Sprint 8 Edge-Preserving Noise Reduction ---
-    #[serde(default)]
     pub nr_luminance: f64,
-    #[serde(default)]
     pub nr_color: f64,
 
     // --- Sprint 9 Camera Color Profile ---
-    #[serde(default)]
     pub camera_profile: CameraProfile,
 
     // --- Sprint 10 Multi-Scale Night Denoise ---
@@ -276,7 +267,6 @@ pub struct EditSettings {
     pub nr_detail: f64,
     #[serde(default = "default_fifty")]
     pub nr_smoothness: f64,
-    #[serde(default)]
     pub nr_night_mode: bool,
 
     // --- Deepening Sprint D2 Process Version (1 = Legacy Sprint 1-10, 2 = Extended HDR & C1 Filmic) ---
@@ -284,41 +274,29 @@ pub struct EditSettings {
     pub process_version: u8,
 
     // --- Deepening Sprint D9 Optical Perspective / Upright Keystone (-100.0..=100.0) ---
-    #[serde(default)]
     pub perspective_vertical: f64,
-    #[serde(default)]
     pub perspective_horizontal: f64,
 
     // --- Deepening Sprint D10 True 3-Way Color Grading ---
-    #[serde(default)]
     pub split_midtone_hue: f64,
-    #[serde(default)]
     pub split_midtone_sat: f64,
-    #[serde(default)]
     pub split_shadow_lum: f64,
-    #[serde(default)]
     pub split_midtone_lum: f64,
-    #[serde(default)]
     pub split_highlight_lum: f64,
     #[serde(default = "default_fifty")]
     pub split_blending: f64,
 
     // --- Deepening Sprint D11 Band-Pass Micro-Contrast Texture (-100.0..=100.0) ---
-    #[serde(default)]
     pub texture: f64,
 
     // --- Deepening Sprint D13 8-Channel B&W Luminance Mixer (ARCH-054) ---
-    #[serde(default)]
     pub bw_enabled: bool,
-    #[serde(default)]
     pub bw_mix: BwMixAdjustments,
 
     // --- Deepening Sprint D16 True 3D LUT (ARCH-066) ---
-    #[serde(default)]
     pub lut3d: Lut3dSettings,
 
     // --- Deepening Sprint D18 Physical Film Halation (ARCH-074) ---
-    #[serde(default)]
     pub halation_amount: f64,
     #[serde(default = "default_halation_threshold")]
     pub halation_threshold: f64,
@@ -364,6 +342,8 @@ impl Default for EditSettings {
             grain_amount: 0.0,
             masks: Vec::new(),
             lens_distortion: 0.0,
+            lens_distortion_k2: 0.0,
+            lens_constrain_crop: true,
             lens_chromatic_aberration: 0.0,
             lens_defringe: 0.0,
             lens_vignette: 0.0,
@@ -453,6 +433,8 @@ impl EditSettings {
                 .map(MaskLayer::clamped)
                 .collect(),
             lens_distortion: clamp_finite(self.lens_distortion, -100.0, 100.0),
+            lens_distortion_k2: clamp_finite(self.lens_distortion_k2, -100.0, 100.0),
+            lens_constrain_crop: self.lens_constrain_crop,
             lens_chromatic_aberration: clamp_finite(self.lens_chromatic_aberration, -100.0, 100.0),
             lens_defringe: clamp_finite(self.lens_defringe, 0.0, 100.0),
             lens_vignette: clamp_finite(self.lens_vignette, -100.0, 100.0),
@@ -576,6 +558,7 @@ impl EditSettings {
 
     pub fn has_lens_edits(&self) -> bool {
         self.lens_distortion != 0.0
+            || self.lens_distortion_k2 != 0.0
             || self.lens_chromatic_aberration != 0.0
             || self.lens_defringe != 0.0
             || self.lens_vignette != 0.0

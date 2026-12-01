@@ -153,19 +153,46 @@ vec3 applyHsl(vec3 rgb) {
 }
 ${BW_MIX_FUNCTIONS_GLSL}
 
+float evalLensPoly(float r2, float k1, float k2) {
+  return 1.0 + k1 * r2 + k2 * r2 * r2;
+}
+
+float computeLensAutoScaleGlsl(float aspect, float k1, float k2) {
+  float a = max(aspect, 0.01);
+  float invDiagSq = 1.0 / (a * a + 1.0);
+  float ax2 = a * a * invDiagSq;
+  float ay2 = invDiagSq;
+  float r2Min = min(ax2, ay2);
+  float maxPoly = max(
+    evalLensPoly(r2Min, k1, k2),
+    max(evalLensPoly(1.0, k1, k2), evalLensPoly(max(ax2, ay2), k1, k2))
+  );
+  maxPoly = max(maxPoly, max(evalLensPoly(ay2 + 0.0625 * ax2, k1, k2), evalLensPoly(ax2 + 0.0625 * ay2, k1, k2)));
+  maxPoly = max(maxPoly, max(evalLensPoly(ay2 + 0.25 * ax2, k1, k2), evalLensPoly(ax2 + 0.25 * ay2, k1, k2)));
+  maxPoly = max(maxPoly, max(evalLensPoly(ay2 + 0.5625 * ax2, k1, k2), evalLensPoly(ax2 + 0.5625 * ay2, k1, k2)));
+  if (abs(k2) > 0.000001) {
+    float r2Crit = clamp(-k1 / (2.0 * k2), r2Min, 1.0);
+    maxPoly = max(maxPoly, evalLensPoly(r2Crit, k1, k2));
+  }
+  return 1.0 / max(maxPoly, 0.25);
+}
+
 vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
   vec2 sUv = mapOutputToSourceUv(outUv);
   if (!hasLens) {
     return clamp(texture(u_image, sUv).rgb, 0.0, 1.0);
   }
   vec2 uvWarped = sUv;
-  if (abs(u_lensDistortion) > 0.0001) {
-    vec2 p = (sUv - 0.5) * 2.0;
+  if (abs(u_lensDistortion) > 0.0001 || abs(u_lensDistortionK2) > 0.0001) {
+    float a = max(u_imageAspect, 0.01);
+    float invDiag = inversesqrt(a * a + 1.0);
+    vec2 p = (sUv - 0.5) * 2.0 * vec2(a * invDiag, invDiag);
     float r2 = dot(p, p);
-    float k = (u_lensDistortion / 100.0) * 0.25;
-    float scale = (k < 0.0) ? (1.0 / (1.0 + k * 2.0)) : 1.0;
-    vec2 pWarped = p * (1.0 + k * r2) * scale;
-    uvWarped = clamp(pWarped * 0.5 + 0.5, 0.0, 1.0);
+    float k1 = (clamp(u_lensDistortion, -100.0, 100.0) / 100.0) * 0.30;
+    float k2 = (clamp(u_lensDistortionK2, -100.0, 100.0) / 100.0) * 0.14;
+    float scale = (u_lensConstrainCrop == 1) ? computeLensAutoScaleGlsl(a, k1, k2) : 1.0;
+    float factor = evalLensPoly(r2, k1, k2) * scale;
+    uvWarped = clamp((sUv - 0.5) * factor + 0.5, 0.0, 1.0);
   }
   vec3 c;
   if (abs(u_lensChromaticAberration) > 0.0001) {

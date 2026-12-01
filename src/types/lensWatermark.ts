@@ -20,12 +20,24 @@ import { cleanZero } from "./editsPrimitives";
 
 export type LensCorrectionKey =
   | "lensDistortion"
+  | "lensDistortionK2"
   | "lensChromaticAberration"
   | "lensDefringe"
   | "lensVignette";
 
 export interface LensCorrectionsSlice {
   lensDistortion: number;
+  lensDistortionK2?: number;
+  lensConstrainCrop?: boolean;
+  lensChromaticAberration: number;
+  lensDefringe: number;
+  lensVignette: number;
+}
+
+export interface NormalizedLensCorrectionsSlice {
+  lensDistortion: number;
+  lensDistortionK2: number;
+  lensConstrainCrop: boolean;
   lensChromaticAberration: number;
   lensDefringe: number;
   lensVignette: number;
@@ -45,22 +57,25 @@ export interface LensSliderSpec {
   trackClass?: string;
 }
 
-export const DEFAULT_LENS_CORRECTIONS: Readonly<LensCorrectionsSlice> =
+export const DEFAULT_LENS_CORRECTIONS: Readonly<NormalizedLensCorrectionsSlice> =
   Object.freeze({
     lensDistortion: 0,
+    lensDistortionK2: 0,
+    lensConstrainCrop: true,
     lensChromaticAberration: 0,
     lensDefringe: 0,
     lensVignette: 0,
   });
 
 export const LENS_SLIDER_SPECS: readonly LensSliderSpec[] = Object.freeze([
-  { key: "lensDistortion", label: "Distortion", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Radial barrel (+) or pincushion (-) optical distortion" },
+  { key: "lensDistortion", label: "Distortion", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Primary radial barrel (+) or pincushion (-) optical distortion (k1)" },
+  { key: "lensDistortionK2", label: "2nd-Order Distortion (k2)", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "2nd-order Brown-Conrady mustache & extreme corner distortion (k2·r⁴)" },
   { key: "lensChromaticAberration", label: "Chromatic Aberration", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Radial Red/Blue channel alignment along frame edges", trackClass: "slider-track-lens-ca" },
   { key: "lensDefringe", label: "Defringe", min: 0, max: 100, step: 1, defaultValue: 0, signed: false, hint: "Suppress purple/magenta fringing on high-contrast edges", trackClass: "slider-track-lens-defringe" },
   { key: "lensVignette", label: "Lens Vignette", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Pre-crop optical corner falloff compensation", trackClass: "slider-track-vignette" },
 ]);
 
-export function createDefaultLensCorrections(): LensCorrectionsSlice {
+export function createDefaultLensCorrections(): NormalizedLensCorrectionsSlice {
   return { ...DEFAULT_LENS_CORRECTIONS };
 }
 
@@ -129,10 +144,13 @@ export function clampLensValue(
 
 export function clampLensCorrections(
   input?: Partial<LensCorrectionsSlice> | null
-): LensCorrectionsSlice {
+): NormalizedLensCorrectionsSlice {
   const src = input ?? {};
   return {
     lensDistortion: clampLensSigned100(src.lensDistortion),
+    lensDistortionK2: clampLensSigned100(src.lensDistortionK2),
+    lensConstrainCrop:
+      typeof src.lensConstrainCrop === "boolean" ? src.lensConstrainCrop : true,
     lensChromaticAberration: clampLensSigned100(src.lensChromaticAberration),
     lensDefringe: clampLensUnsigned100(src.lensDefringe),
     lensVignette: clampLensSigned100(src.lensVignette),
