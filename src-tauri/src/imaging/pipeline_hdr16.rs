@@ -1,4 +1,4 @@
-use image::DynamicImage;
+use image::{DynamicImage, ImageBuffer, Rgb};
 use rayon::prelude::*;
 
 use crate::imaging::color_math::{
@@ -8,10 +8,7 @@ use crate::imaging::dehaze_dcp;
 use crate::imaging::denoise::{denoise_radius_px, rgb_to_ycbcr, ycbcr_to_rgb};
 use crate::imaging::geometry::{apply_geometry_owned, perspective_rgb16};
 use crate::imaging::halation;
-use crate::imaging::lens::{
-    apply_edge_gated_defringe_f32, apply_lens_color_px, apply_lens_corrections_owned,
-    apply_lens_vignette_px,
-};
+use crate::imaging::lens_hdr;
 use crate::imaging::lut3d::{apply_lut3d_pixel, resolve_active_lut3d};
 use crate::imaging::masks;
 use crate::imaging::mastery::{build_point_curve_luts, CalibrationPrecomp};
@@ -76,9 +73,8 @@ fn sample_cross_blur_5tap_f32(
 }
 
 #[inline]
-fn has_rgb16_pixel_stages(e: &EditSettings) -> bool {
-    e.lens_vignette != 0.0
-        || e.lens_defringe > 0.0
+fn has_rgb16_pixel_stages(e: &EditSettings, include_lens: bool) -> bool {
+    (include_lens && e.has_lens_edits())
         || e.has_camera_profile_edit()
         || e.has_basic_edits()
         || e.has_calibration_edits()
@@ -128,46 +124,27 @@ fn apply_denoise_f32(buf: &mut Vec<f32>, w: usize, h: usize, e: &EditSettings) {
     if w == 0 || h == 0 || (c_str <= 0.0 && l_str <= 0.0) {
         return;
     }
+    if e.nr_night_mode {
+        lens_hdr::apply_night_denoise_f32(buf, w, h, e);
+        return;
+    }
     let rad = denoise_radius_px(w, h);
     if c_str > 0.0 {
-        let sm = (e.nr_smoothness as f32).clamp(0.0, 100.0) / 100.0;
-        let blend = if e.nr_night_mode {
-            ((c_str / 100.0) * (0.85 + 0.14 * sm)).clamp(0.0, 0.99)
-        } else {
-            (c_str / 100.0) * 0.85
-        };
-        let inv_sig2 = 1.0 / (0.11_f32 * 0.11_f32);
+        let blend = (c_str / 100.0) * 0.85;
         run_5tap_f32(buf, w, h, rad, |p0, nb| {
             let (y0, cb0, cr0) = rgb_to_ycbcr(p0[0], p0[1], p0[2]);
-            let (mut sw, mut scb, mut scr) = (1.0_f32, cb0, cr0);
+            let (mut scb, mut scr) = (cb0, cr0);
             for q in nb {
-                let (yn, cb, cr) = rgb_to_ycbcr(q[0], q[1], q[2]);
-                let wq = if e.nr_night_mode {
-                    (-(yn - y0).powi(2) * inv_sig2).exp()
-                } else {
-                    1.0
-                };
-                sw += wq;
-                scb += wq * cb;
-                scr += wq * cr;
+                let (_, cb, cr) = rgb_to_ycbcr(q[0], q[1], q[2]);
+                scb += cb;
+                scr += cr;
             }
-            let inv_w = 1.0 / sw.max(1e-6);
-            ycbcr_to_rgb(
-                y0,
-                mix(cb0, scb * inv_w, blend),
-                mix(cr0, scr * inv_w, blend),
-            )
+            ycbcr_to_rgb(y0, mix(cb0, 0.2 * scb, blend), mix(cr0, 0.2 * scr, blend))
         });
     }
     if l_str > 0.0 {
-        let det = (e.nr_detail as f32).clamp(0.0, 100.0) / 100.0;
-        let sigma = if e.nr_night_mode {
-            (0.03 + (l_str / 100.0) * 0.16) * (1.30 - det * 0.70)
-        } else {
-            0.03 + (l_str / 100.0) * 0.18
-        };
-        let blend = (l_str / 100.0) * if e.nr_night_mode { 0.94 } else { 0.85 };
-        let inv_sig2 = 1.0 / (sigma * sigma).max(1e-5);
+        let sigma = 0.03 + (l_str / 100.0) * 0.18;
+        let (blend, inv_sig2) = ((l_str / 100.0) * 0.85, 1.0 / (sigma * sigma).max(1e-5));
         let luma = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
         run_5tap_f32(buf, w, h, rad, |p0, nb| {
             let (lum0, mut sw, mut sr, mut sg, mut sb) = (luma(p0), 1.0_f32, p0[0], p0[1], p0[2]);
@@ -215,19 +192,24 @@ fn apply_edits_to_rgb16_inner(
         return src_rgb16.to_vec();
     }
 
-    let warped_storage = if apply_perspective && e.has_perspective_edits() {
-        Some(perspective_rgb16(
-            src_rgb16,
+    let (warped_storage, lens_done) = if apply_perspective && e.has_perspective_edits() {
+        let pre = e
+            .has_lens_edits()
+            .then(|| lens_hdr::apply_lens_corrections_rgb16(src_rgb16, w, h, e));
+        let persp_in = pre.as_deref().unwrap_or(src_rgb16);
+        let persp_out = perspective_rgb16(
+            persp_in,
             width,
             height,
             e.perspective_vertical,
             e.perspective_horizontal,
-        ))
+        );
+        (Some(persp_out), pre.is_some())
     } else {
-        None
+        (None, false)
     };
 
-    if !has_rgb16_pixel_stages(e) {
+    if !has_rgb16_pixel_stages(e, !lens_done) {
         return warped_storage.unwrap_or_else(|| src_rgb16.to_vec());
     }
 
@@ -240,52 +222,9 @@ fn apply_edits_to_rgb16_inner(
         .map(|&v| v as f32 * INV_65535)
         .collect();
 
-    // Pre-grade optical color adjustments (Lens Vignette + Defringe) in full f32
-    if e.lens_vignette != 0.0 || e.lens_defringe > 0.0 {
-        let (lvig, ldef) = (e.lens_vignette as f32, e.lens_defringe as f32);
-        if e.process_version <= 1 {
-            buf.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
-                let v = (y as f32 + 0.5) * inv_h;
-                for x in 0..w {
-                    let i = x * 3;
-                    let (r, g, b) = apply_lens_color_px(
-                        row[i],
-                        row[i + 1],
-                        row[i + 2],
-                        (x as f32 + 0.5) * inv_w,
-                        v,
-                        lvig,
-                        ldef,
-                    );
-                    row[i] = r;
-                    row[i + 1] = g;
-                    row[i + 2] = b;
-                }
-            });
-        } else {
-            if lvig != 0.0 {
-                buf.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
-                    let v = (y as f32 + 0.5) * inv_h;
-                    for x in 0..w {
-                        let i = x * 3;
-                        let (r, g, b) = apply_lens_vignette_px(
-                            row[i],
-                            row[i + 1],
-                            row[i + 2],
-                            (x as f32 + 0.5) * inv_w,
-                            v,
-                            lvig,
-                        );
-                        row[i] = r;
-                        row[i + 1] = g;
-                        row[i + 2] = b;
-                    }
-                });
-            }
-            if ldef > 0.0 {
-                apply_edge_gated_defringe_f32(&mut buf, w, h, ldef);
-            }
-        }
+    // Pre-grade optical lens corrections (distortion + CA warp, optical/legacy vignette, defringe) in full f32
+    if !lens_done && e.has_lens_edits() {
+        lens_hdr::apply_lens_corrections_f32(&mut buf, w, h, e);
     }
 
     // Pass 1 (Stage B/C/D): Camera Profile -> Extended HDR Basic & C1 Shoulder ->
@@ -540,35 +479,46 @@ fn apply_edits_to_rgb16_inner(
     buf.into_par_iter().map(to_u16).collect()
 }
 
-/// Applies geometry + full `f32 -> u16` pipeline directly to a `DynamicImage`, bypassing 8-bit
-/// truncation so 16-bit sources preserve full 16-bit tonal precision for `ExportFormat::Tiff16`.
+/// Applies optical lens + geometry + full `f32 -> u16` pipeline directly to a `DynamicImage`,
+/// bypassing 8-bit truncation so 16-bit sources preserve full 16-bit tonal precision for `ExportFormat::Tiff16`.
 pub fn apply_edits_to_dynamic_image_u16(
     img: DynamicImage,
     edits: &EditSettings,
 ) -> (Vec<u16>, u32, u32) {
     let clamped = edits.clamped();
-    let ran_lens_pre = clamped.lens_distortion != 0.0
-        || clamped.lens_distortion_k2 != 0.0
-        || clamped.lens_chromatic_aberration != 0.0;
-    let lens_img = if ran_lens_pre {
-        apply_lens_corrections_owned(img, &clamped)
+    let (raw16, w, h, inner_edits) = if clamped.has_geometry_edits() {
+        let lens_img = if clamped.has_lens_edits() {
+            let rgb16 = img.into_rgb16();
+            let (lw, lh) = rgb16.dimensions();
+            let warped = lens_hdr::apply_lens_corrections_rgb16(
+                rgb16.as_raw(),
+                lw as usize,
+                lh as usize,
+                &clamped,
+            );
+            DynamicImage::ImageRgb16(
+                ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(lw, lh, warped)
+                    .expect("lens HDR16 buffer size mismatch"),
+            )
+        } else {
+            img
+        };
+        let geom_img = apply_geometry_owned(lens_img, &clamped);
+        let rgb16_img = geom_img.into_rgb16();
+        let (gw, gh) = rgb16_img.dimensions();
+        let mut next = clamped;
+        next.lens_distortion = 0.0;
+        next.lens_distortion_k2 = 0.0;
+        next.lens_chromatic_aberration = 0.0;
+        next.lens_vignette = 0.0;
+        next.lens_defringe = 0.0;
+        (rgb16_img.into_raw(), gw, gh, next)
     } else {
-        img
+        let rgb16_img = img.into_rgb16();
+        let (gw, gh) = rgb16_img.dimensions();
+        (rgb16_img.into_raw(), gw, gh, clamped)
     };
-    let geom_img = if clamped.has_geometry_edits() {
-        apply_geometry_owned(lens_img, &clamped)
-    } else {
-        lens_img
-    };
-    let rgb16_img = geom_img.into_rgb16();
-    let (w, h) = rgb16_img.dimensions();
-    let raw16 = rgb16_img.into_raw();
-    let mut inner_edits = clamped;
-    if ran_lens_pre {
-        inner_edits.lens_vignette = 0.0;
-        inner_edits.lens_defringe = 0.0;
-    }
-    if inner_edits.is_identity() || !has_rgb16_pixel_stages(&inner_edits) {
+    if inner_edits.is_identity() || !has_rgb16_pixel_stages(&inner_edits, true) {
         return (raw16, w, h);
     }
     let edited = apply_edits_to_rgb16_inner(&raw16, w, h, &inner_edits, false);
