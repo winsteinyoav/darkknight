@@ -128,8 +128,10 @@ pub use metadata_inject::{
     inject_png_metadata_with_iptc, zlib_store_compress, SOFTWARE_TAG,
 };
 pub use perceptual_hash::{
-    cluster_dhashes, compute_dhash_image, compute_dhash_rgb8, compute_dhash_rgba8, dhash_to_hex,
-    hamming_distance, scan_catalog_duplicates_and_integrity, similarity_pct_from_hamming,
+    cluster_dhashes, compute_dhash_image, compute_dhash_rgb8, compute_dhash_rgba8,
+    compute_fingerprint_image, compute_fingerprint_rgb8, compute_fingerprint_rgba8, dhash_to_hex,
+    fingerprint_chroma_distance, fingerprint_hamming_distance, hamming_distance,
+    scan_catalog_duplicates_and_integrity, similarity_pct_from_hamming, PerceptualFingerprint,
     DEFAULT_MAX_HAMMING, DUPLICATE_HAMMING_THRESHOLD,
 };
 pub use photo_metrics::{
