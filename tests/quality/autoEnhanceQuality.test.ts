@@ -4,7 +4,7 @@ import {
   applyFullPipelineToRgba,
   computeHistogramFromRgba,
 } from "../../src/engine/colorPipeline";
-import { computeAutoEnhance } from "../../src/engine/autoTone";
+import { computeAutoEnhance, computeAutoTone } from "../../src/engine/autoTone";
 import {
   AUTO_STYLES,
   AUTO_STYLE_LABELS,
@@ -562,5 +562,311 @@ describe("v0.30.0 — Opinionated Auto Styles & Photographic Optical Guards IQ S
     expect(flm.dehaze).toBe(0);
     expect(por.clarity).toBeLessThanOrEqual(2);
     expect(por.dehaze).toBe(0);
+  });
+});
+
+// --- v0.31.0 Critic #3 Auto Mode & Taste Adversarial IQ Suite ---
+
+function makeAlpineSnowScene(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    if (v < 0.72) {
+      // Bright snow slope with gentle sunlit/shade modulation (lum 0.78..0.93, neutral cool white)
+      const lum = 0.78 + 0.14 * u;
+      return [lum * 0.96, lum * 0.98, Math.min(0.96, lum * 1.04)];
+    }
+    // Dark alpine evergreens / rocks along bottom edge
+    return [0.16 + 0.08 * u, 0.22 + 0.10 * u, 0.18 + 0.08 * u];
+  }, 301);
+}
+
+function makeNightCityStreetlamps(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    // 8% bright sodium/LED streetlamps & storefront windows (p95 >= 0.90)
+    const d1 = Math.hypot(u - 0.25, v - 0.30);
+    const d2 = Math.hypot(u - 0.75, v - 0.35);
+    if (d1 < 0.12 || d2 < 0.12) return [0.95, 0.93, 0.86];
+    // 20% dim illuminated street / buildings (lum ~ 0.16..0.28)
+    if (v > 0.74) return [0.22 + 0.06 * u, 0.20 + 0.06 * u, 0.24 + 0.05 * u];
+    // 72% dark night sky & unlit shadows (lum ~ 0.04..0.11 -> p50 ~ 0.10, p75 ~ 0.24)
+    return [0.05 + 0.05 * v, 0.06 + 0.05 * v, 0.09 + 0.06 * v];
+  }, 302);
+}
+
+function makeDramaticSilhouette(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    if (v < 0.48) {
+      return [0.84 + 0.08 * u, 0.86 + 0.06 * u, 0.92 + 0.04 * u];
+    }
+    // Jet-black silhouette foreground (< 0.06 lum, sparse midtones)
+    return [0.02 + 0.03 * u, 0.02 + 0.03 * u, 0.03 + 0.03 * u];
+  }, 303);
+}
+
+function makeDimCandlelight(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    const dist = Math.hypot(u - 0.5, v - 0.5);
+    const glow = Math.max(0.06, 0.32 - dist * 0.42);
+    return [Math.min(0.85, glow * 1.65), glow * 0.88, glow * 0.30];
+  }, 304);
+}
+
+function makeClearBlueSky(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    if (v < 0.78) {
+      return [0.22 + 0.10 * v, 0.52 + 0.12 * v, 0.88 + 0.06 * (1 - v)];
+    }
+    return [0.36 + 0.08 * u, 0.35 + 0.08 * u, 0.34 + 0.08 * u];
+  }, 305);
+}
+
+function makeDeepCobaltZenithSky(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    if (v < 0.65) {
+      // Deep cobalt zenith sky: lum = 0.2126*0.14 + 0.7152*0.30 + 0.0722*0.85 = 0.3057 (~0.306)
+      return [0.14, 0.30, 0.85];
+    }
+    return [0.28 + 0.14 * u, 0.30 + 0.14 * u, 0.29 + 0.14 * u];
+  }, 306);
+}
+
+function makeDenseGreenForestPortrait(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    const dx = (u - 0.5) / 0.22, dy = (v - 0.5) / 0.28;
+    if (dx * dx + dy * dy <= 1.0) {
+      return [0.72, 0.52, 0.39];
+    }
+    // Dense vibrant forest foliage (> 75% area, high green chroma, no neutral green cast)
+    return [0.14 + 0.06 * u, 0.44 + 0.12 * v, 0.12 + 0.05 * u];
+  }, 307);
+}
+
+function makeSkinTonePortrait(r8: number, g8: number, b8: number): Uint8ClampedArray {
+  const sr = r8 / 255, sg = g8 / 255, sb = b8 / 255;
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    const dx = (u - 0.5) / 0.28, dy = (v - 0.48) / 0.34;
+    if (dx * dx + dy * dy <= 1.0) {
+      const shade = 0.94 + 0.06 * (1 - Math.hypot(dx, dy));
+      return [sr * shade, sg * shade, sb * shade];
+    }
+    const bg = 0.32 + 0.24 * v;
+    return [bg * 0.98, bg, bg * 1.03];
+  }, 308);
+}
+
+function makeBalancedPhoneHdrJpeg(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    // Crisp phone HDR: p05 ~ 0.06, p50 ~ 0.48, p95 ~ 0.90, p98 ~ 0.94, vivid colors
+    const base = 0.03 + 0.91 * u;
+    if (v < 0.42) {
+      return [Math.min(0.95, base * 0.86), Math.min(0.95, base * 0.96), Math.min(0.96, base * 1.12)];
+    }
+    return [Math.min(0.95, base * 1.08), Math.min(0.95, base * 1.02), Math.min(0.92, base * 0.82)];
+  }, 309);
+}
+
+function makePreClippedSpecularScene(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    // ~3% pre-existing blown specular sun / chrome reflections
+    if (Math.hypot(u - 0.5, v - 0.25) < 0.10) return [1.0, 1.0, 1.0];
+    // Normal slightly underexposed midtone body so auto wants positive lift
+    const base = 0.14 + 0.44 * u;
+    return [base * 0.96, base * 1.02, base * 1.04];
+  }, 310);
+}
+
+function makeWarmTungstenPortrait(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    const dx = (u - 0.5) / 0.25, dy = (v - 0.48) / 0.30;
+    if (dx * dx + dy * dy <= 1.0) {
+      return [0.76, 0.56, 0.40];
+    }
+    // Neutral beige wall under warm tungsten bulb (strong orange cast in neutral subset)
+    const g = 0.40 + 0.16 * v;
+    return [g * 1.15, g * 0.98, g * 0.78];
+  }, 311);
+}
+
+describe("v0.31.0 — Critic #3 Auto Mode & Taste Adversarial IQ Suite (P0 & P1)", () => {
+  it("protects alpine snow / high-key white from gray exposure drag, dehaze, and yellowing (P0-1)", () => {
+    const snow = makeAlpineSnowScene();
+    for (const style of AUTO_STYLES) {
+      const res = computeDeepAutoEnhance(snow, W, H, undefined, style);
+      expect(res.scene, `${style} must not classify snow as flat`).not.toBe("flat");
+      expect(res.edits.exposure, `${style} snow exp`).toBeGreaterThanOrEqual(-0.20);
+      expect(res.edits.highlights, `${style} snow hi`).toBeGreaterThanOrEqual(-18);
+      expect(res.edits.blacks, `${style} snow bl`).toBeGreaterThanOrEqual(-10);
+      expect(res.edits.dehaze, `${style} snow dh`).toBe(0);
+      expect(res.edits.temperature, `${style} snow temp`).toBeLessThanOrEqual(8);
+    }
+    const bal = computeDeepAutoEnhance(snow, W, H);
+    const { metrics: outM } = renderAndMeasure(snow, bal.edits);
+    expect(outM.p50).toBeGreaterThan(0.70);
+  });
+
+  it("classifies night cityscapes with bright streetlamps as Night and preserves dark mood + silhouettes (P0-2)", () => {
+    const nightCity = makeNightCityStreetlamps();
+    const res = computeDeepAutoEnhance(nightCity, W, H);
+    expect(res.metrics.p95).toBeGreaterThanOrEqual(0.85);
+    expect(res.metrics.p50).toBeLessThan(0.16);
+    expect(res.metrics.p75).toBeLessThan(0.36);
+    expect(res.scene).toBe("night");
+    expect(res.edits.exposure).toBeLessThanOrEqual(0.25);
+    expect(res.edits.shadows).toBeLessThanOrEqual(20);
+    expect(res.edits.blacks).toBeLessThanOrEqual(0);
+    expect(res.edits.clarity).toBe(0);
+    expect(res.edits.dehaze).toBe(0);
+
+    const silhouette = makeDramaticSilhouette();
+    const silRes = computeDeepAutoEnhance(silhouette, W, H);
+    expect(silRes.edits.shadows).toBeLessThanOrEqual(20);
+  });
+
+  it("resists chromatic WB attractors on clear blue sky, deep cobalt zenith sky, green forest, and preserves dim candlelight warmth (P0-3, P1-8)", () => {
+    const blueSky = makeClearBlueSky();
+    const skyRes = computeDeepAutoEnhance(blueSky, W, H);
+    expect(skyRes.edits.temperature).toBeLessThanOrEqual(10);
+    expect(skyRes.edits.dehaze).toBeLessThanOrEqual(8);
+
+    const cobaltSky = makeDeepCobaltZenithSky();
+    const cobaltBal = computeDeepAutoEnhance(cobaltSky, W, H, undefined, "balanced");
+    const cobaltViv = computeDeepAutoEnhance(cobaltSky, W, H, undefined, "vivid");
+    expect(cobaltBal.edits.temperature).toBeLessThanOrEqual(10);
+    expect(cobaltBal.edits.dehaze).toBeLessThanOrEqual(8);
+    expect(cobaltViv.edits.dehaze).toBeLessThanOrEqual(8);
+
+    const forestPortrait = makeDenseGreenForestPortrait();
+    const forestRes = computeDeepAutoEnhance(forestPortrait, W, H);
+    expect(forestRes.edits.tint).toBeLessThanOrEqual(10);
+
+    const candle = makeDimCandlelight();
+    const candleRes = computeDeepAutoEnhance(candle, W, H);
+    expect(candleRes.metrics.p50).toBeLessThan(0.18);
+    expect(candleRes.edits.temperature).toBeGreaterThanOrEqual(-15);
+  });
+
+  it("detects and protects diverse Fitzpatrick VI (58,36,26) and Fitzpatrick I (230,178,165) skin tones (P0-4)", () => {
+    const cases: Array<[string, [number, number, number]]> = [
+      ["Fitzpatrick VI", [58, 36, 26]],
+      ["Fitzpatrick I", [230, 178, 165]],
+    ];
+    for (const [label, [r8, g8, b8]] of cases) {
+      const buf = makeSkinTonePortrait(r8, g8, b8);
+      const bal = computeDeepAutoEnhance(buf, W, H, undefined, "balanced");
+      const viv = computeDeepAutoEnhance(buf, W, H, undefined, "vivid");
+      expect(bal.metrics.skinFraction, `${label} skinFraction`).toBeGreaterThan(0.14);
+      expect(bal.edits.clarity, `${label} bal clarity`).toBeLessThanOrEqual(3);
+      expect(bal.edits.dehaze, `${label} bal dehaze`).toBe(0);
+      expect(viv.edits.clarity, `${label} viv clarity`).toBeLessThanOrEqual(3);
+      expect(viv.edits.dehaze, `${label} viv dehaze`).toBe(0);
+    }
+  });
+
+  it("keeps already-balanced phone HDR JPEGs subtle and refines Natural, Filmic, Vivid, and Portrait styles (P1-7, P1-11)", () => {
+    const hdr = makeBalancedPhoneHdrJpeg();
+    const bal = computeDeepAutoEnhance(hdr, W, H, undefined, "balanced");
+    expect(Math.abs(bal.edits.exposure)).toBeLessThanOrEqual(0.15);
+    expect(bal.edits.clarity).toBeLessThanOrEqual(3);
+    expect(bal.edits.dehaze).toBe(0);
+
+    const under = makeUnderexposedDaylight();
+    const uBal = computeDeepAutoEnhance(under, W, H, undefined, "balanced");
+    const uNat = computeDeepAutoEnhance(under, W, H, undefined, "natural");
+    const uFlm = computeDeepAutoEnhance(under, W, H, undefined, "filmic");
+    expect(Math.abs(uNat.edits.exposure)).toBeLessThanOrEqual(Math.abs(uBal.edits.exposure));
+    expect(uFlm.edits.blacks).toBeGreaterThanOrEqual(-14);
+    expect(uFlm.edits.blacks).toBeGreaterThanOrEqual(uBal.edits.blacks);
+
+    const tungsten = makeWarmTungstenPortrait();
+    const porRes = computeDeepAutoEnhance(tungsten, W, H, undefined, "portrait");
+    expect(porRes.edits.temperature).toBeLessThan(-6);
+    expect(porRes.edits.temperature).toBeGreaterThanOrEqual(-18);
+  });
+
+  it("honors relative specular clipping budget even at strength = 1.5 with 3% pre-clipped source speculars (P0-5, P1-10)", () => {
+    const spec = makePreClippedSpecularScene();
+    const srcMetrics = analyzeSceneMetrics(spec, W, H);
+    expect(srcMetrics.clipHighRatio).toBeGreaterThan(0.02);
+    expect(srcMetrics.clipHighRatio).toBeLessThan(0.05);
+
+    const res = computeDeepAutoEnhance(spec, W, H, createDefaultEditSettings(), "balanced", 1.5);
+    expect(res.edits.whites).toBeGreaterThanOrEqual(-25);
+
+    const { metrics: outMetrics } = renderAndMeasure(spec, res.edits);
+    const newClip = outMetrics.clipHighRatio - srcMetrics.clipHighRatio;
+    expect(newClip).toBeLessThanOrEqual(0.015);
+  });
+
+  it("computeAutoTone preserves all non-Basic edits and protects snow & dark-night histograms (P0-6)", () => {
+    const snow = makeAlpineSnowScene();
+    const snowHist = computeHistogramFromRgba(snow, 1);
+    const customEdits = {
+      ...createDefaultEditSettings(),
+      processVersion: 2 as const,
+      cropX: 0.1,
+      cropY: 0.12,
+      cropW: 0.78,
+      cropH: 0.76,
+      clarity: 15,
+      dehaze: 8,
+      curveHighlights: -12,
+      lensDistortion: -18,
+      masks: [
+        {
+          id: "m-1",
+          name: "Sky",
+          type: "linear" as const,
+          enabled: true,
+          inverted: false,
+          opacity: 85,
+          x: 0.5,
+          y: 0.25,
+          radiusX: 0.4,
+          radiusY: 0.2,
+          feather: 50,
+          angle: 0,
+          exposure: -0.4,
+          contrast: 0,
+          highlights: 0,
+          shadows: 0,
+          temperature: 0,
+          tint: 0,
+          saturation: 0,
+          clarity: 0,
+          sharpness: 0,
+          dehaze: 0,
+        },
+      ],
+    };
+
+    const tonedSnow = computeAutoTone(snowHist, customEdits);
+    expect(tonedSnow.cropX).toBeCloseTo(0.1, 4);
+    expect(tonedSnow.cropW).toBeCloseTo(0.78, 4);
+    expect(tonedSnow.clarity).toBe(15);
+    expect(tonedSnow.dehaze).toBe(8);
+    expect(tonedSnow.curveHighlights).toBe(-12);
+    expect(tonedSnow.lensDistortion).toBe(-18);
+    expect(tonedSnow.processVersion).toBe(2);
+    expect(tonedSnow.masks).toHaveLength(1);
+    expect(tonedSnow.masks[0].id).toBe("m-1");
+    expect(tonedSnow.exposure).toBeGreaterThanOrEqual(-0.20);
+
+    const nightCity = makeNightCityStreetlamps();
+    const nightHist = computeHistogramFromRgba(nightCity, 1);
+    const tonedNight = computeAutoTone(nightHist, customEdits);
+    expect(tonedNight.exposure).toBeLessThanOrEqual(0.25);
+    expect(tonedNight.shadows).toBeLessThanOrEqual(20);
+    expect(tonedNight.blacks).toBeLessThanOrEqual(0);
+    expect(tonedNight.masks).toHaveLength(1);
   });
 });

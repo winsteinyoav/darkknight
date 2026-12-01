@@ -18,6 +18,14 @@ function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
+function roundAway(v: number): number {
+  return (v < 0 ? -Math.round(-v) : Math.round(v)) || 0;
+}
+
+function roundStep(v: number, step = 0.05): number {
+  return roundAway(v / step) * step || 0;
+}
+
 function findPercentile(
   lumaBins: Uint32Array,
   totalPixels: number,
@@ -34,22 +42,30 @@ function findPercentile(
   return 1.0;
 }
 
+function isMonochromeHistogram(hist: HistogramData): boolean {
+  for (let i = 0; i < 256; i++) {
+    if (hist.r[i] !== hist.g[i] || hist.g[i] !== hist.b[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Deterministic Histogram-Driven Auto Tone (Sprint 02 Section 4.2).
+ * Deterministic Histogram-Driven Auto Tone (Sprint 02 Section 4.2 + v0.31 guards).
  * Analyzes the unmodified source image's luminance histogram (256 bins) so repeated
  * clicks always converge to the exact same stable values without drifting.
- * Preserves White Balance (temperature, tint) and Color Presence (vibrance, saturation).
+ * Preserves ALL non-tone edits (crop, masks, curves, HSL, presence, lens, WB, processVersion).
  */
 export function computeAutoTone(
   sourceHistogram: HistogramData,
   currentEdits: EditSettings
 ): EditSettings {
+  const baseEdits = clampEditSettings(currentEdits);
   let total = 0;
   for (let i = 0; i < 256; i++) {
     total += sourceHistogram.luma[i];
   }
   if (total === 0) {
-    return clampEditSettings(currentEdits);
+    return baseEdits;
   }
 
   const p01 = findPercentile(sourceHistogram.luma, total, 0.01);
@@ -58,47 +74,50 @@ export function computeAutoTone(
   const p95 = findPercentile(sourceHistogram.luma, total, 0.95);
   const p99 = findPercentile(sourceHistogram.luma, total, 0.99);
 
-  // Exposure: target median midtone 0.48, rounded to nearest 0.05, clamped [-1.50, 1.50]
-  const rawExposure = clamp((0.48 - p50) * 2.2, -1.5, 1.5);
-  const exposure = Math.round(rawExposure * 20) / 20;
+  const isHighKey = p50 > 0.68 && p05 < 0.45 && p95 < 0.96;
+  const isDarkNight = p50 < 0.16 && (p01 <= 0.04 || p95 >= 0.50);
 
-  // Highlights
+  let exposure = roundStep(clamp((0.48 - p50) * 2.2, -1.5, 1.5));
+
   let highlights = 0;
   if (p95 > 0.78) {
-    highlights = clamp(-Math.round((p95 - 0.78) * 220), -60, 0);
+    highlights = clamp(-roundAway((p95 - 0.78) * 220), -60, 0);
   } else if (p95 < 0.65) {
-    highlights = clamp(Math.round((0.65 - p95) * 80), 0, 25);
+    highlights = clamp(roundAway((0.65 - p95) * 80), 0, 25);
   }
 
-  // Shadows
   let shadows = 0;
   if (p05 < 0.16) {
-    shadows = clamp(Math.round((0.16 - p05) * 240), 0, 55);
+    shadows = clamp(roundAway((0.16 - p05) * 240), 0, 55);
   } else if (p05 > 0.3) {
-    shadows = clamp(-Math.round((p05 - 0.3) * 100), -25, 0);
+    shadows = clamp(-roundAway((p05 - 0.3) * 100), -25, 0);
   }
 
-  // Whites: expand headroom if p99 < 0.94
-  const whites = clamp(Math.round((0.94 - p99) * 140), -25, 45);
-
-  // Blacks: anchor black point if p01 > 0.04
-  const blacks = clamp(-Math.round((p01 - 0.04) * 180), -45, 25);
-
-  // Contrast: target dynamic spread 0.72
+  const whites = clamp(roundAway((0.94 - p99) * 140), -25, 45);
+  let blacks = clamp(-roundAway((p01 - 0.04) * 180), -45, 25);
   const spread = p95 - p05;
-  const contrast = clamp(Math.round((0.72 - spread) * 65), -20, 35);
+  let contrast = clamp(roundAway((0.72 - spread) * 65), -20, 35);
+
+  if (isHighKey) {
+    exposure = roundStep(clamp((0.74 - p50) * 1.1, -0.20, 0.30));
+    highlights = clamp(highlights, -18, 0);
+    blacks = clamp(blacks, -10, 15);
+    contrast = clamp(contrast, -8, 12);
+  } else if (isDarkNight) {
+    const cap = p50 < 0.12 ? 0.25 : 0.40;
+    exposure = roundStep(clamp((0.20 - p50) * 1.4, -0.20, cap));
+    shadows = clamp(roundAway(shadows * 0.40), 0, 20);
+    blacks = Math.min(0, blacks);
+  }
 
   return clampEditSettings({
-    temperature: currentEdits.temperature,
-    tint: currentEdits.tint,
+    ...baseEdits,
     exposure,
     contrast,
     highlights,
     shadows,
     whites,
     blacks,
-    vibrance: currentEdits.vibrance,
-    saturation: currentEdits.saturation,
   });
 }
 
@@ -136,7 +155,7 @@ function computeTrimmedChannelMean(
 }
 
 /**
- * Deterministic 1-Click Auto Enhance (Deepening Sprint D1 / Sprint 10).
+ * Deterministic 1-Click Auto Enhance (Deepening Sprint D1 / Sprint 10 / v0.31).
  * Delegates to the 2D scene-adaptive `computeDeepAutoEnhance` engine when an
  * unmodified `sourceRgba` buffer is supplied, falling back cleanly to the
  * histogram-driven Auto WB + Auto Tone + Presence heuristic when absent.
@@ -175,6 +194,7 @@ export function computeAutoEnhance(
   let meanR: number;
   let meanG: number;
   let meanB: number;
+  let hasColorStats = false;
 
   if (
     sourceRgbStats &&
@@ -191,62 +211,76 @@ export function computeAutoEnhance(
     meanR = Math.max(0, sourceRgbStats.meanR * scale);
     meanG = Math.max(0, sourceRgbStats.meanG * scale);
     meanB = Math.max(0, sourceRgbStats.meanB * scale);
+    hasColorStats = Math.max(meanR, meanG, meanB) - Math.min(meanR, meanG, meanB) >= 2;
   } else {
     meanR = computeTrimmedChannelMean(sourceHistogram.r) ?? 128;
     meanG = computeTrimmedChannelMean(sourceHistogram.g) ?? 128;
     meanB = computeTrimmedChannelMean(sourceHistogram.b) ?? 128;
   }
 
-  const rawTemp = Math.round(
-    ((meanB - meanR) / Math.max(meanR + meanB, 1)) * 95
-  );
-  let temperature = clamp(rawTemp, -35, 35) || 0;
+  const isMono = !hasColorStats && total > 0 && isMonochromeHistogram(sourceHistogram);
+  const p05 = total > 0 ? findPercentile(sourceHistogram.luma, total, 0.05) : 0.1;
+  const p50 = total > 0 ? findPercentile(sourceHistogram.luma, total, 0.50) : 0.5;
+  const p75 = total > 0 ? findPercentile(sourceHistogram.luma, total, 0.75) : 0.75;
+  const p95 = total > 0 ? findPercentile(sourceHistogram.luma, total, 0.95) : 0.9;
+  const isDark = total > 0 && p50 < 0.22 && (p95 < 0.72 || p75 < 0.36);
+  const isHighKey = total > 0 && p50 > 0.68 && p05 < 0.45 && p95 < 0.96;
+
+  const rawTemp = roundAway(((meanB - meanR) / Math.max(meanR + meanB, 1)) * 95);
+  let temperature = isMono ? 0 : clamp(rawTemp, -35, 35) || 0;
 
   const rbAvg = 0.5 * (meanR + meanB);
-  const rawTint = Math.round(
-    ((meanG - rbAvg) / Math.max(meanG + rbAvg, 1)) * 95
-  );
-  let tint = clamp(rawTint, -25, 25) || 0;
+  const rawTint = roundAway(((meanG - rbAvg) / Math.max(meanG + rbAvg, 1)) * 95);
+  let tint = isMono ? 0 : clamp(rawTint, -25, 25) || 0;
+  if (isHighKey) temperature = Math.min(temperature, 8);
 
   const toned =
     total > 0 ? computeAutoTone(sourceHistogram, baseEdits) : baseEdits;
 
+  let exposure = toned.exposure;
   let contrast = toned.contrast;
   let highlights = toned.highlights;
   let shadows = toned.shadows;
+  let whites = toned.whites;
   let blacks = toned.blacks;
-  let vibrance = 18;
-  let clarity = 12;
-  let dehaze = 6;
+  let vibrance = isMono ? 0 : isDark ? 8 : 18;
+  let clarity = isDark ? 0 : isHighKey ? 4 : 12;
+  let dehaze = isDark || isHighKey ? 0 : 6;
 
   if (style === "natural") {
-    temperature = Math.round(temperature * 0.65) || 0;
-    tint = Math.round(tint * 0.65) || 0;
-    contrast = Math.round(contrast * 0.72) || 0;
-    shadows = Math.round(shadows * 0.85) || 0;
-    vibrance = Math.round(vibrance * 0.65);
+    exposure = roundStep(exposure * 0.65);
+    temperature = roundAway(temperature * 0.65);
+    tint = roundAway(tint * 0.65);
+    contrast = roundAway(contrast * 0.70);
+    highlights = roundAway(highlights * 0.70);
+    shadows = roundAway(shadows * 0.80);
+    whites = roundAway(whites * 0.70);
+    blacks = roundAway(blacks * 0.65);
+    vibrance = roundAway(vibrance * 0.60);
     clarity = 0;
     dehaze = 0;
   } else if (style === "vivid") {
     contrast = clamp(contrast + 6, -15, 34);
-    vibrance = clamp(Math.round(vibrance * 1.35 + 6), 0, 34);
-    clarity = clamp(clarity + 4, 0, 18);
-    dehaze = clamp(dehaze + 4, 0, 16);
+    vibrance = isMono ? 0 : clamp(roundAway(vibrance * 1.35 + 6), 0, 32);
+    if (!isDark) clarity = clamp(clarity + 4, 0, 18);
+    if (!isDark && !isHighKey) dehaze = clamp(dehaze + 4, 0, 16);
   } else if (style === "filmic") {
     highlights = clamp(highlights - 8, -75, 10);
-    blacks = clamp(blacks - 6, -40, 12);
-    temperature = clamp(temperature + 5, -40, 45);
-    contrast = clamp(contrast + 4, -12, 26);
-    vibrance = clamp(Math.round(vibrance * 0.8), 0, 20);
-    clarity = clamp(Math.round(clarity * 0.5), 0, 6);
+    blacks = clamp(Math.max(blacks, -14) + 4, -14, 14);
+    if (!isMono) temperature = clamp(temperature + 4, -40, isHighKey ? 8 : 45);
+    contrast = clamp(contrast + 2, -12, 24);
+    vibrance = isMono ? 0 : clamp(roundAway(vibrance * 0.78), 0, 18);
+    clarity = clamp(roundAway(clarity * 0.45), 0, 4);
     dehaze = 0;
   } else if (style === "portrait") {
-    temperature = clamp(temperature, -6, 14);
-    tint = clamp(tint, -10, 12);
-    contrast = clamp(Math.round(contrast * 0.78), -12, 16);
+    if (!isMono) {
+      temperature = clamp(temperature, -18, isHighKey ? 8 : 14);
+      tint = clamp(tint, -10, 12);
+    }
+    contrast = clamp(roundAway(contrast * 0.78), -12, 16);
     shadows = clamp(shadows + 6, 0, 42);
     highlights = clamp(highlights - 6, -65, 0);
-    vibrance = clamp(Math.round(vibrance * 0.65), 0, 16);
+    vibrance = isMono ? 0 : clamp(roundAway(vibrance * 0.65), 0, 16);
     clarity = Math.min(clarity, 2);
     dehaze = 0;
   }
@@ -255,11 +289,11 @@ export function computeAutoEnhance(
     ...baseEdits,
     temperature,
     tint,
-    exposure: toned.exposure,
+    exposure,
     contrast,
     highlights,
     shadows,
-    whites: toned.whites,
+    whites,
     blacks,
     vibrance,
     clarity,
@@ -271,14 +305,17 @@ function classifyHistogramFallbackScene(sourceHistogram: HistogramData): SceneCl
   let total = 0;
   for (let i = 0; i < 256; i++) total += sourceHistogram.luma[i];
   if (total === 0) return "general";
+  if (isMonochromeHistogram(sourceHistogram)) return "monochrome";
   const p05 = findPercentile(sourceHistogram.luma, total, 0.05);
   const p25 = findPercentile(sourceHistogram.luma, total, 0.25);
   const p50 = findPercentile(sourceHistogram.luma, total, 0.50);
+  const p75 = findPercentile(sourceHistogram.luma, total, 0.75);
   const p95 = findPercentile(sourceHistogram.luma, total, 0.95);
-  if (p50 < 0.22 && p95 < 0.72) return "night";
+  if (p50 < 0.22 && (p95 < 0.72 || p75 < 0.36)) return "night";
   const spread = p95 - p05;
   if (spread > 0.76 && p25 < 0.24 && p95 > 0.86) return "backlit";
-  if (spread < 0.48) return "flat";
+  const isHighKey = p50 > 0.68 && p05 < 0.45 && p95 < 0.96;
+  if (spread < 0.48 && !isHighKey) return "flat";
   if (p50 >= 0.36 && p50 <= 0.60 && p05 >= 0.04 && p05 <= 0.18 && p95 >= 0.76 && p95 <= 0.94) {
     return "well-exposed";
   }
