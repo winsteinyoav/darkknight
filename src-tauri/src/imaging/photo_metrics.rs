@@ -133,8 +133,17 @@ fn estimate_noise_immerkaer(g: &[f32], aw: usize, ah: usize) -> f64 {
     IMMERKAER_SCALE * mean
 }
 
-fn classify_scene(m: &PhotoMetrics, p90_sat: f64, clip_hi: f64) -> SceneClass {
+fn classify_scene(
+    m: &PhotoMetrics,
+    p90_sat: f64,
+    clip_hi: f64,
+    daylight_sky_ratio: f64,
+    sunlit_foliage_ratio: f64,
+) -> SceneClass {
     let (sp, p05, p50, p95) = (m.p95 - m.p05, m.p05, m.p50, m.p95);
+    let daylight_canopy =
+        daylight_sky_ratio >= 0.05 || (sunlit_foliage_ratio >= 0.08 && p95 >= 0.80);
+    let dark_frame = p50 < 0.22 && m.p75 < 0.36;
     let sun =
         m.warm_fraction > 0.22 && m.illuminant_rgb[0] > m.illuminant_rgb[2] * 1.15 && p50 >= 0.18;
     let well = (0.36..=0.60).contains(&p50)
@@ -142,7 +151,10 @@ fn classify_scene(m: &PhotoMetrics, p90_sat: f64, clip_hi: f64) -> SceneClass {
         && (0.76..=0.94).contains(&p95);
     match () {
         _ if p90_sat < 0.06 => SceneClass::Monochrome,
-        _ if p50 < 0.22 && m.p75 < 0.36 => SceneClass::Night,
+        _ if dark_frame && !daylight_canopy => SceneClass::Night,
+        _ if dark_frame && daylight_canopy && (p95 >= 0.80 || clip_hi > 0.02) => {
+            SceneClass::Backlit
+        }
         _ if sun => SceneClass::Sunset,
         _ if sp > 0.76 && m.p25 < 0.24 && m.p75 > 0.42 && (p95 > 0.86 || clip_hi > 0.025) => {
             SceneClass::Backlit
@@ -211,7 +223,7 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
     let mut samples = Vec::with_capacity(total.div_ceil(stride));
     let (mut grid, mut sat_bins) = (vec![0.0_f32; total], [0u32; 256]);
     let (mut sum_sat, mut hi_g, mut warm_c, mut skin_c) = (0.0, 0u64, 0u64, 0u64);
-    let (mut sky_c, mut upper_c) = (0u64, 0u64);
+    let (mut sky_c, mut upper_c, mut day_sky_c, mut sun_fol_c) = (0u64, 0u64, 0u64, 0u64);
     let (mut sum6, mut all6, mut neu) = ([0.0; 3], [0.0; 3], [0.0; 3]);
     let (mut idx, mut sog_c, mut neu_c) = (0usize, 0usize, 0usize);
 
@@ -228,6 +240,8 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
                 samples.push([r as f32, g as f32, b as f32]);
             }
             idx += 1;
+            day_sky_c += u64::from(b > 0.72 && g > 0.55 && r > 0.40 && b >= r * 1.05);
+            sun_fol_c += u64::from(g > 0.25 && g > r * 1.12 && g > b * 1.15);
             let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
             hi_g += u64::from(mx >= 0.99);
             let d = mx - mn;
@@ -310,7 +324,13 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
     m.histogram.clipped_highlights_pct = m.overexposed_pct;
     m.histogram.clipped_shadows_pct = m.underexposed_pct;
     let p90_sat = find_bin_percentile(&sat_bins, total as u64, 0.90);
-    m.scene = classify_scene(&m, p90_sat, hi_g as f64 / tot_f);
+    m.scene = classify_scene(
+        &m,
+        p90_sat,
+        hi_g as f64 / tot_f,
+        day_sky_c as f64 / tot_f,
+        sun_fol_c as f64 / tot_f,
+    );
     (m, samples)
 }
 
