@@ -121,7 +121,11 @@ describe("Sprint D9 — Presets Quick-Search/Favorites & Color Range Eyedropper"
     mediaCache.clear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     cleanup();
     window.localStorage.clear();
     mediaCache.clear();
@@ -141,6 +145,9 @@ describe("Sprint D9 — Presets Quick-Search/Favorites & Color Range Eyedropper"
       await waitFor(() => {
         expect(screen.getByTestId("preset-item-builtin-trix-mono")).toBeTruthy();
         expect(screen.getByTestId("preset-item-builtin-golden-hour")).toBeTruthy();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
       });
 
       expect(screen.getByTestId("panel-presets")).toBeTruthy();

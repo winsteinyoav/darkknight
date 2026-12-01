@@ -1,5 +1,16 @@
+import os from "node:os";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+
+const DEFAULT_TEST_WORKERS = Math.min(
+  4,
+  Math.max(2, Math.floor((os.cpus().length || 4) / 2))
+);
+const PARSED_TEST_WORKERS = Number(process.env.DK_TEST_WORKERS);
+const MAX_TEST_WORKERS =
+  Number.isFinite(PARSED_TEST_WORKERS) && PARSED_TEST_WORKERS > 0
+    ? Math.floor(PARSED_TEST_WORKERS)
+    : DEFAULT_TEST_WORKERS;
 
 const DEVELOP_PANEL_COMPONENTS = [
   "/src/components/DevelopPanel.tsx",
@@ -97,12 +108,52 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "jsdom",
     globals: true,
-    include: [
-      "src/**/*.test.ts",
-      "src/**/*.test.tsx",
-      "tests/quality/**/*.test.ts",
+    pool: "threads",
+    maxWorkers: MAX_TEST_WORKERS,
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          include: [
+            "src/engine/**/*.test.ts",
+            "tests/quality/**/*.test.ts",
+          ],
+          exclude: [
+            "src/engine/__tests__/autoSkyAndColorSpace.test.ts",
+            "src/engine/__tests__/autoSubjectAndLensDb.test.ts",
+            "src/engine/__tests__/lensfunWorldwide.test.ts",
+            "src/engine/__tests__/outputSharpenAndModularity.test.ts",
+            "src/engine/__tests__/parity.test.ts",
+            "src/engine/__tests__/sprint27Engines.test.ts",
+            "src/engine/__tests__/superResWorker.test.ts",
+            "src/engine/__tests__/tatMath.test.ts",
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "dom",
+          environment: "jsdom",
+          include: [
+            "src/**/*.test.tsx",
+            "src/components/**/*.test.ts",
+            "src/store/**/*.test.ts",
+            "src/services/**/*.test.ts",
+            "src/engine/__tests__/autoSkyAndColorSpace.test.ts",
+            "src/engine/__tests__/autoSubjectAndLensDb.test.ts",
+            "src/engine/__tests__/lensfunWorldwide.test.ts",
+            "src/engine/__tests__/outputSharpenAndModularity.test.ts",
+            "src/engine/__tests__/parity.test.ts",
+            "src/engine/__tests__/sprint27Engines.test.ts",
+            "src/engine/__tests__/superResWorker.test.ts",
+            "src/engine/__tests__/tatMath.test.ts",
+          ],
+        },
+      },
     ],
   },
 });

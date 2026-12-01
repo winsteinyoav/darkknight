@@ -1,0 +1,5 @@
+# Resource-friendly local build defaults so Cargo does not saturate all host
+# CPU cores / RAM during dev and QA work. Override with `CARGO_BUILD_JOBS` or
+# `cargo ... -j <N>`.
+[build]
+jobs = 4

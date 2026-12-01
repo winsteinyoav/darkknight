@@ -1,6 +1,6 @@
 [package]
 name = "darkknight"
-version = "0.37.0"
+version = "0.38.0"
 description = "DarkKnight — Non-destructive desktop darkroom photo editor and Rust catalog SDK"
 authors = ["DarkKnight Team"]
 edition = "2021"
@@ -14,7 +14,7 @@ ai-superres = []
 
 [lib]
 name = "darkknight_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "darkknight"
@@ -42,3 +42,20 @@ rayon = "1.10"
 [dev-dependencies]
 sha2 = "0.10"
 tempfile = "3"
+
+# Fast dev & test profiles: compile heavy third-party imaging/RAW/SQLite crates
+# with opt-level=2 and no DWARF/PDB bloat while keeping darkknight_lib fast to
+# recompile with line-table backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+opt-level = 2
+debug = false
