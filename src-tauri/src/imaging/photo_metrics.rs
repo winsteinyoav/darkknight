@@ -1,9 +1,10 @@
 use image::{DynamicImage, RgbImage};
 use serde::{Deserialize, Serialize};
 
-use crate::imaging::focus_analysis::{
-    compute_exposure_analysis, compute_focus_analysis, ExposureAnalysis, FocusAnalysis,
+use crate::imaging::exposure_analysis::{
+    compute_exposure_analysis_with_context, ExposureAnalysis, ExposureContext,
 };
+use crate::imaging::focus_analysis::{compute_focus_analysis_with_tiles, FocusAnalysis};
 
 const IMMERKAER_SCALE: f64 = 0.208_885_689_552_583_37; // sqrt(pi / 2) / 6
 const INV_255: f64 = 1.0 / 255.0;
@@ -141,9 +142,11 @@ fn classify_scene(m: &PhotoMetrics, p90_sat: f64, clip_hi: f64) -> SceneClass {
         && (0.76..=0.94).contains(&p95);
     match () {
         _ if p90_sat < 0.06 => SceneClass::Monochrome,
-        _ if p50 < 0.22 && p95 < 0.72 => SceneClass::Night,
+        _ if p50 < 0.22 && m.p75 < 0.36 => SceneClass::Night,
         _ if sun => SceneClass::Sunset,
-        _ if sp > 0.76 && m.p25 < 0.24 && (p95 > 0.86 || clip_hi > 0.025) => SceneClass::Backlit,
+        _ if sp > 0.76 && m.p25 < 0.24 && m.p75 > 0.42 && (p95 > 0.86 || clip_hi > 0.025) => {
+            SceneClass::Backlit
+        }
         _ if sp < 0.48 => SceneClass::Flat,
         _ if well && clip_hi < 0.02 => SceneClass::WellExposed,
         _ => SceneClass::General,
@@ -271,22 +274,32 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
         m.illuminant_rgb[c] = if use_neu { 0.60 * sog + 0.40 * nm } else { sog };
     }
 
-    m.focus = compute_focus_analysis(raw, w, h, m.estimated_noise_raw);
+    let (focus, tile_sharpness) =
+        compute_focus_analysis_with_tiles(raw, w, h, m.estimated_noise_raw);
+    m.focus = focus;
     m.sharpness = m.focus.sharpness;
     m.blurriness = m.focus.blurriness;
 
     let pct = |f| find_bin_percentile(&m.histogram.luma, px_cnt, f);
-    let (p02, p98) = (pct(0.02), pct(0.98));
+    let (p02, p90, p98) = (pct(0.02), pct(0.90), pct(0.98));
     (m.p01, m.p05, m.p25, m.p50) = (pct(0.01), pct(0.05), pct(0.25), pct(0.50));
     (m.p75, m.p95, m.p99) = (pct(0.75), pct(0.95), pct(0.99));
 
-    m.exposure = compute_exposure_analysis(raw, w, h, p02, p98);
+    let exp_ctx = ExposureContext {
+        luma_hist: &m.histogram.luma,
+        tile_sharpness: &tile_sharpness,
+        p02,
+        p25: m.p25,
+        p50: m.p50,
+        p75: m.p75,
+        p90,
+        p95: m.p95,
+        p98,
+        p99: m.p99,
+    };
+    m.exposure = compute_exposure_analysis_with_context(raw, w, h, &exp_ctx);
     let (inv_px, tot_f) = (100.0 / px_cnt as f64, total as f64);
-    m.overexposed_pct = m
-        .exposure
-        .blown_highlights_pct
-        .max(m.exposure.channel_clipped_highlights_pct * 0.65)
-        .clamp(0.0, 100.0);
+    m.overexposed_pct = m.exposure.blown_highlights_pct.clamp(0.0, 100.0);
     m.underexposed_pct = m.exposure.crushed_shadows_pct.clamp(0.0, 100.0);
     m.brightness = (sum_lum * inv_px).clamp(0.0, 100.0);
     m.mean_saturation = (sum_sat / tot_f * 100.0).clamp(0.0, 100.0);

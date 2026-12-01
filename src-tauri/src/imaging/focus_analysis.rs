@@ -1,32 +1,50 @@
-//! Bokeh-aware, noise-compensated focus analysis and specular-tolerant exposure analysis.
+//! Contrast-invariant, noise-compensated focus, micro-focus, bokeh, and 4-axis motion-blur analysis.
 
 use serde::{Deserialize, Serialize};
 
-const INV_255: f64 = 1.0 / 255.0;
+pub use crate::imaging::exposure_analysis::{
+    compute_exposure_analysis, ExposureAnalysis, ExposureVerdict,
+};
+use crate::imaging::focus_probes::{
+    compute_4axis_motion_blur, detect_pinpoint_stars, gaussian5_separable, hist_pct, immerkaer_at,
+    lap_at, median_f64, probe_native_patch, score_reblur_and_lap, sobel_g2, INV_255, MAD_TO_SIGMA,
+};
+
 const SHARPNESS_MAX_EDGE: u32 = 640;
 const TILE_GRID: usize = 8;
 const TILE_COUNT: usize = TILE_GRID * TILE_GRID;
-const NOISE_LAP_MULT: f64 = 4.65;
-const NOISE_GRAD_MULT: f64 = 1.45;
+const CHROMA_WT: f64 = 0.20;
 
-/// Spatial focus, bokeh, and directional motion-blur diagnostics (`0..=100` scales unless noted).
+/// Semantic focus classification separating sharp, soft, motion-blurred, and unscoreable frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum FocusVerdict {
+    Sharp,
+    Acceptable,
+    Soft,
+    Blurry,
+    MotionBlurred,
+    #[default]
+    Unscoreable,
+}
+
+/// Spatial focus, micro-focus, bokeh, and 4-axis directional motion-blur diagnostics (`0..=100` unless noted).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FocusAnalysis {
-    /// Center-weighted whole-frame sharpness (`0..=100`).
     pub global_sharpness: f64,
-    /// Top-salient tile peak sharpness (`0..=100`) so shallow-DOF portraits score sharp.
     pub subject_sharpness: f64,
-    /// Noise-compensated combined focus score (`0..=100`).
+    pub native_patch_sharpness: f64,
     pub sharpness: f64,
-    /// Complement of combined sharpness (`(100.0 - sharpness).clamp(0.0, 100.0)`).
     pub blurriness: f64,
-    /// Directional Sobel `gx²` vs `gy²` anisotropy on textured tiles (`0..=100`).
+    pub focus_confidence: f64,
+    pub evaluable_tile_fraction: f64,
     pub motion_blur_score: f64,
-    /// Fraction (`0..=1`) of 8×8 tiles that are smoothly soft while peak tiles are crisp.
     pub bokeh_fraction: f64,
-    /// `(col, row)` in `0..8` of the sharpest spatial tile.
+    pub center_sharpness: f64,
+    pub back_focus_suspect: bool,
     pub peak_tile: (u8, u8),
+    pub verdict: FocusVerdict,
 }
 
 impl Default for FocusAnalysis {
@@ -34,294 +52,399 @@ impl Default for FocusAnalysis {
         Self {
             global_sharpness: 0.0,
             subject_sharpness: 0.0,
+            native_patch_sharpness: 0.0,
             sharpness: 0.0,
             blurriness: 100.0,
+            focus_confidence: 0.0,
+            evaluable_tile_fraction: 0.0,
             motion_blur_score: 0.0,
             bokeh_fraction: 0.0,
+            center_sharpness: 0.0,
+            back_focus_suspect: false,
             peak_tile: (0, 0),
+            verdict: FocusVerdict::Unscoreable,
         }
     }
 }
 
-/// Specular-tolerant highlight/shadow clipping and dynamic range diagnostics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ExposureAnalysis {
-    /// Contiguous blown highlights (`0..=100%`), excluding isolated 1-2px specular glints.
-    pub blown_highlights_pct: f64,
-    /// Any single RGB channel `>= 252` (`0..=100%`).
-    pub channel_clipped_highlights_pct: f64,
-    /// Isolated 1-2px bright specular glints excluded from `blown_highlights_pct` (`0..=100%`).
-    pub specular_glint_pct: f64,
-    /// Deep crushed shadows where luma `<= 5` and max channel `<= 8` (`0..=100%`).
-    pub crushed_shadows_pct: f64,
-    /// Any single RGB channel `<= 3` (`0..=100%`).
-    pub channel_clipped_shadows_pct: f64,
-    /// Estimated usable EV span `log2((p98 + 0.004) / (p02 + 0.004))`.
-    pub dynamic_range_stops: f64,
-    /// Estimated highlight headroom `log2(1.0 / p98.max(0.01))`.
-    pub highlight_headroom_stops: f64,
+struct YCbCrBuf {
+    y: Vec<f64>,
+    cb: Vec<f64>,
+    cr: Vec<f64>,
+    w: usize,
+    h: usize,
+    p50_luma: f64,
 }
 
 #[derive(Default, Clone, Copy)]
 struct TileAccum {
     cnt: u64,
-    gx2: f64,
-    gy2: f64,
-    gxy: f64,
-    g2: f64,
-    lap_sum: f64,
-    lap2_sum: f64,
+    g2_yo: f64,
+    g2_co: f64,
+    g2_yb: f64,
+    g2_cb: f64,
+    l1: f64,
+    l2: f64,
+    lc2: f64,
+    y1: f64,
+    y2: f64,
+    cb1: f64,
+    cb2: f64,
+    cr1: f64,
+    cr2: f64,
 }
 
-#[inline]
-fn luma_u8(r: u8, g: u8, b: u8) -> f64 {
-    (0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64) * INV_255
-}
-
-#[inline]
-fn luma_10k(r: u8, g: u8, b: u8) -> u32 {
-    2126 * r as u32 + 7152 * g as u32 + 722 * b as u32
-}
-
-#[inline]
-fn is_blown_rgb(r: u8, g: u8, b: u8) -> bool {
-    (r >= 251 && g >= 251 && b >= 251) || luma_10k(r, g, b) >= 2_500_000
-}
-
-fn downscale_luma(raw: &[u8], w: u32, h: u32) -> (Vec<f64>, usize, usize, f64) {
+fn downscale_area_ycbcr(raw: &[u8], w: u32, h: u32) -> YCbCrBuf {
     let sc = (SHARPNESS_MAX_EDGE as f64 / w.max(h).max(1) as f64).min(1.0);
-    let sw = (w as f64 * sc).round() as usize;
-    let sh = (h as f64 * sc).round() as usize;
-    if sw < 3 || sh < 3 {
-        return (Vec::new(), sw, sh, 1.0);
-    }
-    let (wu, hu) = (w as usize, h as usize);
-    let mut luma = Vec::with_capacity(sw * sh);
-    let mut total_samples = 0u64;
-    let span = |i: usize, s: usize, d: usize| {
-        let a = i * s / d;
-        let b = ((i + 1) * s / d).clamp(a + 1, s);
-        (a..b).step_by(((b - a) / 4).max(1))
-    };
+    let sw = ((w as f64 * sc).round() as usize).max(1);
+    let sh = ((h as f64 * sc).round() as usize).max(1);
+    let (wu, hu, n) = (w as usize, h as usize, sw * sh);
+    let (mut y, mut cb, mut cr) = (
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+    );
+    let mut hist = [0u32; 256];
     for dy in 0..sh {
+        let y0 = dy * hu / sh;
+        let y1 = ((dy + 1) * hu / sh).clamp(y0 + 1, hu);
         for dx in 0..sw {
-            let (mut sum, mut cnt) = (0.0, 0u32);
-            for y in span(dy, hu, sh) {
-                for x in span(dx, wu, sw) {
-                    let o = (y * wu + x) * 3;
-                    sum += luma_u8(raw[o], raw[o + 1], raw[o + 2]);
+            let x0 = dx * wu / sw;
+            let x1 = ((dx + 1) * wu / sw).clamp(x0 + 1, wu);
+            let (mut sr, mut sg, mut sb, mut cnt) = (0u64, 0u64, 0u64, 0u64);
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let o = (sy * wu + sx) * 3;
+                    sr += raw[o] as u64;
+                    sg += raw[o + 1] as u64;
+                    sb += raw[o + 2] as u64;
                     cnt += 1;
                 }
             }
-            total_samples += cnt as u64;
-            luma.push(sum / cnt.max(1) as f64);
+            let inv = INV_255 / cnt.max(1) as f64;
+            let (rf, gf, bf) = (sr as f64 * inv, sg as f64 * inv, sb as f64 * inv);
+            let yv = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+            hist[(yv * 255.0 + 0.5).clamp(0.0, 255.0) as usize] += 1;
+            y.push(yv);
+            cb.push((bf - yv) * 0.5389);
+            cr.push((rf - yv) * 0.6350);
         }
     }
-    let avg_samples = (total_samples as f64 / (sw * sh) as f64).max(1.0);
-    (luma, sw, sh, avg_samples)
+    YCbCrBuf {
+        y,
+        cb,
+        cr,
+        w: sw,
+        h: sh,
+        p50_luma: hist_pct(&hist, n as u64, 0.50),
+    }
 }
 
-/// Computes bokeh-aware, noise-compensated focus, sharpness, and directional motion-blur metrics.
+fn estimate_unclipped_noise(buf: &YCbCrBuf, yb: &[f64]) -> (f64, f64) {
+    let (w, h) = (buf.w, buf.h);
+    let mut ty_vals: Vec<Vec<f64>> = (0..TILE_COUNT).map(|_| Vec::new()).collect();
+    let mut tc_vals: Vec<Vec<f64>> = (0..TILE_COUNT).map(|_| Vec::new()).collect();
+    for r in 1..(h - 1) {
+        let ty = ((r * TILE_GRID) / h).min(TILE_GRID - 1);
+        let (u, m, d) = ((r - 1) * w, r * w, (r + 1) * w);
+        for x in 1..(w - 1) {
+            let unclipped = [
+                buf.y[m + x],
+                buf.y[u + x],
+                buf.y[d + x],
+                buf.y[m + x - 1],
+                buf.y[m + x + 1],
+            ]
+            .into_iter()
+            .all(|v| (0.02..0.98).contains(&v));
+            if !unclipped {
+                continue;
+            }
+            let g_o =
+                (buf.y[m + x + 1] - buf.y[m + x - 1]).abs() + (buf.y[d + x] - buf.y[u + x]).abs();
+            let g_b = (yb[m + x + 1] - yb[m + x - 1]).abs() + (yb[d + x] - yb[u + x]).abs();
+            if g_o >= 0.12 && g_b >= 0.08 {
+                continue;
+            }
+            let ti = ty * TILE_GRID + ((x * TILE_GRID) / w).min(TILE_GRID - 1);
+            ty_vals[ti].push(immerkaer_at(&buf.y, w, r, x));
+            tc_vals[ti]
+                .push(0.5 * (immerkaer_at(&buf.cb, w, r, x) + immerkaer_at(&buf.cr, w, r, x)));
+        }
+    }
+    let (mut ym, mut cm) = (
+        Vec::with_capacity(TILE_COUNT),
+        Vec::with_capacity(TILE_COUNT),
+    );
+    for ti in 0..TILE_COUNT {
+        if ty_vals[ti].len() >= 16 {
+            ym.push(median_f64(&mut ty_vals[ti]) * MAD_TO_SIGMA);
+            cm.push(median_f64(&mut tc_vals[ti]) * MAD_TO_SIGMA);
+        }
+    }
+    if ym.is_empty() {
+        return (0.0, 0.0);
+    }
+    ym.sort_by(|a, b| a.total_cmp(b));
+    cm.sort_by(|a, b| a.total_cmp(b));
+    let p15 = ((ym.len() - 1) * 15) / 100;
+    (ym[p15], cm[p15])
+}
+
+fn verdict_from_scores(sharpness: f64, motion_blur: f64, confidence: f64) -> FocusVerdict {
+    if confidence < 0.28 {
+        FocusVerdict::Unscoreable
+    } else if motion_blur >= 60.0 || (motion_blur >= 55.0 && sharpness < 78.0) {
+        FocusVerdict::MotionBlurred
+    } else if sharpness >= 68.0 {
+        FocusVerdict::Sharp
+    } else if sharpness >= 48.0 {
+        FocusVerdict::Acceptable
+    } else if sharpness >= 30.0 {
+        FocusVerdict::Soft
+    } else {
+        FocusVerdict::Blurry
+    }
+}
+
+pub(crate) fn compute_focus_analysis_with_tiles(
+    raw: &[u8],
+    w: u32,
+    h: u32,
+    _estimated_noise_raw: f64,
+) -> (FocusAnalysis, [f64; TILE_COUNT]) {
+    let (wu, hu) = (w as usize, h as usize);
+    if wu == 0 || hu == 0 || raw.len() < wu.saturating_mul(hu) * 3 {
+        return (FocusAnalysis::default(), [0.0; TILE_COUNT]);
+    }
+    let buf = downscale_area_ycbcr(raw, w, h);
+    let (sw, sh) = (buf.w, buf.h);
+    if sw < 3 || sh < 3 {
+        return (FocusAnalysis::default(), [0.0; TILE_COUNT]);
+    }
+    let yb = gaussian5_separable(&buf.y, sw, sh);
+    let cbb = gaussian5_separable(&buf.cb, sw, sh);
+    let crb = gaussian5_separable(&buf.cr, sw, sh);
+    let (est_ny, est_nc) = estimate_unclipped_noise(&buf, &yb);
+    let (ny2, nc2) = (est_ny * est_ny, est_nc * est_nc);
+
+    let mut tiles = [TileAccum::default(); TILE_COUNT];
+    for r in 1..(sh - 1) {
+        let ty = ((r * TILE_GRID) / sh).min(TILE_GRID - 1);
+        for x in 1..(sw - 1) {
+            let ti = ty * TILE_GRID + ((x * TILE_GRID) / sw).min(TILE_GRID - 1);
+            let a = &mut tiles[ti];
+            let (ly, lcb, lcr, i) = (
+                lap_at(&buf.y, sw, r, x),
+                lap_at(&buf.cb, sw, r, x),
+                lap_at(&buf.cr, sw, r, x),
+                r * sw + x,
+            );
+            a.cnt += 1;
+            a.g2_yo += sobel_g2(&buf.y, sw, r, x);
+            a.g2_yb += sobel_g2(&yb, sw, r, x);
+            a.g2_co += sobel_g2(&buf.cb, sw, r, x) + sobel_g2(&buf.cr, sw, r, x);
+            a.g2_cb += sobel_g2(&cbb, sw, r, x) + sobel_g2(&crb, sw, r, x);
+            a.l1 += ly;
+            a.l2 += ly * ly;
+            a.lc2 += lcb * lcb + lcr * lcr;
+            a.y1 += buf.y[i];
+            a.y2 += buf.y[i] * buf.y[i];
+            a.cb1 += buf.cb[i];
+            a.cb2 += buf.cb[i] * buf.cb[i];
+            a.cr1 += buf.cr[i];
+            a.cr2 += buf.cr[i] * buf.cr[i];
+        }
+    }
+
+    let eval_thresh = 0.008_f64.max(est_ny * 2.4);
+    let bokeh_thresh = 0.0010_f64.max(est_ny * 1.5);
+    let mut tile_sharp = [0.0_f64; TILE_COUNT];
+    let mut eval_tiles: Vec<(f64, f64, u8, u8)> = Vec::with_capacity(TILE_COUNT);
+    let (mut smooth_nonsky, mut active, mut max_coarse) = (0usize, 0usize, 0.0_f64);
+
+    for (ti, a) in tiles.iter().enumerate() {
+        if a.cnt == 0 {
+            continue;
+        }
+        active += 1;
+        let inv = 1.0 / a.cnt as f64;
+        let rms_o = ((a.g2_yo * inv - 1.875 * ny2).max(0.0)
+            + CHROMA_WT * (a.g2_co * inv - 3.75 * nc2).max(0.0))
+        .sqrt();
+        let rms_b = ((a.g2_yb * inv - 0.185 * ny2).max(0.0)
+            + CHROMA_WT * (a.g2_cb * inv - 0.37 * nc2).max(0.0))
+        .sqrt();
+        max_coarse = max_coarse.max(rms_b);
+        let (my, mcb, mcr) = (a.y1 * inv, a.cb1 * inv, a.cr1 * inv);
+        if rms_b >= eval_thresh {
+            let lap_var = ((a.l2 * inv - (a.l1 * inv).powi(2)) - 25.0 * ny2).max(0.0)
+                + CHROMA_WT * (a.lc2 * inv - 50.0 * nc2).max(0.0);
+            let y_var = ((a.y2 * inv - my * my) - ny2).max(0.0);
+            let c_var =
+                ((a.cb2 * inv - mcb * mcb) + (a.cr2 * inv - mcr * mcr) - 2.0 * nc2).max(0.0);
+            let sc = score_reblur_and_lap(rms_o, rms_b, lap_var, y_var + CHROMA_WT * c_var);
+            tile_sharp[ti] = sc;
+            eval_tiles.push((sc, rms_b, (ti % TILE_GRID) as u8, (ti / TILE_GRID) as u8));
+        } else if rms_b >= bokeh_thresh && !(my > 0.30 && mcb > 0.035 && mcr < 0.01) {
+            smooth_nonsky += 1;
+        }
+    }
+
+    let n_eval = eval_tiles.len();
+    let eval_frac = (n_eval as f64 / active.max(1) as f64).clamp(0.0, 1.0);
+    let motion_blur_score = compute_4axis_motion_blur(&buf.y, sw, sh, est_ny);
+
+    if buf.p50_luma < 0.18 && eval_frac < 0.15 {
+        if let Some((ss, scnt)) = detect_pinpoint_stars(raw, wu, hu) {
+            let conf = (0.45 + 0.05 * scnt.min(10) as f64).clamp(0.45, 0.90);
+            return (
+                FocusAnalysis {
+                    global_sharpness: ss,
+                    subject_sharpness: ss,
+                    native_patch_sharpness: ss,
+                    sharpness: ss,
+                    blurriness: (100.0 - ss).clamp(0.0, 100.0),
+                    focus_confidence: conf,
+                    evaluable_tile_fraction: eval_frac,
+                    motion_blur_score,
+                    bokeh_fraction: 0.0,
+                    center_sharpness: ss,
+                    back_focus_suspect: false,
+                    peak_tile: (3, 3),
+                    verdict: verdict_from_scores(ss, motion_blur_score, conf),
+                },
+                [ss; TILE_COUNT],
+            );
+        }
+    }
+
+    if eval_tiles.is_empty() {
+        let (focus_confidence, verdict) = if est_ny >= 0.035 {
+            (
+                (0.35 + (est_ny - 0.035) * 4.0).clamp(0.35, 0.70),
+                FocusVerdict::Blurry,
+            )
+        } else {
+            (
+                (max_coarse / 0.008).clamp(0.0, 1.0) * 0.20,
+                FocusVerdict::Unscoreable,
+            )
+        };
+        return (
+            FocusAnalysis {
+                focus_confidence,
+                motion_blur_score,
+                verdict,
+                ..FocusAnalysis::default()
+            },
+            tile_sharp,
+        );
+    }
+
+    eval_tiles.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (peak_s, peak_tile) = (eval_tiles[0].0, (eval_tiles[0].2, eval_tiles[0].3));
+    let global_sharpness =
+        (eval_tiles.iter().map(|t| t.0).sum::<f64>() / n_eval as f64).clamp(0.0, 100.0);
+    let top_k = ((n_eval as f64 * 0.25).ceil() as usize).clamp(1, 8);
+    let subject_sharpness =
+        (eval_tiles.iter().take(top_k).map(|t| t.0).sum::<f64>() / top_k as f64).clamp(0.0, 100.0);
+
+    let (mut c_sum, mut c_cnt, mut outer) = (0.0, 0usize, Vec::new());
+    for &(sc, _, tx, ty) in &eval_tiles {
+        if (2..=5).contains(&tx) && (2..=5).contains(&ty) {
+            c_sum += sc;
+            c_cnt += 1;
+        } else {
+            outer.push(sc);
+        }
+    }
+    let center_sharpness = if c_cnt > 0 {
+        (c_sum / c_cnt as f64).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let outer_top = if outer.is_empty() {
+        0.0
+    } else {
+        outer.iter().take(4).sum::<f64>() / outer.len().min(4) as f64
+    };
+    let back_focus_suspect = c_cnt > 0 && center_sharpness < 38.0 && outer_top >= 65.0;
+
+    let peak_gate = ((peak_s - 35.0) / 20.0).clamp(0.0, 1.0);
+    let soft_eval = eval_tiles
+        .iter()
+        .filter(|t| t.0 < (peak_s * 0.35).min(30.0))
+        .count();
+    let bokeh_fraction =
+        (((soft_eval + smooth_nonsky) as f64 / (n_eval + smooth_nonsky).max(1) as f64) * peak_gate)
+            .clamp(0.0, 1.0);
+
+    let mut centers: Vec<(usize, usize)> = eval_tiles
+        .iter()
+        .take(2)
+        .map(|&(_, _, tx, ty)| {
+            (
+                ((tx as usize * 2 + 1) * wu) / 16,
+                ((ty as usize * 2 + 1) * hu) / 16,
+            )
+        })
+        .collect();
+    let ic = (wu / 2, hu / 2);
+    if !centers
+        .iter()
+        .any(|&(cx, cy)| cx.abs_diff(ic.0) < 64 && cy.abs_diff(ic.1) < 64)
+    {
+        centers.push(ic);
+    }
+    let mut p_scores: Vec<f64> = centers
+        .into_iter()
+        .filter_map(|(cx, cy)| probe_native_patch(raw, wu, hu, cx, cy))
+        .collect();
+    p_scores.sort_by(|a, b| b.total_cmp(a));
+    let (native_patch_sharpness, native_valid) = p_scores
+        .first()
+        .copied()
+        .map_or((subject_sharpness, false), |v| (v, true));
+
+    let subj_w = 0.55 + 0.30 * (bokeh_fraction / 0.35).min(1.0);
+    let stage1 = (subj_w * subject_sharpness + (1.0 - subj_w) * global_sharpness).clamp(0.0, 100.0);
+    let sharpness = if w.max(h) >= 1600 && native_valid {
+        (0.75 * stage1 + 0.25 * native_patch_sharpness).clamp(0.0, 100.0)
+    } else {
+        stage1
+    };
+    let mean_coarse = eval_tiles.iter().map(|t| t.1).sum::<f64>() / n_eval as f64;
+    let snr_conf = ((mean_coarse / eval_thresh.max(1e-6)) - 0.8).clamp(0.0, 1.5) / 1.5;
+    let focus_confidence =
+        (0.25 + 0.55 * (n_eval as f64 / 4.0).min(1.0) + 0.20 * snr_conf).clamp(0.30, 1.0);
+
+    (
+        FocusAnalysis {
+            global_sharpness,
+            subject_sharpness,
+            native_patch_sharpness,
+            sharpness,
+            blurriness: (100.0 - sharpness).clamp(0.0, 100.0),
+            focus_confidence,
+            evaluable_tile_fraction: eval_frac,
+            motion_blur_score,
+            bokeh_fraction,
+            center_sharpness,
+            back_focus_suspect,
+            peak_tile,
+            verdict: verdict_from_scores(sharpness, motion_blur_score, focus_confidence),
+        },
+        tile_sharp,
+    )
+}
+
+/// Computes contrast-invariant, noise-compensated focus, micro-focus, bokeh, and motion-blur metrics.
 pub fn compute_focus_analysis(
     raw: &[u8],
     w: u32,
     h: u32,
     estimated_noise_raw: f64,
 ) -> FocusAnalysis {
-    let px_cnt = (w as usize).saturating_mul(h as usize);
-    if px_cnt == 0 || raw.len() < px_cnt * 3 {
-        return FocusAnalysis::default();
-    }
-    let (luma, sw, sh, avg_samples) = downscale_luma(raw, w, h);
-    if sw < 3 || sh < 3 {
-        return FocusAnalysis::default();
-    }
-
-    let noise_clean = if estimated_noise_raw.is_finite() {
-        estimated_noise_raw.max(0.0)
-    } else {
-        0.0
-    };
-    let eff_noise = noise_clean / avg_samples.powf(0.35);
-    let noise_lap_floor = (eff_noise * NOISE_LAP_MULT).powi(2);
-    let noise_grad_floor = eff_noise * NOISE_GRAD_MULT;
-    let noise_g2_axis = 0.5 * noise_grad_floor * noise_grad_floor;
-
-    let mut tiles = [TileAccum::default(); TILE_COUNT];
-    for y in 1..(sh - 1) {
-        let ty = ((y * TILE_GRID) / sh).min(TILE_GRID - 1);
-        let p = &luma[(y - 1) * sw..];
-        let (u, m, d) = (p, &p[sw..], &p[2 * sw..]);
-        for x in 1..(sw - 1) {
-            let tx = ((x * TILE_GRID) / sw).min(TILE_GRID - 1);
-            let (xl, xr) = (x - 1, x + 1);
-            let gx = (u[xr] - u[xl] + 2.0 * (m[xr] - m[xl]) + d[xr] - d[xl]) * 0.25;
-            let gy = (d[xl] + 2.0 * d[x] + d[xr] - u[xl] - 2.0 * u[x] - u[xr]) * 0.25;
-            let lap = u[x] + d[x] + m[xl] + m[xr] - 4.0 * m[x];
-            let acc = &mut tiles[ty * TILE_GRID + tx];
-            acc.cnt += 1;
-            acc.gx2 += gx * gx;
-            acc.gy2 += gy * gy;
-            acc.gxy += gx * gy;
-            acc.g2 += gx * gx + gy * gy;
-            acc.lap_sum += lap;
-            acc.lap2_sum += lap * lap;
-        }
-    }
-
-    let mut tile_scores: Vec<(f64, f64, u8, u8)> = Vec::with_capacity(TILE_COUNT);
-    let (mut gw_sum, mut gw_wt) = (0.0, 0.0);
-    let (mut dir_a, mut dir_b, mut dir_c) = (0.0, 0.0, 0.0);
-
-    for (idx, acc) in tiles.iter().enumerate() {
-        if acc.cnt == 0 {
-            continue;
-        }
-        let inv_n = 1.0 / acc.cnt as f64;
-        let t_rms = ((acc.g2 * inv_n).sqrt() - noise_grad_floor).max(0.0);
-        let lap_mean = acc.lap_sum * inv_n;
-        let lap_var = ((acc.lap2_sum * inv_n - lap_mean * lap_mean) - noise_lap_floor).max(0.0);
-        let score =
-            (100.0 * (1.0 - (-(0.20 * t_rms + 2.2 * lap_var) / 0.065).exp())).clamp(0.0, 100.0);
-
-        let (tx, ty) = ((idx % TILE_GRID) as u8, (idx / TILE_GRID) as u8);
-        let in_center = (2..=5).contains(&tx) && (2..=5).contains(&ty);
-        let center_wt = if in_center { 1.35 } else { 1.0 };
-        tile_scores.push((score, score * center_wt, tx, ty));
-        gw_sum += score * center_wt;
-        gw_wt += center_wt;
-
-        if t_rms >= 0.008 {
-            dir_a += (acc.gx2 * inv_n - noise_g2_axis).max(0.0);
-            dir_b += (acc.gy2 * inv_n - noise_g2_axis).max(0.0);
-            dir_c += acc.gxy * inv_n;
-        }
-    }
-
-    if tile_scores.is_empty() {
-        return FocusAnalysis::default();
-    }
-
-    let global_sharpness = (gw_sum / gw_wt.max(1e-9)).clamp(0.0, 100.0);
-    let peak = tile_scores
-        .iter()
-        .copied()
-        .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
-        .unwrap_or((0.0, 0.0, 0, 0));
-    let (peak_sharpness, peak_tile) = (peak.0, (peak.2, peak.3));
-
-    tile_scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let top_k = ((tile_scores.len() as f64 * 0.20).ceil() as usize).clamp(1, 12);
-    let subject_sharpness =
-        (tile_scores.iter().take(top_k).map(|t| t.0).sum::<f64>() / top_k as f64).clamp(0.0, 100.0);
-
-    let bokeh_fraction = if peak_sharpness >= 40.0 {
-        let soft_thresh = (peak_sharpness * 0.35).min(30.0);
-        let soft_cnt = tile_scores.iter().filter(|t| t.0 < soft_thresh).count();
-        (soft_cnt as f64 / tile_scores.len() as f64).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-
-    let subj_weight = 0.50 + 0.28 * (bokeh_fraction / 0.35).min(1.0);
-    let sharpness = (subj_weight * subject_sharpness + (1.0 - subj_weight) * global_sharpness)
-        .clamp(0.0, 100.0);
-    let blurriness = (100.0 - sharpness).clamp(0.0, 100.0);
-
-    let dir_trace = dir_a + dir_b;
-    let motion_blur_score = if dir_trace > 1e-8 {
-        let coherence = ((dir_a - dir_b).hypot(2.0 * dir_c) / dir_trace).clamp(0.0, 1.0);
-        (coherence * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-
-    FocusAnalysis {
-        global_sharpness,
-        subject_sharpness,
-        sharpness,
-        blurriness,
-        motion_blur_score,
-        bokeh_fraction,
-        peak_tile,
-    }
-}
-
-/// Computes specular-tolerant blown highlights, crushed shadows, and usable EV dynamic range.
-pub fn compute_exposure_analysis(
-    raw: &[u8],
-    w: u32,
-    h: u32,
-    p02: f64,
-    p98: f64,
-) -> ExposureAnalysis {
-    let (wu, hu) = (w as usize, h as usize);
-    let px_cnt = wu.saturating_mul(hu);
-    if px_cnt == 0 || raw.len() < px_cnt * 3 {
-        return ExposureAnalysis::default();
-    }
-
-    let (mut blown_contig, mut specular_glints, mut ch_hi) = (0u64, 0u64, 0u64);
-    let (mut crushed, mut ch_lo) = (0u64, 0u64);
-
-    for y in 0..hu {
-        let row_off = y * wu;
-        let y_lo = y.saturating_sub(1);
-        let y_hi = (y + 1).min(hu - 1);
-        for x in 0..wu {
-            let o = (row_off + x) * 3;
-            let (r, g, b) = (raw[o], raw[o + 1], raw[o + 2]);
-            let mx = r.max(g).max(b);
-            let mn = r.min(g).min(b);
-            ch_hi += u64::from(mx >= 252);
-            ch_lo += u64::from(mn <= 3);
-
-            if mx <= 8 && luma_10k(r, g, b) <= 50_000 {
-                crushed += 1;
-            }
-
-            if is_blown_rgb(r, g, b) {
-                let x_lo = x.saturating_sub(1);
-                let x_hi = (x + 1).min(wu - 1);
-                let mut nbr_blown = 0u8;
-                'nbr: for ny in y_lo..=y_hi {
-                    let nrow = ny * wu;
-                    for nx in x_lo..=x_hi {
-                        if nx == x && ny == y {
-                            continue;
-                        }
-                        let no = (nrow + nx) * 3;
-                        if is_blown_rgb(raw[no], raw[no + 1], raw[no + 2]) {
-                            nbr_blown += 1;
-                            if nbr_blown >= 2 {
-                                break 'nbr;
-                            }
-                        }
-                    }
-                }
-                if nbr_blown >= 2 {
-                    blown_contig += 1;
-                } else {
-                    specular_glints += 1;
-                }
-            }
-        }
-    }
-
-    let inv_px = 100.0 / px_cnt as f64;
-    let p02_c = p02.clamp(0.0, 1.0);
-    let p98_c = p98.clamp(0.0, 1.0);
-    let dynamic_range_stops = ((p98_c + 0.004) / (p02_c + 0.004)).log2().max(0.0);
-    let highlight_headroom_stops = (1.0 / p98_c.max(0.01)).log2().max(0.0);
-
-    ExposureAnalysis {
-        blown_highlights_pct: (blown_contig as f64 * inv_px).clamp(0.0, 100.0),
-        channel_clipped_highlights_pct: (ch_hi as f64 * inv_px).clamp(0.0, 100.0),
-        specular_glint_pct: (specular_glints as f64 * inv_px).clamp(0.0, 100.0),
-        crushed_shadows_pct: (crushed as f64 * inv_px).clamp(0.0, 100.0),
-        channel_clipped_shadows_pct: (ch_lo as f64 * inv_px).clamp(0.0, 100.0),
-        dynamic_range_stops,
-        highlight_headroom_stops,
-    }
+    compute_focus_analysis_with_tiles(raw, w, h, estimated_noise_raw).0
 }
