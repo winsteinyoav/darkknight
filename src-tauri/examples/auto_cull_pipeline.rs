@@ -1,23 +1,35 @@
-//! Headless auto-cull, burst deduplication, and personal grade pipeline example.
+//! Headless auto-cull, burst deduplication, personal grade, and batch export pipeline example.
 //!
 //! Run without GUI/Tauri dependencies from `src-tauri/`:
 //! ```bash
 //! cargo run --no-default-features --example auto_cull_pipeline -- ./shoot
-//! cargo run --no-default-features --example auto_cull_pipeline -- ./shoot --apply
+//! cargo run --no-default-features --example auto_cull_pipeline -- ./shoot --apply --export ./deliverables
 //! ```
 
 use std::env;
 use std::path::PathBuf;
 
-use darkknight_lib::sdk::{Catalog, ColorLabel, SceneClass, SimilarityConfig};
+use darkknight_lib::sdk::{BatchExportConfig, Catalog, ColorLabel, SceneClass, SimilarityConfig};
 
 fn main() -> Result<(), String> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let apply = args.iter().any(|a| a == "--apply");
-    let folder_arg = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .map(PathBuf::from);
+    let mut apply = false;
+    let mut export_dir: Option<PathBuf> = None;
+    let mut folder_arg: Option<PathBuf> = None;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--apply" {
+            apply = true;
+        } else if arg == "--export" {
+            let dir = args
+                .next()
+                .ok_or_else(|| "Missing output directory after --export".to_string())?;
+            export_dir = Some(PathBuf::from(dir));
+        } else if let Some(dir) = arg.strip_prefix("--export=") {
+            export_dir = Some(PathBuf::from(dir));
+        } else if !arg.starts_with("--") && folder_arg.is_none() {
+            folder_arg = Some(PathBuf::from(arg));
+        }
+    }
 
     let mut catalog = match folder_arg {
         Some(folder) => {
@@ -37,13 +49,16 @@ fn main() -> Result<(), String> {
         analyzed
     );
 
-    // 1. Technical quality cull: reject blurry or severely clipped frames.
+    // 1. Bokeh-aware & specular-tolerant technical quality cull.
     for photo in catalog.unflagged_mut() {
-        if photo.blurriness()? > 68.0 {
+        if photo.is_blurry(68.0)? {
             photo.reject().tag("auto-blur");
             continue;
         }
-        if photo.overexposed()? >= 12.0 || photo.underexposed()? >= 25.0 {
+        if photo.has_shallow_dof()? {
+            photo.tag("shallow-dof");
+        }
+        if photo.blown_highlights()? >= 12.0 || photo.crushed_shadows()? >= 25.0 {
             photo.reject().tag("auto-clipped");
         }
     }
@@ -101,6 +116,19 @@ fn main() -> Result<(), String> {
         println!("Committed changes atomically: {summary:?}");
     } else {
         println!("Dry-run only — SQLite catalog unchanged. Re-run with --apply to commit.");
+    }
+
+    // 5. Optionally batch-export all picked keepers in parallel with longest-edge resize.
+    if let Some(out_dir) = export_dir {
+        let cfg = BatchExportConfig::jpeg()
+            .with_quality(90)
+            .with_max_edge(2048)
+            .with_naming_template("{name}_web");
+        let res = catalog.export_picked(&out_dir, cfg)?;
+        println!(
+            "Exported {}/{} picked photos to {} ({} failed).",
+            res.succeeded_count, res.total_count, res.output_dir, res.failed_count
+        );
     }
 
     Ok(())
