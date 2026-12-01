@@ -38,14 +38,19 @@
 //! }
 //! ```
 
+pub mod auto_straighten;
 pub mod catalog;
 pub mod photo;
 pub mod reports;
 pub mod similarity;
 
+pub use auto_straighten::detect_auto_straighten_angle;
 pub use catalog::Catalog;
 pub use photo::{ExportConfig, Photo};
-pub use reports::{BatchExportConfig, CommitSummary, CullSummary, DryRunPhotoChange, DryRunReport};
+pub use reports::{
+    AutoStraightenResult, BatchExportConfig, CommitSummary, CullSummary, DryRunPhotoChange,
+    DryRunReport, RankedPhoto,
+};
 pub use similarity::{SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig};
 
 pub use crate::imaging::auto_adjust::AutoStyle;

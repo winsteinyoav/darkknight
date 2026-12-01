@@ -23,10 +23,12 @@ import {
   extractEmbeddedJpeg,
   parseCr3BytesForBrowser,
   readFileAsUint8Array,
+  readJpegExifOrientation,
   shouldApplyManualOrientation,
   sniffImageDimensions,
   uint8ArrayToDataUrl,
 } from "./browserCr3Import";
+import { extractWorldwideRawPreviewFromBytes } from "./browserRawPreview";
 import {
   computeOrientedDimensions,
   downscaleImportedDataUrl,
@@ -52,7 +54,7 @@ import {
 } from "./types";
 
 const SUPPORTED_BROWSER_IMPORT_EXTS = new Set([
-  "cr3", "cr2", "dng", "nef", "arw", "raf", "orf", "rw2",
+  "cr3", "cr2", "dng", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
   "jpg", "jpeg", "png", "webp",
 ]);
 
@@ -283,19 +285,32 @@ export function createBrowserCatalogMethods(
             mimeType = "image/svg+xml";
           }
         } else {
-          const embedded = extractEmbeddedJpeg(bytes);
-          if (embedded) {
+          const worldwide = extractWorldwideRawPreviewFromBytes(bytes, file.name);
+          const embedded = worldwide?.jpegBytes ?? extractEmbeddedJpeg(bytes);
+          const rawOrientation =
+            worldwide?.orientation ?? (embedded ? readJpegExifOrientation(embedded) ?? 1 : 1);
+          if (embedded && embedded.length > 0) {
             const dims = sniffImageDimensions(embedded);
             if (dims) { width = dims.width; height = dims.height; }
+            const orientedDims = computeOrientedDimensions(width, height, rawOrientation);
+            const manualOrientation = shouldApplyManualOrientation(embedded, rawOrientation)
+              ? rawOrientation
+              : 1;
             const rawUrl = uint8ArrayToDataUrl(embedded, "image/jpeg");
             const resized = await downscaleImportedDataUrl(
-              rawUrl, "image/jpeg", width, height, `${ext.toUpperCase()} RAW`
+              rawUrl,
+              "image/jpeg",
+              width,
+              height,
+              `${ext.toUpperCase()} RAW`,
+              null,
+              manualOrientation
             );
             previewDataUrl = resized.previewDataUrl;
             thumbnailDataUrl = resized.thumbnailDataUrl;
-            width = resized.width;
-            height = resized.height;
             mimeType = resized.mimeType;
+            width = orientedDims.width;
+            height = orientedDims.height;
           } else {
             previewDataUrl = createNeutralRawPlaceholderDataUrl(
               `${ext.toUpperCase()} RAW`, 480, 320

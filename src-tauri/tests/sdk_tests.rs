@@ -17,8 +17,9 @@ use darkknight_lib::models::{
     SuperResolutionOptions,
 };
 use darkknight_lib::sdk::{
-    lensfun_profile_count, parse_lensfun_xml, total_builtin_lens_profile_count, BatchExportConfig,
-    Catalog, CullSummary, ExportConfig, SimilarGroupKind, SimilarityConfig,
+    lensfun_profile_count, parse_lensfun_xml, total_builtin_lens_profile_count,
+    AutoStraightenResult, BatchExportConfig, Catalog, CullSummary, ExportConfig, ExposureVerdict,
+    FocusVerdict, RankedPhoto, SimilarGroupKind, SimilarityConfig,
 };
 use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use tempfile::TempDir;
@@ -1726,4 +1727,234 @@ fn sdk_v36_catalog_filters_and_apply_auto_lens_profiles() {
     assert!(catalog.by_id("p-sony").expect("sony").is_edited());
     assert!(catalog.by_id("p-nikon").expect("nikon").is_edited());
     assert!(!catalog.by_id("p-unknown").expect("unknown").is_edited());
+}
+
+#[test]
+fn sdk_v40_auto_straighten_detects_tilted_horizon_and_leaves_level_untouched() {
+    let dir = TempDir::new().expect("tempdir");
+
+    let make_horizon = |tilt_deg: f64| -> RgbImage {
+        let rad = tilt_deg.to_radians();
+        let (cos_a, sin_a) = (rad.cos(), rad.sin());
+        let (w, h) = (320u32, 240u32);
+        let (cx, cy) = (f64::from(w) * 0.5, f64::from(h) * 0.5);
+        ImageBuffer::from_fn(w, h, |x, y| {
+            // Signed perpendicular distance below a horizon tilted clockwise by +tilt_deg.
+            let d = (f64::from(y) - cy) * cos_a - (f64::from(x) - cx) * sin_a;
+            let t = ((d + 1.5) / 3.0).clamp(0.0, 1.0);
+            Rgb([
+                (220.0 * (1.0 - t) + 36.0 * t).round() as u8,
+                (230.0 * (1.0 - t) + 48.0 * t).round() as u8,
+                (242.0 * (1.0 - t) + 42.0 * t).round() as u8,
+            ])
+        })
+    };
+
+    write_png(&dir.path().join("tilted_horizon.png"), &make_horizon(4.5));
+    write_png(&dir.path().join("level_horizon.png"), &make_horizon(0.0));
+    write_png(
+        &dir.path().join("blank_flat.png"),
+        &ImageBuffer::from_pixel(160, 120, Rgb([128, 128, 128])),
+    );
+
+    let mut catalog = Catalog::from_folder(dir.path()).expect("from_folder");
+    assert_eq!(catalog.len(), 3);
+
+    // 1. Dry run (apply=false) detects ~ -4.5° correction without staging edit changes.
+    let dry: AutoStraightenResult = {
+        let tilted = catalog
+            .photos_mut()
+            .iter_mut()
+            .find(|p| p.file_name() == "tilted_horizon.png")
+            .expect("tilted photo");
+        let res = tilted.auto_straighten(false).expect("dry auto_straighten");
+        assert!(
+            (res.angle_deg + 4.5).abs() <= 1.2,
+            "expected corrective angle within ±1.2° of -4.5°, got {}",
+            res.angle_deg
+        );
+        assert!(
+            res.confidence > 0.2,
+            "expected confidence > 0.2, got {}",
+            res.confidence
+        );
+        assert!(
+            res.strong_edge_count > 50,
+            "expected > 50 strong edges, got {}",
+            res.strong_edge_count
+        );
+        assert!(!res.applied, "apply=false must report applied == false");
+        assert_eq!(tilted.edits().straighten, 0.0);
+        res
+    };
+    assert!(
+        !catalog.dry_run_summary().has_changes(),
+        "apply=false must not stage any catalog changes"
+    );
+
+    // 2. Apply (apply=true) stages straighten angle on tilted image, leaves level & blank untouched.
+    let (tilted_id, applied_angle) = {
+        let tilted = catalog
+            .photos_mut()
+            .iter_mut()
+            .find(|p| p.file_name() == "tilted_horizon.png")
+            .expect("tilted photo");
+        let res = tilted.auto_straighten(true).expect("apply auto_straighten");
+        assert!(res.applied);
+        assert!((res.angle_deg - dry.angle_deg).abs() < 1e-4);
+        assert!((tilted.straighten() as f32 - res.angle_deg).abs() < 1e-4);
+        (tilted.id().to_string(), res.angle_deg)
+    };
+
+    for name in ["level_horizon.png", "blank_flat.png"] {
+        let photo = catalog
+            .photos_mut()
+            .iter_mut()
+            .find(|p| p.file_name() == name)
+            .expect("untouched photo");
+        let res = photo
+            .auto_straighten(true)
+            .expect("auto_straighten level/blank");
+        assert_eq!(
+            res.angle_deg, 0.0,
+            "{name} must never be tilted (got {})",
+            res.angle_deg
+        );
+        assert!(!res.applied, "{name} must have applied == false");
+        assert_eq!(photo.edits().straighten, 0.0);
+        if name == "blank_flat.png" {
+            assert_eq!(res.strong_edge_count, 0);
+            assert_eq!(res.confidence, 0.0);
+        }
+    }
+
+    // 3. Commit and reopen from SQLite to verify straighten persists cleanly across sessions.
+    let summary = catalog.commit().expect("commit");
+    assert_eq!(summary.edits_updated, 1);
+
+    let dk_dir = dir.path().join(".darkknight");
+    let reopened = Catalog::open(dk_dir.join("catalog.db"), dk_dir.join("cache")).expect("reopen");
+    let persisted = reopened.by_id(&tilted_id).expect("persisted tilted photo");
+    assert!(
+        (persisted.edits().straighten as f32 - applied_angle).abs() < 1e-4,
+        "expected persisted straighten {} to match applied {}",
+        persisted.edits().straighten,
+        applied_angle
+    );
+    for photo in reopened.photos() {
+        if photo.id() != tilted_id {
+            assert_eq!(photo.edits().straighten, 0.0);
+        }
+    }
+}
+
+#[test]
+fn sdk_v40_catalog_best_photos_ranks_sharp_well_exposed_above_blurry_and_clipped_and_dedups_burst()
+{
+    let dir = TempDir::new().expect("tempdir");
+
+    // 1. Sharp well-exposed keeper with zero-mean 4x4 checkerboard texture over coarse gradient.
+    let base = make_gradient_frame(128, 128, 0);
+    let sharp_keeper = ImageBuffer::from_fn(128, 128, |x, y| {
+        let p = base.get_pixel(x, y);
+        let delta: i16 = if ((x / 4) + (y / 4)) % 2 == 0 {
+            32
+        } else {
+            -32
+        };
+        Rgb([
+            (i16::from(p[0]) + delta).clamp(12, 240) as u8,
+            (i16::from(p[1]) + delta).clamp(12, 240) as u8,
+            (i16::from(p[2]) + delta).clamp(12, 240) as u8,
+        ])
+    });
+    // 2. Near-duplicate slightly softer burst shot sharing the same coarse gradient structure.
+    let burst_soft = box_blur_rgb(&sharp_keeper, 3);
+    // 3. Distinct visually different scene that is globally blurred.
+    let distinct_scene = ImageBuffer::from_fn(128, 128, |x, y| {
+        let r = (220 - (x * 190) / 128) as i16;
+        let g = (200 - (y * 170) / 128) as i16;
+        let b = (40 + (x * 160) / 128) as i16;
+        let delta: i16 = if ((x / 6) + (y / 6)) % 2 == 0 {
+            28
+        } else {
+            -28
+        };
+        Rgb([
+            (r + delta).clamp(18, 235) as u8,
+            (g + delta).clamp(18, 235) as u8,
+            (b + delta).clamp(18, 235) as u8,
+        ])
+    });
+    let globally_blurred = box_blur_rgb(&distinct_scene, 6);
+    // 4. Severely overexposed whiteout frame.
+    let overexposed_whiteout = ImageBuffer::from_pixel(128, 128, Rgb([255, 255, 255]));
+    // 5. Sharp distinct frame that will be flagged Reject to verify exclusion.
+    let rejected_sharp = make_checkerboard(128, 128, 8);
+
+    write_png(&dir.path().join("01_sharp_keeper.png"), &sharp_keeper);
+    write_png(&dir.path().join("02_burst_soft.png"), &burst_soft);
+    write_png(
+        &dir.path().join("03_globally_blurred.png"),
+        &globally_blurred,
+    );
+    write_png(
+        &dir.path().join("04_overexposed_whiteout.png"),
+        &overexposed_whiteout,
+    );
+    write_png(&dir.path().join("05_rejected_sharp.png"), &rejected_sharp);
+
+    let mut catalog = Catalog::from_folder(dir.path()).expect("from_folder");
+    catalog
+        .photos_mut()
+        .iter_mut()
+        .find(|p| p.file_name() == "05_rejected_sharp.png")
+        .expect("rejected fixture")
+        .reject();
+
+    assert!(catalog.best_photos(0).expect("limit 0").is_empty());
+
+    let top2: Vec<RankedPhoto> = catalog.best_photos(2).expect("best_photos(2)");
+    assert_eq!(top2.len(), 2);
+    assert_eq!(top2[0].file_name, "01_sharp_keeper.png");
+    assert_eq!(top2[0].focus_verdict, FocusVerdict::Sharp);
+    assert_eq!(top2[0].exposure_verdict, ExposureVerdict::WellExposed);
+    assert!(
+        top2[0].quality_score > top2[1].quality_score,
+        "expected #1 ({}) > #2 ({})",
+        top2[0].quality_score,
+        top2[1].quality_score
+    );
+    assert!(
+        top2.iter().all(|r| r.file_name != "02_burst_soft.png"),
+        "near-duplicate burst clone must be deduplicated out of best_photos"
+    );
+    assert!(
+        top2.iter().all(|r| r.file_name != "05_rejected_sharp.png"),
+        "Flag::Reject photo must be excluded from best_photos"
+    );
+
+    let all_ranked = catalog.best_photos(10).expect("best_photos(10)");
+    assert_eq!(
+        all_ranked.len(),
+        3,
+        "expected 3 unique non-rejected keepers (burst clone deduplicated, rejected excluded)"
+    );
+    assert_eq!(all_ranked[0].file_name, "01_sharp_keeper.png");
+    assert!(all_ranked[0].sharpness > all_ranked[1].sharpness);
+    assert_eq!(
+        all_ranked.last().expect("last").file_name,
+        "04_overexposed_whiteout.png"
+    );
+    assert_eq!(
+        all_ranked.last().expect("last").exposure_verdict,
+        ExposureVerdict::Overexposed
+    );
+    assert!(all_ranked
+        .windows(2)
+        .all(|w| w[0].quality_score >= w[1].quality_score));
+    assert!(all_ranked
+        .iter()
+        .all(|r| (0.0..=100.0).contains(&r.quality_score)
+            && (0.0..=100.0).contains(&r.exposure_score)));
 }

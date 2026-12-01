@@ -10,9 +10,10 @@ use darkknight_lib::imaging::{
     builtin_lens_profiles, export_photo_file, extract_cr3_preview_jpeg, extract_cr3_thumbnail_jpeg,
     extract_exif, extract_exif_from_png_bytes, extract_exif_from_tiff_bytes, extract_exif_software,
     format_lens_specification, is_cr3_bytes, is_supported_extension, match_lens_profile,
-    normalize_lens_name, parse_cr3_metadata_reader, parse_exif_bytes, parse_exif_software_bytes,
-    parse_lens_profiles_json, resolve_builtin_lens_profile, resolve_canon_lens_fallback,
-    supported_format_for_path, BUILTIN_LENS_PROFILES_JSON, SOFTWARE_TAG,
+    normalize_lens_name, open_analysis_image, parse_cr3_metadata_reader, parse_exif_bytes,
+    parse_exif_software_bytes, parse_lens_profiles_json, resolve_builtin_lens_profile,
+    resolve_canon_lens_fallback, supported_format_for_path, BUILTIN_LENS_PROFILES_JSON,
+    SOFTWARE_TAG,
 };
 use darkknight_lib::models::{
     CameraProfile, ColorLabel, EditSettings, ExifData, ExportColorSpace, ExportFormat,
@@ -20,10 +21,12 @@ use darkknight_lib::models::{
 };
 use darkknight_lib::raw::{
     apply_matrix_3x3, compute_as_shot_kelvin, compute_cam_to_srgb_from_xyz_to_cam,
-    compute_canon_eos_r50_cam_to_srgb, decode_raw_image, demosaic_u16_bayer_bilinear,
-    demosaic_u16_bayer_mhc, is_canon_eos_r50_model, is_raw_extension, is_raw_path, linear_to_srgb,
-    normalize_wb_coeffs, raw_format_for_path, read_raw_dimensions, recover_highlight_pixel,
-    CANON_EOS_R50_COLOR_MATRIX_2_F64, IDENTITY_3X3,
+    compute_canon_eos_r50_cam_to_srgb, decode_raw_image, decode_worldwide_raw_preview_image,
+    demosaic_u16_bayer_bilinear, demosaic_u16_bayer_mhc,
+    extract_raw_preview_jpeg_with_orientation_from_path,
+    extract_raw_preview_jpeg_with_orientation_from_reader, is_canon_eos_r50_model,
+    is_raw_extension, is_raw_path, linear_to_srgb, normalize_wb_coeffs, raw_format_for_path,
+    read_raw_dimensions, recover_highlight_pixel, CANON_EOS_R50_COLOR_MATRIX_2_F64, IDENTITY_3X3,
 };
 use darkknight_lib::xmp::{parse_xmp_sidecar, serialize_xmp_sidecar};
 
@@ -1203,4 +1206,354 @@ fn test_v0281_cr3_prvw_8byte_header_extraction() {
     let fallback_extracted = extract_cr3_preview_jpeg_from_path(&fallback_path)
         .expect("fallback marker-aware scan must extract embedded JPEG from CANON_PRVW_UUID");
     assert_eq!(fallback_extracted, preview_jpeg);
+}
+
+fn create_directional_top_red_bottom_blue_image(width: u32, height: u32) -> RgbImage {
+    let mut img = RgbImage::new(width, height);
+    for y in 0..height {
+        let color = if y < height / 2 {
+            image::Rgb([230, 30, 30])
+        } else {
+            image::Rgb([30, 60, 230])
+        };
+        for x in 0..width {
+            img.put_pixel(x, y, color);
+        }
+    }
+    img
+}
+
+fn inject_app1_orientation_into_jpeg(jpeg: &[u8], orientation: u16, be: bool) -> Vec<u8> {
+    assert!(jpeg.len() >= 2 && jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+    let e16 = |v: u16| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+    let e32 = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+
+    let mut tiff = Vec::with_capacity(26);
+    tiff.extend_from_slice(if be { b"MM" } else { b"II" });
+    tiff.extend_from_slice(&e16(42));
+    tiff.extend_from_slice(&e32(8));
+    tiff.extend_from_slice(&e16(1)); // 1 IFD0 entry
+    tiff.extend_from_slice(&e16(0x0112)); // Orientation
+    tiff.extend_from_slice(&e16(3)); // SHORT
+    tiff.extend_from_slice(&e32(1));
+    tiff.extend_from_slice(&e16(orientation));
+    tiff.extend_from_slice(&[0, 0]);
+    tiff.extend_from_slice(&e32(0)); // next IFD = 0
+
+    let seg_len = (2 + 6 + tiff.len()) as u16;
+    let mut out = Vec::with_capacity(jpeg.len() + seg_len as usize + 2);
+    out.extend_from_slice(&jpeg[..2]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&seg_len.to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+fn build_synthetic_raf(jpeg: &[u8], trailing_sensor_bytes: usize) -> Vec<u8> {
+    let jpeg_offset: u32 = 160;
+    let mut out = vec![0u8; jpeg_offset as usize + jpeg.len() + trailing_sensor_bytes];
+    out[0..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+    out[84..88].copy_from_slice(&jpeg_offset.to_be_bytes());
+    out[88..92].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+    let start = jpeg_offset as usize;
+    out[start..start + jpeg.len()].copy_from_slice(jpeg);
+    out
+}
+
+fn build_synthetic_le_tiff_subifd_raw(
+    orientation: u16,
+    small_thumb_jpeg: &[u8],
+    large_preview_jpeg: &[u8],
+    sensor_gap_bytes: usize,
+) -> Vec<u8> {
+    let ifd0_off: u32 = 8;
+    let ifd1_off: u32 = 40;
+    let subifd_off: u32 = 72;
+    let small_off: u32 = 104;
+    let large_off: u32 = small_off + small_thumb_jpeg.len() as u32 + sensor_gap_bytes as u32;
+
+    let mut out = vec![0u8; large_off as usize + large_preview_jpeg.len()];
+    out[0..2].copy_from_slice(b"II");
+    out[2..4].copy_from_slice(&42u16.to_le_bytes());
+    out[4..8].copy_from_slice(&ifd0_off.to_le_bytes());
+
+    let write_entry = |buf: &mut [u8], pos: usize, tag: u16, ty: u16, cnt: u32, val: u32| {
+        buf[pos..pos + 2].copy_from_slice(&tag.to_le_bytes());
+        buf[pos + 2..pos + 4].copy_from_slice(&ty.to_le_bytes());
+        buf[pos + 4..pos + 8].copy_from_slice(&cnt.to_le_bytes());
+        buf[pos + 8..pos + 12].copy_from_slice(&val.to_le_bytes());
+    };
+
+    // IFD0: Orientation + SubIFDs -> next IFD1
+    let p0 = ifd0_off as usize;
+    out[p0..p0 + 2].copy_from_slice(&2u16.to_le_bytes());
+    write_entry(&mut out, p0 + 2, 0x0112, 3, 1, u32::from(orientation));
+    write_entry(&mut out, p0 + 14, 0x014A, 4, 1, subifd_off);
+    out[p0 + 26..p0 + 30].copy_from_slice(&ifd1_off.to_le_bytes());
+
+    // IFD1: small thumbnail JPEG
+    let p1 = ifd1_off as usize;
+    out[p1..p1 + 2].copy_from_slice(&2u16.to_le_bytes());
+    write_entry(&mut out, p1 + 2, 0x0201, 4, 1, small_off);
+    write_entry(
+        &mut out,
+        p1 + 14,
+        0x0202,
+        4,
+        1,
+        small_thumb_jpeg.len() as u32,
+    );
+    out[p1 + 26..p1 + 30].copy_from_slice(&0u32.to_le_bytes());
+
+    // SubIFD: large preview JPEG
+    let ps = subifd_off as usize;
+    out[ps..ps + 2].copy_from_slice(&2u16.to_le_bytes());
+    write_entry(&mut out, ps + 2, 0x0201, 4, 1, large_off);
+    write_entry(
+        &mut out,
+        ps + 14,
+        0x0202,
+        4,
+        1,
+        large_preview_jpeg.len() as u32,
+    );
+    out[ps + 26..ps + 30].copy_from_slice(&0u32.to_le_bytes());
+
+    out[small_off as usize..small_off as usize + small_thumb_jpeg.len()]
+        .copy_from_slice(small_thumb_jpeg);
+    out[large_off as usize..large_off as usize + large_preview_jpeg.len()]
+        .copy_from_slice(large_preview_jpeg);
+    out
+}
+
+fn build_synthetic_be_tiff_chained_raw(
+    orientation: u16,
+    preview_jpeg: &[u8],
+    use_strip_tags: bool,
+) -> Vec<u8> {
+    let ifd0_off: u32 = 8;
+    let ifd1_off: u32 = 32;
+    let jpeg_off: u32 = if use_strip_tags { 80 } else { 68 };
+
+    let mut out = vec![0u8; jpeg_off as usize + preview_jpeg.len()];
+    out[0..2].copy_from_slice(b"MM");
+    out[2..4].copy_from_slice(&42u16.to_be_bytes());
+    out[4..8].copy_from_slice(&ifd0_off.to_be_bytes());
+
+    let write_short = |buf: &mut [u8], pos: usize, tag: u16, val: u16| {
+        buf[pos..pos + 2].copy_from_slice(&tag.to_be_bytes());
+        buf[pos + 2..pos + 4].copy_from_slice(&3u16.to_be_bytes());
+        buf[pos + 4..pos + 8].copy_from_slice(&1u32.to_be_bytes());
+        buf[pos + 8..pos + 10].copy_from_slice(&val.to_be_bytes());
+    };
+    let write_long = |buf: &mut [u8], pos: usize, tag: u16, val: u32| {
+        buf[pos..pos + 2].copy_from_slice(&tag.to_be_bytes());
+        buf[pos + 2..pos + 4].copy_from_slice(&4u16.to_be_bytes());
+        buf[pos + 4..pos + 8].copy_from_slice(&1u32.to_be_bytes());
+        buf[pos + 8..pos + 12].copy_from_slice(&val.to_be_bytes());
+    };
+
+    // IFD0: Orientation -> next IFD1
+    let p0 = ifd0_off as usize;
+    out[p0..p0 + 2].copy_from_slice(&1u16.to_be_bytes());
+    write_short(&mut out, p0 + 2, 0x0112, orientation);
+    out[p0 + 14..p0 + 18].copy_from_slice(&ifd1_off.to_be_bytes());
+
+    // IFD1: chained preview JPEG (either 0x0201/0x0202 or Compression=7 + 0x0111/0x0117)
+    let p1 = ifd1_off as usize;
+    if use_strip_tags {
+        out[p1..p1 + 2].copy_from_slice(&3u16.to_be_bytes());
+        write_short(&mut out, p1 + 2, 0x0103, 7);
+        write_long(&mut out, p1 + 14, 0x0111, jpeg_off);
+        write_long(&mut out, p1 + 26, 0x0117, preview_jpeg.len() as u32);
+        out[p1 + 38..p1 + 42].copy_from_slice(&0u32.to_be_bytes());
+    } else {
+        out[p1..p1 + 2].copy_from_slice(&2u16.to_be_bytes());
+        write_long(&mut out, p1 + 2, 0x0201, jpeg_off);
+        write_long(&mut out, p1 + 14, 0x0202, preview_jpeg.len() as u32);
+        out[p1 + 26..p1 + 30].copy_from_slice(&0u32.to_be_bytes());
+    }
+
+    out[jpeg_off as usize..jpeg_off as usize + preview_jpeg.len()].copy_from_slice(preview_jpeg);
+    out
+}
+
+#[test]
+fn test_v040_worldwide_raw_o1_embedded_preview_and_exif_orientation_fast_path() {
+    let dir_img = create_directional_top_red_bottom_blue_image(64, 32);
+    let plain_jpeg = encode_test_jpeg(&dir_img, 95);
+    let small_thumb_jpeg = encode_test_jpeg(&create_colorful_rgb_image(16, 12), 70);
+    assert!(
+        plain_jpeg.len() > small_thumb_jpeg.len() && small_thumb_jpeg.len() >= 128,
+        "Test JPEGs must be >= 128 bytes with preview larger than thumbnail"
+    );
+
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Synthetic Fujifilm `.RAF` with rotated APP1 EXIF Orientation=6 (90° CW) + 2 MiB sensor tail
+    let raf_jpeg = inject_app1_orientation_into_jpeg(&plain_jpeg, 6, false);
+    let raf_bytes = build_synthetic_raf(&raf_jpeg, 2 * 1024 * 1024);
+    let mut raf_reader = CountingSeekReader {
+        inner: Cursor::new(&raf_bytes),
+        bytes_read: 0,
+    };
+    let (extracted_raf, raf_ori) =
+        extract_raw_preview_jpeg_with_orientation_from_reader(&mut raf_reader)
+            .expect("Synthetic .RAF preview extraction must succeed");
+    assert_eq!(raf_ori, 6);
+    assert_eq!(extracted_raf, raf_jpeg);
+    assert!(
+        raf_reader.bytes_read < raf_jpeg.len() + 1024,
+        "O(1) .RAF seek reader must skip 2 MiB sensor tail, read {} bytes",
+        raf_reader.bytes_read
+    );
+
+    let raf_path = tmp.path().join("XT5_Portrait.RAF");
+    fs::write(&raf_path, &raf_bytes).unwrap();
+    let raf_decoded = decode_worldwide_raw_preview_image(&raf_path)
+        .expect("decode_worldwide_raw_preview_image must decode .RAF upright");
+    assert_eq!((raf_decoded.width(), raf_decoded.height()), (32, 64));
+    let raf_rgb = raf_decoded.to_rgb8();
+    let right_px = raf_rgb.get_pixel(24, 32).0;
+    let left_px = raf_rgb.get_pixel(8, 32).0;
+    assert!(
+        right_px[0] > 180 && right_px[2] < 80,
+        "Orientation=6 must rotate top red half onto right side, got {:?}",
+        right_px
+    );
+    assert!(
+        left_px[2] > 180 && left_px[0] < 80,
+        "Orientation=6 must rotate bottom blue half onto left side, got {:?}",
+        left_px
+    );
+
+    // 2. Synthetic Little-Endian `.ARW` & `.DNG` (IFD0 Orientation=6, SubIFD 0x014A -> 0x0201/0x0202)
+    //    with a 2 MiB sensor gap skipped in O(1); `open_analysis_image` decodes upright without `rawler`.
+    let arw_bytes =
+        build_synthetic_le_tiff_subifd_raw(6, &small_thumb_jpeg, &plain_jpeg, 2 * 1024 * 1024);
+    let mut arw_reader = CountingSeekReader {
+        inner: Cursor::new(&arw_bytes),
+        bytes_read: 0,
+    };
+    let (extracted_arw, arw_ori) =
+        extract_raw_preview_jpeg_with_orientation_from_reader(&mut arw_reader)
+            .expect("Synthetic LE .ARW SubIFD extraction must succeed");
+    assert_eq!(arw_ori, 6);
+    assert_eq!(extracted_arw, plain_jpeg);
+    assert!(
+        arw_reader.bytes_read < plain_jpeg.len() + 4096,
+        "O(1) TIFF seek reader must skip 2 MiB sensor payload, read {} bytes",
+        arw_reader.bytes_read
+    );
+
+    for name in ["A7IV_Portrait.ARW", "LeicaQ3_Portrait.DNG"] {
+        let p = tmp.path().join(name);
+        fs::write(&p, &arw_bytes).unwrap();
+        let img = open_analysis_image(&p).unwrap_or_else(|e| {
+            panic!("{name}: open_analysis_image must succeed without rawler: {e}")
+        });
+        assert_eq!((img.width(), img.height()), (32, 64), "{name} upright dims");
+        let rgb = img.to_rgb8();
+        let r_px = rgb.get_pixel(24, 32).0;
+        let l_px = rgb.get_pixel(8, 32).0;
+        assert!(
+            r_px[0] > 180 && r_px[2] < 80,
+            "{name}: right half must be red, got {:?}",
+            r_px
+        );
+        assert!(
+            l_px[2] > 180 && l_px[0] < 80,
+            "{name}: left half must be blue, got {:?}",
+            l_px
+        );
+    }
+
+    // 3. Synthetic Big-Endian `.NEF` (`MM\x00\x2A`) with chained IFD1 JPEG preview & Orientation=3 (180°)
+    for (name, use_strips) in [("Z8_Chained.NEF", false), ("Z8_StripJpeg.NEF", true)] {
+        let nef_bytes = build_synthetic_be_tiff_chained_raw(3, &plain_jpeg, use_strips);
+        let nef_path = tmp.path().join(name);
+        fs::write(&nef_path, &nef_bytes).unwrap();
+        let (ext_jpeg, nef_ori) = extract_raw_preview_jpeg_with_orientation_from_path(&nef_path)
+            .unwrap_or_else(|| panic!("{name}: BE NEF preview extraction must succeed"));
+        assert_eq!(nef_ori, 3);
+        assert_eq!(ext_jpeg, plain_jpeg);
+        let nef_img = open_analysis_image(&nef_path)
+            .unwrap_or_else(|e| panic!("{name}: open_analysis_image must succeed: {e}"));
+        assert_eq!((nef_img.width(), nef_img.height()), (64, 32));
+        let rgb = nef_img.to_rgb8();
+        let top_px = rgb.get_pixel(32, 8).0;
+        let bot_px = rgb.get_pixel(32, 24).0;
+        assert!(
+            top_px[2] > 180 && top_px[0] < 80,
+            "{name}: 180° flip puts blue on top, got {:?}",
+            top_px
+        );
+        assert!(
+            bot_px[0] > 180 && bot_px[2] < 80,
+            "{name}: 180° flip puts red on bottom, got {:?}",
+            bot_px
+        );
+    }
+
+    // 4. Truncated, corrupt, cyclic, and non-RAW `.tif` inputs return None safely (zero panics)
+    let corrupt_cases: [(&str, Vec<u8>); 7] = [
+        ("empty.raf", Vec::new()),
+        ("truncated_hdr.raf", b"FUJIFILMCCD-RAW ".to_vec()),
+        ("oob_offset.raf", {
+            let mut b = vec![0u8; 160];
+            b[0..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+            b[84..88].copy_from_slice(&9999u32.to_be_bytes());
+            b[88..92].copy_from_slice(&512u32.to_be_bytes());
+            b
+        }),
+        (
+            "non_jpeg_payload.raf",
+            build_synthetic_raf(&[0x11u8; 256], 0),
+        ),
+        (
+            "corrupt.arw",
+            b"NOT A VALID TIFF CONTAINER 0123456789".to_vec(),
+        ),
+        ("truncated.arw", b"II\x2A\x00\x08\x00\x00\x00".to_vec()),
+        ("cyclic_ifd.arw", {
+            let mut b = vec![0u8; 64];
+            b[0..2].copy_from_slice(b"II");
+            b[2..4].copy_from_slice(&42u16.to_le_bytes());
+            b[4..8].copy_from_slice(&8u32.to_le_bytes());
+            b[8..10].copy_from_slice(&1u16.to_le_bytes());
+            b[10..12].copy_from_slice(&0x0112u16.to_le_bytes());
+            b[12..14].copy_from_slice(&3u16.to_le_bytes());
+            b[14..18].copy_from_slice(&1u32.to_le_bytes());
+            b[18..20].copy_from_slice(&1u16.to_le_bytes());
+            b[22..26].copy_from_slice(&8u32.to_le_bytes()); // cycle back to IFD0
+            b
+        }),
+    ];
+    for (name, bytes) in corrupt_cases {
+        let p = tmp.path().join(name);
+        fs::write(&p, &bytes).unwrap();
+        assert!(
+            extract_raw_preview_jpeg_with_orientation_from_path(&p).is_none(),
+            "{name} must return None cleanly"
+        );
+        assert!(
+            decode_worldwide_raw_preview_image(&p).is_none(),
+            "{name} decode must return None cleanly"
+        );
+    }
+
+    // Standard `.tif` must NOT be intercepted by worldwide RAW preview extractor
+    let std_tif = tmp.path().join("standard.tif");
+    fs::write(&std_tif, &arw_bytes).unwrap();
+    assert!(extract_raw_preview_jpeg_with_orientation_from_path(&std_tif).is_none());
+
+    // `.pef` and `.srw` extension registration
+    for (file, expected) in [("K3III_01.PEF", "pef"), ("NX1_01.srw", "srw")] {
+        let p = Path::new(file);
+        assert!(is_raw_path(p));
+        assert_eq!(raw_format_for_path(p), Some(expected));
+        assert_eq!(supported_format_for_path(p), Some(expected));
+    }
 }

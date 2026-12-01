@@ -53,16 +53,17 @@ Catalog::open_default() / open(db, cache) / from_folder(dir)
 
 ---
 
-## 3. Complete API Reference (`v0.31.0`–`v0.36.0`)
+## 3. Complete API Reference (`v0.31.0`–`v0.40.0`)
 
 All primary SDK types and Lensfun helpers are re-exported from `darkknight_lib::sdk`:
 
 ```rust
 use darkknight_lib::sdk::{
-    lensfun_profile_count, parse_lensfun_xml, total_builtin_lens_profile_count, AutoStyle,
-    BatchExportConfig, Catalog, ColorLabel, CullSummary, ExportConfig, ExportFormat,
-    ExposureVerdict, FocusVerdict, PerceptualFingerprint, Photo, ResolvedLensCorrection,
-    SceneClass, SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
+    detect_auto_straighten_angle, lensfun_profile_count, parse_lensfun_xml,
+    total_builtin_lens_profile_count, AutoStraightenResult, AutoStyle, BatchExportConfig, Catalog,
+    ColorLabel, CullSummary, ExportConfig, ExportFormat, ExposureVerdict, FocusVerdict,
+    PerceptualFingerprint, Photo, RankedPhoto, ResolvedLensCorrection, SceneClass,
+    SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
 };
 ```
 
@@ -86,6 +87,7 @@ use darkknight_lib::sdk::{
 | `filter_by_iso_range` | `filter_by_iso_range(&self, min_iso: u32, max_iso: u32) -> Vec<&Photo>` | Inclusive EXIF ISO sensitivity range filter across active photos (`min_iso..=max_iso`). |
 | `apply_auto_lens_profiles` | `apply_auto_lens_profiles(&mut self) -> usize` | Batch-match and apply curated + worldwide Lensfun optical profiles (`1,493` total profiles) across all active photos, returning the matched count. |
 | `similar_photo_iteration` | `similar_photo_iteration(&mut self, cfg: SimilarityConfig) -> Result<Vec<SimilarPhotoGroup<'_>>, String>` | Reuses cached `PerceptualFingerprint`s with zero re-decode (or computes & caches them via `rayon`) and clusters duplicates/bursts via Bounded-Diameter Complete-Linkage Clustering (`64-bit dHash` + spatial `4×4` `(Cb, Cr)` chroma veto + time bounds). |
+| `best_photos` | `best_photos(&mut self, limit: usize) -> Result<Vec<RankedPhoto>, String>` | Single-decode composite keeper ranking (`0..=100` `quality_score` blending noise-compensated sharpness, `FocusVerdict`, verdict-aware `ExposureVerdict` health, and low noise). Excludes `Flag::Reject` frames, deduplicates burst clusters (keeping the highest-ranked keeper per group plus all singletons), sorts descending with deterministic `photo_id` tie-breaking, and truncates to `limit`. |
 | `stack_group` | `stack_group(&mut self, photo_ids: &[&str])` | Stage a collapsible DarkKnight Desktop photo stack (first ID becomes the stack cover on `commit()`). |
 | `dry_run_summary` | `dry_run_summary(&self) -> DryRunReport` | Compute a complete read-only diff report of staged picks, rejects, ratings, edits, stacks, and removals without touching SQLite. |
 | `commit` | `commit(&mut self) -> Result<CommitSummary, String>` | Atomically persist all staged metadata, culling flags, stacks, removals, and non-destructive edits to SQLite. |
@@ -137,7 +139,8 @@ All mutating methods stage changes cleanly in memory and support method chaining
 | --- | --- | --- |
 | **Flags & Ratings** | `pick()`, `reject()`, `unflag()`, `rate(0..=5)` | Set DarkKnight culling flags (`Pick` / `Reject` / `None`) and 0–5 star ratings. |
 | **Organization** | `set_color_label(ColorLabel)`, `tag(&str)`, `untag(&str)`, `remove_from_catalog()` | Assign color labels (`None`/`Red`/`Yellow`/`Green`/`Blue`/`Purple`), manage keywords, or stage catalog removal (never deletes files on disk). |
-| **Auto Develop** | `auto_adjust(strength)`, `auto_adjust_with_style(strength, AutoStyle)`, `auto_tone()`, `auto_lens_profile()`, `apply_lensfun_xml(xml)` | Run DarkKnight's scene-aware auto enhance (`Balanced`/`Natural`/`Vivid`/`Filmic`/`Portrait`, `strength` `0.0..=1.5`), auto tonal balance, worldwide optical profile matching (`1,493` total built-in profiles: 18 curated flagship + `1,475` bundled Lensfun profiles), or custom Lensfun `.xml` calibration matching (`k1`/`k2` + aperture-attenuated vignette + CA + Constrain Crop). |
+| **Auto Develop** | `auto_adjust(strength)`, `auto_adjust_with_style(strength, AutoStyle)`, `auto_tone()`, `auto_straighten(apply)`, `auto_lens_profile()`, `apply_lensfun_xml(xml)` | Run DarkKnight's scene-aware auto enhance (`Balanced`/`Natural`/`Vivid`/`Filmic`/`Portrait`, `strength` `0.0..=1.5`), auto tonal balance, pure-Rust Sobel horizon/vertical auto-straighten (`AutoStraightenResult`, `[-15°, +15°]` with deadband & confidence gating), worldwide optical profile matching (`1,493` total built-in profiles: 18 curated flagship + `1,475` bundled Lensfun profiles), or custom Lensfun `.xml` calibration matching (`k1`/`k2` + aperture-attenuated vignette + CA + Constrain Crop). |
+| **Geometry** | `straighten` / `set_straighten` (`-45.0..=45.0`) | Direct straighten rotation getter & clamped setter (staged for `Catalog::commit()`). |
 | **Optical Lens** | `lens_distortion` / `set_lens_distortion`, `lens_distortion_k2` / `set_lens_distortion_k2`, `lens_constrain_crop` / `set_lens_constrain_crop` | Aspect-normalized Brown-Conrady `k1`/`k2` radial distortion correction and automatic Constrain Crop framing scale. |
 | **Tone & Presence** | `exposure` / `set_exposure`, `contrast` / `set_contrast`, `highlights` / `set_highlights`, `shadows` / `set_shadows`, `whites` / `set_whites`, `blacks` / `set_blacks`, `texture` / `set_texture`, `clarity` / `set_clarity`, `dehaze` / `set_dehaze` | Direct typed getters & clamped setters matching the exact Develop slider ranges. |
 | **Color & Film** | `temperature` / `set_temperature`, `tint` / `set_tint`, `vibrance` / `set_vibrance`, `saturation` / `set_saturation`, `halation_amount` / `set_halation_amount`, `apply_lut(id, intensity)` | White balance, color intensity, 35mm physical film halation bloom, and built-in or `.cube` 3D LUT application (`0..=100` intensity). |
@@ -206,6 +209,42 @@ let custom_xml = std::fs::read_to_string("./custom_lens.xml")?;
 for photo in catalog.photos_mut() {
     let _ = photo.apply_lensfun_xml(&custom_xml)?;
 }
+```
+
+### 3.6 Horizon Auto-Straighten & Composite Best-Photos Culling (`v0.40.0`)
+
+`Photo::auto_straighten(apply)` runs a pure-Rust 3×3 Sobel orientation-histogram tilt detector over `[-15.0°, +15.0°]` (`0.1°` bins, folding both near-horizontal horizons and near-vertical architecture onto the same axis with parabolic sub-bin refinement, `0.25°` deadband, and `0.15` confidence gating). `Catalog::best_photos(limit)` ranks the top distinct keepers across the catalog in one call while deduplicating burst clusters and excluding rejected frames:
+
+```rust
+use darkknight_lib::sdk::{AutoStraightenResult, Catalog, RankedPhoto};
+
+let mut catalog = Catalog::from_folder("./coastal_shoot")?;
+
+// 1. Pick the top 10 distinct moments (burst clones deduplicated, Flag::Reject excluded)
+let top_keepers: Vec<RankedPhoto> = catalog.best_photos(10)?;
+for (rank, item) in top_keepers.iter().enumerate() {
+    println!(
+        "#{:>2} {} — score {:.1} (sharpness {:.1}, exposure {:.1}, {:?}/{:?})",
+        rank + 1,
+        item.file_name,
+        item.quality_score,
+        item.sharpness,
+        item.exposure_score,
+        item.focus_verdict,
+        item.exposure_verdict,
+    );
+
+    if let Some(photo) = catalog.by_id_mut(&item.photo_id) {
+        photo.pick();
+        // Inspect first with apply=false, or pass apply=true to stage edits.straighten
+        let level: AutoStraightenResult = photo.auto_straighten(true)?;
+        if level.applied {
+            println!("  ↳ auto-straightened by {:+.2}° (conf {:.2})", level.angle_deg, level.confidence);
+        }
+    }
+}
+
+catalog.commit()?;
 ```
 
 ---

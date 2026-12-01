@@ -1,6 +1,7 @@
 pub mod color_matrix;
 pub mod demosaic;
 pub mod highlight_recovery;
+pub mod preview_extract;
 
 pub use color_matrix::{
     apply_matrix_3x3, apply_matrix_3x3_unclamped, compute_as_shot_kelvin,
@@ -17,6 +18,12 @@ pub use highlight_recovery::{
     apply_wb_and_highlight_recovery_in_place, normalize_wb_coeffs, recover_highlight_pixel,
     RAW_CLIP_THRESHOLD, RAW_RECOVERY_START,
 };
+pub use preview_extract::{
+    apply_exif_orientation, decode_worldwide_raw_preview_image,
+    extract_raw_preview_jpeg_with_orientation_from_path,
+    extract_raw_preview_jpeg_with_orientation_from_reader, is_worldwide_raw_preview_path,
+    parse_jpeg_app1_orientation, RAF_MAGIC, WORLDWIDE_RAW_PREVIEW_EXTENSIONS,
+};
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -30,7 +37,9 @@ use rayon::prelude::*;
 use crate::imaging::cr3;
 
 /// Supported pure-Rust camera RAW file extensions (lowercase, without leading dot).
-pub const RAW_EXTENSIONS: &[&str] = &["cr3", "dng", "cr2", "nef", "arw", "raf", "orf", "rw2"];
+pub const RAW_EXTENSIONS: &[&str] = &[
+    "cr3", "dng", "cr2", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
+];
 
 /// Returns `true` if `ext` (with or without leading dot, case-insensitive) is a supported RAW format.
 pub fn is_raw_extension(ext: &str) -> bool {
@@ -50,6 +59,8 @@ pub fn raw_format_for_path(path: &Path) -> Option<&'static str> {
         "raf" => Some("raf"),
         "orf" => Some("orf"),
         "rw2" => Some("rw2"),
+        "pef" => Some("pef"),
+        "srw" => Some("srw"),
         _ => None,
     }
 }

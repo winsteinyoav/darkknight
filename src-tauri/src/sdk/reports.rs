@@ -1,7 +1,13 @@
 //! Batch export configuration and catalog audit/summary report types.
 
+use std::cmp::Ordering;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
+use crate::imaging::exposure_analysis::ExposureVerdict;
+use crate::imaging::focus_analysis::FocusVerdict;
+use crate::imaging::photo_metrics::PhotoMetrics;
 use crate::models::{
     ExportBorderOptions, ExportColorSpace, ExportFormat, ExportWatermark, OutputSharpeningOptions,
 };
@@ -162,4 +168,93 @@ impl fmt::Display for CullSummary {
             self.rated_counts[5],
         )
     }
+}
+
+/// Detected horizon / vertical-architecture tilt correction returned by [`crate::sdk::Photo::auto_straighten`].
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct AutoStraightenResult {
+    pub angle_deg: f32,
+    pub confidence: f32,
+    pub strong_edge_count: usize,
+    pub applied: bool,
+}
+
+/// Composite technical quality ranking entry returned by [`crate::sdk::Catalog::best_photos`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RankedPhoto {
+    pub photo_id: String,
+    pub file_name: String,
+    pub quality_score: f32,
+    pub sharpness: f32,
+    pub exposure_score: f32,
+    pub focus_verdict: FocusVerdict,
+    pub exposure_verdict: ExposureVerdict,
+}
+
+impl RankedPhoto {
+    pub(crate) fn from_metrics(photo_id: String, file_name: String, m: &PhotoMetrics) -> Self {
+        let sharpness = m.sharpness.clamp(0.0, 100.0);
+        let exposure_score = exposure_health_score(m);
+        let focus_score = match m.focus.verdict {
+            FocusVerdict::Sharp => 100.0,
+            FocusVerdict::Acceptable => 80.0,
+            FocusVerdict::Unscoreable => 60.0,
+            FocusVerdict::Soft => 48.0,
+            FocusVerdict::Blurry => 15.0,
+            FocusVerdict::MotionBlurred => 10.0,
+        };
+        let clean_noise = (100.0 - m.noise_level.clamp(0.0, 100.0)).clamp(0.0, 100.0);
+        let quality_score = (0.45 * sharpness
+            + 0.20 * focus_score
+            + 0.30 * f64::from(exposure_score)
+            + 0.05 * clean_noise)
+            .clamp(0.0, 100.0) as f32;
+        Self {
+            photo_id,
+            file_name,
+            quality_score,
+            sharpness: sharpness as f32,
+            exposure_score,
+            focus_verdict: m.focus.verdict,
+            exposure_verdict: m.exposure.verdict,
+        }
+    }
+
+    pub(crate) fn cmp_desc(&self, other: &Self) -> Ordering {
+        other
+            .quality_score
+            .total_cmp(&self.quality_score)
+            .then_with(|| other.sharpness.total_cmp(&self.sharpness))
+            .then_with(|| self.photo_id.cmp(&other.photo_id))
+    }
+}
+
+fn exposure_health_score(m: &PhotoMetrics) -> f32 {
+    let exp = &m.exposure;
+    let (base, penalty) = match exp.verdict {
+        ExposureVerdict::WellExposed => (
+            100.0,
+            exp.subject_blown_pct * 0.8
+                + exp.blown_highlights_pct * 0.35
+                + exp.crushed_shadows_pct * 0.35,
+        ),
+        ExposureVerdict::IntentionalHighKey | ExposureVerdict::BlownBackgroundOnly => (
+            86.0,
+            exp.subject_blown_pct * 0.9 + exp.crushed_shadows_pct * 0.25,
+        ),
+        ExposureVerdict::IntentionalLowKey | ExposureVerdict::Silhouette => (
+            86.0,
+            exp.subject_blown_pct * 0.8 + exp.blown_highlights_pct * 0.3,
+        ),
+        ExposureVerdict::UnderexposedSubject => (
+            54.0,
+            exp.subject_blown_pct * 0.5 + exp.crushed_shadows_pct * 0.3,
+        ),
+        ExposureVerdict::Overexposed => (
+            28.0,
+            exp.blown_highlights_pct * 0.28 + exp.subject_blown_pct * 0.2,
+        ),
+        ExposureVerdict::Underexposed => (28.0, exp.crushed_shadows_pct * 0.28),
+    };
+    (base - penalty).clamp(0.0, 100.0) as f32
 }

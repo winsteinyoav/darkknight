@@ -226,10 +226,14 @@ pub(crate) fn open_dynamic_image(path: &Path) -> Result<DynamicImage, String> {
 }
 
 /// Fast preview-resolution image loader for SDK metrics, fingerprinting, auto-adjust, and small
-/// previews. Uses Canon `.CR3` embedded orientation-corrected `PRVW` JPEG in O(1) when available,
-/// falling back seamlessly to full `open_dynamic_image`.
-pub(crate) fn open_analysis_image(path: &Path) -> Result<DynamicImage, String> {
+/// previews. Uses Canon `.CR3` embedded orientation-corrected `PRVW` JPEG and worldwide RAW
+/// (`.RAF`, `.CR2`, `.ARW`, `.NEF`, `.DNG`, `.ORF`, `.RW2`, `.PEF`, `.SRW`) embedded orientation-
+/// corrected JPEGs in O(1) via streaming `Seek`, falling back seamlessly to `open_dynamic_image`.
+pub fn open_analysis_image(path: &Path) -> Result<DynamicImage, String> {
     if let Some(preview) = raw::decode_cr3_preview_image(path) {
+        return Ok(preview);
+    }
+    if let Some(preview) = raw::decode_worldwide_raw_preview_image(path) {
         return Ok(preview);
     }
     open_dynamic_image(path)

@@ -1,6 +1,7 @@
 //! High-level headless [`Catalog`] handle with parallel metrics, similarity clustering,
 //! dry-run diff reporting, and atomic SQLite commit.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -21,7 +22,7 @@ use crate::models::{
 };
 use crate::sdk::photo::Photo;
 pub use crate::sdk::reports::{
-    BatchExportConfig, CommitSummary, CullSummary, DryRunPhotoChange, DryRunReport,
+    BatchExportConfig, CommitSummary, CullSummary, DryRunPhotoChange, DryRunReport, RankedPhoto,
 };
 use crate::sdk::similarity::{
     build_similar_groups, SimilarPhotoGroup, SimilarityConfig, SimilarityEntry,
@@ -495,5 +496,54 @@ impl Catalog {
             return Err(first_err);
         }
         Ok(result.succeeded_count)
+    }
+
+    /// Ranks up to `limit` distinct keeper photos using single-decode cached focus, exposure,
+    /// and noise metrics while deduplicating near-duplicate burst clusters.
+    pub fn best_photos(&mut self, limit: usize) -> Result<Vec<RankedPhoto>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.precompute_metrics();
+        let grouped_ids: Vec<Vec<String>> = {
+            let groups = self.similar_photo_iteration(SimilarityConfig::default())?;
+            groups.iter().map(SimilarPhotoGroup::photo_ids).collect()
+        };
+
+        let mut scored: HashMap<String, RankedPhoto> = HashMap::with_capacity(self.photos.len());
+        for photo in &mut self.photos {
+            if photo.is_removed() || photo.flag() == Flag::Reject {
+                continue;
+            }
+            let id = photo.id().to_string();
+            let file_name = photo.file_name().to_string();
+            let metrics = photo.metrics()?;
+            scored.insert(
+                id.clone(),
+                RankedPhoto::from_metrics(id, file_name, metrics),
+            );
+        }
+
+        let mut winners: Vec<RankedPhoto> = Vec::with_capacity(scored.len());
+        for member_ids in grouped_ids {
+            let mut best: Option<RankedPhoto> = None;
+            for id in member_ids {
+                if let Some(candidate) = scored.remove(&id) {
+                    if best
+                        .as_ref()
+                        .is_none_or(|cur| candidate.cmp_desc(cur) == Ordering::Less)
+                    {
+                        best = Some(candidate);
+                    }
+                }
+            }
+            if let Some(winner) = best {
+                winners.push(winner);
+            }
+        }
+        winners.extend(scored.into_values());
+        winners.sort_by(RankedPhoto::cmp_desc);
+        winners.truncate(limit);
+        Ok(winners)
     }
 }

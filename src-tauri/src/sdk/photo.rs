@@ -27,6 +27,8 @@ use crate::models::{
     ExportOptions, ExportResult, ExportWatermark, Flag, IptcMetadata, Lut3dSettings,
     OutputSharpeningOptions, PhotoMetadataPatch, PhotoRecord,
 };
+use crate::sdk::auto_straighten::detect_auto_straighten_angle;
+use crate::sdk::reports::AutoStraightenResult;
 
 #[inline]
 fn clamp_slider(value: f64, min: f64, max: f64) -> f64 {
@@ -189,7 +191,8 @@ impl Photo {
                 [vibrance, set_vibrance, vibrance, -100.0, 100.0], [saturation, set_saturation, saturation, -100.0, 100.0],
                 [texture, set_texture, texture, -100.0, 100.0], [clarity, set_clarity, clarity, -100.0, 100.0],
                 [dehaze, set_dehaze, dehaze, -100.0, 100.0], [noise_reduction, set_noise_reduction, nr_luminance, 0.0, 100.0],
-                [sharpness_edit, set_sharpness_edit, sharpness, 0.0, 100.0], [halation_amount, set_halation_amount, halation_amount, 0.0, 100.0];
+                [sharpness_edit, set_sharpness_edit, sharpness, 0.0, 100.0], [halation_amount, set_halation_amount, halation_amount, 0.0, 100.0],
+                [straighten, set_straighten, straighten, -45.0, 45.0];
         flag_fn: [pick, Flag::Pick], [reject, Flag::Reject], [unflag, Flag::None];
         rec_set: [set_flag, flag, Flag], [set_color_label, color_label, ColorLabel]
     );
@@ -399,6 +402,18 @@ impl Photo {
         let metrics = self.metrics()?.clone();
         self.record.edits = compute_auto_tone(&metrics, &self.record.edits).clamped();
         Ok(self)
+    }
+
+    /// Detects dominant horizon / vertical tilt via 3×3 Sobel orientation histogram.
+    /// When `apply` is `true` and `|angle_deg| >= 0.25`, stages `edits.straighten` for [`crate::sdk::Catalog::commit`].
+    pub fn auto_straighten(&mut self, apply: bool) -> Result<AutoStraightenResult, String> {
+        let img = self.load_analysis_image()?;
+        let mut res = detect_auto_straighten_angle(&img);
+        if apply && res.angle_deg.abs() >= 0.25 {
+            self.record.edits.straighten = clamp_slider(f64::from(res.angle_deg), -15.0, 15.0);
+            res.applied = true;
+        }
+        Ok(res)
     }
 
     fn aspect_ratio(&self) -> Option<f64> {
