@@ -1,3 +1,4 @@
+pub mod auto_adjust;
 pub mod bw_mix;
 pub mod cache;
 pub mod color_math;
@@ -20,6 +21,7 @@ pub mod masks;
 pub mod mastery;
 pub mod metadata_inject;
 pub mod perceptual_hash;
+pub mod photo_metrics;
 pub mod pipeline;
 pub mod pipeline_hdr16;
 pub mod split_toning;
@@ -39,6 +41,9 @@ use image::{DynamicImage, ImageReader};
 use crate::models::ExportFormat;
 use crate::raw;
 
+pub use auto_adjust::{
+    compute_auto_adjust, compute_auto_adjust_dynamic, compute_auto_tone, AutoAdjustOutput,
+};
 pub use bw_mix::apply_bw_mix;
 pub use cache::{
     cleanup_photo_cache, compute_disk_cache_bytes, enforce_disk_cache_limit,
@@ -120,6 +125,9 @@ pub use perceptual_hash::{
     cluster_dhashes, compute_dhash_image, compute_dhash_rgb8, compute_dhash_rgba8, dhash_to_hex,
     hamming_distance, scan_catalog_duplicates_and_integrity, similarity_pct_from_hamming,
     DEFAULT_MAX_HAMMING, DUPLICATE_HAMMING_THRESHOLD,
+};
+pub use photo_metrics::{
+    analyze_dynamic_image_metrics, analyze_rgb_metrics, PhotoHistogram, PhotoMetrics, SceneClass,
 };
 pub use pipeline::{
     apply_adaptive_c1_shoulder, apply_camera_profile, apply_dehaze, apply_edits_to_image,
