@@ -11,6 +11,15 @@ fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+#[inline]
+fn finite_or(v: f32, default: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        default
+    }
+}
+
 /// Computes radial lens-distorted UV coordinates per Section 4.1.
 /// Uses auto-scale compensation when `k < 0` so corners never expose black borders.
 #[inline]
@@ -43,24 +52,12 @@ fn clamp_monotonic_k2(k1: f32, k2: f32) -> f32 {
 /// zero out-of-bounds borders occur for barrel, pincushion, or mustache profiles.
 #[inline]
 pub fn compute_lens_auto_scale(aspect: f32, lens_distortion: f32, lens_distortion_k2: f32) -> f32 {
-    let d1 = if lens_distortion.is_finite() {
-        lens_distortion.clamp(-100.0, 100.0)
-    } else {
-        0.0
-    };
-    let d2 = if lens_distortion_k2.is_finite() {
-        lens_distortion_k2.clamp(-100.0, 100.0)
-    } else {
-        0.0
-    };
+    let d1 = finite_or(lens_distortion, 0.0).clamp(-100.0, 100.0);
+    let d2 = finite_or(lens_distortion_k2, 0.0).clamp(-100.0, 100.0);
     if d1.abs() <= 1e-4 && d2.abs() <= 1e-4 {
         return 1.0;
     }
-    let a = if aspect.is_finite() {
-        aspect.max(0.01)
-    } else {
-        1.0
-    };
+    let a = finite_or(aspect, 1.0).max(0.01);
     let inv_diag_sq = 1.0 / (a * a + 1.0);
     let ax2 = a * a * inv_diag_sq;
     let ay2 = inv_diag_sq;
@@ -93,26 +90,14 @@ pub fn warp_lens_uv_optical(
     lens_distortion_k2: f32,
     constrain_crop: bool,
 ) -> (f32, f32) {
-    let su = if u.is_finite() { u } else { 0.5 };
-    let sv = if v.is_finite() { v } else { 0.5 };
-    let d1 = if lens_distortion.is_finite() {
-        lens_distortion.clamp(-100.0, 100.0)
-    } else {
-        0.0
-    };
-    let d2 = if lens_distortion_k2.is_finite() {
-        lens_distortion_k2.clamp(-100.0, 100.0)
-    } else {
-        0.0
-    };
+    let su = finite_or(u, 0.5);
+    let sv = finite_or(v, 0.5);
+    let d1 = finite_or(lens_distortion, 0.0).clamp(-100.0, 100.0);
+    let d2 = finite_or(lens_distortion_k2, 0.0).clamp(-100.0, 100.0);
     if d1.abs() <= 1e-4 && d2.abs() <= 1e-4 {
         return (su.clamp(0.0, 1.0), sv.clamp(0.0, 1.0));
     }
-    let a = if aspect.is_finite() {
-        aspect.max(0.01)
-    } else {
-        1.0
-    };
+    let a = finite_or(aspect, 1.0).max(0.01);
     let inv_diag = 1.0 / (a * a + 1.0).sqrt();
     let ax = a * inv_diag;
     let ay = inv_diag;
@@ -139,7 +124,7 @@ pub fn defringe_radius_px(width: usize, height: usize) -> usize {
     (0.0015 * width.max(height) as f32).round().max(1.0) as usize
 }
 
-/// Applies pre-crop optical Lens Vignette to an RGB pixel `[0..1]`.
+/// Applies pre-crop optical Lens Vignette to an RGB pixel `[0..1]` (legacy `process_version <= 1`).
 #[inline]
 pub fn apply_lens_vignette_px(
     mut r: f32,
@@ -159,6 +144,58 @@ pub fn apply_lens_vignette_px(
         b = (b * gain).clamp(0.0, 1.0);
     }
     (r, g, b)
+}
+
+/// Applies circular corner-normalized optical lens vignette with highlight-preserving rolloff.
+/// Normalizes physical sensor radius so `r^2 = 1.0` at corners and `0.308` at top/bottom
+/// mid-edges on 3:2 frames, preventing top-sky over-brightening and highlight corner clipping.
+#[inline]
+pub fn apply_lens_vignette_optical_px(
+    r: f32,
+    g: f32,
+    b: f32,
+    uw: f32,
+    vw: f32,
+    aspect: f32,
+    lens_vignette: f32,
+) -> (f32, f32, f32) {
+    let (cr, cg, cb) = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    let vig = finite_or(lens_vignette, 0.0).clamp(-100.0, 100.0);
+    if vig.abs() <= 1e-4 {
+        return (cr, cg, cb);
+    }
+    let su = finite_or(uw, 0.5);
+    let sv = finite_or(vw, 0.5);
+    let a = finite_or(aspect, 1.0).max(0.01);
+    let inv_diag = 1.0 / (a * a + 1.0).sqrt();
+    let (px, py) = ((su - 0.5) * 2.0 * a * inv_diag, (sv - 0.5) * 2.0 * inv_diag);
+    let r2 = (px * px + py * py).clamp(0.0, 1.0);
+    let falloff = 0.35 * r2 + 0.65 * r2 * r2;
+    let peak = cr.max(cg).max(cb);
+    let rolloff = if vig > 0.0 {
+        1.0 - 0.65 * smoothstep(0.75, 0.98, peak)
+    } else {
+        1.0
+    };
+    let mut gain = (1.0 + (vig / 100.0) * 0.65 * falloff * rolloff).max(0.1);
+    if vig > 0.0 && peak > 1e-6 {
+        let boosted = peak * gain;
+        if boosted > 0.85 {
+            let start = peak.max(0.85);
+            let m = (1.0 - start).max(0.0);
+            let safe_peak = if m > 1e-6 {
+                start + (m * (boosted - start)) / (m + (boosted - start))
+            } else {
+                start
+            };
+            gain = safe_peak / peak;
+        }
+    }
+    (
+        (cr * gain).clamp(0.0, 1.0),
+        (cg * gain).clamp(0.0, 1.0),
+        (cb * gain).clamp(0.0, 1.0),
+    )
 }
 
 /// Deepening Sprint D11 (`ARCH-049`): Edge-Gated Purple & Green Axial Optical Defringe (`process_version >= 2`).
@@ -317,80 +354,77 @@ pub fn apply_edge_gated_defringe_f32(buf: &mut Vec<f32>, w: usize, h: usize, len
     *buf = dst;
 }
 
+/// Monotonic-clamped 1D Catmull-Rom cubic interpolation (`[min(p1,p2), max(p1,p2)]`)
+/// preserving ~90% half-Nyquist MTF with zero ringing overshoot.
 #[inline]
-#[allow(clippy::too_many_arguments)]
-fn sample_bilinear_channel(
-    src: &[u8],
-    w: usize,
-    h: usize,
-    ch: usize,
-    stride: usize,
-    u: f32,
-    v: f32,
-    c: usize,
-) -> f32 {
-    let sx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-    let sy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-    let x0 = sx.floor() as usize;
-    let y0 = sy.floor() as usize;
-    let x1 = (x0 + 1).min(w - 1);
-    let y1 = (y0 + 1).min(h - 1);
-    let fx = sx - x0 as f32;
-    let fy = sy - y0 as f32;
-    let inv_fx = 1.0 - fx;
-    let inv_fy = 1.0 - fy;
-
-    let i00 = y0 * stride + x0 * ch + c;
-    let i10 = y0 * stride + x1 * ch + c;
-    let i01 = y1 * stride + x0 * ch + c;
-    let i11 = y1 * stride + x1 * ch + c;
-
-    let top = src[i00] as f32 * inv_fx + src[i10] as f32 * fx;
-    let bot = src[i01] as f32 * inv_fx + src[i11] as f32 * fx;
-    (top * inv_fy + bot * fy) * INV_255
+fn catmull_rom_monotonic(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let v = 0.5
+        * ((2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+    v.clamp(p1.min(p2), p1.max(p2))
 }
 
 #[inline]
-fn sample_bilinear_rgb(
-    src: &[u8],
+fn bicubic_taps(coord: f32, len: usize, scale: usize) -> ([usize; 4], f32) {
+    let s = (coord * len as f32 - 0.5).clamp(0.0, (len - 1) as f32);
+    let i = s.floor() as isize;
+    let m = (len - 1) as isize;
+    let tap = |d: isize| (i + d).clamp(0, m) as usize * scale;
+    ([tap(-1), tap(0), tap(1), tap(2)], s - i as f32)
+}
+
+struct SrcView<'a> {
+    src: &'a [u8],
     w: usize,
     h: usize,
     ch: usize,
     stride: usize,
-    u: f32,
-    v: f32,
-) -> (f32, f32, f32, u8) {
-    let sx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-    let sy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-    let x0 = sx.floor() as usize;
-    let y0 = sy.floor() as usize;
-    let x1 = (x0 + 1).min(w - 1);
-    let y1 = (y0 + 1).min(h - 1);
-    let fx = sx - x0 as f32;
-    let fy = sy - y0 as f32;
-    let inv_fx = 1.0 - fx;
-    let inv_fy = 1.0 - fy;
+}
 
-    let i00 = y0 * stride + x0 * ch;
-    let i10 = y0 * stride + x1 * ch;
-    let i01 = y1 * stride + x0 * ch;
-    let i11 = y1 * stride + x1 * ch;
+impl SrcView<'_> {
+    #[inline]
+    fn sample_plane(&self, xo: [usize; 4], yo: [usize; 4], fx: f32, fy: f32, c: usize) -> f32 {
+        let mut col = [0.0_f32; 4];
+        for r in 0..4 {
+            let ro = yo[r] + c;
+            col[r] = catmull_rom_monotonic(
+                self.src[ro + xo[0]] as f32,
+                self.src[ro + xo[1]] as f32,
+                self.src[ro + xo[2]] as f32,
+                self.src[ro + xo[3]] as f32,
+                fx,
+            );
+        }
+        catmull_rom_monotonic(col[0], col[1], col[2], col[3], fy)
+    }
 
-    let interp = |c: usize| -> f32 {
-        let top = src[i00 + c] as f32 * inv_fx + src[i10 + c] as f32 * fx;
-        let bot = src[i01 + c] as f32 * inv_fx + src[i11 + c] as f32 * fx;
-        top * inv_fy + bot * fy
-    };
+    #[inline]
+    fn sample_bicubic_channel(&self, u: f32, v: f32, c: usize) -> f32 {
+        let (xo, fx) = bicubic_taps(u, self.w, self.ch);
+        let (yo, fy) = bicubic_taps(v, self.h, self.stride);
+        self.sample_plane(xo, yo, fx, fy, c) * INV_255
+    }
 
-    let r = interp(0) * INV_255;
-    let g = interp(1) * INV_255;
-    let b = interp(2) * INV_255;
-    let a = if ch == 4 {
-        interp(3).round().clamp(0.0, 255.0) as u8
-    } else {
-        255
-    };
-    (r, g, b, a)
+    #[inline]
+    fn sample_bicubic_rgb(&self, u: f32, v: f32) -> (f32, f32, f32, u8) {
+        let (xo, fx) = bicubic_taps(u, self.w, self.ch);
+        let (yo, fy) = bicubic_taps(v, self.h, self.stride);
+        let r = self.sample_plane(xo, yo, fx, fy, 0) * INV_255;
+        let g = self.sample_plane(xo, yo, fx, fy, 1) * INV_255;
+        let b = self.sample_plane(xo, yo, fx, fy, 2) * INV_255;
+        let a = if self.ch == 4 {
+            self.sample_plane(xo, yo, fx, fy, 3)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        } else {
+            255
+        };
+        (r, g, b, a)
+    }
 }
 
 fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &EditSettings) {
@@ -401,6 +435,7 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
     let stride = w * ch;
     let inv_w = 1.0 / (w as f32);
     let inv_h = 1.0 / (h as f32);
+    let aspect = (w as f32 / (h as f32).max(1.0)).max(0.01);
     let dist = e.lens_distortion as f32;
     let dist_k2 = e.lens_distortion_k2 as f32;
     let constrain_crop = e.lens_constrain_crop;
@@ -408,26 +443,27 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
     let ca = (e.lens_chromatic_aberration as f32 / 100.0) * 0.006;
     let vig = e.lens_vignette as f32;
     let defringe = e.lens_defringe as f32;
-    let use_v2_defringe = e.process_version >= 2 && defringe > 0.0;
+    let is_v2 = e.process_version >= 2;
+    let use_v2_defringe = is_v2 && defringe > 0.0;
     let inline_defringe = if use_v2_defringe { 0.0 } else { defringe };
 
     if !has_dist && ca == 0.0 {
         if vig != 0.0 || inline_defringe > 0.0 {
-            // Pure color-domain optical pass (Lens Vignette + legacy v1 Defringe): zero-allocation in-place!
             raw.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
                 let v = (y as f32 + 0.5) * inv_h;
                 for x in 0..w {
                     let i = x * ch;
                     let u = (x as f32 + 0.5) * inv_w;
-                    let (r, g, b) = apply_lens_color_px(
+                    let (r0, g0, b0) = (
                         row[i] as f32 * INV_255,
                         row[i + 1] as f32 * INV_255,
                         row[i + 2] as f32 * INV_255,
-                        u,
-                        v,
-                        vig,
-                        inline_defringe,
                     );
+                    let (r, g, b) = if is_v2 {
+                        apply_lens_vignette_optical_px(r0, g0, b0, u, v, aspect, vig)
+                    } else {
+                        apply_lens_color_px(r0, g0, b0, u, v, vig, inline_defringe)
+                    };
                     row[i] = to_u8(r);
                     row[i + 1] = to_u8(g);
                     row[i + 2] = to_u8(b);
@@ -440,10 +476,8 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
         return;
     }
 
-    let aspect = (w as f32 / (h as f32).max(1.0)).max(0.01);
     let inv_diag = 1.0 / (aspect * aspect + 1.0).sqrt();
-    let ax = aspect * inv_diag;
-    let ay = inv_diag;
+    let (ax, ay) = (aspect * inv_diag, inv_diag);
     let k1 = (dist.clamp(-100.0, 100.0) / 100.0) * 0.30;
     let k2 = clamp_monotonic_k2(k1, (dist_k2.clamp(-100.0, 100.0) / 100.0) * 0.14);
     let auto_scale = if has_dist && constrain_crop {
@@ -452,7 +486,13 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
         1.0
     };
 
-    let src: &[u8] = raw;
+    let view = SrcView {
+        src: raw,
+        w,
+        h,
+        ch,
+        stride,
+    };
     let mut dst = vec![0u8; raw.len()];
     dst.par_chunks_mut(stride)
         .enumerate()
@@ -479,21 +519,24 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
                     let vr = ((vw - 0.5) * (1.0 + ca) + 0.5).clamp(0.0, 1.0);
                     let ub = ((uw - 0.5) * (1.0 - ca) + 0.5).clamp(0.0, 1.0);
                     let vb = ((vw - 0.5) * (1.0 - ca) + 0.5).clamp(0.0, 1.0);
-
-                    let r = sample_bilinear_channel(src, w, h, ch, stride, ur, vr, 0);
-                    let g = sample_bilinear_channel(src, w, h, ch, stride, uw, vw, 1);
-                    let b = sample_bilinear_channel(src, w, h, ch, stride, ub, vb, 2);
+                    let r = view.sample_bicubic_channel(ur, vr, 0);
+                    let g = view.sample_bicubic_channel(uw, vw, 1);
+                    let b = view.sample_bicubic_channel(ub, vb, 2);
                     let a = if ch == 4 {
-                        to_u8(sample_bilinear_channel(src, w, h, ch, stride, uw, vw, 3))
+                        to_u8(view.sample_bicubic_channel(uw, vw, 3))
                     } else {
                         255
                     };
                     (r, g, b, a)
                 } else {
-                    sample_bilinear_rgb(src, w, h, ch, stride, uw, vw)
+                    view.sample_bicubic_rgb(uw, vw)
                 };
 
-                let (r, g, b) = apply_lens_color_px(r, g, b, uw, vw, vig, inline_defringe);
+                let (r, g, b) = if is_v2 {
+                    apply_lens_vignette_optical_px(r, g, b, uw, vw, aspect, vig)
+                } else {
+                    apply_lens_color_px(r, g, b, uw, vw, vig, inline_defringe)
+                };
                 let out_i = x * ch;
                 dst_row[out_i] = to_u8(r);
                 dst_row[out_i + 1] = to_u8(g);

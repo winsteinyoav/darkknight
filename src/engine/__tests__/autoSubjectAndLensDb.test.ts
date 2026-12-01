@@ -336,6 +336,47 @@ describe("AC-D15.4 / ARCH-065 / v0.30: Shared 18-Lens Optical Profile DB & Auto 
     expect(matchLensProfile(null, 50)).toBeNull();
   });
 
+  it("computes aspect-aware framingScale across 16:9, 3:2, 4:3, 1:1, 2:3 and attenuates vignette at stopped-down apertures", () => {
+    const rf16Default = matchLensProfile("RF16mm F2.8 STM", 16)!;
+    const rf16_16x9 = matchLensProfile("RF16mm F2.8 STM", 16, { aspectRatio: 16 / 9 })!;
+    const rf16_3x2 = matchLensProfile("RF16mm F2.8 STM", 16, { aspectRatio: 1.5 })!;
+    const rf16_4x3 = matchLensProfile("RF16mm F2.8 STM", 16, { aspectRatio: 4 / 3 })!;
+    const rf16_1x1 = matchLensProfile("RF16mm F2.8 STM", 16, { aspectRatio: 1.0 })!;
+    const rf16_2x3 = matchLensProfile("RF16mm F2.8 STM", 16, { aspectRatio: 2 / 3 })!;
+
+    // Default matches 3:2 exactly; 2:3 vertical portrait matches 3:2 by circular lens rotational symmetry
+    expect(rf16Default.framingScale).toBeCloseTo(rf16_3x2.framingScale, 6);
+    expect(rf16_2x3.framingScale).toBeCloseTo(rf16_3x2.framingScale, 6);
+    // Distinct framingScale across 1:1 > 4:3 > 3:2 > 16:9 for barrel distortion
+    expect(rf16_1x1.framingScale).toBeGreaterThan(rf16_4x3.framingScale);
+    expect(rf16_4x3.framingScale).toBeGreaterThan(rf16_3x2.framingScale);
+    expect(rf16_3x2.framingScale).toBeGreaterThan(rf16_16x9.framingScale);
+
+    // Extreme aspect ratios clamp cleanly to [0.25, 4.0]
+    const clampedLo = matchLensProfile("RF16mm F2.8 STM", 16, { aspectRatio: 0.05 })!;
+    const exactLo = matchLensProfile("RF16mm F2.8 STM", 16, { aspectRatio: 0.25 })!;
+    expect(clampedLo.framingScale).toBeCloseTo(exactLo.framingScale, 6);
+
+    // Aperture FNumber vignette attenuation: wide-open (<= f/2.8) unchanged, f/8 & f/11 attenuated
+    const f14 = matchLensProfile("RF16mm F2.8 STM", 16, { aperture: 1.4 })!;
+    const f28 = matchLensProfile("RF16mm F2.8 STM", 16, { aperture: 2.8 })!;
+    const f56 = matchLensProfile("RF16mm F2.8 STM", 16, { aperture: 5.6 })!;
+    const f8 = matchLensProfile("RF16mm F2.8 STM", 16, { aperture: 8.0 })!;
+    const f11 = matchLensProfile("RF16mm F2.8 STM", 16, { aperture: 11.0 })!;
+
+    expect(f14.vignette).toBe(46);
+    expect(f28.vignette).toBe(46);
+    const expectedF8 = Math.round(46 / (1.0 + 0.55 * Math.log2(8.0 / 2.8)));
+    expect(f8.vignette).toBe(expectedF8);
+    expect(f56.vignette).toBeLessThan(f28.vignette);
+    expect(f8.vignette).toBeLessThan(f56.vignette);
+    expect(f11.vignette).toBeLessThanOrEqual(f8.vignette);
+    // Distortion & CA remain unaffected by aperture
+    expect(f8.distortion).toBe(rf16Default.distortion);
+    expect(f8.distortionK2).toBe(rf16Default.distortionK2);
+    expect(f8.chromaticAberration).toBe(rf16Default.chromaticAberration);
+  });
+
   it("renders lens-profile-badge, k2 slider, Constrain Crop toggle & live Frame scale badge in LensCorrectionsPanel", () => {
     const onChange = vi.fn();
     const onCommit = vi.fn();

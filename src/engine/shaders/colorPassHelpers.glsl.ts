@@ -177,6 +177,30 @@ float computeLensAutoScaleGlsl(float aspect, float k1, float k2) {
   return 1.0 / max(maxPoly, 0.25);
 }
 
+vec3 applyLensVignetteOptical(vec3 rgb, vec2 uv, float aspect, float lensVignette) {
+  vec3 c = clamp(rgb, 0.0, 1.0);
+  float vig = clamp(lensVignette, -100.0, 100.0);
+  if (abs(vig) <= 0.0001) return c;
+  float a = max(aspect, 0.01);
+  float invDiag = inversesqrt(a * a + 1.0);
+  vec2 p = (uv - 0.5) * 2.0 * vec2(a * invDiag, invDiag);
+  float r2 = clamp(dot(p, p), 0.0, 1.0);
+  float falloff = 0.35 * r2 + 0.65 * r2 * r2;
+  float peak = max(c.r, max(c.g, c.b));
+  float rolloff = (vig > 0.0) ? (1.0 - 0.65 * smoothstep(0.75, 0.98, peak)) : 1.0;
+  float gain = max(0.1, 1.0 + (vig / 100.0) * 0.65 * falloff * rolloff);
+  if (vig > 0.0 && peak > 0.000001) {
+    float boosted = peak * gain;
+    if (boosted > 0.85) {
+      float start = max(peak, 0.85);
+      float m = max(0.0, 1.0 - start);
+      float u = boosted - start;
+      gain = ((m > 0.000001) ? (start + (m * u) / (m + u)) : start) / peak;
+    }
+  }
+  return clamp(c * gain, 0.0, 1.0);
+}
+
 vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
   vec2 sUv = mapOutputToSourceUv(outUv);
   if (!hasLens) {
@@ -210,13 +234,17 @@ vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
   c = clamp(c, 0.0, 1.0);
 
   if (abs(u_lensVignette) > 0.0001) {
-    vec2 lp = (sUv - 0.5) * 2.0;
-    float lr2 = dot(lp, lp);
-    float gain = max(
-      0.1,
-      1.0 + (u_lensVignette / 100.0) * 0.65 * clamp(lr2 * 0.5, 0.0, 1.0)
-    );
-    c = clamp(c * gain, 0.0, 1.0);
+    if (u_processVersion <= 1) {
+      vec2 lp = (sUv - 0.5) * 2.0;
+      float lr2 = dot(lp, lp);
+      float gain = max(
+        0.1,
+        1.0 + (u_lensVignette / 100.0) * 0.65 * clamp(lr2 * 0.5, 0.0, 1.0)
+      );
+      c = clamp(c * gain, 0.0, 1.0);
+    } else {
+      c = applyLensVignetteOptical(c, uvWarped, u_imageAspect, u_lensVignette);
+    }
   }
 
   if (u_lensDefringe > 0.0001) {

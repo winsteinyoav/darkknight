@@ -31,6 +31,13 @@ export interface LensProfilesDatabase {
   profiles: LensProfileEntry[];
 }
 
+export interface LensProfileMatchOptions {
+  /** Shooting aperture f-number (e.g. 2.8, 5.6, 8.0); attenuates vignette above f/2.8. */
+  aperture?: number | null;
+  /** Image aspect ratio `width / height` (clamped to `[0.25, 4.0]`; defaults to `1.5`). */
+  aspectRatio?: number | null;
+}
+
 export interface MatchedLensProfile {
   profile: LensProfileEntry;
   shortName: string;
@@ -124,13 +131,27 @@ function interpolateFocalPoints(
   };
 }
 
+function attenuateVignetteForAperture(
+  vignette: number,
+  aperture?: number | null
+): number {
+  if (typeof aperture !== "number" || !Number.isFinite(aperture) || aperture <= 2.8) {
+    return cleanInt(vignette);
+  }
+  const stopsAbove = Math.max(0.0, Math.log2(aperture / 2.8));
+  const factor = 1.0 / (1.0 + 0.55 * stopsAbove);
+  return cleanInt(vignette * factor);
+}
+
 /**
  * Matches an EXIF lens model string against `BUILTIN_LENS_PROFILES` and
- * computes clamped piecewise-linear optical corrections at `focalLengthMm`.
+ * computes clamped piecewise-linear optical corrections at `focalLengthMm`
+ * with optional aperture vignette attenuation and aspect-aware framing scale.
  */
 export function matchLensProfile(
   lensModel: string | null | undefined,
-  focalLengthMm?: number | null
+  focalLengthMm?: number | null,
+  options?: LensProfileMatchOptions
 ): MatchedLensProfile | null {
   if (!lensModel) return null;
   const normalized = normalizeLensName(lensModel);
@@ -149,12 +170,16 @@ export function matchLensProfile(
     typeof focalLengthMm === "number" && Number.isFinite(focalLengthMm) && focalLengthMm > 0
       ? focalLengthMm
       : matched.focalPoints[0].focalMm;
-  const { distortion, distortionK2, vignette, chromaticAberration } = interpolateFocalPoints(
-    matched.focalPoints,
-    resolvedFocal
-  );
+  const { distortion, distortionK2, vignette: rawVignette, chromaticAberration } =
+    interpolateFocalPoints(matched.focalPoints, resolvedFocal);
+  const vignette = attenuateVignetteForAperture(rawVignette, options?.aperture);
   const shortName = formatShortLensName(matched.displayName);
-  const framingScale = computeLensAutoScale(1.5, distortion, distortionK2);
+  const rawAspect = options?.aspectRatio;
+  const aspect =
+    typeof rawAspect === "number" && Number.isFinite(rawAspect) && rawAspect > 0
+      ? Math.min(4.0, Math.max(0.25, rawAspect))
+      : 1.5;
+  const framingScale = computeLensAutoScale(aspect, distortion, distortionK2);
 
   return {
     profile: matched,

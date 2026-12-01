@@ -6,9 +6,13 @@ import {
 } from "../../types/darkknight";
 import { U8_TO_F32, clamp01, smoothstep } from "./luts";
 import { CropRect } from "./types";
-import { computeLensAutoScale, warpLensUvOptical } from "../lensWatermarkMath";
+import {
+  applyLensVignetteOpticalPixel,
+  computeLensAutoScale,
+  warpLensUvOptical,
+} from "../lensWatermarkMath";
 
-export { computeLensAutoScale, warpLensUvOptical };
+export { applyLensVignetteOpticalPixel, computeLensAutoScale, warpLensUvOptical };
 
 // ============================================================================
 // Stage A — Geometry Helpers (Rotate -> Flip -> Straighten -> Crop)
@@ -441,6 +445,7 @@ export function runGeometryAndLensStage(
       const srcV = sv < 0 ? 0 : sv > 1 ? 1 : sv;
 
       let r: number, g: number, b: number, srcA: number;
+      let vigU = srcU, vigV = srcV;
       if (!hasGeometry && (!hasLensWarp || isBefore)) {
         r = u8Lut[src[dstIdx]];
         g = u8Lut[src[dstIdx + 1]];
@@ -455,6 +460,8 @@ export function runGeometryAndLensStage(
           const mult = (1.0 + lensK1 * r2 + lensK2 * r2 * r2) * lensScale;
           sampleU = clamp01((srcU - 0.5) * mult + 0.5);
           sampleV = clamp01((srcV - 0.5) * mult + 0.5);
+          vigU = sampleU;
+          vigV = sampleV;
         }
         const fx = sampleU * srcWMinus1, fy = sampleV * srcHMinus1;
         const x0 = fx | 0, y0 = fy | 0;
@@ -478,15 +485,29 @@ export function runGeometryAndLensStage(
       }
 
       if (!isBefore && hasLensVignette) {
-        const lpx = (srcU - 0.5) * 2.0, lpy = (srcV - 0.5) * 2.0;
-        let radial = (lpx * lpx + lpy * lpy) * 0.5;
-        if (radial > 1.0) radial = 1.0;
-        let gain = 1.0 + lensVigFactor * radial;
-        if (gain < 0.1) gain = 0.1;
-        r *= gain; g *= gain; b *= gain;
-        if (r > 1) r = 1; else if (r < 0) r = 0;
-        if (g > 1) g = 1; else if (g < 0) g = 0;
-        if (b > 1) b = 1; else if (b < 0) b = 0;
+        if (edits.processVersion >= 2) {
+          const lpx = (vigU - 0.5) * 2.0 * lensAx, lpy = (vigV - 0.5) * 2.0 * lensAy;
+          const lr2 = Math.min(1.0, lpx * lpx + lpy * lpy);
+          const falloff = 0.35 * lr2 + 0.65 * lr2 * lr2;
+          const peak = r > g ? (r > b ? r : b) : (g > b ? g : b);
+          const rolloff = lensVigFactor > 0 ? 1.0 - 0.65 * smoothstep(0.75, 0.98, peak) : 1.0;
+          let gain = Math.max(0.1, 1.0 + lensVigFactor * falloff * rolloff);
+          if (lensVigFactor > 0 && peak > 1e-6) {
+            const boosted = peak * gain;
+            if (boosted > 0.85) {
+              const start = peak > 0.85 ? peak : 0.85;
+              const m = Math.max(0.0, 1.0 - start);
+              const u = boosted - start;
+              gain = (m > 1e-6 ? start + (m * u) / (m + u) : start) / peak;
+            }
+          }
+          r = clamp01(r * gain); g = clamp01(g * gain); b = clamp01(b * gain);
+        } else {
+          const lpx = (srcU - 0.5) * 2.0, lpy = (srcV - 0.5) * 2.0;
+          const radial = Math.min(1.0, (lpx * lpx + lpy * lpy) * 0.5);
+          const gain = Math.max(0.1, 1.0 + lensVigFactor * radial);
+          r = clamp01(r * gain); g = clamp01(g * gain); b = clamp01(b * gain);
+        }
       }
       if (!isBefore && hasLegacyV1Defringe) {
         const fringe = (r < b ? r : b) - g;
