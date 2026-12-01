@@ -6,6 +6,7 @@ use image::imageops::FilterType;
 use image::DynamicImage;
 
 use crate::imaging::auto_adjust::{compute_auto_adjust_dynamic, compute_auto_tone};
+use crate::imaging::focus_analysis::{ExposureAnalysis, FocusAnalysis};
 use crate::imaging::lens_profiles::ResolvedLensCorrection;
 use crate::imaging::photo_metrics::{
     analyze_dynamic_image_metrics, PhotoHistogram, PhotoMetrics, SceneClass,
@@ -44,6 +45,7 @@ pub struct ExportConfig {
     pub output_path: PathBuf,
     pub format: ExportFormat,
     pub quality: u8,
+    pub max_edge: Option<u32>,
     pub include_exif: bool,
     pub color_space: ExportColorSpace,
     pub output_sharpening: Option<OutputSharpeningOptions>,
@@ -57,6 +59,7 @@ impl Default for ExportConfig {
             output_path: PathBuf::new(),
             format: ExportFormat::Jpeg,
             quality: 92,
+            max_edge: None,
             include_exif: true,
             color_space: ExportColorSpace::Srgb,
             output_sharpening: None,
@@ -84,6 +87,10 @@ impl ExportConfig {
     );
     pub fn with_quality(mut self, quality: u8) -> Self {
         self.quality = quality.clamp(1, 100);
+        self
+    }
+    pub fn with_max_edge(mut self, max_edge: u32) -> Self {
+        self.max_edge = (max_edge > 0).then(|| max_edge.max(16));
         self
     }
 }
@@ -241,6 +248,34 @@ impl Photo {
         Ok(self.cached_metrics.as_ref().expect("metrics populated"))
     }
 
+    pub fn focus_analysis(&mut self) -> Result<FocusAnalysis, String> {
+        Ok(self.metrics()?.focus.clone())
+    }
+    pub fn exposure_analysis(&mut self) -> Result<ExposureAnalysis, String> {
+        Ok(self.metrics()?.exposure.clone())
+    }
+    pub fn subject_sharpness(&mut self) -> Result<f64, String> {
+        Ok(self.metrics()?.focus.subject_sharpness)
+    }
+    pub fn motion_blur(&mut self) -> Result<f64, String> {
+        Ok(self.metrics()?.focus.motion_blur_score)
+    }
+    pub fn is_blurry(&mut self, threshold: f64) -> Result<bool, String> {
+        Ok(self.blurriness()? >= threshold)
+    }
+    pub fn has_shallow_dof(&mut self) -> Result<bool, String> {
+        let focus = &self.metrics()?.focus;
+        Ok(focus.bokeh_fraction >= 0.35 && focus.subject_sharpness >= 55.0)
+    }
+    pub fn blown_highlights(&mut self) -> Result<f64, String> {
+        Ok(self.metrics()?.exposure.blown_highlights_pct)
+    }
+    pub fn crushed_shadows(&mut self) -> Result<f64, String> {
+        Ok(self.metrics()?.exposure.crushed_shadows_pct)
+    }
+    pub fn dynamic_range_stops(&mut self) -> Result<f64, String> {
+        Ok(self.metrics()?.exposure.dynamic_range_stops)
+    }
     pub fn is_overexposed(&mut self, threshold_pct: f64) -> Result<bool, String> {
         Ok(self.overexposed()? >= threshold_pct)
     }
@@ -349,6 +384,7 @@ impl Photo {
             format: config.format,
             quality: config.quality.clamp(1, 100),
             output_path: config.output_path.to_string_lossy().to_string(),
+            max_edge: config.max_edge,
             watermark: config.watermark,
             include_exif: config.include_exif,
             output_sharpening: config.output_sharpening,

@@ -11,9 +11,72 @@ use rayon::prelude::*;
 
 use crate::commands::CatalogService;
 use crate::db::parse_timestamp_epoch_seconds;
-use crate::models::{BatchEditUpdateItem, Flag, ImportFolderResult, PhotoRecord};
+use crate::imaging::export_batch_files;
+use crate::models::{
+    BatchEditUpdateItem, BatchExportOptions, BatchExportResult, ExportBorderOptions,
+    ExportColorSpace, ExportFormat, ExportWatermark, Flag, ImportFolderResult,
+    OutputSharpeningOptions, PhotoRecord,
+};
 use crate::sdk::photo::Photo;
 use crate::sdk::similarity::{build_similar_groups, SimilarPhotoGroup, SimilarityConfig};
+
+/// Configuration for [`Catalog::export_photos`] and [`Catalog::export_picked`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchExportConfig {
+    pub format: ExportFormat,
+    pub quality: u8,
+    pub max_edge: Option<u32>,
+    pub naming_template: String,
+    pub include_exif: bool,
+    pub color_space: ExportColorSpace,
+    pub output_sharpening: Option<OutputSharpeningOptions>,
+    pub watermark: Option<ExportWatermark>,
+    pub border: Option<ExportBorderOptions>,
+}
+
+impl Default for BatchExportConfig {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::Jpeg,
+            quality: 92,
+            max_edge: None,
+            naming_template: "{name}".to_string(),
+            include_exif: true,
+            color_space: ExportColorSpace::Srgb,
+            output_sharpening: None,
+            watermark: None,
+            border: None,
+        }
+    }
+}
+
+macro_rules! impl_batch_export_builders {
+    (ctors: $([$n:ident, $fmt:expr]),*; opts: $([$on:ident, $of:ident, $ot:ty]),*; vals: $([$vn:ident, $vf:ident, $vt:ty]),*) => {
+        $(pub fn $n() -> Self { Self { format: $fmt, ..Self::default() } })*
+        $(pub fn $on(mut self, value: $ot) -> Self { self.$of = Some(value); self })*
+        $(pub fn $vn(mut self, value: $vt) -> Self { self.$vf = value; self })*
+    };
+}
+
+impl BatchExportConfig {
+    impl_batch_export_builders!(
+        ctors: [jpeg, ExportFormat::Jpeg], [png, ExportFormat::Png], [webp, ExportFormat::Webp], [tiff16, ExportFormat::Tiff16];
+        opts: [with_output_sharpening, output_sharpening, OutputSharpeningOptions], [with_watermark, watermark, ExportWatermark], [with_border, border, ExportBorderOptions];
+        vals: [with_color_space, color_space, ExportColorSpace], [with_include_exif, include_exif, bool]
+    );
+    pub fn with_quality(mut self, quality: u8) -> Self {
+        self.quality = quality.clamp(1, 100);
+        self
+    }
+    pub fn with_max_edge(mut self, max_edge: u32) -> Self {
+        self.max_edge = (max_edge > 0).then(|| max_edge.max(16));
+        self
+    }
+    pub fn with_naming_template(mut self, template: impl Into<String>) -> Self {
+        self.naming_template = template.into();
+        self
+    }
+}
 
 /// Per-photo staged change description included in [`DryRunReport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +437,58 @@ impl Catalog {
             }
         }
         Ok(summary)
+    }
+
+    /// Exports selected catalog photos in parallel (`rayon`) with deduplicated filenames.
+    pub fn export_photos(
+        &self,
+        photo_ids: &[&str],
+        output_dir: impl AsRef<Path>,
+        config: BatchExportConfig,
+    ) -> Result<BatchExportResult, String> {
+        let active: HashMap<&str, &PhotoRecord> = self
+            .photos
+            .iter()
+            .filter(|p| !p.is_removed())
+            .map(|p| (p.id(), p.record()))
+            .collect();
+        let resolved: Vec<(String, Option<PhotoRecord>)> = photo_ids
+            .iter()
+            .map(|&id| (id.to_string(), active.get(id).map(|rec| (*rec).clone())))
+            .collect();
+        let options = BatchExportOptions {
+            photo_ids: photo_ids.iter().map(|id| (*id).to_string()).collect(),
+            output_dir: output_dir.as_ref().to_string_lossy().to_string(),
+            format: config.format,
+            quality: config.quality.clamp(1, 100),
+            max_edge: config.max_edge,
+            naming_template: config.naming_template.replace("{name}", "{original}"),
+            watermark: config.watermark,
+            include_exif: config.include_exif,
+            output_sharpening: config.output_sharpening,
+            color_space: config.color_space,
+            border: config.border,
+        };
+        export_batch_files(&resolved, &options)
+    }
+
+    /// Exports all active `Flag::Pick` photos in parallel (`rayon`) into `output_dir`.
+    pub fn export_picked(
+        &self,
+        output_dir: impl AsRef<Path>,
+        config: BatchExportConfig,
+    ) -> Result<BatchExportResult, String> {
+        let picked_ids: Vec<&str> = self.picked().map(Photo::id).collect();
+        if picked_ids.is_empty() {
+            return Ok(BatchExportResult {
+                total_count: 0,
+                succeeded_count: 0,
+                failed_count: 0,
+                output_dir: output_dir.as_ref().to_string_lossy().to_string(),
+                items: Vec::new(),
+            });
+        }
+        self.export_photos(&picked_ids, output_dir, config)
     }
 
     /// Exports `.xmp` sidecar files alongside all active catalog photos in parallel (`rayon`).

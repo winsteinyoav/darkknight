@@ -11,46 +11,257 @@ use super::{
 };
 pub use super::{ExportBorderOptions, ExportBorderStyle, IptcMetadata};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PhotoRecord {
-    pub id: String,
-    pub file_path: String,
-    pub file_name: String,
-    pub folder_path: String,
-    pub width: u32,
-    pub height: u32,
-    pub file_size: u64,
-    pub format: String,
-    pub captured_at: Option<String>,
-    pub imported_at: String,
-    pub rating: u8,
-    pub flag: Flag,
-    pub color_label: ColorLabel,
-    pub exif: ExifData,
-    pub edits: EditSettings,
-    #[serde(default)]
-    pub is_virtual_copy: bool,
-    #[serde(default)]
-    pub parent_photo_id: Option<String>,
-    #[serde(default)]
-    pub copy_name: Option<String>,
-    #[serde(default)]
-    pub keywords: Vec<String>,
-    #[serde(default)]
-    pub iptc: Option<IptcMetadata>,
-    #[serde(default)]
-    pub stack_id: Option<String>,
-    #[serde(default)]
-    pub stack_order: i32,
+macro_rules! camel_structs {
+    ($(pub struct $name:ident { $($(#[$meta:meta])* pub $f:ident : $t:ty),* $(,)? })*) => {
+        $(
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            pub struct $name {
+                $($(#[$meta])* pub $f: $t,)*
+            }
+        )*
+    };
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportFolderResult {
-    pub imported_count: usize,
-    pub skipped_count: usize,
-    pub photos: Vec<PhotoRecord>,
+macro_rules! camel_eq_structs {
+    ($(pub struct $name:ident { $($(#[$meta:meta])* pub $f:ident : $t:ty),* $(,)? })*) => {
+        $(
+            #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            pub struct $name {
+                $($(#[$meta])* pub $f: $t,)*
+            }
+        )*
+    };
+}
+
+fn default_true() -> bool {
+    true
+}
+
+camel_structs! {
+    pub struct PhotoRecord {
+        pub id: String,
+        pub file_path: String,
+        pub file_name: String,
+        pub folder_path: String,
+        pub width: u32,
+        pub height: u32,
+        pub file_size: u64,
+        pub format: String,
+        pub captured_at: Option<String>,
+        pub imported_at: String,
+        pub rating: u8,
+        pub flag: Flag,
+        pub color_label: ColorLabel,
+        pub exif: ExifData,
+        pub edits: EditSettings,
+        #[serde(default)] pub is_virtual_copy: bool,
+        #[serde(default)] pub parent_photo_id: Option<String>,
+        #[serde(default)] pub copy_name: Option<String>,
+        #[serde(default)] pub keywords: Vec<String>,
+        #[serde(default)] pub iptc: Option<IptcMetadata>,
+        #[serde(default)] pub stack_id: Option<String>,
+        #[serde(default)] pub stack_order: i32,
+    }
+    pub struct ImportFolderResult {
+        pub imported_count: usize,
+        pub skipped_count: usize,
+        pub photos: Vec<PhotoRecord>,
+    }
+    pub struct BatchEditUpdateItem {
+        pub photo_id: String,
+        pub edits: EditSettings,
+    }
+    pub struct BatchSyncEditsResult {
+        pub updated_count: usize,
+        pub photos: Vec<PhotoRecord>,
+    }
+    pub struct ImageDataResponse {
+        pub photo_id: String,
+        pub width: u32,
+        pub height: u32,
+        pub mime_type: String,
+        pub data_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub cache_path: Option<String>,
+    }
+    pub struct ExportOptions {
+        pub format: ExportFormat,
+        pub quality: u8,
+        pub output_path: String,
+        #[serde(default)] pub max_edge: Option<u32>,
+        #[serde(default)] pub watermark: Option<ExportWatermark>,
+        #[serde(default = "default_true")] pub include_exif: bool,
+        #[serde(default)] pub output_sharpening: Option<OutputSharpeningOptions>,
+        #[serde(default)] pub color_space: ExportColorSpace,
+        #[serde(default)] pub border: Option<ExportBorderOptions>,
+    }
+    pub struct ExportResult {
+        pub photo_id: String,
+        pub output_path: String,
+        pub width: u32,
+        pub height: u32,
+        pub file_size: u64,
+        pub format: ExportFormat,
+    }
+    pub struct CollectionRecord {
+        pub id: String,
+        pub name: String,
+        pub photo_count: usize,
+        pub created_at: String,
+    }
+    pub struct CreateCollectionInput {
+        pub name: String,
+    }
+    pub struct CollectionPhotosInput {
+        pub collection_id: String,
+        pub photo_ids: Vec<String>,
+    }
+    pub struct BatchExportOptions {
+        pub photo_ids: Vec<String>,
+        pub output_dir: String,
+        pub format: ExportFormat,
+        pub quality: u8,
+        #[serde(default)] pub max_edge: Option<u32>,
+        #[serde(default = "default_naming_template")] pub naming_template: String,
+        #[serde(default)] pub watermark: Option<ExportWatermark>,
+        #[serde(default = "default_true")] pub include_exif: bool,
+        #[serde(default)] pub output_sharpening: Option<OutputSharpeningOptions>,
+        #[serde(default)] pub color_space: ExportColorSpace,
+        #[serde(default)] pub border: Option<ExportBorderOptions>,
+    }
+    pub struct BatchExportItemResult {
+        pub photo_id: String,
+        pub file_name: String,
+        pub output_path: String,
+        pub width: u32,
+        pub height: u32,
+        pub file_size: u64,
+        pub success: bool,
+        pub error: Option<String>,
+    }
+    pub struct BatchExportResult {
+        pub total_count: usize,
+        pub succeeded_count: usize,
+        pub failed_count: usize,
+        pub output_dir: String,
+        pub items: Vec<BatchExportItemResult>,
+    }
+    pub struct PresetRecord {
+        pub id: String,
+        pub name: String,
+        pub category: String,
+        pub is_builtin: bool,
+        pub edits: EditSettings,
+        pub created_at: String,
+    }
+    pub struct CreatePresetInput {
+        pub name: String,
+        #[serde(default)] pub category: Option<String>,
+        pub edits: EditSettings,
+    }
+    pub struct SnapshotRecord {
+        pub id: String,
+        pub photo_id: String,
+        pub name: String,
+        pub edits: EditSettings,
+        pub created_at: String,
+    }
+    pub struct CreateSnapshotInput {
+        pub photo_id: String,
+        pub name: String,
+        pub edits: EditSettings,
+    }
+    pub struct KeywordRecord {
+        pub id: String,
+        pub name: String,
+        pub photo_count: usize,
+    }
+    pub struct SmartCollectionRule {
+        pub field: SmartRuleField,
+        pub op: SmartRuleOp,
+        pub value: String,
+    }
+    pub struct SmartCollectionRecord {
+        pub id: String,
+        pub name: String,
+        pub match_mode: SmartMatchMode,
+        pub rules: Vec<SmartCollectionRule>,
+        pub is_builtin: bool,
+        pub photo_count: usize,
+        pub created_at: String,
+    }
+    pub struct CreateSmartCollectionInput {
+        pub name: String,
+        pub match_mode: SmartMatchMode,
+        pub rules: Vec<SmartCollectionRule>,
+    }
+    pub struct XmpSidecarResult {
+        pub photo_id: String,
+        pub xmp_path: String,
+        pub xml: String,
+    }
+    pub struct ExportPresetRecord {
+        pub id: String,
+        pub name: String,
+        pub is_builtin: bool,
+        pub format: ExportFormat,
+        pub quality: u8,
+        pub max_edge: Option<u32>,
+        pub naming_template: String,
+        pub watermark: Option<ExportWatermark>,
+        #[serde(default)] pub output_sharpening: Option<OutputSharpeningOptions>,
+        #[serde(default)] pub color_space: ExportColorSpace,
+        pub created_at: String,
+    }
+    pub struct CreateExportPresetInput {
+        pub name: String,
+        pub format: ExportFormat,
+        pub quality: u8,
+        #[serde(default)] pub max_edge: Option<u32>,
+        #[serde(default = "default_naming_template")] pub naming_template: String,
+        #[serde(default)] pub watermark: Option<ExportWatermark>,
+    }
+    pub struct SuperResolutionResult {
+        pub photo: PhotoRecord,
+        pub source_photo_id: String,
+        pub scale: SuperResScale,
+        pub engine_used: String,
+        pub duration_ms: u64,
+    }
+}
+
+camel_eq_structs! {
+    pub struct OnnxModelInfo {
+        pub valid: bool,
+        pub ir_version: Option<u64>,
+        pub producer_name: Option<String>,
+        pub file_size: u64,
+        pub message: String,
+    }
+    pub struct CatalogBackupResult {
+        pub backup_path: String,
+        pub photo_count: usize,
+        pub file_size: u64,
+        pub verified_ok: bool,
+    }
+    pub struct CatalogRestoreResult {
+        pub restored_from: String,
+        pub safety_backup_path: String,
+        pub photo_count: usize,
+    }
+    pub struct BatchXmpExportItem {
+        pub photo_id: String,
+        pub xmp_path: Option<String>,
+        pub success: bool,
+        pub error: Option<String>,
+    }
+    pub struct BatchXmpExportResult {
+        pub total_count: usize,
+        pub succeeded_count: usize,
+        pub failed_count: usize,
+        pub items: Vec<BatchXmpExportItem>,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -62,17 +273,11 @@ pub struct ListPhotosFilter {
     pub search_query: Option<String>,
     pub folder_path: Option<String>,
     pub collection_id: Option<String>,
-    #[serde(default)]
     pub keyword: Option<String>,
-    #[serde(default)]
     pub smart_collection_id: Option<String>,
-    #[serde(default)]
     pub camera_model: Option<String>,
-    #[serde(default)]
     pub lens: Option<String>,
-    #[serde(default)]
     pub iso_range: Option<String>,
-    #[serde(default)]
     pub format: Option<String>,
 }
 
@@ -82,32 +287,6 @@ pub struct PhotoMetadataPatch {
     pub rating: Option<i32>,
     pub flag: Option<Flag>,
     pub color_label: Option<ColorLabel>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchEditUpdateItem {
-    pub photo_id: String,
-    pub edits: EditSettings,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchSyncEditsResult {
-    pub updated_count: usize,
-    pub photos: Vec<PhotoRecord>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageDataResponse {
-    pub photo_id: String,
-    pub width: u32,
-    pub height: u32,
-    pub mime_type: String,
-    pub data_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,10 +316,6 @@ impl ExportFormat {
             _ => ExportFormat::Jpeg,
         }
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 pub type BatchExportFormat = ExportFormat;
@@ -226,155 +401,9 @@ pub enum OutputSharpenAmount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OutputSharpeningOptions {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
     pub target: OutputSharpenTarget,
-    #[serde(default)]
     pub amount: OutputSharpenAmount,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportOptions {
-    pub format: ExportFormat,
-    pub quality: u8,
-    pub output_path: String,
-    #[serde(default)]
-    pub watermark: Option<ExportWatermark>,
-    #[serde(default = "default_true")]
-    pub include_exif: bool,
-    #[serde(default)]
-    pub output_sharpening: Option<OutputSharpeningOptions>,
-    #[serde(default)]
-    pub color_space: ExportColorSpace,
-    #[serde(default)]
-    pub border: Option<ExportBorderOptions>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportResult {
-    pub photo_id: String,
-    pub output_path: String,
-    pub width: u32,
-    pub height: u32,
-    pub file_size: u64,
-    pub format: ExportFormat,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionRecord {
-    pub id: String,
-    pub name: String,
-    pub photo_count: usize,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateCollectionInput {
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionPhotosInput {
-    pub collection_id: String,
-    pub photo_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchExportOptions {
-    pub photo_ids: Vec<String>,
-    pub output_dir: String,
-    pub format: ExportFormat,
-    pub quality: u8,
-    #[serde(default)]
-    pub max_edge: Option<u32>,
-    #[serde(default = "default_naming_template")]
-    pub naming_template: String,
-    #[serde(default)]
-    pub watermark: Option<ExportWatermark>,
-    #[serde(default = "default_true")]
-    pub include_exif: bool,
-    #[serde(default)]
-    pub output_sharpening: Option<OutputSharpeningOptions>,
-    #[serde(default)]
-    pub color_space: ExportColorSpace,
-    #[serde(default)]
-    pub border: Option<ExportBorderOptions>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchExportItemResult {
-    pub photo_id: String,
-    pub file_name: String,
-    pub output_path: String,
-    pub width: u32,
-    pub height: u32,
-    pub file_size: u64,
-    pub success: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchExportResult {
-    pub total_count: usize,
-    pub succeeded_count: usize,
-    pub failed_count: usize,
-    pub output_dir: String,
-    pub items: Vec<BatchExportItemResult>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PresetRecord {
-    pub id: String,
-    pub name: String,
-    pub category: String,
-    pub is_builtin: bool,
-    pub edits: EditSettings,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreatePresetInput {
-    pub name: String,
-    #[serde(default)]
-    pub category: Option<String>,
-    pub edits: EditSettings,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SnapshotRecord {
-    pub id: String,
-    pub photo_id: String,
-    pub name: String,
-    pub edits: EditSettings,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateSnapshotInput {
-    pub photo_id: String,
-    pub name: String,
-    pub edits: EditSettings,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KeywordRecord {
-    pub id: String,
-    pub name: String,
-    pub photo_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,74 +451,6 @@ impl SmartMatchMode {
             _ => SmartMatchMode::All,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SmartCollectionRule {
-    pub field: SmartRuleField,
-    pub op: SmartRuleOp,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SmartCollectionRecord {
-    pub id: String,
-    pub name: String,
-    pub match_mode: SmartMatchMode,
-    pub rules: Vec<SmartCollectionRule>,
-    pub is_builtin: bool,
-    pub photo_count: usize,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateSmartCollectionInput {
-    pub name: String,
-    pub match_mode: SmartMatchMode,
-    pub rules: Vec<SmartCollectionRule>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct XmpSidecarResult {
-    pub photo_id: String,
-    pub xmp_path: String,
-    pub xml: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportPresetRecord {
-    pub id: String,
-    pub name: String,
-    pub is_builtin: bool,
-    pub format: ExportFormat,
-    pub quality: u8,
-    pub max_edge: Option<u32>,
-    pub naming_template: String,
-    pub watermark: Option<ExportWatermark>,
-    #[serde(default)]
-    pub output_sharpening: Option<OutputSharpeningOptions>,
-    #[serde(default)]
-    pub color_space: ExportColorSpace,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateExportPresetInput {
-    pub name: String,
-    pub format: ExportFormat,
-    pub quality: u8,
-    #[serde(default)]
-    pub max_edge: Option<u32>,
-    #[serde(default = "default_naming_template")]
-    pub naming_template: String,
-    #[serde(default)]
-    pub watermark: Option<ExportWatermark>,
 }
 
 /// Super Resolution integer scale factor matching `export type SuperResScale = 2 | 4;`.
@@ -541,7 +502,6 @@ pub struct SuperResolutionOptions {
     pub denoise_strength: f64,
     #[serde(default = "default_sr_sharpen")]
     pub sharpen_strength: f64,
-    #[serde(default)]
     pub onnx_model_path: Option<String>,
 }
 
@@ -573,60 +533,4 @@ impl SuperResolutionOptions {
 }
 
 pub type SuperResOptions = SuperResolutionOptions;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SuperResolutionResult {
-    pub photo: PhotoRecord,
-    pub source_photo_id: String,
-    pub scale: SuperResScale,
-    pub engine_used: String,
-    pub duration_ms: u64,
-}
-
 pub type SuperResResult = SuperResolutionResult;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OnnxModelInfo {
-    pub valid: bool,
-    pub ir_version: Option<u64>,
-    pub producer_name: Option<String>,
-    pub file_size: u64,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogBackupResult {
-    pub backup_path: String,
-    pub photo_count: usize,
-    pub file_size: u64,
-    pub verified_ok: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogRestoreResult {
-    pub restored_from: String,
-    pub safety_backup_path: String,
-    pub photo_count: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchXmpExportItem {
-    pub photo_id: String,
-    pub xmp_path: Option<String>,
-    pub success: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchXmpExportResult {
-    pub total_count: usize,
-    pub succeeded_count: usize,
-    pub failed_count: usize,
-    pub items: Vec<BatchXmpExportItem>,
-}

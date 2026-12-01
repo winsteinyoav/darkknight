@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageBuffer, Rgb};
+use rayon::prelude::*;
 
 use crate::imaging::cache::write_bytes_atomically;
 use crate::imaging::color_space::{convert_dynamic_image_color_space, convert_rgb16_color_space};
@@ -173,7 +174,7 @@ pub fn export_photo_file(
         &RenderExportParams {
             format: options.format,
             quality: options.quality,
-            max_edge: None,
+            max_edge: options.max_edge,
             watermark: options.watermark.as_ref(),
             output_sharpening: options.output_sharpening.as_ref(),
             include_exif: options.include_exif,
@@ -240,97 +241,115 @@ pub fn export_batch_files(
         )
     })?;
 
-    let mut items = Vec::with_capacity(resolved_items.len());
-    let mut succeeded_count: usize = 0;
-    let mut failed_count: usize = 0;
-    let mut used_names: HashSet<String> = HashSet::new();
+    enum PlannedBatchJob<'a> {
+        Failed(BatchExportItemResult),
+        Render {
+            photo: &'a PhotoRecord,
+            file_name: String,
+            dest_path: PathBuf,
+            dest_path_str: String,
+        },
+    }
 
-    for (idx, (photo_id, maybe_photo)) in resolved_items.iter().enumerate() {
-        let seq = idx + 1;
-        let Some(photo) = maybe_photo else {
-            failed_count += 1;
-            items.push(failed_batch_item(
-                photo_id.clone(),
-                String::new(),
-                String::new(),
-                format!("Photo '{}' not found in catalog", photo_id),
-            ));
-            continue;
-        };
+    let mut used_names: HashSet<String> = HashSet::with_capacity(resolved_items.len());
+    let planned: Vec<PlannedBatchJob<'_>> = resolved_items
+        .iter()
+        .enumerate()
+        .map(|(idx, (photo_id, maybe_photo))| {
+            let seq = idx + 1;
+            let Some(photo) = maybe_photo else {
+                return PlannedBatchJob::Failed(failed_batch_item(
+                    photo_id.clone(),
+                    String::new(),
+                    String::new(),
+                    format!("Photo '{}' not found in catalog", photo_id),
+                ));
+            };
 
-        let raw_name = format_export_filename(
-            &options.naming_template,
-            &photo.file_name,
-            photo.captured_at.as_deref(),
-            &photo.imported_at,
-            seq,
-            options.format,
-        );
-        let file_name = deduplicate_batch_filename(raw_name, options.format, &mut used_names);
-        let dest_path = output_dir.join(&file_name);
-        let dest_path_str = dest_path.to_string_lossy().to_string();
+            let raw_name = format_export_filename(
+                &options.naming_template,
+                &photo.file_name,
+                photo.captured_at.as_deref(),
+                &photo.imported_at,
+                seq,
+                options.format,
+            );
+            let file_name = deduplicate_batch_filename(raw_name, options.format, &mut used_names);
+            let dest_path = output_dir.join(&file_name);
+            let dest_path_str = dest_path.to_string_lossy().to_string();
 
-        let source_path = Path::new(&photo.file_path);
-        let norm_src = normalize_path(source_path);
-        let norm_dest = normalize_path(&dest_path);
-        if norm_src.eq_ignore_ascii_case(&norm_dest) {
-            failed_count += 1;
-            items.push(failed_batch_item(
-                photo.id.clone(),
-                file_name,
-                dest_path_str,
-                "Export destination cannot overwrite the original source photo".to_string(),
-            ));
-            continue;
-        }
-
-        let item_result = (|| -> Result<(u32, u32, u64), String> {
-            let (encoded, width, height) = render_and_encode_photo(
-                photo,
-                source_path,
-                &RenderExportParams {
-                    format: options.format,
-                    quality: options.quality,
-                    max_edge: options.max_edge,
-                    watermark: options.watermark.as_ref(),
-                    output_sharpening: options.output_sharpening.as_ref(),
-                    include_exif: options.include_exif,
-                    color_space: options.color_space,
-                    border: options.border.as_ref(),
-                },
-            )?;
-            write_bytes_atomically(&dest_path, &encoded)?;
-            let file_size = fs::metadata(&dest_path)
-                .map(|m| m.len())
-                .unwrap_or(encoded.len() as u64);
-            Ok((width, height, file_size))
-        })();
-
-        match item_result {
-            Ok((width, height, file_size)) => {
-                succeeded_count += 1;
-                items.push(BatchExportItemResult {
-                    photo_id: photo.id.clone(),
-                    file_name,
-                    output_path: dest_path_str,
-                    width,
-                    height,
-                    file_size,
-                    success: true,
-                    error: None,
-                });
-            }
-            Err(err) => {
-                failed_count += 1;
-                items.push(failed_batch_item(
+            let norm_src = normalize_path(Path::new(&photo.file_path));
+            let norm_dest = normalize_path(&dest_path);
+            if norm_src.eq_ignore_ascii_case(&norm_dest) {
+                return PlannedBatchJob::Failed(failed_batch_item(
                     photo.id.clone(),
                     file_name,
                     dest_path_str,
-                    err,
+                    "Export destination cannot overwrite the original source photo".to_string(),
                 ));
             }
-        }
-    }
+
+            PlannedBatchJob::Render {
+                photo,
+                file_name,
+                dest_path,
+                dest_path_str,
+            }
+        })
+        .collect();
+
+    let items: Vec<BatchExportItemResult> = planned
+        .into_par_iter()
+        .map(|job| match job {
+            PlannedBatchJob::Failed(item) => item,
+            PlannedBatchJob::Render {
+                photo,
+                file_name,
+                dest_path,
+                dest_path_str,
+            } => {
+                let source_path = Path::new(&photo.file_path);
+                let item_result = (|| -> Result<(u32, u32, u64), String> {
+                    let (encoded, width, height) = render_and_encode_photo(
+                        photo,
+                        source_path,
+                        &RenderExportParams {
+                            format: options.format,
+                            quality: options.quality,
+                            max_edge: options.max_edge,
+                            watermark: options.watermark.as_ref(),
+                            output_sharpening: options.output_sharpening.as_ref(),
+                            include_exif: options.include_exif,
+                            color_space: options.color_space,
+                            border: options.border.as_ref(),
+                        },
+                    )?;
+                    write_bytes_atomically(&dest_path, &encoded)?;
+                    let file_size = fs::metadata(&dest_path)
+                        .map(|m| m.len())
+                        .unwrap_or(encoded.len() as u64);
+                    Ok((width, height, file_size))
+                })();
+
+                match item_result {
+                    Ok((width, height, file_size)) => BatchExportItemResult {
+                        photo_id: photo.id.clone(),
+                        file_name,
+                        output_path: dest_path_str,
+                        width,
+                        height,
+                        file_size,
+                        success: true,
+                        error: None,
+                    },
+                    Err(err) => failed_batch_item(photo.id.clone(), file_name, dest_path_str, err),
+                }
+            }
+        })
+        .collect();
+
+    let succeeded_count = items.iter().filter(|item| item.success).count();
+    let failed_count = items.len() - succeeded_count;
 
     Ok(BatchExportResult {
         total_count: resolved_items.len(),

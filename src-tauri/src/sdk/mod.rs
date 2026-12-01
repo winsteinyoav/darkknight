@@ -42,14 +42,15 @@ pub mod catalog;
 pub mod photo;
 pub mod similarity;
 
-pub use catalog::{Catalog, CommitSummary, DryRunPhotoChange, DryRunReport};
+pub use catalog::{BatchExportConfig, Catalog, CommitSummary, DryRunPhotoChange, DryRunReport};
 pub use photo::{ExportConfig, Photo};
 pub use similarity::{SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig};
 
+pub use crate::imaging::focus_analysis::{ExposureAnalysis, FocusAnalysis};
 pub use crate::imaging::lens_profiles::ResolvedLensCorrection;
 pub use crate::imaging::photo_metrics::{PhotoHistogram, PhotoMetrics, SceneClass};
 pub use crate::models::{
-    ColorLabel, EditSettings, ExifData, ExportBorderOptions, ExportColorSpace, ExportFormat,
-    ExportResult, ExportWatermark, Flag, ImportFolderResult, IptcMetadata, ListPhotosFilter,
-    OutputSharpeningOptions,
+    BatchExportItemResult, BatchExportResult, ColorLabel, EditSettings, ExifData,
+    ExportBorderOptions, ExportColorSpace, ExportFormat, ExportResult, ExportWatermark, Flag,
+    ImportFolderResult, IptcMetadata, ListPhotosFilter, OutputSharpeningOptions,
 };
