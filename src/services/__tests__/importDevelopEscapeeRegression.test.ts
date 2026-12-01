@@ -226,6 +226,26 @@ describe("v0.28.1 Escapee #1 — Desktop Tauri Asset Protocol & CSP Contract", (
     expect(imgSrcTokens).toContain("https://asset.localhost");
     expect(imgSrcTokens).toContain("asset:");
   });
+
+  it("gates desktop Tauri dependencies behind default = [\"desktop\"] for zero-GUI headless SDK compilation", () => {
+    const defaultFeatureMatch = cargoToml.match(/^default\s*=\s*\[[^\]]*\]/m);
+    expect(defaultFeatureMatch).not.toBeNull();
+    expect(defaultFeatureMatch![0]).toMatch(/["']desktop["']/);
+
+    const desktopFeatureMatch = cargoToml.match(/^desktop\s*=\s*\[[^\]]*\]/m);
+    expect(desktopFeatureMatch).not.toBeNull();
+    expect(desktopFeatureMatch![0]).toMatch(/["']dep:tauri["']/);
+    expect(desktopFeatureMatch![0]).toMatch(/["']dep:tauri-plugin-dialog["']/);
+
+    const tauriDepMatch = cargoToml.match(/^tauri\s*=\s*\{[^}]*\}/m);
+    expect(tauriDepMatch).not.toBeNull();
+    expect(tauriDepMatch![0]).toMatch(/optional\s*=\s*true/);
+    expect(tauriDepMatch![0]).toMatch(/["']protocol-asset["']/);
+
+    const dialogDepMatch = cargoToml.match(/^tauri-plugin-dialog\s*=\s*\{[^}]*\}/m);
+    expect(dialogDepMatch).not.toBeNull();
+    expect(dialogDepMatch![0]).toMatch(/optional\s*=\s*true/);
+  });
 });
 
 describe("v0.28.1 Escapee #2 — resolveDesktopImageResponse Unit Contract", () => {
