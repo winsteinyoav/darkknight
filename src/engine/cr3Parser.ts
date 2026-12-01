@@ -1,0 +1,387 @@
+import type { ExifData } from "../types/photo";
+import type {
+  Cr3ParseResult,
+  ParsedCr3File,
+  SyntheticCr3Options,
+} from "../types/cr3Types";
+import {
+  CANON_META_UUID,
+  CANON_PREVIEW_UUID,
+  buildMinimalJpeg,
+  buildSyntheticCr3Buffer,
+} from "./cr3SyntheticFixture";
+
+export type { Cr3ParseResult, ParsedCr3File, SyntheticCr3Options };
+export { buildMinimalJpeg, buildSyntheticCr3Buffer };
+
+interface IsoBox {
+  type: string;
+  start: number;
+  payloadStart: number;
+  end: number;
+  uuidOffset: number;
+}
+
+function toUint8Array(buffer: ArrayBuffer | Uint8Array): Uint8Array {
+  return buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+}
+
+function readAscii(bytes: Uint8Array, start: number, len: number): string {
+  const end = Math.min(bytes.length, start + len);
+  let out = "";
+  for (let i = start; i < end && bytes[i] !== 0; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
+function matchesUuid(bytes: Uint8Array, offset: number, uuid: Uint8Array): boolean {
+  if (offset < 0 || offset + 16 > bytes.length) return false;
+  for (let i = 0; i < 16; i++) if (bytes[offset + i] !== uuid[i]) return false;
+  return true;
+}
+
+function readBox(
+  bytes: Uint8Array,
+  view: DataView,
+  offset: number,
+  containerEnd: number
+): IsoBox | null {
+  if (offset < 0 || offset + 8 > containerEnd) return null;
+  const size32 = view.getUint32(offset, false);
+  const type = readAscii(bytes, offset + 4, 4);
+  if (type.length < 4) return null;
+
+  let headerSize = 8;
+  let boxSize: number;
+  if (size32 === 1) {
+    if (offset + 16 > containerEnd) return null;
+    const hi = view.getUint32(offset + 8, false);
+    const lo = view.getUint32(offset + 12, false);
+    boxSize = hi * 0x100000000 + lo;
+    headerSize = 16;
+  } else if (size32 === 0) {
+    boxSize = containerEnd - offset;
+  } else {
+    boxSize = size32;
+  }
+
+  let uuidOffset = -1;
+  if (type === "uuid") {
+    uuidOffset = offset + headerSize;
+    headerSize += 16;
+  }
+
+  if (!Number.isFinite(boxSize) || boxSize < headerSize) return null;
+  const end = offset + boxSize;
+  if (end > containerEnd) return null;
+  return { type, start: offset, payloadStart: offset + headerSize, end, uuidOffset };
+}
+
+function walkBoxes(
+  bytes: Uint8Array,
+  view: DataView,
+  start: number,
+  end: number,
+  onBox: (box: IsoBox) => void
+): void {
+  let pos = start;
+  while (pos + 8 <= end) {
+    const box = readBox(bytes, view, pos, end);
+    if (!box || box.end <= pos) break;
+    onBox(box);
+    pos = box.end;
+  }
+}
+
+export function isCr3Buffer(buffer: ArrayBuffer | Uint8Array): boolean {
+  const bytes = toUint8Array(buffer);
+  if (bytes.byteLength < 16) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ftyp = readBox(bytes, view, 0, bytes.byteLength);
+  if (!ftyp || ftyp.type !== "ftyp" || ftyp.end - ftyp.payloadStart < 8) {
+    return false;
+  }
+  if (readAscii(bytes, ftyp.payloadStart, 4) === "crx ") return true;
+  for (let pos = ftyp.payloadStart + 8; pos + 4 <= ftyp.end; pos += 4) {
+    if (readAscii(bytes, pos, 4) === "crx ") return true;
+  }
+  return false;
+}
+
+function formatShutterSpeed(num: number, den: number): string | null {
+  if (den <= 0 || num <= 0) return null;
+  const seconds = num / den;
+  if (seconds >= 1) {
+    const rounded = Math.round(seconds);
+    return Math.abs(seconds - rounded) < 1e-4
+      ? `${rounded}s`
+      : `${Number(seconds.toFixed(1))}s`;
+  }
+  if (num === 1) return `1/${den}`;
+  const inv = Math.round(den / num);
+  return inv >= 1 ? `1/${inv}` : `${Number(seconds.toFixed(2))}s`;
+}
+
+function formatExifDate(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(
+    /^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/
+  );
+  if (match) {
+    return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}`;
+  }
+  return trimmed;
+}
+
+function tiffTypeSize(type: number): number {
+  if (type === 1 || type === 2 || type === 6 || type === 7) return 1;
+  if (type === 3 || type === 8) return 2;
+  if (type === 4 || type === 9 || type === 11) return 4;
+  if (type === 5 || type === 10 || type === 12) return 8;
+  return 0;
+}
+
+function parseTiffIfd(
+  bytes: Uint8Array,
+  view: DataView,
+  start: number,
+  end: number,
+  onTag: (
+    tag: number,
+    readStr: () => string,
+    readInt: () => number | null,
+    readRat: () => [number, number] | null
+  ) => void
+): void {
+  if (end - start < 10) return;
+  const b0 = bytes[start];
+  const b1 = bytes[start + 1];
+  const le = b0 === 0x49 && b1 === 0x49 ? true : b0 === 0x4d && b1 === 0x4d ? false : null;
+  if (le === null || view.getUint16(start + 2, le) !== 42) return;
+
+  const ifdPos = start + view.getUint32(start + 4, le);
+  if (ifdPos < start + 8 || ifdPos + 2 > end) return;
+
+  const entryCount = view.getUint16(ifdPos, le);
+  for (let i = 0; i < entryCount; i++) {
+    const entryPos = ifdPos + 2 + i * 12;
+    if (entryPos + 12 > end) break;
+    const tag = view.getUint16(entryPos, le);
+    const type = view.getUint16(entryPos + 2, le);
+    const count = view.getUint32(entryPos + 4, le);
+    const unit = tiffTypeSize(type);
+    if (unit === 0 || count === 0) continue;
+    const totalBytes = count * unit;
+    const valPos =
+      totalBytes <= 4 ? entryPos + 8 : start + view.getUint32(entryPos + 8, le);
+    if (valPos < start || valPos + totalBytes > end) continue;
+
+    const readStr = () => readAscii(bytes, valPos, totalBytes).trim();
+    const readInt = (): number | null => {
+      if (type === 3) return view.getUint16(valPos, le);
+      if (type === 4) return view.getUint32(valPos, le);
+      if (type === 8) return view.getInt16(valPos, le);
+      if (type === 9) return view.getInt32(valPos, le);
+      return null;
+    };
+    const readRat = (): [number, number] | null => {
+      if (type === 5 && totalBytes >= 8) {
+        return [view.getUint32(valPos, le), view.getUint32(valPos + 4, le)];
+      }
+      if (type === 10 && totalBytes >= 8) {
+        return [view.getInt32(valPos, le), view.getInt32(valPos + 4, le)];
+      }
+      return null;
+    };
+    onTag(tag, readStr, readInt, readRat);
+  }
+}
+
+function extractEmbeddedJpeg(
+  bytes: Uint8Array,
+  start: number,
+  end: number
+): Uint8Array | null {
+  let soi = -1;
+  for (let i = start; i + 3 < end; i++) {
+    if (
+      bytes[i] === 0xff &&
+      bytes[i + 1] === 0xd8 &&
+      bytes[i + 2] === 0xff &&
+      bytes[i + 3] >= 0xc0 &&
+      bytes[i + 3] !== 0xff
+    ) {
+      soi = i;
+      break;
+    }
+  }
+  if (soi < 0) return null;
+
+  let pos = soi + 2;
+  while (pos + 1 < end) {
+    if (bytes[pos] !== 0xff) {
+      pos++;
+      continue;
+    }
+    while (pos < end && bytes[pos] === 0xff) pos++;
+    if (pos >= end) break;
+    const marker = bytes[pos++];
+    if (marker === 0xd9) return bytes.slice(soi, pos);
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+    if (pos + 2 > end) break;
+    const segLen = (bytes[pos] << 8) | bytes[pos + 1];
+    if (segLen < 2 || pos + segLen > end) break;
+    pos += segLen;
+    if (marker === 0xda) {
+      while (pos + 1 < end) {
+        if (bytes[pos] === 0xff) {
+          const next = bytes[pos + 1];
+          if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+            pos += 2;
+            continue;
+          }
+          if (next === 0xff) {
+            pos++;
+            continue;
+          }
+          break;
+        }
+        pos++;
+      }
+    }
+  }
+
+  for (let i = end - 2; i >= soi + 2; i--) {
+    if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) {
+      return bytes.slice(soi, i + 2);
+    }
+  }
+  return null;
+}
+
+function parseJpegDimensions(jpeg: Uint8Array): { width: number; height: number } | null {
+  let pos = 2;
+  while (pos + 3 < jpeg.length) {
+    if (jpeg[pos] !== 0xff) {
+      pos++;
+      continue;
+    }
+    while (pos < jpeg.length && jpeg[pos] === 0xff) pos++;
+    if (pos >= jpeg.length) break;
+    const marker = jpeg[pos++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (pos + 2 > jpeg.length) break;
+    const segLen = (jpeg[pos] << 8) | jpeg[pos + 1];
+    if (segLen < 2 || pos + segLen > jpeg.length) break;
+    if ((marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && segLen >= 7) {
+      const height = (jpeg[pos + 3] << 8) | jpeg[pos + 4];
+      const width = (jpeg[pos + 5] << 8) | jpeg[pos + 6];
+      if (width > 0 && height > 0) return { width, height };
+    }
+    pos += segLen;
+  }
+  return null;
+}
+
+function emptyExif(): ExifData {
+  return {
+    cameraMake: null, cameraModel: null, lens: null,
+    iso: null, shutterSpeed: null, aperture: null, focalLength: null,
+  };
+}
+
+export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File {
+  const bytes = toUint8Array(buffer);
+  const result: ParsedCr3File = {
+    isCr3: false, width: 0, height: 0, orientation: 1,
+    exif: emptyExif(), capturedAt: null, previewJpeg: null, thumbnailJpeg: null,
+  };
+  if (!isCr3Buffer(bytes)) return result;
+
+  result.isCr3 = true;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let fallbackDate: string | null = null;
+
+  const parseMetaChildren = (start: number, end: number) => {
+    walkBoxes(bytes, view, start, end, (child) => {
+      if (child.type === "CMT1") {
+        parseTiffIfd(bytes, view, child.payloadStart, child.end, (tag, str, int) => {
+          if (tag === 0x010f) result.exif.cameraMake = str() || null;
+          else if (tag === 0x0110) result.exif.cameraModel = str() || null;
+          else if (tag === 0x0112) result.orientation = int() ?? 1;
+          else if (tag === 0x0132) fallbackDate = formatExifDate(str());
+        });
+      } else if (child.type === "CMT2") {
+        parseTiffIfd(bytes, view, child.payloadStart, child.end, (tag, str, int, rat) => {
+          if (tag === 0x829a) {
+            const r = rat();
+            if (r) result.exif.shutterSpeed = formatShutterSpeed(r[0], r[1]);
+          } else if (tag === 0x829d) {
+            const r = rat();
+            if (r && r[1] > 0) result.exif.aperture = Number((r[0] / r[1]).toFixed(1));
+          } else if (tag === 0x8827) {
+            result.exif.iso = int();
+          } else if (tag === 0x9003) {
+            result.capturedAt = formatExifDate(str());
+          } else if (tag === 0x920a) {
+            const r = rat();
+            if (r && r[1] > 0) result.exif.focalLength = Number((r[0] / r[1]).toFixed(1));
+          } else if (tag === 0xa434) {
+            result.exif.lens = str() || null;
+          } else if (tag === 0xa002) {
+            result.width = int() ?? result.width;
+          } else if (tag === 0xa003) {
+            result.height = int() ?? result.height;
+          }
+        });
+      } else if (child.type === "THMB" && !result.thumbnailJpeg) {
+        result.thumbnailJpeg = extractEmbeddedJpeg(bytes, child.payloadStart, child.end);
+      }
+    });
+  };
+
+  walkBoxes(bytes, view, 0, bytes.byteLength, (top) => {
+    if (top.type === "moov") {
+      walkBoxes(bytes, view, top.payloadStart, top.end, (mBox) => {
+        if (mBox.type === "uuid" && matchesUuid(bytes, mBox.uuidOffset, CANON_META_UUID)) {
+          parseMetaChildren(mBox.payloadStart, mBox.end);
+        }
+      });
+    } else if (
+      top.type === "uuid" &&
+      matchesUuid(bytes, top.uuidOffset, CANON_PREVIEW_UUID) &&
+      !result.previewJpeg
+    ) {
+      const scanPrvw = (start: number) =>
+        walkBoxes(bytes, view, start, top.end, (pBox) => {
+          if (pBox.type === "PRVW" && !result.previewJpeg) {
+            result.previewJpeg = extractEmbeddedJpeg(bytes, pBox.payloadStart, pBox.end);
+          }
+        });
+      scanPrvw(top.payloadStart);
+      if (!result.previewJpeg && top.payloadStart + 8 < top.end) {
+        scanPrvw(top.payloadStart + 8);
+      }
+      if (!result.previewJpeg) {
+        result.previewJpeg = extractEmbeddedJpeg(bytes, top.payloadStart, top.end);
+      }
+    }
+  });
+
+  if (!result.capturedAt && fallbackDate) result.capturedAt = fallbackDate;
+  if (result.width === 0 || result.height === 0) {
+    const dims =
+      (result.previewJpeg && parseJpegDimensions(result.previewJpeg)) ||
+      (result.thumbnailJpeg && parseJpegDimensions(result.thumbnailJpeg));
+    if (dims) {
+      result.width = result.width || dims.width;
+      result.height = result.height || dims.height;
+    }
+  }
+  return result;
+}

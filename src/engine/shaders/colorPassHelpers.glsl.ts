@@ -1,0 +1,290 @@
+import { BW_MIX_FUNCTIONS_GLSL } from "./bwMixGlsl";
+
+/**
+ * Pass 1 Fragment Shader GLSL Helpers (ARCH-073 Modularization)
+ *
+ * Pure GLSL helper routines shared by `colorPass.frag.ts`:
+ *   - Stage A geometry inverse mapping (`mapOutputToSourceUv`, `sampleStageAForOutUv`, `samplePostCrop`)
+ *   - Stage B.0 camera color profiles (`applyCameraProfile`)
+ *   - Stage C parametric 4-zone curve (`evalCurveChannel`)
+ *   - Stage D RGB<->HSL conversions, 8-channel HSL mixer (`applyHsl`), and B&W mix (`BW_MIX_FUNCTIONS_GLSL`)
+ */
+export const COLOR_PASS_HELPERS_GLSL = `const float PI = 3.141592653589793;
+
+vec2 mapOutputToSourceUv(vec2 outUv) {
+  vec2 uv = (u_applyCrop == 1)
+    ? (u_cropRect.xy + outUv * u_cropRect.zw)
+    : outUv;
+
+  // Optical Perspective / Upright Keystone Homography (ARCH-040)
+  if (abs(u_perspectiveVertical) > 0.0001 || abs(u_perspectiveHorizontal) > 0.0001) {
+    float kv = (u_perspectiveVertical / 100.0) * 0.45;
+    float kh = (u_perspectiveHorizontal / 100.0) * 0.45;
+    float s  = 1.0 / (1.0 + 0.5 * (abs(kv) + abs(kh)));
+    float px = (uv.x - 0.5) * s;
+    float py = (uv.y - 0.5) * s;
+    float denom = 1.0 + kv * py + kh * px;
+    uv = clamp(vec2(px / denom + 0.5, py / denom + 0.5), 0.0, 1.0);
+  }
+
+  // Inverse Straighten around (0.5, 0.5)
+  if (abs(u_straightenRad) > 0.00001) {
+    float c = cos(u_straightenRad);
+    float s = sin(u_straightenRad);
+    vec2 d = vec2((uv.x - 0.5) * u_rotAspect, uv.y - 0.5);
+    vec2 r = vec2(d.x * c + d.y * s, -d.x * s + d.y * c) / u_straightenScale;
+    uv = vec2(r.x / u_rotAspect + 0.5, r.y + 0.5);
+  }
+
+  // Inverse Flip
+  if (u_flipH == 1) uv.x = 1.0 - uv.x;
+  if (u_flipV == 1) uv.y = 1.0 - uv.y;
+
+  // Inverse Discrete 90 deg CW Rotation
+  vec2 srcUv = uv;
+  if (u_rotation == 90) {
+    srcUv = vec2(uv.y, 1.0 - uv.x);
+  } else if (u_rotation == 180) {
+    srcUv = vec2(1.0 - uv.x, 1.0 - uv.y);
+  } else if (u_rotation == 270) {
+    srcUv = vec2(1.0 - uv.y, uv.x);
+  }
+
+  return clamp(srcUv, 0.0, 1.0);
+}
+
+float evalCurveChannel(float x) {
+  float xc = clamp(x, 0.0, 1.0);
+  float sinEnv = sin(PI * xc);
+  float dSh = (xc - 0.15) / 0.16;
+  float dDk = (xc - 0.38) / 0.18;
+  float dLt = (xc - 0.62) / 0.18;
+  float dHi = (xc - 0.85) / 0.16;
+
+  float wSh = exp(-(dSh * dSh)) * sinEnv;
+  float wDk = exp(-(dDk * dDk)) * sinEnv;
+  float wLt = exp(-(dLt * dLt)) * sinEnv;
+  float wHi = exp(-(dHi * dHi)) * sinEnv;
+
+  float delta = 0.25 * (
+    (u_curve.x / 100.0) * wSh +
+    (u_curve.y / 100.0) * wDk +
+    (u_curve.z / 100.0) * wLt +
+    (u_curve.w / 100.0) * wHi
+  );
+  return clamp(xc + delta, 0.0, 1.0);
+}
+
+vec3 rgbToHsl(vec3 c) {
+  float maxC = max(c.r, max(c.g, c.b));
+  float minC = min(c.r, min(c.g, c.b));
+  float d = maxC - minC;
+  float l = (maxC + minC) * 0.5;
+  if (d < 0.000001) {
+    return vec3(0.0, 0.0, l);
+  }
+  float s = (l > 0.5) ? (d / (2.0 - maxC - minC)) : (d / (maxC + minC));
+  float h = 0.0;
+  if (maxC == c.r) {
+    h = ((c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0)) * 60.0;
+  } else if (maxC == c.g) {
+    h = ((c.b - c.r) / d + 2.0) * 60.0;
+  } else {
+    h = ((c.r - c.g) / d + 4.0) * 60.0;
+  }
+  h = mod(h + 360.0, 360.0);
+  return vec3(h, clamp(s, 0.0, 1.0), clamp(l, 0.0, 1.0));
+}
+
+vec3 hslToRgb(vec3 hsl) {
+  float h = mod(hsl.x + 360.0, 360.0);
+  float s = clamp(hsl.y, 0.0, 1.0);
+  float l = clamp(hsl.z, 0.0, 1.0);
+  if (s < 0.000001) {
+    return vec3(l);
+  }
+  float c = (1.0 - abs(2.0 * l - 1.0)) * s;
+  float h6 = h / 60.0;
+  float x = c * (1.0 - abs(mod(h6, 2.0) - 1.0));
+  float m = l - c * 0.5;
+  vec3 rgb1;
+  if (h6 < 1.0) rgb1 = vec3(c, x, 0.0);
+  else if (h6 < 2.0) rgb1 = vec3(x, c, 0.0);
+  else if (h6 < 3.0) rgb1 = vec3(0.0, c, x);
+  else if (h6 < 4.0) rgb1 = vec3(0.0, x, c);
+  else if (h6 < 5.0) rgb1 = vec3(x, 0.0, c);
+  else rgb1 = vec3(c, 0.0, x);
+  return clamp(rgb1 + vec3(m), 0.0, 1.0);
+}
+
+vec3 applyHsl(vec3 rgb) {
+  vec3 hsl = rgbToHsl(rgb);
+  if (hsl.y < 0.000001) {
+    return rgb;
+  }
+  float h = hsl.x;
+  vec3 b0;
+  vec3 b1;
+  float t;
+
+  if (h < 30.0) {
+    b0 = u_hsl[0]; b1 = u_hsl[1]; t = h / 30.0;
+  } else if (h < 60.0) {
+    b0 = u_hsl[1]; b1 = u_hsl[2]; t = (h - 30.0) / 30.0;
+  } else if (h < 120.0) {
+    b0 = u_hsl[2]; b1 = u_hsl[3]; t = (h - 60.0) / 60.0;
+  } else if (h < 180.0) {
+    b0 = u_hsl[3]; b1 = u_hsl[4]; t = (h - 120.0) / 60.0;
+  } else if (h < 240.0) {
+    b0 = u_hsl[4]; b1 = u_hsl[5]; t = (h - 180.0) / 60.0;
+  } else if (h < 275.0) {
+    b0 = u_hsl[5]; b1 = u_hsl[6]; t = (h - 240.0) / 35.0;
+  } else if (h < 315.0) {
+    b0 = u_hsl[6]; b1 = u_hsl[7]; t = (h - 275.0) / 40.0;
+  } else {
+    b0 = u_hsl[7]; b1 = u_hsl[0]; t = (h - 315.0) / 45.0;
+  }
+
+  vec3 adj = mix(b0, b1, t) / 100.0;
+  float hPrime = mod(h + adj.x * 30.0 + 360.0, 360.0);
+  float sPrime = clamp(hsl.y * (1.0 + adj.y), 0.0, 1.0);
+  float lPrime = clamp(hsl.z + adj.z * 0.35 * hsl.y, 0.0, 1.0);
+  return hslToRgb(vec3(hPrime, sPrime, lPrime));
+}
+${BW_MIX_FUNCTIONS_GLSL}
+
+vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
+  vec2 sUv = mapOutputToSourceUv(outUv);
+  if (!hasLens) {
+    return clamp(texture(u_image, sUv).rgb, 0.0, 1.0);
+  }
+  vec2 uvWarped = sUv;
+  if (abs(u_lensDistortion) > 0.0001) {
+    vec2 p = (sUv - 0.5) * 2.0;
+    float r2 = dot(p, p);
+    float k = (u_lensDistortion / 100.0) * 0.25;
+    float scale = (k < 0.0) ? (1.0 / (1.0 + k * 2.0)) : 1.0;
+    vec2 pWarped = p * (1.0 + k * r2) * scale;
+    uvWarped = clamp(pWarped * 0.5 + 0.5, 0.0, 1.0);
+  }
+  vec3 c;
+  if (abs(u_lensChromaticAberration) > 0.0001) {
+    float ca = (u_lensChromaticAberration / 100.0) * 0.006;
+    vec2 uvR = clamp((uvWarped - 0.5) * (1.0 + ca) + 0.5, 0.0, 1.0);
+    vec2 uvB = clamp((uvWarped - 0.5) * (1.0 - ca) + 0.5, 0.0, 1.0);
+    c = vec3(
+      texture(u_image, uvR).r,
+      texture(u_image, uvWarped).g,
+      texture(u_image, uvB).b
+    );
+  } else {
+    c = texture(u_image, uvWarped).rgb;
+  }
+  c = clamp(c, 0.0, 1.0);
+
+  if (abs(u_lensVignette) > 0.0001) {
+    vec2 lp = (sUv - 0.5) * 2.0;
+    float lr2 = dot(lp, lp);
+    float gain = max(
+      0.1,
+      1.0 + (u_lensVignette / 100.0) * 0.65 * clamp(lr2 * 0.5, 0.0, 1.0)
+    );
+    c = clamp(c * gain, 0.0, 1.0);
+  }
+
+  if (u_lensDefringe > 0.0001) {
+    const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
+    if (u_processVersion <= 1) {
+      float fringe = clamp(min(c.r, c.b) - c.g, 0.0, 1.0);
+      if (fringe > 0.0001) {
+        float desatAmt = clamp(fringe * 3.5 * (u_lensDefringe / 100.0), 0.0, 1.0);
+        c = mix(c, vec3(dot(c, LUMA_W)), desatAmt);
+      }
+    } else {
+      vec2 texSz = vec2(textureSize(u_image, 0));
+      vec2 dStep = vec2(max(1.0, floor(0.0015 * max(texSz.x, texSz.y) + 0.5))) / max(texSz, vec2(1.0));
+      vec3 cE = texture(u_image, clamp(uvWarped + vec2(dStep.x, 0.0), 0.0, 1.0)).rgb;
+      vec3 cW = texture(u_image, clamp(uvWarped - vec2(dStep.x, 0.0), 0.0, 1.0)).rgb;
+      vec3 cN = texture(u_image, clamp(uvWarped + vec2(0.0, dStep.y), 0.0, 1.0)).rgb;
+      vec3 cS = texture(u_image, clamp(uvWarped - vec2(0.0, dStep.y), 0.0, 1.0)).rgb;
+      float edgeContrast = max(abs(dot(cE - cW, LUMA_W)), abs(dot(cN - cS, LUMA_W)));
+      float edgeGate = smoothstep(0.08, 0.28, edgeContrast);
+      float fringe = max(clamp(min(c.r, c.b) - c.g, 0.0, 1.0), clamp(c.g - max(c.r, c.b), 0.0, 1.0) * 0.85);
+      if (fringe > 0.0001 && edgeGate > 0.0001) {
+        float desatAmt = clamp(fringe * 4.0 * (u_lensDefringe / 100.0) * edgeGate, 0.0, 1.0);
+        c = mix(c, vec3(dot(c, LUMA_W)), desatAmt);
+      }
+    }
+  }
+  return c;
+}
+
+#ifdef ENABLE_SPOTS
+vec3 samplePostCrop(vec2 pcUv, bool hasLens) {
+  vec2 clampedPc = clamp(pcUv, 0.0, 1.0);
+  vec2 outUv = (u_applyCrop == 1)
+    ? clampedPc
+    : (u_cropRect.xy + clampedPc * u_cropRect.zw);
+  return sampleStageAForOutUv(outUv, hasLens);
+}
+#endif
+
+vec3 applyCameraProfile(vec3 rgb, int profile) {
+  float pTemp = 0.0;
+  float pTint = 0.0;
+  float pContrast = 0.0;
+  float pHighlights = 0.0;
+  float pShadows = 0.0;
+  float pVibrance = 0.0;
+  float pSaturation = 0.0;
+
+  if (profile == 1) {
+    // Camera Portrait
+    pTemp = 5.0; pTint = 3.0; pContrast = -8.0; pHighlights = -6.0; pShadows = 8.0; pVibrance = 4.0; pSaturation = -6.0;
+  } else if (profile == 2) {
+    // Camera Landscape
+    pContrast = 12.0; pHighlights = -8.0; pShadows = 6.0; pVibrance = 18.0; pSaturation = 8.0;
+  } else if (profile == 3) {
+    // Camera Neutral
+    pContrast = -18.0; pHighlights = -10.0; pShadows = 10.0; pVibrance = -4.0; pSaturation = -12.0;
+  } else if (profile == 4) {
+    // Camera Monochrome
+    pContrast = 18.0; pSaturation = -100.0;
+  } else {
+    return rgb;
+  }
+
+  if (abs(pTemp) + abs(pTint) > 0.0001) {
+    float pt = pTemp / 100.0;
+    float pg = pTint / 100.0;
+    rgb.r *= 1.0 + pt * 0.25 + pg * 0.05;
+    rgb.g *= 1.0 - pg * 0.20;
+    rgb.b *= 1.0 - pt * 0.25 + pg * 0.05;
+    rgb = clamp(rgb, 0.0, 1.0);
+  }
+  if (abs(pContrast) > 0.0001) {
+    float slope = 1.0 + (pContrast / 100.0) * 0.5;
+    rgb = clamp((rgb - 0.5) * slope + 0.5, 0.0, 1.0);
+  }
+  if (abs(pShadows) + abs(pHighlights) > 0.0001) {
+    float lum = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    float oml = 1.0 - lum;
+    float delta = (pShadows / 100.0) * 0.45 * oml * oml
+                + (pHighlights / 100.0) * 0.45 * lum * lum;
+    rgb = clamp(rgb + vec3(delta), 0.0, 1.0);
+  }
+  if (abs(pVibrance) > 0.0001) {
+    float maxC = max(rgb.r, max(rgb.g, rgb.b));
+    float minC = min(rgb.r, min(rgb.g, rgb.b));
+    float vibAmt = (pVibrance / 100.0) * (1.0 - (maxC - minC));
+    float lum2 = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    rgb = mix(vec3(lum2), rgb, 1.0 + vibAmt);
+  }
+  if (abs(pSaturation) > 0.0001) {
+    float lum3 = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    rgb = clamp(mix(vec3(lum3), rgb, 1.0 + pSaturation / 100.0), 0.0, 1.0);
+  } else {
+    rgb = clamp(rgb, 0.0, 1.0);
+  }
+  return rgb;
+}`;

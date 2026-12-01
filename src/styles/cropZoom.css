@@ -1,0 +1,338 @@
+/* ============================================================================
+   Sprint 3 — Crop & Straighten Overlay, Zoom/Pan Viewport & Clipping Controls
+   ============================================================================ */
+
+/* Develop Stage Zoom & Pan Viewport */
+.develop-stage-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.develop-stage-viewport.can-zoom-in {
+  cursor: zoom-in;
+}
+
+.develop-stage-viewport.is-zoomed {
+  cursor: grab;
+}
+
+.develop-stage-viewport.is-zoomed.is-panning {
+  cursor: grabbing;
+}
+
+.develop-canvas-frame.is-zoomed {
+  max-width: none;
+  max-height: none;
+  flex-shrink: 0;
+  will-change: transform;
+}
+
+.develop-canvas-frame.is-zoomed .develop-canvas {
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+}
+
+/* Interactive Crop & Straighten Overlay */
+.crop-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 10;
+  touch-action: none;
+  user-select: none;
+}
+
+.crop-box {
+  position: absolute;
+  border: 1.5px solid #e0e0e0;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.62);
+  cursor: move;
+  touch-action: none;
+}
+
+.crop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.crop-grid-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.32);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.65);
+}
+
+.crop-grid-v1 {
+  left: 33.3333%;
+}
+
+.crop-grid-v2 {
+  left: 66.6667%;
+}
+
+.crop-grid-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.32);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.65);
+}
+
+.crop-grid-h1 {
+  top: 33.3333%;
+}
+
+.crop-grid-h2 {
+  top: 66.6667%;
+}
+
+/* Corner Handles (20x20 hit zone flush inside crop-box corners with crisp L-bracket visual) */
+.crop-handle {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  z-index: 12;
+  touch-action: none;
+}
+
+.crop-handle::after {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: #ffffff;
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+
+.crop-handle-nw {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
+.crop-handle-nw::after {
+  top: -1px;
+  left: -1px;
+  border-top-width: 3px;
+  border-left-width: 3px;
+}
+
+.crop-handle-ne {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.crop-handle-ne::after {
+  top: -1px;
+  right: -1px;
+  border-top-width: 3px;
+  border-right-width: 3px;
+}
+
+.crop-handle-sw {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.crop-handle-sw::after {
+  bottom: -1px;
+  left: -1px;
+  border-bottom-width: 3px;
+  border-left-width: 3px;
+}
+
+.crop-handle-se {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
+}
+
+.crop-handle-se::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom-width: 3px;
+  border-right-width: 3px;
+}
+
+.crop-handle:hover::after {
+  border-color: var(--accent);
+}
+
+/* Floating / Docked Crop Toolbar */
+.crop-toolbar {
+  height: 40px;
+  min-height: 40px;
+  background: #202020;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  z-index: 12;
+}
+
+.crop-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.crop-toolbar-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.crop-straighten-label {
+  cursor: pointer;
+}
+
+.crop-straighten-label:hover {
+  color: var(--text-primary);
+}
+
+.crop-aspect-select {
+  height: 24px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.crop-aspect-select:focus {
+  border-color: var(--accent);
+}
+
+.crop-straighten-group {
+  gap: 8px;
+}
+
+.crop-straighten-range {
+  width: 128px;
+}
+
+.crop-straighten-value {
+  min-width: 44px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.crop-icon-btn {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+}
+
+.crop-icon-btn.is-active {
+  background: rgba(76, 139, 245, 0.22);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+/* Develop Bottom Toolbar Zoom & Clipping Controls */
+.toolbar-zoom-select {
+  height: 26px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.toolbar-zoom-select:focus {
+  border-color: var(--accent);
+}
+
+.toolbar-zoom-select:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Histogram Corner Clipping Warning Triangles */
+.histogram-box {
+  position: relative;
+}
+
+.histogram-clip-btn {
+  position: absolute;
+  top: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 20, 20, 0.72);
+  color: #5a5a5a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 4;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease,
+    background 120ms ease;
+}
+
+.histogram-clip-btn:hover {
+  border-color: rgba(255, 255, 255, 0.35);
+  color: var(--text-primary);
+}
+
+.histogram-clip-btn.clip-shadows {
+  left: 4px;
+}
+
+.histogram-clip-btn.clip-highlights {
+  right: 4px;
+}
+
+.histogram-clip-btn.clip-shadows.is-detected {
+  color: #4a89dc;
+  border-color: rgba(74, 137, 220, 0.6);
+}
+
+.histogram-clip-btn.clip-shadows.is-active {
+  color: #ffffff;
+  background: #4a89dc;
+  border-color: #7eb0f2;
+  box-shadow: 0 0 6px rgba(74, 137, 220, 0.65);
+}
+
+.histogram-clip-btn.clip-highlights.is-detected {
+  color: #d94a4a;
+  border-color: rgba(217, 74, 74, 0.65);
+}
+
+.histogram-clip-btn.clip-highlights.is-active {
+  color: #ffffff;
+  background: #d94a4a;
+  border-color: #f08080;
+  box-shadow: 0 0 6px rgba(217, 74, 74, 0.7);
+}

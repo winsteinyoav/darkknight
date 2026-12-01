@@ -1,0 +1,117 @@
+/* Deepening Sprint D6 (v0.16.0) — Pro Colorist Scopes (Overlay / Parade / Luma)
+   & Zero-Re-Render Under-Cursor R% G% B% · L* Readout (ARCH-032) */
+
+.histogram-scope-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  background: #181818;
+  border-bottom: 1px solid #2a2a2a;
+}
+
+.histogram-scope-title {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8a8a8a;
+  user-select: none;
+}
+
+.histogram-scope-switcher {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 3px;
+  overflow: hidden;
+  background: #141414;
+}
+
+.histogram-scope-btn {
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-right: 1px solid var(--border-subtle, #3a3a3a);
+  background: transparent;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.histogram-scope-btn:last-child {
+  border-right: 0;
+}
+
+.histogram-scope-btn:hover {
+  background: #282828;
+  color: #f0f0f0;
+}
+
+.histogram-scope-btn:focus-visible {
+  outline: 2px solid var(--accent, #4c8bf5);
+  outline-offset: -2px;
+}
+
+.histogram-scope-btn.is-active {
+  background: rgba(76, 139, 245, 0.28);
+  color: #dbeafe;
+}
+
+.histogram-canvas-stage {
+  position: relative;
+}
+
+/* Under-Cursor R% G% B% · CIE L* Telemetry Readout */
+.cursor-rgb-readout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 4px 6px;
+  background: #161616;
+  border-top: 1px solid #2a2a2a;
+  font-size: 10px;
+  line-height: 1.25;
+  color: #777777;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.cursor-rgb-readout.is-active {
+  color: #d8d8d8;
+}
+
+.cursor-rgb-ch {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+}
+
+.cursor-rgb-ch-r .cursor-rgb-tag {
+  color: #e04848;
+  font-weight: 600;
+}
+
+.cursor-rgb-ch-g .cursor-rgb-tag {
+  color: #4cb866;
+  font-weight: 600;
+}
+
+.cursor-rgb-ch-b .cursor-rgb-tag {
+  color: #4a89dc;
+  font-weight: 600;
+}
+
+.cursor-rgb-ch-l .cursor-rgb-tag {
+  color: #b8b8b8;
+  font-weight: 600;
+}
+
+.cursor-rgb-sep {
+  color: #555555;
+}

@@ -1,0 +1,248 @@
+/* ============================================================================
+   Sprint 08 — Noise Reduction Section & Export Presets Bar
+   Calibrated Neutral Darkroom Palette (#1a1a1a–#3a3a3a, #4c8bf5 accent)
+   ============================================================================ */
+
+/* ============================================================================
+   Noise Reduction Collapsible Accordion (Develop Sidebar)
+   ============================================================================ */
+
+.develop-nr-accordion {
+  display: flex;
+  flex-direction: column;
+}
+
+.nr-panel-body {
+  gap: 8px;
+}
+
+.nr-sliders-list .slider-row:last-child {
+  margin-bottom: 0;
+}
+
+/* Calibrated darkroom slider tracks for Luminance NR & Color NR */
+.slider-track-nr-luminance {
+  background: linear-gradient(90deg, #323232 0%, #5e5e5e 55%, #8a8a8a 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-nr-color {
+  background: linear-gradient(
+    90deg,
+    #363636 0%,
+    #4c729c 50%,
+    #7e5b92 100%
+  );
+  height: 4px;
+  border-radius: 2px;
+}
+
+/* ============================================================================
+   Export Presets Bar (BatchExportModal Top Section)
+   ============================================================================ */
+
+.export-presets-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  background: #1d1d1d;
+  border: 1px solid #323232;
+  border-radius: 5px;
+}
+
+.export-presets-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-presets-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary, #e0e0e0);
+  letter-spacing: 0.01em;
+}
+
+.export-presets-icon {
+  color: var(--accent, #4c8bf5);
+  flex-shrink: 0;
+}
+
+.export-presets-summary {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: #252525;
+  border: 1px solid #383838;
+  color: #b4b4b4;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.export-presets-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-preset-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  background: #161616;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 4px;
+  color: var(--text-primary, #e0e0e0);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.export-preset-select:hover:not(:disabled) {
+  border-color: #4f4f4f;
+  background: #1a1a1a;
+}
+
+.export-preset-select:focus-visible {
+  border-color: var(--accent, #4c8bf5);
+  box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.35);
+}
+
+.export-preset-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.export-preset-select optgroup {
+  background: #1e1e1e;
+  color: #9a9a9a;
+  font-weight: 600;
+}
+
+.export-preset-select option {
+  background: #1a1a1a;
+  color: #e0e0e0;
+  font-weight: 400;
+}
+
+.export-preset-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid #3a3a3a;
+  background: #272727;
+  color: #d6d6d6;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
+}
+
+.export-preset-action-btn:hover:not(:disabled) {
+  background: #333333;
+  border-color: #4c4c4c;
+  color: #ffffff;
+}
+
+.export-preset-action-btn:focus-visible {
+  outline: 1.5px solid var(--accent, #4c8bf5);
+  outline-offset: 1px;
+}
+
+.export-preset-action-btn.is-active {
+  background: rgba(76, 139, 245, 0.16);
+  border-color: var(--accent, #4c8bf5);
+  color: #8cb6ff;
+}
+
+.export-preset-action-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.export-preset-btn-delete:hover:not(:disabled) {
+  background: rgba(217, 74, 74, 0.16);
+  border-color: var(--danger, #d94a4a);
+  color: #f28b8b;
+}
+
+.export-preset-save-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #2b2b2b;
+}
+
+.export-preset-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.export-preset-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.export-preset-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid #3a3a3a;
+  background: #242424;
+  color: #9a9a9a;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease,
+    border-color 110ms ease;
+}
+
+.export-preset-cancel-btn:hover:not(:disabled) {
+  background: #323232;
+  border-color: #4d4d4d;
+  color: #e0e0e0;
+}
+
+.export-preset-error {
+  font-size: 11px;
+  color: #f08080;
+  line-height: 1.3;
+}

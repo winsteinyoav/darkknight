@@ -1,0 +1,377 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use rayon::prelude::*;
+use tauri::State;
+use uuid::Uuid;
+use walkdir::WalkDir;
+
+use super::{run_blocking, AppState, CatalogService};
+use crate::imaging;
+use crate::models::{
+    AutoStackResult, CatalogScanReport, ColorLabel, EditSettings, Flag, ImageDataResponse,
+    ImportFolderResult, IptcMetadata, ListPhotosFilter, PhotoMetadataPatch, PhotoRecord,
+    ShiftCaptureTimeInput, ShiftCaptureTimeResult, StackOperationResult,
+};
+
+impl CatalogService {
+    pub fn import_folder(&self, folder_path: &str) -> Result<ImportFolderResult, String> {
+        let root = Path::new(folder_path);
+        if !root.exists() {
+            return Err(format!("Folder does not exist: '{}'", folder_path));
+        }
+        if !root.is_dir() {
+            return Err(format!("Path is not a directory: '{}'", folder_path));
+        }
+
+        let mut known_paths: HashSet<String> = self.db.list_master_file_paths()?;
+        let normalized_root = imaging::normalize_path(root);
+        let mut skipped_count: usize = 0;
+        let mut candidate_files: Vec<(PathBuf, &'static str, String)> = Vec::new();
+
+        for entry_res in WalkDir::new(root).follow_links(false) {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(_) => {
+                    skipped_count += 1;
+                    continue;
+                }
+            };
+
+            if !entry.file_type().is_file() {
+                continue;
+            }
+
+            let path = entry.path();
+            let format = match imaging::supported_format_for_path(path) {
+                Some(fmt) => fmt,
+                None => {
+                    skipped_count += 1;
+                    continue;
+                }
+            };
+
+            let canonical_file_path = imaging::normalize_path(path);
+            if !known_paths.insert(canonical_file_path.clone()) {
+                skipped_count += 1;
+                continue;
+            }
+
+            candidate_files.push((path.to_path_buf(), format, canonical_file_path));
+        }
+
+        let scanned: Vec<Option<PhotoRecord>> = candidate_files
+            .into_par_iter()
+            .map(|(path, format, canonical_file_path)| {
+                let (width, height) = match imaging::read_image_dimensions(&path) {
+                    Ok(dims) if dims.0 > 0 && dims.1 > 0 => dims,
+                    _ => return None,
+                };
+
+                let file_size = match fs::metadata(&path) {
+                    Ok(meta) => meta.len(),
+                    Err(_) => return None,
+                };
+
+                let (exif, captured_at) = imaging::extract_exif(&path);
+
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| canonical_file_path.clone());
+
+                let parent_folder = path
+                    .parent()
+                    .map(imaging::normalize_path)
+                    .unwrap_or_else(|| normalized_root.clone());
+
+                Some(PhotoRecord {
+                    id: Uuid::new_v4().to_string(),
+                    file_path: canonical_file_path,
+                    file_name,
+                    folder_path: parent_folder,
+                    width,
+                    height,
+                    file_size,
+                    format: format.to_string(),
+                    captured_at,
+                    imported_at: Utc::now().to_rfc3339(),
+                    rating: 0,
+                    flag: Flag::None,
+                    color_label: ColorLabel::None,
+                    exif,
+                    edits: EditSettings::default(),
+                    is_virtual_copy: false,
+                    parent_photo_id: None,
+                    copy_name: None,
+                    keywords: Vec::new(),
+                    iptc: None,
+                    stack_id: None,
+                    stack_order: 0,
+                })
+            })
+            .collect();
+
+        let mut records_to_insert = Vec::with_capacity(scanned.len());
+        for maybe_record in scanned {
+            match maybe_record {
+                Some(record) => records_to_insert.push(record),
+                None => skipped_count += 1,
+            }
+        }
+
+        let attempted = records_to_insert.len();
+        let mut imported_photos = self.db.insert_photos_batch(&records_to_insert)?;
+        skipped_count += attempted.saturating_sub(imported_photos.len());
+
+        imported_photos.sort_by(|a, b| {
+            let a_key = a.captured_at.as_deref().unwrap_or(a.imported_at.as_str());
+            let b_key = b.captured_at.as_deref().unwrap_or(b.imported_at.as_str());
+            b_key
+                .cmp(a_key)
+                .then_with(|| b.imported_at.cmp(&a.imported_at))
+                .then_with(|| a.file_name.cmp(&b.file_name))
+        });
+
+        Ok(ImportFolderResult {
+            imported_count: imported_photos.len(),
+            skipped_count,
+            photos: imported_photos,
+        })
+    }
+
+    pub fn list_photos(
+        &self,
+        filter: Option<ListPhotosFilter>,
+    ) -> Result<Vec<PhotoRecord>, String> {
+        self.db.list_photos(filter.as_ref())
+    }
+
+    pub fn get_photo_thumbnail(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
+        let photo = self.get_photo_or_err(photo_id)?;
+        imaging::get_or_generate_thumbnail(&photo, &self.cache_dir)
+    }
+
+    pub fn get_photo_thumbnail_fast(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
+        let photo = self.get_photo_or_err(photo_id)?;
+        imaging::get_or_generate_thumbnail_fast(&photo, &self.cache_dir)
+    }
+
+    pub fn get_photo_preview(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
+        let photo = self.get_photo_or_err(photo_id)?;
+        imaging::get_or_generate_preview(&photo, &self.cache_dir)
+    }
+
+    pub fn get_photo_preview_fast(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
+        let photo = self.get_photo_or_err(photo_id)?;
+        imaging::get_or_generate_preview_fast(&photo, &self.cache_dir)
+    }
+
+    pub fn update_photo_metadata(
+        &self,
+        photo_id: &str,
+        patch: PhotoMetadataPatch,
+    ) -> Result<PhotoRecord, String> {
+        self.db.update_photo_metadata(photo_id, &patch)
+    }
+
+    pub fn delete_photo_from_catalog(&self, photo_id: &str) -> Result<bool, String> {
+        let deleted = self.db.delete_photo(photo_id)?;
+        if deleted {
+            imaging::cleanup_photo_cache(&self.cache_dir, photo_id);
+        }
+        Ok(deleted)
+    }
+
+    pub fn create_virtual_copy(
+        &self,
+        photo_id: &str,
+        copy_name: Option<String>,
+    ) -> Result<PhotoRecord, String> {
+        self.db.create_virtual_copy(photo_id, copy_name.as_deref())
+    }
+
+    pub fn update_photo_iptc_batch(
+        &self,
+        photo_ids: Vec<String>,
+        iptc: IptcMetadata,
+    ) -> Result<Vec<PhotoRecord>, String> {
+        self.db.update_photo_iptc_batch(&photo_ids, &iptc)
+    }
+
+    pub fn scan_catalog_duplicates_and_integrity(
+        &self,
+        max_hamming_distance: Option<u32>,
+    ) -> Result<CatalogScanReport, String> {
+        let photos = self.db.list_photos(None)?;
+        Ok(imaging::scan_catalog_duplicates_and_integrity(
+            &photos,
+            &self.cache_dir,
+            max_hamming_distance,
+        ))
+    }
+
+    pub fn shift_capture_time_batch(
+        &self,
+        input: ShiftCaptureTimeInput,
+    ) -> Result<ShiftCaptureTimeResult, String> {
+        self.db.shift_capture_time_batch(&input)
+    }
+
+    pub fn stack_photos(&self, photo_ids: Vec<String>) -> Result<StackOperationResult, String> {
+        self.db.stack_photos(&photo_ids)
+    }
+
+    pub fn unstack_photos(&self, stack_id: &str) -> Result<StackOperationResult, String> {
+        self.db.unstack_photos(stack_id)
+    }
+
+    pub fn auto_stack_by_capture_time(
+        &self,
+        threshold_seconds: Option<u32>,
+    ) -> Result<AutoStackResult, String> {
+        self.db.auto_stack_by_capture_time(threshold_seconds)
+    }
+}
+
+#[tauri::command]
+pub async fn import_folder(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<ImportFolderResult, String> {
+    run_blocking(state, "Import", move |svc| svc.import_folder(&folder_path)).await
+}
+
+#[tauri::command]
+pub async fn list_photos(
+    state: State<'_, AppState>,
+    filter: Option<ListPhotosFilter>,
+) -> Result<Vec<PhotoRecord>, String> {
+    run_blocking(state, "List photos", move |svc| svc.list_photos(filter)).await
+}
+
+#[tauri::command]
+pub async fn get_photo_thumbnail(
+    state: State<'_, AppState>,
+    photo_id: String,
+) -> Result<ImageDataResponse, String> {
+    run_blocking(state, "Thumbnail generation", move |svc| {
+        svc.get_photo_thumbnail_fast(&photo_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_photo_preview(
+    state: State<'_, AppState>,
+    photo_id: String,
+) -> Result<ImageDataResponse, String> {
+    run_blocking(state, "Preview generation", move |svc| {
+        svc.get_photo_preview_fast(&photo_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_photo_metadata(
+    state: State<'_, AppState>,
+    photo_id: String,
+    patch: PhotoMetadataPatch,
+) -> Result<PhotoRecord, String> {
+    run_blocking(state, "Update metadata", move |svc| {
+        svc.update_photo_metadata(&photo_id, patch)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_photo_from_catalog(
+    state: State<'_, AppState>,
+    photo_id: String,
+) -> Result<bool, String> {
+    run_blocking(state, "Delete photo", move |svc| {
+        svc.delete_photo_from_catalog(&photo_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_virtual_copy(
+    state: State<'_, AppState>,
+    photo_id: String,
+    copy_name: Option<String>,
+) -> Result<PhotoRecord, String> {
+    run_blocking(state, "Create virtual copy", move |svc| {
+        svc.create_virtual_copy(&photo_id, copy_name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_photo_iptc_batch(
+    state: State<'_, AppState>,
+    photo_ids: Vec<String>,
+    iptc: IptcMetadata,
+) -> Result<Vec<PhotoRecord>, String> {
+    run_blocking(state, "Update IPTC batch", move |svc| {
+        svc.update_photo_iptc_batch(photo_ids, iptc)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn scan_catalog_duplicates_and_integrity(
+    state: State<'_, AppState>,
+    max_hamming_distance: Option<u32>,
+) -> Result<CatalogScanReport, String> {
+    run_blocking(state, "Scan catalog duplicates", move |svc| {
+        svc.scan_catalog_duplicates_and_integrity(max_hamming_distance)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn shift_capture_time_batch(
+    state: State<'_, AppState>,
+    input: ShiftCaptureTimeInput,
+) -> Result<ShiftCaptureTimeResult, String> {
+    run_blocking(state, "Shift capture time batch", move |svc| {
+        svc.shift_capture_time_batch(input)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn stack_photos(
+    state: State<'_, AppState>,
+    photo_ids: Vec<String>,
+) -> Result<StackOperationResult, String> {
+    run_blocking(state, "Stack photos", move |svc| {
+        svc.stack_photos(photo_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn unstack_photos(
+    state: State<'_, AppState>,
+    stack_id: String,
+) -> Result<StackOperationResult, String> {
+    run_blocking(state, "Unstack photos", move |svc| {
+        svc.unstack_photos(&stack_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn auto_stack_by_capture_time(
+    state: State<'_, AppState>,
+    threshold_seconds: Option<u32>,
+) -> Result<AutoStackResult, String> {
+    run_blocking(state, "Auto-stack by capture time", move |svc| {
+        svc.auto_stack_by_capture_time(threshold_seconds)
+    })
+    .await
+}

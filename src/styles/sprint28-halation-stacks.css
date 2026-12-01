@@ -1,0 +1,341 @@
+/* ============================================================================
+   Deepening Sprint D18 (v0.28.0)
+   Film Halation Panel, Edit Capture Time Modal & Smart Photo Stacking UI
+   Strict keyboard `:focus-visible` focus rings on all interactive controls
+   ============================================================================ */
+
+/* --- Film Halation Accordion (ARCH-074) --- */
+
+.halation-accordion-icon {
+  color: #e87442;
+}
+
+.halation-active-dot {
+  background: #e87442;
+  box-shadow: 0 0 6px rgba(232, 116, 66, 0.55);
+}
+
+.halation-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* --- Edit Capture Time Modal (ARCH-075) --- */
+
+.modal-card-date-shift {
+  max-width: 500px;
+}
+
+.date-shift-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.date-shift-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 3px;
+  border-radius: 5px;
+  background: #141414;
+  border: 1px solid var(--border-subtle);
+}
+
+.date-shift-mode-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.date-shift-mode-btn:hover {
+  color: var(--text-primary);
+  background: #202020;
+}
+
+.date-shift-mode-btn.is-active {
+  background: #2b2b2b;
+  border-color: #444444;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.date-shift-mode-btn:focus-visible,
+.date-shift-pill:focus-visible,
+.date-shift-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.date-shift-relative-panel,
+.date-shift-exact-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.date-shift-tz-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.date-shift-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: #1c1c1c;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.date-shift-pill:hover {
+  border-color: #555555;
+  color: var(--text-primary);
+}
+
+.date-shift-pill.is-active {
+  background: rgba(76, 139, 245, 0.18);
+  border-color: var(--accent);
+  color: #cfe0ff;
+}
+
+.date-shift-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.date-shift-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.date-shift-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: #141414;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.date-shift-exact-input {
+  color-scheme: dark;
+}
+
+.date-shift-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.date-shift-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #181818;
+  border: 1px solid var(--border-subtle);
+}
+
+.date-shift-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.date-shift-hero-name {
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.date-shift-delta-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #242424;
+  border: 1px solid #3a3a3a;
+  color: var(--text-secondary);
+}
+
+.date-shift-delta-badge.is-shifted {
+  background: rgba(76, 139, 245, 0.18);
+  border-color: rgba(76, 139, 245, 0.5);
+  color: #cfe0ff;
+}
+
+.date-shift-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.date-shift-preview-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #121212;
+  border: 1px solid #2a2a2a;
+}
+
+.date-shift-preview-label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.date-shift-preview-value {
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.date-shift-preview-value.is-changed {
+  color: #9ec5ff;
+  font-weight: 600;
+}
+
+.date-shift-preview-arrow {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+/* --- Smart Photo Stacking Controls & Grid Cards (ARCH-076) --- */
+
+.stack-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: #222222;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.stack-action-btn:hover:not(:disabled) {
+  background: #2c2c2c;
+  border-color: #4c4c4c;
+  color: var(--text-primary);
+}
+
+.stack-action-btn.is-active {
+  background: rgba(76, 139, 245, 0.18);
+  border-color: rgba(76, 139, 245, 0.55);
+  color: #cfe0ff;
+}
+
+.stack-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stack-action-btn:focus-visible,
+.photo-card-stack-badge:focus-visible,
+.photo-card-promote-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.photo-card.is-stack-collapsed {
+  box-shadow:
+    3px 3px 0 0 #1c1c1c,
+    4px 4px 0 0 #3f3f3f,
+    7px 7px 0 0 #161616,
+    8px 8px 0 0 #333333;
+}
+
+.photo-card.is-stack-expanded {
+  border-color: rgba(76, 139, 245, 0.45);
+}
+
+.photo-card.is-stack-member {
+  background: #1d2026;
+}
+
+.photo-card-stack-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(20, 20, 20, 0.88);
+  color: #f0f0f0;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+
+.photo-card-stack-badge:hover {
+  background: rgba(76, 139, 245, 0.9);
+  border-color: #9ec5ff;
+  color: #ffffff;
+}
+
+.photo-card-stack-badge.is-expanded {
+  background: rgba(76, 139, 245, 0.85);
+  border-color: #9ec5ff;
+  color: #ffffff;
+}
+
+.photo-card-promote-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(158, 197, 255, 0.45);
+  background: rgba(20, 26, 36, 0.88);
+  color: #cfe0ff;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.photo-card-promote-btn:hover {
+  background: var(--accent);
+  border-color: #ffffff;
+  color: #ffffff;
+}

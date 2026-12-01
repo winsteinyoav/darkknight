@@ -1,0 +1,121 @@
+/* ============================================================================
+   Sprint D12 (v0.22.0) — Targeted Adjustment Tool (TAT) for HSL & Tone Curve
+   Calibrated Neutral Darkroom Palette (#141414–#3a3a3a, #4c8bf5 accent)
+   ============================================================================ */
+
+.develop-canvas[data-tat-mode="hsl"],
+.develop-canvas[data-tat-mode="curve"],
+.develop-canvas.is-tat-active {
+  cursor: ns-resize;
+}
+
+.color-panel-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.tat-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background: var(--bg-elevated, #2e2e2e);
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 100ms ease,
+    border-color 100ms ease,
+    color 100ms ease,
+    box-shadow 120ms ease;
+}
+
+.tat-toggle-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #383838);
+  border-color: #4f4f4f;
+  color: var(--text-primary, #e0e0e0);
+}
+
+.tat-toggle-btn.is-active {
+  background: rgba(76, 139, 245, 0.22);
+  border-color: var(--accent, #4c8bf5);
+  color: #d6e4ff;
+  box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.35);
+}
+
+.tat-toggle-btn:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
+  outline-offset: 1px;
+}
+
+.tat-toggle-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* --- Live On-Canvas TAT Drag HUD Pill --- */
+
+.tat-drag-hud {
+  position: absolute;
+  z-index: 22;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 14px));
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 5px;
+  background: rgba(20, 20, 20, 0.92);
+  border: 1px solid rgba(76, 139, 245, 0.55);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+  color: var(--text-primary, #e0e0e0);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  backdrop-filter: blur(6px);
+}
+
+.tat-drag-hud.is-fine {
+  border-color: rgba(245, 180, 76, 0.72);
+}
+
+.tat-hud-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+}
+
+.tat-hud-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary, #9a9a9a);
+  padding-right: 4px;
+  border-right: 1px solid #333333;
+}
+
+.tat-hud-readout {
+  font-weight: 600;
+  color: #f0f0f0;
+}
+
+.tat-hud-fine {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(245, 180, 76, 0.2);
+  color: #f5c36c;
+}

@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+src-tauri/target/
+.worktrees/
+
+# Build outputs
+dist/
+dist-ssr/
+*.local
+
+# Test & coverage outputs
+coverage/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# DarkKnight local catalog / temp
+*.db
+*.db-shm
+*.db-wal
+.darkknight/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+

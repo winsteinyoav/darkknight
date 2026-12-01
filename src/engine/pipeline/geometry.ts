@@ -1,0 +1,534 @@
+import {
+  CropAspectPreset,
+  EditSettings,
+  RotationDegrees,
+  normalizeEditSettings,
+} from "../../types/darkknight";
+import { U8_TO_F32, clamp01, smoothstep } from "./luts";
+import { CropRect } from "./types";
+
+// ============================================================================
+// Stage A — Geometry Helpers (Rotate -> Flip -> Straighten -> Crop)
+// ============================================================================
+
+export function getRotatedDimensions(
+  srcW: number,
+  srcH: number,
+  rotation: RotationDegrees
+): { width: number; height: number } {
+  if (rotation === 90 || rotation === 270) {
+    return { width: srcH, height: srcW };
+  }
+  return { width: srcW, height: srcH };
+}
+
+export function getOutputDimensions(
+  srcW: number,
+  srcH: number,
+  rawEdits: EditSettings,
+  applyCrop = true
+): { width: number; height: number; rotWidth: number; rotHeight: number } {
+  const edits = normalizeEditSettings(rawEdits);
+  const { width: rotWidth, height: rotHeight } = getRotatedDimensions(
+    srcW,
+    srcH,
+    edits.rotation
+  );
+  if (!applyCrop) {
+    return { width: rotWidth, height: rotHeight, rotWidth, rotHeight };
+  }
+  const width = Math.max(1, Math.round(rotWidth * edits.cropW));
+  const height = Math.max(1, Math.round(rotHeight * edits.cropH));
+  return { width, height, rotWidth, rotHeight };
+}
+
+export function getStraightenScale(
+  straightenDeg: number,
+  rotW: number,
+  rotH: number
+): number {
+  const absRad = Math.abs(straightenDeg) * (Math.PI / 180.0);
+  if (absRad < 1e-7) return 1.0;
+  const aspect = rotH > 0 ? rotW / rotH : 1.0;
+  const maxRatio = Math.max(aspect, 1.0 / Math.max(aspect, 1e-6));
+  return Math.cos(absRad) + Math.sin(absRad) * maxRatio;
+}
+
+export function mapOutputUvToSourceUv(
+  uOut: number,
+  vOut: number,
+  srcW: number,
+  srcH: number,
+  edits: EditSettings,
+  applyCrop = true
+): [number, number] {
+  let u = applyCrop ? edits.cropX + uOut * edits.cropW : uOut;
+  let v = applyCrop ? edits.cropY + vOut * edits.cropH : vOut;
+
+  if (
+    Math.abs(edits.perspectiveVertical) > 1e-4 ||
+    Math.abs(edits.perspectiveHorizontal) > 1e-4
+  ) {
+    const kv = (edits.perspectiveVertical / 100.0) * 0.45;
+    const kh = (edits.perspectiveHorizontal / 100.0) * 0.45;
+    const s = 1.0 / (1.0 + 0.5 * (Math.abs(kv) + Math.abs(kh)));
+    const px = (u - 0.5) * s;
+    const py = (v - 0.5) * s;
+    const denom = 1.0 + kv * py + kh * px;
+    u = clamp01(px / denom + 0.5);
+    v = clamp01(py / denom + 0.5);
+  }
+
+  if (Math.abs(edits.straighten) > 1e-4) {
+    const { width: rotW, height: rotH } = getRotatedDimensions(
+      srcW,
+      srcH,
+      edits.rotation
+    );
+    const aspect = rotH > 0 ? rotW / rotH : 1.0;
+    const rad = (edits.straighten * Math.PI) / 180.0;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+    const scale = getStraightenScale(edits.straighten, rotW, rotH);
+
+    const dx = (u - 0.5) * aspect;
+    const dy = v - 0.5;
+    const rx = (dx * cosR + dy * sinR) / scale;
+    const ry = (-dx * sinR + dy * cosR) / scale;
+    u = rx / aspect + 0.5;
+    v = ry + 0.5;
+  }
+
+  if (edits.flipH) u = 1.0 - u;
+  if (edits.flipV) v = 1.0 - v;
+
+  let srcU = u;
+  let srcV = v;
+  if (edits.rotation === 90) {
+    srcU = v;
+    srcV = 1.0 - u;
+  } else if (edits.rotation === 180) {
+    srcU = 1.0 - u;
+    srcV = 1.0 - v;
+  } else if (edits.rotation === 270) {
+    srcU = 1.0 - v;
+    srcV = u;
+  }
+
+  return [clamp01(srcU), clamp01(srcV)];
+}
+
+// ============================================================================
+// Stage A.2 — Sprint 6 Optical Lens Corrections (Distortion, Vignette, Defringe)
+// ============================================================================
+
+export function warpLensDistortionUv(
+  u: number,
+  v: number,
+  lensDistortion: number
+): [number, number] {
+  if (Math.abs(lensDistortion) <= 1e-4) {
+    return [clamp01(u), clamp01(v)];
+  }
+  const px = (u - 0.5) * 2.0;
+  const py = (v - 0.5) * 2.0;
+  const r2 = px * px + py * py;
+  const k = (lensDistortion / 100.0) * 0.25;
+  const scale = k < 0 ? 1.0 / (1.0 + k * 2.0) : 1.0;
+  const mult = (1.0 + k * r2) * scale;
+  return [clamp01(px * mult * 0.5 + 0.5), clamp01(py * mult * 0.5 + 0.5)];
+}
+
+export function applyLensVignetteToRgb(
+  r: number,
+  g: number,
+  b: number,
+  srcU: number,
+  srcV: number,
+  lensVignette: number
+): [number, number, number] {
+  const cr = clamp01(r);
+  const cg = clamp01(g);
+  const cb = clamp01(b);
+  if (Math.abs(lensVignette) <= 1e-4) {
+    return [cr, cg, cb];
+  }
+  const px = (srcU - 0.5) * 2.0;
+  const py = (srcV - 0.5) * 2.0;
+  const r2 = px * px + py * py;
+  const radial = clamp01(r2 * 0.5);
+  const gain = Math.max(0.1, 1.0 + (lensVignette / 100.0) * 0.65 * radial);
+  return [clamp01(cr * gain), clamp01(cg * gain), clamp01(cb * gain)];
+}
+
+export function applyLensDefringeToRgb(
+  r: number,
+  g: number,
+  b: number,
+  lensDefringe: number
+): [number, number, number] {
+  const cr = clamp01(r);
+  const cg = clamp01(g);
+  const cb = clamp01(b);
+  if (lensDefringe <= 1e-4) {
+    return [cr, cg, cb];
+  }
+  const minRB = cr < cb ? cr : cb;
+  const fringe = clamp01(minRB - cg);
+  if (fringe <= 1e-4) {
+    return [cr, cg, cb];
+  }
+  const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+  const desatAmt = clamp01(fringe * 3.5 * (lensDefringe / 100.0));
+  return [
+    clamp01(cr + (lum - cr) * desatAmt),
+    clamp01(cg + (lum - cg) * desatAmt),
+    clamp01(cb + (lum - cb) * desatAmt),
+  ];
+}
+
+export function getDefringeRadius(width: number, height: number): number {
+  return Math.max(1, Math.round(0.0015 * Math.max(width, height)));
+}
+
+/**
+ * ARCH-049 Edge-Gated Purple & Green Axial Optical Defringe (`processVersion >= 2`).
+ * Strictly gates desaturation to high-contrast edges so flat purple/green subjects
+ * retain >= 95% chroma while backlit edge fringes lose >= 80% chroma.
+ */
+export function applyEdgeGatedDefringeToRgb(
+  r: number,
+  g: number,
+  b: number,
+  edgeContrast: number,
+  lensDefringe: number
+): [number, number, number] {
+  const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
+  if (lensDefringe <= 1e-4) return [cr, cg, cb];
+  const edgeGate = smoothstep(0.08, 0.28, edgeContrast > 0 ? edgeContrast : 0);
+  if (edgeGate <= 1e-6) return [cr, cg, cb];
+  const purpleFringe = clamp01((cr < cb ? cr : cb) - cg);
+  const greenFringe = clamp01(cg - (cr > cb ? cr : cb));
+  const fringe = Math.max(purpleFringe, greenFringe * 0.85);
+  if (fringe <= 1e-6) return [cr, cg, cb];
+  const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+  const desatAmt = clamp01(fringe * 4.0 * (lensDefringe / 100.0) * edgeGate);
+  return [
+    clamp01(cr + (lum - cr) * desatAmt),
+    clamp01(cg + (lum - cg) * desatAmt),
+    clamp01(cb + (lum - cb) * desatAmt),
+  ];
+}
+
+export function getAspectPresetRatio(
+  preset: CropAspectPreset,
+  frameW: number,
+  frameH: number
+): number | null {
+  switch (preset) {
+    case "free":
+      return null;
+    case "original":
+      return frameH > 0 ? frameW / frameH : 1;
+    case "1:1":
+      return 1;
+    case "4:3":
+      return 4 / 3;
+    case "3:2":
+      return 3 / 2;
+    case "16:9":
+      return 16 / 9;
+    case "4:5":
+      return 4 / 5;
+  }
+}
+
+export function computeAspectCropRect(
+  preset: CropAspectPreset,
+  frameW: number,
+  frameH: number
+): CropRect {
+  const targetRatio = getAspectPresetRatio(preset, frameW, frameH);
+  if (targetRatio === null || frameW <= 0 || frameH <= 0) {
+    return { cropX: 0, cropY: 0, cropW: 1, cropH: 1 };
+  }
+
+  const frameAspect = frameW / frameH;
+  const normRatio = targetRatio / frameAspect;
+
+  let cropW: number;
+  let cropH: number;
+  if (normRatio >= 1.0) {
+    cropW = 1.0;
+    cropH = Math.max(0.05, Math.min(1.0, 1.0 / normRatio));
+  } else {
+    cropH = 1.0;
+    cropW = Math.max(0.05, Math.min(1.0, normRatio));
+  }
+
+  const cropX = Math.max(0, (1.0 - cropW) / 2.0);
+  const cropY = Math.max(0, (1.0 - cropH) / 2.0);
+
+  return {
+    cropX: Math.round(cropX * 1_000_000) / 1_000_000,
+    cropY: Math.round(cropY * 1_000_000) / 1_000_000,
+    cropW: Math.round(cropW * 1_000_000) / 1_000_000,
+    cropH: Math.round(cropH * 1_000_000) / 1_000_000,
+  };
+}
+
+// ============================================================================
+// Full-Frame Stage A + A.2 Buffer Loader (Geometry + Optical Lens Corrections)
+// ============================================================================
+
+function sampleBilinearChannel(
+  src: Uint8ClampedArray,
+  srcW: number,
+  srcWMinus1: number,
+  srcHMinus1: number,
+  tu: number,
+  tv: number,
+  ch: number
+): number {
+  const fx = tu * srcWMinus1;
+  const fy = tv * srcHMinus1;
+  const x0 = fx | 0;
+  const y0 = fy | 0;
+  const x1 = x0 < srcWMinus1 ? x0 + 1 : srcWMinus1;
+  const y1 = y0 < srcHMinus1 ? y0 + 1 : srcHMinus1;
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const itx = 1.0 - tx;
+  const ity = 1.0 - ty;
+  const idx00 = ((y0 * srcW + x0) << 2) + ch;
+  const idx10 = ((y0 * srcW + x1) << 2) + ch;
+  const idx01 = ((y1 * srcW + x0) << 2) + ch;
+  const idx11 = ((y1 * srcW + x1) << 2) + ch;
+  return (
+    (src[idx00] * itx * ity +
+      src[idx10] * tx * ity +
+      src[idx01] * itx * ty +
+      src[idx11] * tx * ty) *
+    (1.0 / 255.0)
+  );
+}
+
+/**
+ * Unpacks source RGBA into normalized float RGB working buffer while applying
+ * Stage A (Geometry) and Stage A.2 (Lens Distortion, CA, Vignette, Defringe).
+ * Writes output alpha directly into `dst` (and optional `unclippedDst`).
+ */
+export function runGeometryAndLensStage(
+  src: Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  rgbBuf: Float32Array,
+  dst: Uint8ClampedArray,
+  unclippedDst: Uint8ClampedArray | null,
+  outW: number,
+  outH: number,
+  edits: EditSettings,
+  applyCrop: boolean,
+  showBefore: boolean,
+  splitCol: number,
+  hasGeometry: boolean
+): void {
+  const hasLensDistortion = !showBefore && Math.abs(edits.lensDistortion) > 1e-4;
+  const hasLensCa = !showBefore && Math.abs(edits.lensChromaticAberration) > 1e-4;
+  const hasLensDefringe = !showBefore && edits.lensDefringe > 1e-4;
+  const hasLegacyV1Defringe = hasLensDefringe && edits.processVersion <= 1;
+  const hasV2EdgeDefringe = hasLensDefringe && edits.processVersion >= 2;
+  const hasLensVignette = !showBefore && Math.abs(edits.lensVignette) > 1e-4;
+  const hasLensWarp = hasLensDistortion || hasLensCa;
+  const u8Lut = U8_TO_F32;
+
+  // Fast 1:1 unpack when no geometry, lens warp, lens vignette, or defringe is active
+  if (!hasGeometry && !hasLensWarp && !hasLensVignette && !hasLensDefringe) {
+    const total = outW * outH;
+    for (let i = 0; i < total; i++) {
+      const s4 = i << 2;
+      const d3 = i * 3;
+      rgbBuf[d3] = u8Lut[src[s4]];
+      rgbBuf[d3 + 1] = u8Lut[src[s4 + 1]];
+      rgbBuf[d3 + 2] = u8Lut[src[s4 + 2]];
+      const a = src[s4 + 3];
+      dst[s4 + 3] = a;
+      if (unclippedDst) unclippedDst[s4 + 3] = a;
+    }
+    return;
+  }
+
+  const lensK = (edits.lensDistortion / 100.0) * 0.25;
+  const lensScale = lensK < 0 ? 1.0 / (1.0 + lensK * 2.0) : 1.0;
+  const lensCaAmt = (edits.lensChromaticAberration / 100.0) * 0.006;
+  const lensVigFactor = (edits.lensVignette / 100.0) * 0.65;
+  const lensDefringeFactor = (edits.lensDefringe / 100.0) * 3.5;
+
+  const hasPerspective =
+    Math.abs(edits.perspectiveVertical) > 1e-4 ||
+    Math.abs(edits.perspectiveHorizontal) > 1e-4;
+  const perspKv = (edits.perspectiveVertical / 100.0) * 0.45;
+  const perspKh = (edits.perspectiveHorizontal / 100.0) * 0.45;
+  const perspScale = hasPerspective
+    ? 1.0 / (1.0 + 0.5 * (Math.abs(perspKv) + Math.abs(perspKh)))
+    : 1.0;
+
+  const hasStraighten = Math.abs(edits.straighten) > 1e-4;
+  let rotAspect = 1.0, invRotAspect = 1.0, strCos = 1.0, strSin = 0.0, invStrScale = 1.0;
+  if (hasGeometry && hasStraighten) {
+    const { width: rotW, height: rotH } = getRotatedDimensions(srcW, srcH, edits.rotation);
+    rotAspect = rotH > 0 ? rotW / rotH : 1.0;
+    invRotAspect = 1.0 / rotAspect;
+    const rad = (edits.straighten * Math.PI) / 180.0;
+    strCos = Math.cos(rad);
+    strSin = Math.sin(rad);
+    invStrScale = 1.0 / getStraightenScale(edits.straighten, rotW, rotH);
+  }
+
+  const rotDeg = edits.rotation, flipH = edits.flipH, flipV = edits.flipV;
+  const cropX = edits.cropX, cropY = edits.cropY, cropW = edits.cropW, cropH = edits.cropH;
+  const srcWMinus1 = srcW - 1, srcHMinus1 = srcH - 1;
+  const invOutW = outW > 1 ? 1.0 / (outW - 1) : 0;
+  const invOutH = outH > 1 ? 1.0 / (outH - 1) : 0;
+  const inv255 = 1.0 / 255.0;
+  const hasSplit = splitCol >= 0;
+
+  for (let y = 0; y < outH; y++) {
+    const vOut = outH > 1 ? y * invOutH : 0.5;
+    const rowOff = y * outW;
+    for (let x = 0; x < outW; x++) {
+      const pxIdx = rowOff + x;
+      const dstIdx = pxIdx << 2;
+      const c3 = pxIdx * 3;
+      const isBefore = showBefore || (hasSplit && x < splitCol);
+
+      const uOut = outW > 1 ? x * invOutW : 0.5;
+      let u = applyCrop ? cropX + uOut * cropW : uOut;
+      let v = applyCrop ? cropY + vOut * cropH : vOut;
+      if (hasPerspective) {
+        const px = (u - 0.5) * perspScale;
+        const py = (v - 0.5) * perspScale;
+        const denom = 1.0 + perspKv * py + perspKh * px;
+        u = clamp01(px / denom + 0.5);
+        v = clamp01(py / denom + 0.5);
+      }
+      if (hasStraighten) {
+        const dx = (u - 0.5) * rotAspect;
+        const dy = v - 0.5;
+        u = ((dx * strCos + dy * strSin) * invStrScale) * invRotAspect + 0.5;
+        v = (-dx * strSin + dy * strCos) * invStrScale + 0.5;
+      }
+      if (flipH) u = 1.0 - u;
+      if (flipV) v = 1.0 - v;
+      let su = u, sv = v;
+      if (rotDeg === 90) { su = v; sv = 1.0 - u; }
+      else if (rotDeg === 180) { su = 1.0 - u; sv = 1.0 - v; }
+      else if (rotDeg === 270) { su = 1.0 - v; sv = u; }
+      const srcU = su < 0 ? 0 : su > 1 ? 1 : su;
+      const srcV = sv < 0 ? 0 : sv > 1 ? 1 : sv;
+
+      let r: number, g: number, b: number, srcA: number;
+      if (!hasGeometry && (!hasLensWarp || isBefore)) {
+        r = u8Lut[src[dstIdx]];
+        g = u8Lut[src[dstIdx + 1]];
+        b = u8Lut[src[dstIdx + 2]];
+        srcA = src[dstIdx + 3];
+      } else {
+        let sampleU = srcU, sampleV = srcV;
+        if (!isBefore && hasLensDistortion) {
+          const px = (srcU - 0.5) * 2.0, py = (srcV - 0.5) * 2.0;
+          const mult = (1.0 + lensK * (px * px + py * py)) * lensScale;
+          sampleU = clamp01(px * mult * 0.5 + 0.5);
+          sampleV = clamp01(py * mult * 0.5 + 0.5);
+        }
+        const fx = sampleU * srcWMinus1, fy = sampleV * srcHMinus1;
+        const x0 = fx | 0, y0 = fy | 0;
+        const x1 = x0 < srcWMinus1 ? x0 + 1 : srcWMinus1;
+        const y1 = y0 < srcHMinus1 ? y0 + 1 : srcHMinus1;
+        const tx = fx - x0, ty = fy - y0, itx = 1.0 - tx, ity = 1.0 - ty;
+        const w00 = itx * ity, w10 = tx * ity, w01 = itx * ty, w11 = tx * ty;
+        const i00 = (y0 * srcW + x0) << 2, i10 = (y0 * srcW + x1) << 2;
+        const i01 = (y1 * srcW + x0) << 2, i11 = (y1 * srcW + x1) << 2;
+
+        if (!isBefore && hasLensCa) {
+          r = sampleBilinearChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 + lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 + lensCaAmt) + 0.5), 0);
+          g = (src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) * inv255;
+          b = sampleBilinearChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 - lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 - lensCaAmt) + 0.5), 2);
+        } else {
+          r = (src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) * inv255;
+          g = (src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) * inv255;
+          b = (src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) * inv255;
+        }
+        srcA = (src[i00 + 3] * w00 + src[i10 + 3] * w10 + src[i01 + 3] * w01 + src[i11 + 3] * w11 + 0.5) | 0;
+      }
+
+      if (!isBefore && hasLensVignette) {
+        const lpx = (srcU - 0.5) * 2.0, lpy = (srcV - 0.5) * 2.0;
+        let radial = (lpx * lpx + lpy * lpy) * 0.5;
+        if (radial > 1.0) radial = 1.0;
+        let gain = 1.0 + lensVigFactor * radial;
+        if (gain < 0.1) gain = 0.1;
+        r *= gain; g *= gain; b *= gain;
+        if (r > 1) r = 1; else if (r < 0) r = 0;
+        if (g > 1) g = 1; else if (g < 0) g = 0;
+        if (b > 1) b = 1; else if (b < 0) b = 0;
+      }
+      if (!isBefore && hasLegacyV1Defringe) {
+        const fringe = (r < b ? r : b) - g;
+        if (fringe > 1e-4) {
+          const lumF = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          let desatAmt = (fringe > 1.0 ? 1.0 : fringe) * lensDefringeFactor;
+          if (desatAmt > 1.0) desatAmt = 1.0;
+          r += (lumF - r) * desatAmt;
+          g += (lumF - g) * desatAmt;
+          b += (lumF - b) * desatAmt;
+        }
+      }
+
+      rgbBuf[c3] = r;
+      rgbBuf[c3 + 1] = g;
+      rgbBuf[c3 + 2] = b;
+      dst[dstIdx + 3] = srcA;
+      if (unclippedDst) unclippedDst[dstIdx + 3] = srcA;
+    }
+  }
+
+  if (hasV2EdgeDefringe) {
+    const total = outW * outH;
+    const lumBuf = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+      const c3 = i * 3;
+      lumBuf[i] = 0.2126 * rgbBuf[c3] + 0.7152 * rgbBuf[c3 + 1] + 0.0722 * rgbBuf[c3 + 2];
+    }
+    const rad = getDefringeRadius(outW, outH);
+    const maxX = outW - 1, maxY = outH - 1;
+    const startX = hasSplit ? splitCol : 0;
+    const strength = (edits.lensDefringe / 100.0) * 4.0;
+    for (let y = 0; y < outH; y++) {
+      const rowOff = y * outW;
+      const rowN = (y > rad ? y - rad : 0) * outW;
+      const rowS = (y + rad < maxY ? y + rad : maxY) * outW;
+      for (let x = startX; x < outW; x++) {
+        const lumE = lumBuf[rowOff + (x + rad < maxX ? x + rad : maxX)];
+        const lumW = lumBuf[rowOff + (x > rad ? x - rad : 0)];
+        const lumN = lumBuf[rowN + x];
+        const lumS = lumBuf[rowS + x];
+        const dH = lumE > lumW ? lumE - lumW : lumW - lumE;
+        const dV = lumN > lumS ? lumN - lumS : lumS - lumN;
+        const edgeGate = smoothstep(0.08, 0.28, dH > dV ? dH : dV);
+        if (edgeGate <= 1e-6) continue;
+        const c3 = (rowOff + x) * 3;
+        const cr = rgbBuf[c3], cg = rgbBuf[c3 + 1], cb = rgbBuf[c3 + 2];
+        const purpleFringe = clamp01((cr < cb ? cr : cb) - cg);
+        const greenFringe = clamp01(cg - (cr > cb ? cr : cb));
+        const fringe = purpleFringe > greenFringe * 0.85 ? purpleFringe : greenFringe * 0.85;
+        if (fringe <= 1e-6) continue;
+        const lumF = lumBuf[rowOff + x];
+        const desatAmt = clamp01(fringe * strength * edgeGate);
+        rgbBuf[c3] = cr + (lumF - cr) * desatAmt;
+        rgbBuf[c3 + 1] = cg + (lumF - cg) * desatAmt;
+        rgbBuf[c3 + 2] = cb + (lumF - cb) * desatAmt;
+      }
+    }
+  }
+}

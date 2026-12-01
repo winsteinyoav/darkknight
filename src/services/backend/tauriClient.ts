@@ -1,0 +1,363 @@
+import {
+  BatchEditUpdateItem,
+  BatchSyncEditsResult,
+  CreatePresetInput,
+  CreateSnapshotInput,
+  EditSettings,
+  ExportFormat,
+  ImageDataResponse,
+  ImportFolderResult,
+  IptcMetadata,
+  ListPhotosFilter,
+  PhotoMetadataPatch,
+  PhotoRecord,
+  PresetRecord,
+  SnapshotRecord,
+  normalizeEditSettings,
+  normalizeIptcMetadata,
+} from "../../types/darkknight";
+import { applyFilterAndSort } from "./browserCatalog";
+import { createTauriClientStudioMethods } from "./tauriClientStudio";
+import {
+  BackendService,
+  BrowserBackendOptions,
+  TauriImageDataResponse,
+  clonePreset,
+  cloneRecord,
+  cloneSnapshot,
+  detectTauriRuntime,
+  isDemoPhotoId,
+} from "./types";
+
+/**
+ * Resolves a Tauri desktop `ImageDataResponse` to stream directly from disk via
+ * `convertFileSrc(cachePath)` (`asset://`) when `cachePath` is populated — even
+ * when `response.dataUrl` is omitted (`""`) on the S8.5 Base64-omitted fast path!
+ * Gracefully falls back to `response.dataUrl` when `cachePath` is absent or fails.
+ */
+export async function resolveDesktopImageResponse(
+  response: TauriImageDataResponse,
+  convertFn?: (filePath: string) => string
+): Promise<ImageDataResponse> {
+  const rawPath =
+    typeof response.cachePath === "string" ? response.cachePath.trim() : "";
+  if (rawPath.length > 0) {
+    try {
+      const converter =
+        convertFn ?? (await import("@tauri-apps/api/core")).convertFileSrc;
+      const assetUrl = converter(rawPath);
+      if (typeof assetUrl === "string" && assetUrl.length > 0) {
+        return { ...response, dataUrl: assetUrl };
+      }
+    } catch {
+      // Gracefully fall back to response.dataUrl
+    }
+  }
+  return { ...response, dataUrl: response.dataUrl ?? "" };
+}
+
+/**
+ * Registers a Tauri desktop listener for the `"dk://flush-before-close"` window
+ * close handshake event. Executes `flushFn` to persist pending debounced edits
+ * and acknowledges readiness via `invoke("confirm_close_ready")`.
+ */
+export async function registerCloseFlushListener(
+  flushFn: () => void | Promise<void>
+): Promise<() => void> {
+  if (!detectTauriRuntime()) return () => {};
+  try {
+    const [{ listen }, { invoke }] = await Promise.all([
+      import("@tauri-apps/api/event"),
+      import("@tauri-apps/api/core"),
+    ]);
+    return await listen("dk://flush-before-close", async () => {
+      try {
+        await Promise.resolve(flushFn());
+      } finally {
+        try {
+          await invoke("confirm_close_ready");
+        } catch {
+          // Ignore if backend already proceeded past safety timeout
+        }
+      }
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export function createTauriClient(
+  createBrowserFallback: (options?: BrowserBackendOptions) => BackendService
+): BackendService {
+  const demoFallback = createBrowserFallback({ autoSeed: false });
+  const demoCopyIds = new Set<string>();
+  let demoEnabled = false;
+
+  const isDemoOrDemoCopy = (photoId: string): boolean =>
+    demoEnabled && (isDemoPhotoId(photoId) || demoCopyIds.has(photoId));
+
+  const invokeCmd = async <T>(
+    cmd: string,
+    args?: Record<string, unknown>
+  ): Promise<T> => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<T>(cmd, args);
+  };
+
+  const studioMethods = createTauriClientStudioMethods({
+    demoFallback,
+    demoCopyIds,
+    isDemoEnabled: () => demoEnabled,
+    isDemoOrDemoCopy,
+    invokeCmd,
+  });
+
+  return {
+    ...studioMethods,
+
+    isDesktopRuntime() {
+      return true;
+    },
+
+    async importFolder(folderPath: string): Promise<ImportFolderResult> {
+      const res = await invokeCmd<ImportFolderResult>("import_folder", { folderPath });
+      return { ...res, photos: res.photos.map(cloneRecord) };
+    },
+
+    async importBrowserFiles(
+      files: File[] | FileList
+    ): Promise<ImportFolderResult> {
+      demoEnabled = true;
+      const res = await demoFallback.importBrowserFiles(files);
+      for (const p of res.photos) demoCopyIds.add(p.id);
+      return res;
+    },
+
+    async listPhotos(filter?: ListPhotosFilter): Promise<PhotoRecord[]> {
+      const diskPhotos = (
+        await invokeCmd<PhotoRecord[]>("list_photos", { filter: filter ?? null })
+      ).map(cloneRecord);
+      if (!demoEnabled || filter?.collectionId || filter?.smartCollectionId) {
+        return diskPhotos;
+      }
+      const demoPhotos = await demoFallback.listPhotos(filter);
+      return applyFilterAndSort([...diskPhotos, ...demoPhotos], filter);
+    },
+
+    async getPhotoThumbnail(photoId: string): Promise<ImageDataResponse> {
+      if (isDemoOrDemoCopy(photoId)) return demoFallback.getPhotoThumbnail(photoId);
+      const res = await invokeCmd<TauriImageDataResponse>("get_photo_thumbnail", { photoId });
+      return resolveDesktopImageResponse(res);
+    },
+
+    async getPhotoPreview(photoId: string): Promise<ImageDataResponse> {
+      if (isDemoOrDemoCopy(photoId)) return demoFallback.getPhotoPreview(photoId);
+      const res = await invokeCmd<TauriImageDataResponse>("get_photo_preview", { photoId });
+      return resolveDesktopImageResponse(res);
+    },
+
+    async updatePhotoMetadata(
+      photoId: string,
+      patch: PhotoMetadataPatch
+    ): Promise<PhotoRecord> {
+      if (isDemoOrDemoCopy(photoId)) {
+        return demoFallback.updatePhotoMetadata(photoId, patch);
+      }
+      return cloneRecord(
+        await invokeCmd<PhotoRecord>("update_photo_metadata", { photoId, patch })
+      );
+    },
+
+    async updatePhotoIptcBatch(
+      photoIds: string[],
+      iptc: IptcMetadata
+    ): Promise<PhotoRecord[]> {
+      if (!Array.isArray(photoIds) || photoIds.length === 0) return [];
+      const cleanIptc = normalizeIptcMetadata(iptc);
+      const demoIds = photoIds.filter((id) => isDemoOrDemoCopy(id));
+      const diskIds = photoIds.filter((id) => !isDemoOrDemoCopy(id));
+      const updated: PhotoRecord[] = [];
+      if (diskIds.length > 0) {
+        const res = await invokeCmd<PhotoRecord[]>("update_photo_iptc_batch", {
+          photoIds: diskIds,
+          iptc: cleanIptc,
+        });
+        updated.push(...res.map(cloneRecord));
+      }
+      if (demoIds.length > 0) {
+        updated.push(...(await demoFallback.updatePhotoIptcBatch(demoIds, cleanIptc)));
+      }
+      return updated;
+    },
+
+    async updatePhotoEdits(photoId: string, edits: EditSettings): Promise<PhotoRecord> {
+      const clamped = normalizeEditSettings(edits);
+      if (isDemoOrDemoCopy(photoId)) {
+        return demoFallback.updatePhotoEdits(photoId, clamped);
+      }
+      return cloneRecord(
+        await invokeCmd<PhotoRecord>("update_photo_edits", { photoId, edits: clamped })
+      );
+    },
+
+    async syncPhotoEditsBatch(
+      items: BatchEditUpdateItem[]
+    ): Promise<BatchSyncEditsResult> {
+      if (!Array.isArray(items) || items.length === 0) {
+        return { updatedCount: 0, photos: [] };
+      }
+      const demoItems: BatchEditUpdateItem[] = [];
+      const diskItems: BatchEditUpdateItem[] = [];
+      for (const item of items) {
+        const sanitized: BatchEditUpdateItem = {
+          photoId: item.photoId,
+          edits: normalizeEditSettings(item.edits),
+        };
+        if (isDemoOrDemoCopy(item.photoId)) demoItems.push(sanitized);
+        else diskItems.push(sanitized);
+      }
+      let updatedCount = 0;
+      const photos: PhotoRecord[] = [];
+      if (diskItems.length > 0) {
+        const res = await invokeCmd<BatchSyncEditsResult>("sync_photo_edits_batch", {
+          items: diskItems,
+        });
+        updatedCount += res.updatedCount;
+        photos.push(...res.photos.map(cloneRecord));
+      }
+      if (demoItems.length > 0) {
+        const res = await demoFallback.syncPhotoEditsBatch(demoItems);
+        updatedCount += res.updatedCount;
+        photos.push(...res.photos.map(cloneRecord));
+      }
+      return { updatedCount, photos };
+    },
+
+    async resetPhotoEdits(photoId: string): Promise<PhotoRecord> {
+      if (isDemoOrDemoCopy(photoId)) return demoFallback.resetPhotoEdits(photoId);
+      return cloneRecord(
+        await invokeCmd<PhotoRecord>("reset_photo_edits", { photoId })
+      );
+    },
+
+    async deletePhotoFromCatalog(photoId: string): Promise<boolean> {
+      if (isDemoOrDemoCopy(photoId)) {
+        demoCopyIds.delete(photoId);
+        return demoFallback.deletePhotoFromCatalog(photoId);
+      }
+      return invokeCmd<boolean>("delete_photo_from_catalog", { photoId });
+    },
+
+    async pickImportFolder(): Promise<string | null> {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: "Import Photo Folder",
+      });
+      return typeof selected === "string" && selected.length > 0 ? selected : null;
+    },
+
+    async pickExportPath(
+      defaultFileName: string,
+      format: ExportFormat
+    ): Promise<string | null> {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const ext =
+        format === "png" ? "png" : format === "webp" ? "webp" : format === "tiff16" ? "tif" : "jpg";
+      const base = defaultFileName.replace(/\.[^.]+$/, "");
+      const filterName =
+        format === "png"
+          ? "PNG Image"
+          : format === "webp"
+            ? "WebP Image"
+            : format === "tiff16"
+              ? "16-Bit TIFF Image"
+              : "JPEG Image";
+      const filterExts =
+        format === "png"
+          ? ["png"]
+          : format === "webp"
+            ? ["webp"]
+            : format === "tiff16"
+              ? ["tif", "tiff"]
+              : ["jpg", "jpeg"];
+      const chosen = await save({
+        title: "Export Edited Photo",
+        defaultPath: `${base}_edited.${ext}`,
+        filters: [{ name: filterName, extensions: filterExts }],
+      });
+      return typeof chosen === "string" && chosen.length > 0 ? chosen : null;
+    },
+
+    async pickExportDirectory(): Promise<string | null> {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: "Select Export Folder",
+      });
+      return typeof selected === "string" && selected.length > 0 ? selected : null;
+    },
+
+    async loadDemoGallery(): Promise<ImportFolderResult> {
+      demoEnabled = true;
+      return demoFallback.loadDemoGallery();
+    },
+
+    async listPresets(): Promise<PresetRecord[]> {
+      return (await invokeCmd<PresetRecord[]>("list_presets", {})).map(clonePreset);
+    },
+
+    async createPreset(input: CreatePresetInput): Promise<PresetRecord> {
+      const created = await invokeCmd<PresetRecord>("create_preset", {
+        input: { ...input, edits: normalizeEditSettings(input.edits) },
+      });
+      return clonePreset(created);
+    },
+
+    async deletePreset(presetId: string): Promise<boolean> {
+      return invokeCmd<boolean>("delete_preset", { presetId });
+    },
+
+    async listSnapshots(photoId: string): Promise<SnapshotRecord[]> {
+      if (isDemoOrDemoCopy(photoId)) return demoFallback.listSnapshots(photoId);
+      return (await invokeCmd<SnapshotRecord[]>("list_snapshots", { photoId })).map(cloneSnapshot);
+    },
+
+    async createSnapshot(input: CreateSnapshotInput): Promise<SnapshotRecord> {
+      const sanitized: CreateSnapshotInput = {
+        ...input,
+        edits: normalizeEditSettings(input.edits),
+      };
+      if (isDemoOrDemoCopy(input.photoId)) {
+        return demoFallback.createSnapshot(sanitized);
+      }
+      return cloneSnapshot(
+        await invokeCmd<SnapshotRecord>("create_snapshot", { input: sanitized })
+      );
+    },
+
+    async deleteSnapshot(snapshotId: string): Promise<boolean> {
+      if (demoEnabled && (await demoFallback.deleteSnapshot(snapshotId))) return true;
+      return invokeCmd<boolean>("delete_snapshot", { snapshotId });
+    },
+
+    async createVirtualCopy(
+      photoId: string,
+      copyName?: string | null
+    ): Promise<PhotoRecord> {
+      if (isDemoOrDemoCopy(photoId)) {
+        const created = await demoFallback.createVirtualCopy(photoId, copyName);
+        demoCopyIds.add(created.id);
+        return created;
+      }
+      return cloneRecord(
+        await invokeCmd<PhotoRecord>("create_virtual_copy", {
+          photoId,
+          copyName: copyName ?? null,
+        })
+      );
+    },
+  };
+}

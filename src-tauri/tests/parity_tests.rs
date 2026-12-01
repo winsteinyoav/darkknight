@@ -1,0 +1,2443 @@
+use std::fs;
+use std::path::Path;
+
+use image::{DynamicImage, Rgb, RgbImage, Rgba, RgbaImage};
+use serde::Deserialize;
+use tempfile::TempDir;
+
+use darkknight_lib::db::{load_builtin_presets, CatalogDb};
+use darkknight_lib::imaging::color_math::apply_color_grading_3way;
+use darkknight_lib::imaging::geometry::warp_perspective_uv;
+use darkknight_lib::imaging::{
+    apply_adaptive_c1_shoulder, apply_bw_mix, apply_dcp_dehaze_px, apply_dehaze,
+    apply_denoise_in_place, apply_edits_to_dynamic_image_u16, apply_edits_to_image_owned,
+    apply_edits_to_rgb, apply_edits_to_rgb16, apply_grain_px, apply_halation_blend,
+    apply_halation_f32, apply_halation_in_place, apply_halation_uniform_px, apply_lens_color_px,
+    apply_lens_defringe_v2_px, apply_lens_vignette_px, apply_local_mask_adjustments,
+    apply_lut3d_pixel, apply_split_toning, apply_spots_in_place, apply_texture_px,
+    apply_vignette_px, build_builtin_lut3d, build_icc_profile, builtin_lut3d,
+    convert_rgb16_color_space, convert_rgb8_color_space, convert_srgb_pixel_to_color_space,
+    dcp_dehaze_radius_px, evaluate_color_range_alpha, evaluate_luminance_range_alpha,
+    evaluate_mask_alpha, get_or_generate_preview, get_or_generate_preview_fast,
+    get_or_generate_thumbnail, get_or_generate_thumbnail_fast, grain_cell_size_px,
+    halation_radii_px, hsl_to_rgb, parse_cube_lut, resolve_active_lut3d, rgb_to_ycbcr,
+    sample_lut3d_trilinear, serialize_cube_lut, sharpness_radius_px, spatial_radius_px,
+    specular_excess, ycbcr_to_rgb, BUILTIN_LUT_IDS,
+};
+use darkknight_lib::models::{
+    BrushStrokeSegment, BwMixAdjustments, ColorLabel, CurvePoint, EditSettings, ExifData,
+    ExportColorSpace, Flag, ImageDataResponse, Lut3dSettings, MaskAdjustments, MaskIntersectConfig,
+    MaskIntersectMode, MaskLayer, MaskType, PhotoRecord, SpotMode, SpotRemoval, MAX_MASK_LAYERS,
+};
+use darkknight_lib::{
+    CloseFlushAction, CloseFlushState, CLOSE_FLUSH_TIMEOUT_MS, FLUSH_BEFORE_CLOSE_EVENT,
+};
+
+const GOLDEN_VECTORS_JSON: &str = include_str!("../../shared/pipeline_golden_vectors.json");
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoldenVectorSpec {
+    max_channel_delta: f32,
+    vectors: Vec<GoldenVector>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoldenVector {
+    id: String,
+    input_rgb: [f32; 3],
+    #[serde(default)]
+    edits: EditSettings,
+    #[serde(default)]
+    uv: Option<[f32; 2]>,
+    #[serde(default)]
+    pixel_coords: Option<[usize; 2]>,
+    expected_rgb: [f32; 3],
+}
+
+fn load_golden_spec() -> GoldenVectorSpec {
+    serde_json::from_str(GOLDEN_VECTORS_JSON)
+        .expect("shared/pipeline_golden_vectors.json must parse cleanly")
+}
+
+fn eval_golden_vector_float(vec: &GoldenVector) -> [f32; 3] {
+    let clamped = vec.edits.clamped();
+    let [u, v] = vec.uv.unwrap_or([0.5, 0.5]);
+    let (mut r, mut g, mut b) = (
+        vec.input_rgb[0].clamp(0.0, 1.0),
+        vec.input_rgb[1].clamp(0.0, 1.0),
+        vec.input_rgb[2].clamp(0.0, 1.0),
+    );
+
+    // Stage 0 — Pre-crop Optical Lens color stages (Lens Vignette + Defringe),
+    // evaluated at the inverse-perspective source UV when perspective keystone is active.
+    let (src_u, src_v) = if clamped.has_perspective_edits() {
+        let (su, sv) = warp_perspective_uv(
+            u as f64,
+            v as f64,
+            clamped.perspective_vertical,
+            clamped.perspective_horizontal,
+        );
+        (su as f32, sv as f32)
+    } else {
+        (u, v)
+    };
+    let lens_vig = if vec.uv.is_some() {
+        clamped.lens_vignette as f32
+    } else {
+        0.0
+    };
+    if lens_vig != 0.0 || clamped.lens_defringe > 0.0 {
+        if clamped.process_version <= 1 {
+            (r, g, b) = apply_lens_color_px(
+                r,
+                g,
+                b,
+                src_u,
+                src_v,
+                lens_vig,
+                clamped.lens_defringe as f32,
+            );
+        } else {
+            if lens_vig != 0.0 {
+                (r, g, b) = apply_lens_vignette_px(r, g, b, src_u, src_v, lens_vig);
+            }
+            if clamped.lens_defringe > 0.0 {
+                (r, g, b) = apply_lens_defringe_v2_px(r, g, b, clamped.lens_defringe as f32, 0.0);
+            }
+        }
+    }
+
+    // Stages B -> Calibration -> C.1 Parametric Curve -> C.2 Point Curve -> D HSL -> E.1 Dehaze
+    (r, g, b) = apply_edits_to_rgb(r, g, b, &clamped);
+
+    // Stage F — Post-Crop Vignette (when UV is provided)
+    if vec.uv.is_some() && clamped.vignette != 0.0 {
+        (r, g, b) = apply_vignette_px(r, g, b, u, v, (clamped.vignette as f32) / 100.0);
+    }
+
+    // Stage F.2 — Color Grading (Split Toning)
+    if clamped.has_split_toning_edits() {
+        (r, g, b) = apply_split_toning(r, g, b, &clamped);
+    }
+
+    // Stage F.22 — True 3D LUT (ARCH-066)
+    if let Some((lut, intensity)) = resolve_active_lut3d(&clamped.lut3d) {
+        (r, g, b) = apply_lut3d_pixel(r, g, b, lut.as_cube(), intensity);
+    }
+
+    // Stage F.23 — Physical Film Halation (ARCH-074; uniform patch => all taps == center)
+    if clamped.has_halation_edits() {
+        (r, g, b) = apply_halation_uniform_px(
+            r,
+            g,
+            b,
+            clamped.halation_amount as f32,
+            clamped.halation_threshold as f32,
+        );
+    }
+
+    // Stage F.4 — Deterministic Film Grain (when pixelCoords is provided; cellSize = 1.0)
+    if let Some([px, py]) = vec.pixel_coords {
+        if clamped.grain_amount > 0.0 {
+            let strength = (clamped.grain_amount as f32 / 100.0) * 0.14;
+            (r, g, b) = apply_grain_px(r, g, b, px, py, strength, 1.0);
+        }
+    }
+
+    // Stage F.5 — Local Adjustment Masks (up to 8 layers)
+    if clamped.has_active_masks() {
+        for mask in clamped.masks.iter().take(MAX_MASK_LAYERS) {
+            if !mask.enabled || mask.adjustments.is_identity() {
+                continue;
+            }
+            let alpha = evaluate_mask_alpha(mask, u, v, r, g, b);
+            if alpha <= 0.001 {
+                continue;
+            }
+            let (ar, ag, ab) = apply_local_mask_adjustments(r, g, b, &mask.adjustments, None);
+            r += (ar - r) * alpha;
+            g += (ag - g) * alpha;
+            b += (ab - b) * alpha;
+        }
+    }
+
+    [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]
+}
+
+#[test]
+fn test_golden_vectors_exact_float_parity() {
+    let spec = load_golden_spec();
+    assert!(
+        spec.vectors.len() >= 30,
+        "Expected at least 30 canonical golden vectors, found {}",
+        spec.vectors.len()
+    );
+    let max_allowed = spec.max_channel_delta.max(2.0 / 255.0);
+
+    for vec in &spec.vectors {
+        let actual = eval_golden_vector_float(vec);
+        for (ch_idx, ch_name) in ["R", "G", "B"].iter().enumerate() {
+            let delta = (actual[ch_idx] - vec.expected_rgb[ch_idx]).abs();
+            assert!(
+                delta <= max_allowed,
+                "Golden vector '{}' float parity {} mismatch: expected {:.6}, got {:.6}, delta {:.6} > {:.6}",
+                vec.id,
+                ch_name,
+                vec.expected_rgb[ch_idx],
+                actual[ch_idx],
+                delta,
+                max_allowed
+            );
+        }
+    }
+}
+
+#[test]
+fn test_golden_vectors_full_image_pipeline_parity() {
+    let spec = load_golden_spec();
+    let max_allowed = spec.max_channel_delta.max(2.0 / 255.0);
+
+    for vec in &spec.vectors {
+        let in_px = Rgb([
+            (vec.input_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (vec.input_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (vec.input_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        ]);
+
+        let (w, h, sample_x, sample_y) = if let Some([px, py]) = vec.pixel_coords {
+            let w = (px as u32 + 32).max(64);
+            let h = (py as u32 + 32).max(64);
+            (w, h, px as u32, py as u32)
+        } else if let Some([u, v]) = vec.uv {
+            // 201x201 grid keeps pixel-center UV error <= 0.5/201 (~0.0025) across [0..1]
+            // and hits (0.5, 0.5) at exact integer pixel (100, 100).
+            let w = 201_u32;
+            let h = 201_u32;
+            let sx = ((u.clamp(0.0, 1.0) * w as f32) - 0.5)
+                .round()
+                .clamp(0.0, (w - 1) as f32) as u32;
+            let sy = ((v.clamp(0.0, 1.0) * h as f32) - 0.5)
+                .round()
+                .clamp(0.0, (h - 1) as f32) as u32;
+            (w, h, sx, sy)
+        } else {
+            (1_u32, 1_u32, 0_u32, 0_u32)
+        };
+
+        let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, in_px));
+        let edited = apply_edits_to_image_owned(img, &vec.edits).into_rgb8();
+        let out_px = edited.get_pixel(sample_x, sample_y).0;
+        let actual = [
+            out_px[0] as f32 / 255.0,
+            out_px[1] as f32 / 255.0,
+            out_px[2] as f32 / 255.0,
+        ];
+
+        for (ch_idx, ch_name) in ["R", "G", "B"].iter().enumerate() {
+            let delta = (actual[ch_idx] - vec.expected_rgb[ch_idx]).abs();
+            assert!(
+                delta <= max_allowed,
+                "Golden vector '{}' full-pipeline {} mismatch (grid {}x{} @ {},{}): expected {:.6}, got {:.6}, delta {:.6} > {:.6}",
+                vec.id,
+                ch_name,
+                w,
+                h,
+                sample_x,
+                sample_y,
+                vec.expected_rgb[ch_idx],
+                actual[ch_idx],
+                delta,
+                max_allowed
+            );
+        }
+    }
+}
+
+#[test]
+fn test_s65_algebraic_exposure_sharpness_and_grain_alignment() {
+    // 1. Algebraic exposure matches ((c^2.2) * 2^ev)^(1/2.2) across [-5, 5] EV (v1 legacy pipeline)
+    for ev_i in -10..=10 {
+        let ev = ev_i as f64 * 0.5;
+        let edits = EditSettings {
+            exposure: ev,
+            process_version: 1,
+            ..Default::default()
+        };
+        for c_i in (0..=255).step_by(17) {
+            let c = c_i as f32 / 255.0;
+            let (r, g, b) = apply_edits_to_rgb(c, c, c, &edits);
+            let reference = if ev == 0.0 {
+                c
+            } else {
+                (c.powf(2.2) * 2.0_f32.powf(ev as f32))
+                    .powf(1.0 / 2.2)
+                    .clamp(0.0, 1.0)
+            };
+            assert!(
+                (r - reference).abs() <= 1e-5
+                    && (g - reference).abs() <= 1e-5
+                    && (b - reference).abs() <= 1e-5,
+                "Algebraic exposure mismatch at c={:.4}, ev={:.2}: got ({:.6},{:.6},{:.6}) vs {:.6}",
+                c,
+                ev,
+                r,
+                g,
+                b,
+                reference
+            );
+        }
+    }
+
+    // 2. Resolution-normalized Sharpness radius vs Clarity radius
+    assert_eq!(spatial_radius_px(500, 500), 1);
+    assert_eq!(spatial_radius_px(1000, 800), 2);
+    assert_eq!(spatial_radius_px(6000, 4000), 12);
+
+    assert_eq!(sharpness_radius_px(500, 500), 1);
+    assert_eq!(sharpness_radius_px(1000, 800), 1);
+    assert_eq!(sharpness_radius_px(2000, 1500), 2);
+    assert_eq!(sharpness_radius_px(6000, 4000), 6);
+
+    // 3. Resolution-normalized Film Grain cell size (floor(px / cellSize))
+    assert_eq!(grain_cell_size_px(500, 500), 1.0);
+    assert_eq!(grain_cell_size_px(1000, 800), 1.0);
+    assert_eq!(grain_cell_size_px(2000, 1500), 2.0);
+    assert_eq!(grain_cell_size_px(6000, 4000), 6.0);
+
+    // On a 2000x8 uniform mid-gray image, cellSize = 2.0 -> 2x2 pixel blocks share identical grain
+    let uniform_2k = DynamicImage::ImageRgb8(RgbImage::from_pixel(2000, 8, Rgb([128, 128, 128])));
+    let grained_2k = apply_edits_to_image_owned(
+        uniform_2k,
+        &EditSettings {
+            grain_amount: 90.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+
+    for cell_x in 0..10_u32 {
+        let bx = cell_x * 2;
+        let p00 = grained_2k.get_pixel(bx, 0).0;
+        let p10 = grained_2k.get_pixel(bx + 1, 0).0;
+        let p01 = grained_2k.get_pixel(bx, 1).0;
+        let p11 = grained_2k.get_pixel(bx + 1, 1).0;
+        assert_eq!(
+            p00,
+            p10,
+            "Pixels ({},0) and ({},0) must share grain cell {}",
+            bx,
+            bx + 1,
+            cell_x
+        );
+        assert_eq!(
+            p00, p01,
+            "Pixels ({},0) and ({},1) must share grain cell {}",
+            bx, bx, cell_x
+        );
+        assert_eq!(
+            p00,
+            p11,
+            "Pixels ({},0) and ({},1) must share grain cell {}",
+            bx,
+            bx + 1,
+            cell_x
+        );
+    }
+
+    // 4. Sharpness on a 2000x8 step edge (sharpness_radius_px = 2) boosts contrast at edge
+    let mut step_img = RgbImage::new(2000, 8);
+    for y in 0..8 {
+        for x in 0..2000 {
+            let v = if x < 1000 { 80 } else { 180 };
+            step_img.put_pixel(x, y, Rgb([v, v, v]));
+        }
+    }
+    let sharpened = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(step_img),
+        &EditSettings {
+            sharpness: 80.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    assert!(
+        sharpened.get_pixel(999, 4).0[0] < 80,
+        "Dark side of step edge must darken under sharpness"
+    );
+    assert!(
+        sharpened.get_pixel(1000, 4).0[0] > 180,
+        "Bright side of step edge must brighten under sharpness"
+    );
+    assert_eq!(
+        sharpened.get_pixel(100, 4).0[0],
+        80,
+        "Uniform region far from edge must stay unchanged"
+    );
+}
+
+#[test]
+fn test_s65_cache_path_asset_streaming_and_backward_compat() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let cache_dir = tmp.path().join("cache");
+    let rgb_path = tmp.path().join("landscape.png");
+    let rgba_path = tmp.path().join("overlay_alpha.png");
+
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(600, 400, Rgb([90, 140, 210])))
+        .save(&rgb_path)
+        .unwrap();
+    DynamicImage::ImageRgba8(RgbaImage::from_pixel(320, 240, Rgba([200, 80, 40, 180])))
+        .save(&rgba_path)
+        .unwrap();
+
+    let rgb_photo = PhotoRecord {
+        id: "stream-rgb-01".to_string(),
+        file_path: rgb_path.to_string_lossy().to_string(),
+        file_name: "landscape.png".to_string(),
+        folder_path: tmp.path().to_string_lossy().to_string(),
+        width: 600,
+        height: 400,
+        file_size: 2048,
+        format: "png".to_string(),
+        captured_at: None,
+        imported_at: "2026-11-30T18:00:00Z".to_string(),
+        rating: 0,
+        flag: Flag::None,
+        color_label: ColorLabel::None,
+        exif: ExifData::default(),
+        edits: EditSettings::default(),
+        is_virtual_copy: false,
+        parent_photo_id: None,
+        copy_name: None,
+        keywords: Vec::new(),
+        iptc: None,
+        stack_id: None,
+        stack_order: 0,
+    };
+
+    // Cold thumbnail generation populates both cachePath and dataUrl
+    let thumb_cold = get_or_generate_thumbnail(&rgb_photo, &cache_dir).unwrap();
+    let thumb_cache_path = thumb_cold
+        .cache_path
+        .as_ref()
+        .expect("thumbnail cold response must populate cache_path");
+    assert!(
+        !thumb_cache_path.starts_with(r"\\?\"),
+        "cache_path must not contain Windows verbatim prefix: {}",
+        thumb_cache_path
+    );
+    assert!(
+        Path::new(thumb_cache_path).is_file(),
+        "thumbnail cache_path must point to existing file: {}",
+        thumb_cache_path
+    );
+    assert!(thumb_cold.data_url.starts_with("data:image/jpeg;base64,"));
+
+    // Warm thumbnail cache hit also populates identical cachePath and dataUrl
+    let thumb_warm = get_or_generate_thumbnail(&rgb_photo, &cache_dir).unwrap();
+    assert_eq!(thumb_warm.cache_path, thumb_cold.cache_path);
+    assert_eq!(thumb_warm.data_url, thumb_cold.data_url);
+
+    // Cold + warm RGB JPEG preview
+    let prev_cold = get_or_generate_preview(&rgb_photo, &cache_dir).unwrap();
+    let prev_path = prev_cold
+        .cache_path
+        .as_ref()
+        .expect("preview cold response must populate cache_path");
+    assert!(Path::new(prev_path).is_file());
+    assert!(prev_path.ends_with(".jpg"));
+    assert!(prev_cold.data_url.starts_with("data:image/jpeg;base64,"));
+    let prev_warm = get_or_generate_preview(&rgb_photo, &cache_dir).unwrap();
+    assert_eq!(prev_warm.cache_path, prev_cold.cache_path);
+
+    // Cold + warm RGBA PNG preview
+    let mut rgba_photo = rgb_photo.clone();
+    rgba_photo.id = "stream-rgba-02".to_string();
+    rgba_photo.file_path = rgba_path.to_string_lossy().to_string();
+    rgba_photo.file_name = "overlay_alpha.png".to_string();
+    let png_cold = get_or_generate_preview(&rgba_photo, &cache_dir).unwrap();
+    let png_path = png_cold
+        .cache_path
+        .as_ref()
+        .expect("alpha preview must populate cache_path");
+    assert!(Path::new(png_path).is_file());
+    assert!(png_path.ends_with(".png"));
+    assert!(png_cold.data_url.starts_with("data:image/png;base64,"));
+    let png_warm = get_or_generate_preview(&rgba_photo, &cache_dir).unwrap();
+    assert_eq!(png_warm.cache_path, png_cold.cache_path);
+
+    // JSON serialization uses camelCase "cachePath" and omits when None
+    let json_some = serde_json::to_value(&thumb_cold).unwrap();
+    assert_eq!(
+        json_some["cachePath"].as_str(),
+        Some(thumb_cache_path.as_str())
+    );
+    let resp_none = ImageDataResponse {
+        photo_id: "legacy".to_string(),
+        width: 100,
+        height: 100,
+        mime_type: "image/jpeg".to_string(),
+        data_url: "data:image/jpeg;base64,AA==".to_string(),
+        cache_path: None,
+    };
+    let json_none = serde_json::to_value(&resp_none).unwrap();
+    assert!(
+        json_none.get("cachePath").is_none(),
+        "cachePath must be omitted when None"
+    );
+
+    // Legacy JSON without cachePath deserializes cleanly to cache_path: None
+    let parsed_legacy: ImageDataResponse = serde_json::from_value(json_none).unwrap();
+    assert_eq!(parsed_legacy.cache_path, None);
+}
+
+#[test]
+fn test_s65_close_flush_state_machine() {
+    assert_eq!(FLUSH_BEFORE_CLOSE_EVENT, "dk://flush-before-close");
+    assert_eq!(CLOSE_FLUSH_TIMEOUT_MS, 400);
+
+    // 1. Frontend acknowledges flush before timeout
+    let state = CloseFlushState::default();
+    assert!(
+        !state.acknowledge_flush(),
+        "ack before CloseRequested must be ignored"
+    );
+    assert_eq!(state.begin_close_flush(), CloseFlushAction::StartFlush);
+    assert_eq!(state.begin_close_flush(), CloseFlushAction::AlreadyFlushing);
+    assert!(
+        state.acknowledge_flush(),
+        "first ack must authorize window close"
+    );
+    assert!(
+        !state.acknowledge_flush(),
+        "duplicate ack must not double-close"
+    );
+    assert!(
+        !state.expire_timeout(),
+        "late timeout after ack must not double-close"
+    );
+    assert_eq!(
+        state.begin_close_flush(),
+        CloseFlushAction::AllowImmediateClose
+    );
+
+    // 2. Safety 400ms timeout fires when WebView is unresponsive
+    let timeout_state = CloseFlushState::default();
+    assert_eq!(
+        timeout_state.begin_close_flush(),
+        CloseFlushAction::StartFlush
+    );
+    assert!(
+        timeout_state.expire_timeout(),
+        "timeout must force window close if unacknowledged"
+    );
+    assert!(
+        !timeout_state.acknowledge_flush(),
+        "late ack after timeout must be a no-op"
+    );
+    assert_eq!(
+        timeout_state.begin_close_flush(),
+        CloseFlushAction::AllowImmediateClose
+    );
+
+    // 3. Emit failure falls back to immediate close
+    let fail_state = CloseFlushState::default();
+    assert_eq!(fail_state.begin_close_flush(), CloseFlushAction::StartFlush);
+    fail_state.force_allow_close();
+    assert_eq!(
+        fail_state.begin_close_flush(),
+        CloseFlushAction::AllowImmediateClose
+    );
+}
+
+#[test]
+fn test_s85_sprint7_point_curves_calibration_and_spots_parity() {
+    let tol = 2.0 / 255.0;
+
+    // 1. Point Curves: lifted matte blacks, high-contrast S-curve, and blue-channel shadow lift
+    let matte_edits = EditSettings {
+        point_curve_rgb: vec![
+            CurvePoint { x: 0.0, y: 0.18 },
+            CurvePoint { x: 1.0, y: 1.0 },
+        ],
+        ..Default::default()
+    };
+    let (mr, mg, mb) = apply_edits_to_rgb(0.0, 0.0, 0.0, &matte_edits);
+    assert!((mr - 0.18).abs() <= tol && (mg - 0.18).abs() <= tol && (mb - 0.18).abs() <= tol);
+
+    let s_curve_edits = EditSettings {
+        point_curve_rgb: vec![
+            CurvePoint { x: 0.0, y: 0.0 },
+            CurvePoint { x: 0.25, y: 0.15 },
+            CurvePoint { x: 0.75, y: 0.85 },
+            CurvePoint { x: 1.0, y: 1.0 },
+        ],
+        ..Default::default()
+    };
+    let (sr_lo, _, _) = apply_edits_to_rgb(0.25, 0.25, 0.25, &s_curve_edits);
+    let (sr_hi, _, _) = apply_edits_to_rgb(0.75, 0.75, 0.75, &s_curve_edits);
+    assert!((sr_lo - 0.15).abs() <= tol);
+    assert!((sr_hi - 0.85).abs() <= tol);
+
+    let blue_lift_edits = EditSettings {
+        point_curve_blue: vec![
+            CurvePoint { x: 0.0, y: 0.15 },
+            CurvePoint { x: 0.5, y: 0.55 },
+            CurvePoint { x: 1.0, y: 1.0 },
+        ],
+        ..Default::default()
+    };
+    let (br, bg, bb) = apply_edits_to_rgb(0.1, 0.1, 0.1, &blue_lift_edits);
+    assert!((br - 0.1).abs() <= tol && (bg - 0.1).abs() <= tol);
+    assert!(
+        bb > 0.20,
+        "Blue shadow lift must boost blue channel, got {}",
+        bb
+    );
+
+    // 2. Camera Calibration: neutral gray/white invariance, primary shift, and shadow tint
+    let cal_blue_edits = EditSettings {
+        cal_blue_hue: -100.0,
+        cal_blue_sat: 80.0,
+        ..Default::default()
+    };
+    let (gr, gg, gb) = apply_edits_to_rgb(0.5, 0.5, 0.5, &cal_blue_edits);
+    assert!((gr - 0.5).abs() <= 1e-4 && (gg - 0.5).abs() <= 1e-4 && (gb - 0.5).abs() <= 1e-4);
+    let (wr, wg, wb) = apply_edits_to_rgb(1.0, 1.0, 1.0, &cal_blue_edits);
+    assert!((wr - 1.0).abs() <= 1e-4 && (wg - 1.0).abs() <= 1e-4 && (wb - 1.0).abs() <= 1e-4);
+
+    let (tr, tg, tb) = apply_edits_to_rgb(0.2, 0.4, 0.9, &cal_blue_edits);
+    assert!(
+        tg > 0.4,
+        "Negative blue primary hue shifts blues toward teal/green, got g={}",
+        tg
+    );
+    assert!(
+        tr <= 0.25 && tb >= 0.7,
+        "Expected teal shift, got ({:.3},{:.3},{:.3})",
+        tr,
+        tg,
+        tb
+    );
+
+    let shadow_tint_edits = EditSettings {
+        cal_shadow_tint: 80.0,
+        ..Default::default()
+    };
+    let (str_r, str_g, str_b) = apply_edits_to_rgb(0.15, 0.15, 0.15, &shadow_tint_edits);
+    assert!(
+        str_r > 0.15 && str_b > 0.15 && str_g < 0.15,
+        "Positive shadow tint adds magenta in shadows, got ({:.4},{:.4},{:.4})",
+        str_r,
+        str_g,
+        str_b
+    );
+
+    // 3. Spot Removal: Clone copies bright patch onto dark target; Heal adapts luminance
+    let mut spot_img = RgbImage::from_pixel(100, 100, Rgb([40, 40, 40]));
+    for y in 15..35 {
+        for x in 15..35 {
+            spot_img.put_pixel(x, y, Rgb([210, 210, 210]));
+        }
+    }
+    let clone_edits = EditSettings {
+        spots: vec![SpotRemoval {
+            id: "s-clone".to_string(),
+            mode: SpotMode::Clone,
+            target_x: 0.75,
+            target_y: 0.75,
+            source_x: 0.25,
+            source_y: 0.25,
+            radius: 0.08,
+            feather: 0.0,
+            opacity: 100.0,
+        }],
+        ..Default::default()
+    };
+    let cloned =
+        apply_edits_to_image_owned(DynamicImage::ImageRgb8(spot_img.clone()), &clone_edits)
+            .into_rgb8();
+    assert!(
+        cloned.get_pixel(75, 75).0[0] >= 205,
+        "Clone spot must copy bright source onto dark target, got {}",
+        cloned.get_pixel(75, 75).0[0]
+    );
+
+    let heal_edits = EditSettings {
+        spots: vec![SpotRemoval {
+            id: "s-heal".to_string(),
+            mode: SpotMode::Heal,
+            target_x: 0.75,
+            target_y: 0.75,
+            source_x: 0.25,
+            source_y: 0.25,
+            radius: 0.06,
+            feather: 20.0,
+            opacity: 100.0,
+        }],
+        ..Default::default()
+    };
+    let healed =
+        apply_edits_to_image_owned(DynamicImage::ImageRgb8(spot_img), &heal_edits).into_rgb8();
+    let healed_px = healed.get_pixel(75, 75).0[0];
+    assert!(
+        healed_px < cloned.get_pixel(75, 75).0[0],
+        "Heal spot must adapt brightness toward darker target surround (healed={}, cloned={})",
+        healed_px,
+        cloned.get_pixel(75, 75).0[0]
+    );
+}
+
+#[test]
+fn test_s85_unify_5tap_rec709_denoise_and_single_scratch_parity() {
+    // 1. Verify exact 5-tap cross + Rec.709 bilateral Luminance NR math:
+    //    Place extreme bright diagonal corners (255, 255, 255) on a 3x3 image where the 5-tap
+    //    cross taps are distinct from corners — a 9-tap kernel would be pulled upward by the
+    //    4 bright corners, whereas the canonical 5-tap cross must match the exact 5-tap formula!
+    let mut img = vec![
+        // Row 0: (255,255,255), (120,140,100), (255,255,255)
+        255, 255, 255, 120, 140, 100, 255, 255, 255,
+        // Row 1: (130,110,140), (128,128,128), (110,130,150)
+        130, 110, 140, 128, 128, 128, 110, 130, 150,
+        // Row 2: (255,255,255), (135,125,115), (255,255,255)
+        255, 255, 255, 135, 125, 115, 255, 255, 255,
+    ];
+    let nr_luma = 80.0_f32;
+    let orig = img.clone();
+    apply_denoise_in_place(&mut img, 3, 3, 3, nr_luma, 0.0);
+
+    // Compute exact 5-tap Rec.709 bilateral reference for center pixel (1, 1)
+    let to_f = |i: usize| -> (f32, f32, f32) {
+        (
+            orig[i] as f32 / 255.0,
+            orig[i + 1] as f32 / 255.0,
+            orig[i + 2] as f32 / 255.0,
+        )
+    };
+    let luma = |c: (f32, f32, f32)| 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2;
+    let c0 = to_f(4 * 3);
+    let neighbors = [to_f(3 * 3), to_f(5 * 3), to_f(3), to_f(7 * 3)];
+    let sigma_r = 0.03 + (nr_luma / 100.0) * 0.18;
+    let inv_s2 = 1.0 / (sigma_r * sigma_r);
+    let blend_l = (nr_luma / 100.0) * 0.85;
+    let lum0 = luma(c0);
+    let (mut sr, mut sg, mut sb, mut sw) = (c0.0, c0.1, c0.2, 1.0_f32);
+    for n in neighbors {
+        let dl = luma(n) - lum0;
+        let w = (-(dl * dl) * inv_s2).exp();
+        sr += w * n.0;
+        sg += w * n.1;
+        sb += w * n.2;
+        sw += w;
+    }
+    let exp_r = ((c0.0 + (sr / sw - c0.0) * blend_l).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let exp_g = ((c0.1 + (sg / sw - c0.1) * blend_l).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let exp_b = ((c0.2 + (sb / sw - c0.2) * blend_l).clamp(0.0, 1.0) * 255.0).round() as u8;
+
+    assert_eq!(img[4 * 3], exp_r, "5-tap Rec.709 R mismatch");
+    assert_eq!(img[4 * 3 + 1], exp_g, "5-tap Rec.709 G mismatch");
+    assert_eq!(img[4 * 3 + 2], exp_b, "5-tap Rec.709 B mismatch");
+
+    // 2. Verify single-scratch ping-pong combined (Color NR + Luminance NR) matches sequential passes
+    let (w, h) = (32usize, 24usize);
+    let mut base_rgba = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let cb = if (x + y) % 2 == 0 { 0.09 } else { -0.09 };
+            let cr = if x % 2 == 0 { -0.08 } else { 0.08 };
+            let y_val = if x < w / 2 {
+                0.45 + ((x * 7 + y * 13) % 5) as f32 * 0.015
+            } else {
+                0.80
+            };
+            let (r, g, b) = ycbcr_to_rgb(y_val, cb, cr);
+            base_rgba.push((r * 255.0).round() as u8);
+            base_rgba.push((g * 255.0).round() as u8);
+            base_rgba.push((b * 255.0).round() as u8);
+            base_rgba.push(((x + y) % 251) as u8);
+        }
+    }
+
+    let mut combined = base_rgba.clone();
+    apply_denoise_in_place(&mut combined, w, h, 4, 72.0, 64.0);
+
+    let mut sequential = base_rgba.clone();
+    apply_denoise_in_place(&mut sequential, w, h, 4, 0.0, 64.0);
+    apply_denoise_in_place(&mut sequential, w, h, 4, 72.0, 0.0);
+
+    assert_eq!(
+        combined, sequential,
+        "Single-scratch ping-pong combined NR must be bit-identical to sequential Color -> Luma NR"
+    );
+    for (i, px) in combined.chunks_exact(4).enumerate() {
+        assert_eq!(
+            px[3],
+            base_rgba[i * 4 + 3],
+            "Alpha channel must be preserved verbatim at pixel {}",
+            i
+        );
+    }
+
+    // 3. Verify Color NR preserves Y while smoothing chroma
+    let mut chroma_only = base_rgba.clone();
+    apply_denoise_in_place(&mut chroma_only, w, h, 4, 0.0, 100.0);
+    for y in 2..(h - 2) {
+        for x in 2..(w / 2 - 2) {
+            let idx = (y * w + x) * 4;
+            let (y0, _, _) = rgb_to_ycbcr(
+                base_rgba[idx] as f32 / 255.0,
+                base_rgba[idx + 1] as f32 / 255.0,
+                base_rgba[idx + 2] as f32 / 255.0,
+            );
+            let (y1, _, _) = rgb_to_ycbcr(
+                chroma_only[idx] as f32 / 255.0,
+                chroma_only[idx + 1] as f32 / 255.0,
+                chroma_only[idx + 2] as f32 / 255.0,
+            );
+            assert!(
+                (y1 - y0).abs() <= 2.0 / 255.0,
+                "Color NR must preserve Y within <= 2/255, got diff {}",
+                (y1 - y0).abs()
+            );
+        }
+    }
+}
+
+#[test]
+fn test_s85_desktop_asset_fast_path_omits_base64_and_reduces_payload() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let cache_dir = tmp.path().join("cache");
+    let rgb_path = tmp.path().join("studio_hero.png");
+    let rgba_path = tmp.path().join("alpha_logo.png");
+
+    // Non-uniform colorful 800x600 image so JPEG preview is realistically sized
+    let mut hero = RgbImage::new(800, 600);
+    for y in 0..600 {
+        for x in 0..800 {
+            hero.put_pixel(
+                x,
+                y,
+                Rgb([
+                    ((x * 3 + y) % 256) as u8,
+                    ((x + y * 5) % 256) as u8,
+                    ((x ^ y) % 256) as u8,
+                ]),
+            );
+        }
+    }
+    DynamicImage::ImageRgb8(hero).save(&rgb_path).unwrap();
+    DynamicImage::ImageRgba8(RgbaImage::from_pixel(320, 240, Rgba([40, 180, 220, 160])))
+        .save(&rgba_path)
+        .unwrap();
+
+    let photo = PhotoRecord {
+        id: "fast-rgb-01".to_string(),
+        file_path: rgb_path.to_string_lossy().to_string(),
+        file_name: "studio_hero.png".to_string(),
+        folder_path: tmp.path().to_string_lossy().to_string(),
+        width: 800,
+        height: 600,
+        file_size: 8192,
+        format: "png".to_string(),
+        captured_at: None,
+        imported_at: "2026-11-30T19:00:00Z".to_string(),
+        rating: 0,
+        flag: Flag::None,
+        color_label: ColorLabel::None,
+        exif: ExifData::default(),
+        edits: EditSettings::default(),
+        is_virtual_copy: false,
+        parent_photo_id: None,
+        copy_name: None,
+        keywords: Vec::new(),
+        iptc: None,
+        stack_id: None,
+        stack_order: 0,
+    };
+
+    // 1. Cold & warm fast thumbnail omit Base64 when cache_path succeeds
+    let fast_thumb_cold = get_or_generate_thumbnail_fast(&photo, &cache_dir).unwrap();
+    assert!(fast_thumb_cold.cache_path.is_some());
+    assert!(
+        fast_thumb_cold.data_url.is_empty(),
+        "Fast thumbnail must omit Base64 data_url when cache_path is populated"
+    );
+    assert!(Path::new(fast_thumb_cold.cache_path.as_ref().unwrap()).is_file());
+    assert_eq!(fast_thumb_cold.width, 400);
+    assert_eq!(fast_thumb_cold.height, 300);
+
+    let fast_thumb_warm = get_or_generate_thumbnail_fast(&photo, &cache_dir).unwrap();
+    assert_eq!(fast_thumb_warm.cache_path, fast_thumb_cold.cache_path);
+    assert!(fast_thumb_warm.data_url.is_empty());
+    assert_eq!(fast_thumb_warm.width, 400);
+    assert_eq!(fast_thumb_warm.height, 300);
+
+    // 2. Cold & warm fast preview omit Base64 and shrink JSON payload by > 95%
+    let fast_prev_cold = get_or_generate_preview_fast(&photo, &cache_dir).unwrap();
+    assert!(fast_prev_cold.cache_path.is_some());
+    assert!(fast_prev_cold.data_url.is_empty());
+
+    let fast_prev_warm = get_or_generate_preview_fast(&photo, &cache_dir).unwrap();
+    assert_eq!(fast_prev_warm.cache_path, fast_prev_cold.cache_path);
+    assert!(fast_prev_warm.data_url.is_empty());
+
+    let legacy_prev = get_or_generate_preview(&photo, &cache_dir).unwrap();
+    assert!(legacy_prev.data_url.starts_with("data:image/jpeg;base64,"));
+
+    let fast_json_len = serde_json::to_string(&fast_prev_warm).unwrap().len();
+    let legacy_json_len = serde_json::to_string(&legacy_prev).unwrap().len();
+    let reduction = 1.0 - (fast_json_len as f64 / legacy_json_len as f64);
+    assert!(
+        reduction > 0.95,
+        "Desktop asset fast path must reduce IPC payload by > 95%, got {:.2}% (fast={}B, legacy={}B)",
+        reduction * 100.0,
+        fast_json_len,
+        legacy_json_len
+    );
+
+    // 3. RGBA PNG fast preview also works on cold & warm hits
+    let mut alpha_photo = photo.clone();
+    alpha_photo.id = "fast-rgba-02".to_string();
+    alpha_photo.file_path = rgba_path.to_string_lossy().to_string();
+    let fast_png_cold = get_or_generate_preview_fast(&alpha_photo, &cache_dir).unwrap();
+    assert!(fast_png_cold.data_url.is_empty());
+    assert!(fast_png_cold
+        .cache_path
+        .as_deref()
+        .unwrap()
+        .ends_with(".png"));
+    let fast_png_warm = get_or_generate_preview_fast(&alpha_photo, &cache_dir).unwrap();
+    assert!(fast_png_warm.data_url.is_empty());
+    assert_eq!(fast_png_warm.width, 320);
+    assert_eq!(fast_png_warm.height, 240);
+
+    // 4. Fallback to inline Base64 when cache write fails (file blocks thumbs/ directory creation)
+    let blocked_cache_dir = tmp.path().join("blocked_cache");
+    fs::create_dir_all(&blocked_cache_dir).unwrap();
+    fs::write(blocked_cache_dir.join("thumbs"), b"blocker").unwrap();
+    let fallback_thumb = get_or_generate_thumbnail_fast(&photo, &blocked_cache_dir).unwrap();
+    assert!(fallback_thumb.cache_path.is_none());
+    assert!(
+        fallback_thumb
+            .data_url
+            .starts_with("data:image/jpeg;base64,"),
+        "Fast path must fall back to inline Base64 when cache_path write fails"
+    );
+}
+
+#[test]
+fn test_s85_builtin_presets_loaded_from_shared_json() {
+    let shared_presets = load_builtin_presets().expect("shared/builtin_presets.json must parse");
+    assert_eq!(shared_presets.len(), 8);
+    assert!(shared_presets.iter().all(|p| p.is_builtin));
+
+    let tmp = TempDir::new().expect("create tempdir");
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).expect("open catalog db");
+    let db_presets = db.list_presets().expect("list presets");
+    assert_eq!(db_presets.len(), shared_presets.len());
+
+    for expected in &shared_presets {
+        let actual = db_presets
+            .iter()
+            .find(|p| p.id == expected.id)
+            .unwrap_or_else(|| panic!("Missing seeded preset '{}'", expected.id));
+        assert_eq!(actual.name, expected.name);
+        assert_eq!(actual.category, expected.category);
+        assert!(actual.is_builtin);
+        assert_eq!(actual.edits, expected.edits.clamped());
+    }
+}
+
+#[test]
+fn test_deepening_d2_ac_d2_3_and_d2_4_hdr_v2_c1_shoulder_black_anchor_and_legacy_compat() {
+    // 1. Guardrail #1: Legacy JSON lacking processVersion deserializes to process_version == 1;
+    //    new EditSettings::default() uses process_version == 2; clamping keeps 1 or 2.
+    let legacy: EditSettings = serde_json::from_str(r#"{"exposure": 2.0, "highlights": -80.0}"#)
+        .expect("legacy JSON must parse cleanly");
+    assert_eq!(
+        legacy.process_version, 1,
+        "Legacy JSON missing processVersion must default to process_version = 1"
+    );
+    let fresh = EditSettings::default();
+    assert_eq!(
+        fresh.process_version, 2,
+        "New EditSettings::default() must use process_version = 2"
+    );
+    assert_eq!(
+        EditSettings {
+            process_version: 0,
+            ..Default::default()
+        }
+        .clamped()
+        .process_version,
+        2
+    );
+    assert_eq!(
+        EditSettings {
+            process_version: 1,
+            ..Default::default()
+        }
+        .clamped()
+        .process_version,
+        1
+    );
+    assert_eq!(
+        EditSettings {
+            process_version: 99,
+            ..Default::default()
+        }
+        .clamped()
+        .process_version,
+        2
+    );
+
+    // 2. AC-D2.3: Exposure +2.0 EV + Highlights -80 on bright two-tone gradient (0.65 vs 0.85)
+    //    preserves distinct tonal separation >= 12/255 in v2 HDR pipeline.
+    let hdr_recover = EditSettings {
+        exposure: 2.0,
+        highlights: -80.0,
+        process_version: 2,
+        ..Default::default()
+    };
+    let (lo_r, lo_g, lo_b) = apply_edits_to_rgb(0.65, 0.65, 0.65, &hdr_recover);
+    let (hi_r, hi_g, hi_b) = apply_edits_to_rgb(0.85, 0.85, 0.85, &hdr_recover);
+    let sep = hi_r - lo_r;
+    assert!(
+        sep >= 12.0 / 255.0,
+        "AC-D2.3: Exp +2.0 + Highlights -80 tonal separation must be >= 12/255, got {:.2}/255 (lo={:.4}, hi={:.4})",
+        sep * 255.0,
+        lo_r,
+        hi_r
+    );
+    assert!((lo_r - lo_g).abs() < 1e-5 && (lo_g - lo_b).abs() < 1e-5);
+    assert!((hi_r - hi_g).abs() < 1e-5 && (hi_g - hi_b).abs() < 1e-5);
+
+    // 3. AC-D2.4: Adaptive C1 shoulder properties:
+    //    - Exact identity on [0, 1] when H == 1.0 (zero Before/After pop)
+    //    - C1 continuity at k = 0.78: f(k) == k, f'(k+) == 1.0, f(H) == 1.0
+    for step in 0..=100 {
+        let x = step as f32 / 100.0;
+        assert!(
+            (apply_adaptive_c1_shoulder(x, 1.0) - x).abs() < 1e-6,
+            "Shoulder with H == 1.0 must be exact identity at x = {}",
+            x
+        );
+    }
+    let h = 2.0_f32;
+    let eps = 1e-4_f32;
+    assert!((apply_adaptive_c1_shoulder(0.78, h) - 0.78).abs() < 1e-6);
+    let deriv_right = (apply_adaptive_c1_shoulder(0.78 + eps, h) - 0.78) / eps;
+    assert!(
+        (deriv_right - 1.0).abs() < 1e-2,
+        "Right derivative at knee k=0.78 must be 1.0 (C1 continuous), got {:.5}",
+        deriv_right
+    );
+    assert!(
+        (apply_adaptive_c1_shoulder(h, h) - 1.0).abs() < 1e-5,
+        "Shoulder must map headroom ceiling H={} to 1.0, got {:.6}",
+        h,
+        apply_adaptive_c1_shoulder(h, h)
+    );
+    // Extreme +4.0 EV overexposure genuinely clips to 1.0 (headroom capped at 2.0)
+    let extreme_ev = EditSettings {
+        exposure: 4.0,
+        process_version: 2,
+        ..Default::default()
+    };
+    let (er, eg, eb) = apply_edits_to_rgb(0.85, 0.85, 0.85, &extreme_ev);
+    assert!(
+        er >= 0.999 && eg >= 0.999 && eb >= 0.999,
+        "Extreme +4.0 EV on 0.85 must genuinely clip to 1.0 with H capped at 2.0, got ({:.4},{:.4},{:.4})",
+        er,
+        eg,
+        eb
+    );
+
+    // 4. AC-D2.4: Black-point anchoring at L = 0 under Shadows = +80
+    let lift_shadows = EditSettings {
+        shadows: 80.0,
+        process_version: 2,
+        ..Default::default()
+    };
+    let (br, bg, bb) = apply_edits_to_rgb(0.0, 0.0, 0.0, &lift_shadows);
+    assert_eq!(
+        (br, bg, bb),
+        (0.0, 0.0, 0.0),
+        "Pure black (0,0,0) must remain black-anchored under Shadows +80"
+    );
+    let (mr, _, _) = apply_edits_to_rgb(0.18, 0.18, 0.18, &lift_shadows);
+    assert!(
+        mr > 0.25,
+        "Dark shadow (0.18) must still lift cleanly under Shadows +80, got {:.4}",
+        mr
+    );
+
+    // 5. AC-D2.4: Chromatic convergence reduces bright highlight chroma skew toward white
+    let blown_warm = EditSettings {
+        exposure: 2.5,
+        process_version: 2,
+        ..Default::default()
+    };
+    let (cr, cg, cb) = apply_edits_to_rgb(0.95, 0.60, 0.25, &blown_warm);
+    let in_chroma = 0.95 - 0.25;
+    let out_chroma = cr.max(cg.max(cb)) - cr.min(cg.min(cb));
+    assert!(
+        out_chroma < in_chroma * 0.5,
+        "Blown highlight chroma ({:.4}) must converge smoothly toward white vs input ({:.4})",
+        out_chroma,
+        in_chroma
+    );
+}
+
+#[test]
+fn test_deepening_d8_ac_d8_1_color_range_mask_spec_parity_and_rgb16() {
+    let sky_mask = MaskLayer {
+        id: "d8-sky".to_string(),
+        name: "Sky Color Range".to_string(),
+        mask_type: MaskType::ColorRange,
+        enabled: true,
+        inverted: false,
+        color_hue: 210.0,
+        color_sat_min: 0.15,
+        color_range: 30.0,
+        color_feather: 40.0,
+        adjustments: MaskAdjustments {
+            exposure: -2.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    // 1. Exact Spec Section 3.1 alpha checkpoints:
+    // Sky blue (0.20, 0.55, 0.90) has H = 210°, S = 0.7778 -> hue_dist = 0 -> alpha = 1.0
+    let a_blue = evaluate_mask_alpha(&sky_mask, 0.5, 0.5, 0.20, 0.55, 0.90);
+    assert!(
+        (a_blue - 1.0).abs() < 1e-5,
+        "Exact target hue (210°) with high saturation must yield alpha=1.0, got {}",
+        a_blue
+    );
+
+    // Warm orange (0.90, 0.35, 0.15) has H = 16°, hue_dist = 166° -> alpha = 0.0
+    let a_orange = evaluate_mask_alpha(&sky_mask, 0.5, 0.5, 0.90, 0.35, 0.15);
+    assert!(
+        a_orange < 1e-5,
+        "Warm orange (16°) must be rejected by 210° sky mask, got {}",
+        a_orange
+    );
+
+    // Neutral gray (0.55, 0.55, 0.55) has S = 0.0 -> rejected by colorSatMin = 0.15
+    let a_gray = evaluate_mask_alpha(&sky_mask, 0.5, 0.5, 0.55, 0.55, 0.55);
+    assert!(
+        a_gray < 1e-5,
+        "Neutral gray must be rejected by saturation gate, got {}",
+        a_gray
+    );
+
+    // Feathered midpoint: H = 240° (pure blue 0.20, 0.20, 0.90) has hue_dist = 30.0 == half_w.
+    // With half_w = 30, f_deg = 12, smoothstep(24, 36, 30) == 0.5 -> hue_alpha = 0.5, sat_alpha = 1.0.
+    let a_edge = evaluate_mask_alpha(&sky_mask, 0.5, 0.5, 0.20, 0.20, 0.90);
+    assert!(
+        (a_edge - 0.5).abs() < 1e-4,
+        "Feathered midpoint hue_dist == colorRange (30°) must yield alpha=0.5, got {}",
+        a_edge
+    );
+
+    // Circular wrap-around across 0°/360°: colorHue = 5°, pixel H = 355° -> hue_dist = 10° < inner (24°) -> alpha = 1.0
+    let red_wrap_mask = MaskLayer {
+        color_hue: 5.0,
+        ..sky_mask.clone()
+    };
+    // R = 0.90, G = 0.10, B = 0.233333 -> H = ( (0.10 - 0.233333)/0.80 + 6 ) * 60 = 350° (hue_dist = 15° < 24°)
+    let a_wrap = evaluate_mask_alpha(&red_wrap_mask, 0.5, 0.5, 0.90, 0.10, 0.233_333);
+    assert!(
+        (a_wrap - 1.0).abs() < 1e-5,
+        "Circular hue distance across 0°/360° (H=350° vs target=5°) must yield alpha=1.0, got {}",
+        a_wrap
+    );
+
+    // Inverted mask flips alpha cleanly
+    let inv_mask = MaskLayer {
+        inverted: true,
+        ..sky_mask.clone()
+    };
+    assert!((evaluate_mask_alpha(&inv_mask, 0.5, 0.5, 0.20, 0.55, 0.90) - 0.0).abs() < 1e-5);
+    assert!((evaluate_mask_alpha(&inv_mask, 0.5, 0.5, 0.90, 0.35, 0.15) - 1.0).abs() < 1e-5);
+    assert!((evaluate_mask_alpha(&inv_mask, 0.5, 0.5, 0.55, 0.55, 0.55) - 1.0).abs() < 1e-5);
+
+    // 2. Float GoldenVector evaluation, 8-bit image pipeline, and 16-bit HDR pipeline agree within <= 2/255
+    let edits = EditSettings {
+        masks: vec![sky_mask],
+        ..Default::default()
+    };
+    let tol = 2.0 / 255.0;
+    for rgb in [
+        [0.20_f32, 0.55, 0.90],
+        [0.20, 0.20, 0.90],
+        [0.90, 0.35, 0.15],
+        [0.55, 0.55, 0.55],
+    ] {
+        let gv = GoldenVector {
+            id: "d8-color-range-check".to_string(),
+            input_rgb: rgb,
+            edits: edits.clone(),
+            uv: Some([0.5, 0.5]),
+            pixel_coords: None,
+            expected_rgb: [0.0, 0.0, 0.0],
+        };
+        let float_out = eval_golden_vector_float(&gv);
+
+        let px8 = Rgb([
+            (rgb[0] * 255.0).round() as u8,
+            (rgb[1] * 255.0).round() as u8,
+            (rgb[2] * 255.0).round() as u8,
+        ]);
+        let img8 = apply_edits_to_image_owned(
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, px8)),
+            &edits,
+        )
+        .into_rgb8();
+        let out8 = img8.get_pixel(0, 0).0;
+
+        let px16 = [
+            (rgb[0] * 65_535.0).round() as u16,
+            (rgb[1] * 65_535.0).round() as u16,
+            (rgb[2] * 65_535.0).round() as u16,
+        ];
+        let out16 = apply_edits_to_rgb16(&px16, 1, 1, &edits);
+
+        for c in 0..3 {
+            let v8 = out8[c] as f32 / 255.0;
+            let v16 = out16[c] as f32 / 65_535.0;
+            assert!(
+                (v8 - float_out[c]).abs() <= tol,
+                "8-bit ColorRange mismatch ch {}: float={:.5}, u8={:.5}",
+                c,
+                float_out[c],
+                v8
+            );
+            assert!(
+                (v16 - float_out[c]).abs() <= tol,
+                "16-bit HDR ColorRange mismatch ch {}: float={:.5}, u16={:.5}",
+                c,
+                float_out[c],
+                v16
+            );
+        }
+    }
+}
+
+#[test]
+fn test_deepening_d9_ac_d9_1_perspective_keystone_parity_and_rgb16() {
+    use image::ImageBuffer;
+
+    // 1. Exact closed-form auto-inscribed corner safety & spec formula checks
+    //    at (-100, 0), (-80, +60), and (+100, -100) across all 4 unit-square corners.
+    for (pv, ph) in [(-100.0_f64, 0.0_f64), (-80.0, 60.0), (100.0, -100.0)] {
+        let kv = (pv / 100.0) * 0.45;
+        let kh = (ph / 100.0) * 0.45;
+        let s = 1.0 / (1.0 + 0.5 * (kv.abs() + kh.abs()));
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)] {
+            let px = (u - 0.5) * s;
+            let py = (v - 0.5) * s;
+            let denom = 1.0 + kv * py + kh * px;
+            assert!(denom >= s - 1e-12, "denom must stay strictly positive");
+            let exp_u = px / denom + 0.5;
+            let exp_v = py / denom + 0.5;
+            assert!(
+                (-1e-12..=1.0 + 1e-12).contains(&exp_u) && (-1e-12..=1.0 + 1e-12).contains(&exp_v),
+                "Auto-inscribed perspective UV must stay inside [0, 1]^2 without black wedges"
+            );
+            let (got_u, got_v) = warp_perspective_uv(u, v, pv, ph);
+            assert!(
+                (got_u - exp_u.clamp(0.0, 1.0)).abs() < 1e-12
+                    && (got_v - exp_v.clamp(0.0, 1.0)).abs() < 1e-12
+            );
+        }
+    }
+
+    // 2. Verify golden vector float eval + 8-bit image pipeline + 16-bit HDR pipeline agree
+    //    within <= 2/255 under perspective (-80, +60) combined with exposure & vignette.
+    let edits = EditSettings {
+        perspective_vertical: -80.0,
+        perspective_horizontal: 60.0,
+        exposure: 0.4,
+        vignette: -30.0,
+        process_version: 2,
+        ..Default::default()
+    };
+    let tol = 2.0 / 255.0;
+    let rgb = [0.65_f32, 0.55, 0.45];
+    let gv = GoldenVector {
+        id: "d9-perspective-parity-check".to_string(),
+        input_rgb: rgb,
+        edits: edits.clone(),
+        uv: Some([0.5, 0.5]),
+        pixel_coords: None,
+        expected_rgb: [0.0, 0.0, 0.0],
+    };
+    let float_out = eval_golden_vector_float(&gv);
+
+    let (w, h) = (65_u32, 65_u32);
+    let px8 = Rgb([
+        (rgb[0] * 255.0).round() as u8,
+        (rgb[1] * 255.0).round() as u8,
+        (rgb[2] * 255.0).round() as u8,
+    ]);
+    let img8 = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, px8)),
+        &edits,
+    )
+    .into_rgb8();
+    let out8 = img8.get_pixel(32, 32).0;
+
+    let mut raw16 = Vec::with_capacity((w * h * 3) as usize);
+    let r16 = (rgb[0] * 65_535.0).round() as u16;
+    let g16 = (rgb[1] * 65_535.0).round() as u16;
+    let b16 = (rgb[2] * 65_535.0).round() as u16;
+    for _ in 0..(w * h) {
+        raw16.push(r16);
+        raw16.push(g16);
+        raw16.push(b16);
+    }
+    let out16_direct = apply_edits_to_rgb16(&raw16, w, h, &edits);
+    let buf16 = ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(w, h, raw16).unwrap();
+    let (out16_dyn, _, _) =
+        apply_edits_to_dynamic_image_u16(DynamicImage::ImageRgb16(buf16), &edits);
+    assert_eq!(out16_direct, out16_dyn);
+
+    let center_idx = ((32 * w + 32) * 3) as usize;
+    for c in 0..3 {
+        let v8 = out8[c] as f32 / 255.0;
+        let v16 = out16_dyn[center_idx + c] as f32 / 65_535.0;
+        assert!(
+            (v8 - float_out[c]).abs() <= tol,
+            "8-bit perspective parity mismatch ch {}: float={:.5}, u8={:.5}",
+            c,
+            float_out[c],
+            v8
+        );
+        assert!(
+            (v16 - float_out[c]).abs() <= tol,
+            "16-bit HDR perspective parity mismatch ch {}: float={:.5}, u16={:.5}",
+            c,
+            float_out[c],
+            v16
+        );
+    }
+
+    // 3. Gradient 8-bit vs 16-bit warp parity across the entire 65x65 frame (max delta <= 2/255)
+    let mut grad8 = RgbImage::new(w, h);
+    let mut grad16 = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let r = (x as f32 / (w - 1) as f32).clamp(0.0, 1.0);
+            let g = (y as f32 / (h - 1) as f32).clamp(0.0, 1.0);
+            let b = 0.5_f32;
+            grad8.put_pixel(
+                x,
+                y,
+                Rgb([
+                    (r * 255.0).round() as u8,
+                    (g * 255.0).round() as u8,
+                    (b * 255.0).round() as u8,
+                ]),
+            );
+            grad16.push((r * 65_535.0).round() as u16);
+            grad16.push((g * 65_535.0).round() as u16);
+            grad16.push((b * 65_535.0).round() as u16);
+        }
+    }
+    let warp_only = EditSettings {
+        perspective_vertical: -80.0,
+        perspective_horizontal: 60.0,
+        ..Default::default()
+    };
+    let warped8 =
+        apply_edits_to_image_owned(DynamicImage::ImageRgb8(grad8), &warp_only).into_rgb8();
+    let warped16 = apply_edits_to_rgb16(&grad16, w, h, &warp_only);
+    for y in 0..h {
+        for x in 0..w {
+            let p8 = warped8.get_pixel(x, y).0;
+            let idx = ((y * w + x) * 3) as usize;
+            for c in 0..3 {
+                let d = ((p8[c] as f32 / 255.0) - (warped16[idx + c] as f32 / 65_535.0)).abs();
+                assert!(
+                    d <= tol,
+                    "8-bit vs 16-bit perspective gradient mismatch at ({},{}) ch {}: delta {:.5}",
+                    x,
+                    y,
+                    c,
+                    d
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_deepening_d10_ac_d10_1_3way_color_grading_identity_and_hdr16_parity() {
+    use image::ImageBuffer;
+
+    // 1. Legacy Sprint 1-D9 EditSettings JSON without 3-Way fields must deserialize with
+    //    split_blending == 50.0 and the 5 other 3-Way fields == 0.0.
+    let legacy_json = r#"{
+        "splitHighlightHue": 42.0,
+        "splitHighlightSat": 60.0,
+        "splitShadowHue": 220.0,
+        "splitShadowSat": 55.0,
+        "splitBalance": -20.0
+    }"#;
+    let parsed_legacy: EditSettings = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(parsed_legacy.split_blending, 50.0);
+    assert_eq!(parsed_legacy.split_midtone_hue, 0.0);
+    assert_eq!(parsed_legacy.split_midtone_sat, 0.0);
+    assert_eq!(parsed_legacy.split_shadow_lum, 0.0);
+    assert_eq!(parsed_legacy.split_midtone_lum, 0.0);
+    assert_eq!(parsed_legacy.split_highlight_lum, 0.0);
+
+    // 2. Exact identity with legacy Sprint 4 Split Toning formula when midtoneSat=0, lum=0, blending=50.
+    let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+        let denom = e1 - e0;
+        if denom.abs() < 1e-6 {
+            return if x >= e1 { 1.0 } else { 0.0 };
+        }
+        let t = ((x - e0) / denom).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    for bal in [-100.0_f64, -35.0, 0.0, 45.0, 100.0] {
+        let e = EditSettings {
+            split_shadow_hue: 220.0,
+            split_shadow_sat: 70.0,
+            split_highlight_hue: 40.0,
+            split_highlight_sat: 65.0,
+            split_balance: bal,
+            split_blending: 50.0,
+            ..Default::default()
+        };
+        let s_rgb = hsl_to_rgb(220.0, 1.0, 0.5);
+        let h_rgb = hsl_to_rgb(40.0, 1.0, 0.5);
+        let pivot = (0.5 - (bal as f32 / 100.0) * 0.35).clamp(0.15, 0.85);
+        for lum_step in [0.0_f32, 0.15, 0.35, 0.50, 0.70, 0.90, 1.0] {
+            let (r0, g0, b0) = (lum_step, lum_step * 0.85, (lum_step * 1.1).min(1.0));
+            let lum = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
+            let sw = smoothstep(pivot + 0.25, (pivot - 0.25).max(0.0), lum);
+            let hw = 1.0 - sw;
+            let sm = 0.70 * 0.45 * sw;
+            let mut lr = mix(r0, r0 * (0.65 + 0.70 * s_rgb.0), sm);
+            let mut lg = mix(g0, g0 * (0.65 + 0.70 * s_rgb.1), sm);
+            let mut lb = mix(b0, b0 * (0.65 + 0.70 * s_rgb.2), sm);
+            let hm = 0.65 * 0.45 * hw;
+            lr = mix(lr, mix(lr, h_rgb.0, 0.45), hm).clamp(0.0, 1.0);
+            lg = mix(lg, mix(lg, h_rgb.1, 0.45), hm).clamp(0.0, 1.0);
+            lb = mix(lb, mix(lb, h_rgb.2, 0.45), hm).clamp(0.0, 1.0);
+
+            let (nr, ng, nb) = apply_color_grading_3way(r0, g0, b0, &e);
+            assert_eq!((nr, ng, nb), apply_split_toning(r0, g0, b0, &e));
+            assert!(
+                (nr - lr).abs() < 1e-5 && (ng - lg).abs() < 1e-5 && (nb - lb).abs() < 1e-5,
+                "Legacy Split Toning identity drift at bal={}, lum={}: got ({:.6},{:.6},{:.6}) vs ({:.6},{:.6},{:.6})",
+                bal,
+                lum_step,
+                nr,
+                ng,
+                nb,
+                lr,
+                lg,
+                lb
+            );
+        }
+    }
+
+    // 3. Midtone tint peaks at mid-gray and vanishes at pure black/white; Blending & Luminance work.
+    let mid_edits = EditSettings {
+        split_midtone_hue: 120.0,
+        split_midtone_sat: 80.0,
+        ..Default::default()
+    };
+    assert_eq!(
+        apply_color_grading_3way(0.0, 0.0, 0.0, &mid_edits),
+        (0.0, 0.0, 0.0)
+    );
+    assert_eq!(
+        apply_color_grading_3way(1.0, 1.0, 1.0, &mid_edits),
+        (1.0, 1.0, 1.0)
+    );
+    let (mr, mg, mb) = apply_color_grading_3way(0.5, 0.5, 0.5, &mid_edits);
+    assert!(
+        mg > 0.56 && mr < 0.44 && mb < 0.44,
+        "Midtone green tint must boost G and lower R/B on mid-gray, got ({:.4},{:.4},{:.4})",
+        mr,
+        mg,
+        mb
+    );
+
+    // 4. Float vs 8-bit full pipeline vs 16-bit HDR pipeline parity (<= 2/255) across 4 D10 presets.
+    let cases = [
+        (
+            "midtone-green",
+            [0.50_f32, 0.50, 0.50],
+            EditSettings {
+                split_midtone_hue: 120.0,
+                split_midtone_sat: 80.0,
+                split_blending: 50.0,
+                ..Default::default()
+            },
+        ),
+        (
+            "blending-0-sharp",
+            [0.38_f32, 0.38, 0.38],
+            EditSettings {
+                split_shadow_hue: 220.0,
+                split_shadow_sat: 80.0,
+                split_midtone_hue: 120.0,
+                split_midtone_sat: 80.0,
+                split_highlight_hue: 40.0,
+                split_highlight_sat: 80.0,
+                split_blending: 0.0,
+                ..Default::default()
+            },
+        ),
+        (
+            "blending-100-wide",
+            [0.38_f32, 0.38, 0.38],
+            EditSettings {
+                split_shadow_hue: 220.0,
+                split_shadow_sat: 80.0,
+                split_midtone_hue: 120.0,
+                split_midtone_sat: 80.0,
+                split_highlight_hue: 40.0,
+                split_highlight_sat: 80.0,
+                split_blending: 100.0,
+                ..Default::default()
+            },
+        ),
+        (
+            "per-zone-luminance",
+            [0.78_f32, 0.72, 0.68],
+            EditSettings {
+                split_shadow_lum: -60.0,
+                split_midtone_lum: 35.0,
+                split_highlight_lum: 80.0,
+                split_blending: 65.0,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    let tol = 2.0 / 255.0;
+    for (name, rgb, edits) in cases {
+        let gv = GoldenVector {
+            id: name.to_string(),
+            input_rgb: rgb,
+            edits: edits.clone(),
+            uv: None,
+            pixel_coords: None,
+            expected_rgb: [0.0, 0.0, 0.0],
+        };
+        let float_out = eval_golden_vector_float(&gv);
+
+        let px8 = Rgb([
+            (rgb[0] * 255.0).round() as u8,
+            (rgb[1] * 255.0).round() as u8,
+            (rgb[2] * 255.0).round() as u8,
+        ]);
+        let img8 = apply_edits_to_image_owned(
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 4, px8)),
+            &edits,
+        )
+        .into_rgb8();
+        let out8 = img8.get_pixel(2, 2).0;
+
+        let raw16: Vec<u16> = (0..16)
+            .flat_map(|_| {
+                [
+                    (rgb[0] * 65_535.0).round() as u16,
+                    (rgb[1] * 65_535.0).round() as u16,
+                    (rgb[2] * 65_535.0).round() as u16,
+                ]
+            })
+            .collect();
+        let out16_direct = apply_edits_to_rgb16(&raw16, 4, 4, &edits);
+        let buf16 = ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(4, 4, raw16).unwrap();
+        let (out16_dyn, _, _) =
+            apply_edits_to_dynamic_image_u16(DynamicImage::ImageRgb16(buf16), &edits);
+        assert_eq!(out16_direct, out16_dyn);
+
+        for c in 0..3 {
+            let v8 = out8[c] as f32 / 255.0;
+            let v16 = out16_dyn[c] as f32 / 65_535.0;
+            assert!(
+                (v8 - float_out[c]).abs() <= tol,
+                "3-Way '{}' 8-bit mismatch ch {}: float={:.5}, u8={:.5}",
+                name,
+                c,
+                float_out[c],
+                v8
+            );
+            assert!(
+                (v16 - float_out[c]).abs() <= tol,
+                "3-Way '{}' 16-bit HDR mismatch ch {}: float={:.5}, u16={:.5}",
+                name,
+                c,
+                float_out[c],
+                v16
+            );
+        }
+    }
+}
+
+#[test]
+fn test_deepening_d10_ac_d10_4_8point_directional_spot_heal_reduces_rim_error() {
+    // Synthetic 128x128 angled linear gradient on the right half (target) healed from a
+    // uniform mid-gray source on the left half — tests directional rim adaptation cleanly.
+    let (w, h) = (128usize, 128usize);
+    let mut base = vec![0u8; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / (w as f32);
+            let v = (y as f32 + 0.5) / (h as f32);
+            let val = if u < 0.45 {
+                0.50_f32
+            } else {
+                (0.50 + 0.85 * ((u - 0.72) * 0.866 + (v - 0.52) * 0.50)).clamp(0.0, 1.0)
+            };
+            let px = (val * 255.0).round() as u8;
+            let i = (y * w + x) * 3;
+            base[i] = px;
+            base[i + 1] = px;
+            base[i + 2] = px;
+        }
+    }
+
+    let (tx, ty) = (0.72_f32, 0.52_f32);
+    let (sx, sy) = (0.22_f32, 0.52_f32);
+    let radius = 0.14_f32;
+    let spot = SpotRemoval {
+        id: "d10-heal-grad".to_string(),
+        mode: SpotMode::Heal,
+        target_x: tx as f64,
+        target_y: ty as f64,
+        source_x: sx as f64,
+        source_y: sy as f64,
+        radius: radius as f64,
+        feather: 0.0,
+        opacity: 100.0,
+    };
+
+    let mut healed_8pt = base.clone();
+    apply_spots_in_place(&mut healed_8pt, w, h, 3, &[spot]);
+
+    // Legacy 4-tap constant offset reference on the same image
+    let sample_gray = |buf: &[u8], u: f32, v: f32| -> f32 {
+        let px = ((u * w as f32 - 0.5).round().clamp(0.0, (w - 1) as f32)) as usize;
+        let py = ((v * h as f32 - 0.5).round().clamp(0.0, (h - 1) as f32)) as usize;
+        buf[(py * w + px) * 3] as f32 / 255.0
+    };
+    let mut tm = 0.0_f32;
+    let mut sm = 0.0_f32;
+    for (du, dv) in [(radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)] {
+        tm += sample_gray(&base, tx + du, ty + dv) * 0.25;
+        sm += sample_gray(&base, sx + du, sy + dv) * 0.25;
+    }
+    let flat_delta = (tm - sm) * 0.75;
+
+    let mut mse_4tap = 0.0_f64;
+    let mut mse_8pt = 0.0_f64;
+    let mut mae_4tap = 0.0_f64;
+    let mut mae_8pt = 0.0_f64;
+    let mut rim_count = 0usize;
+
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / (w as f32);
+            let v = (y as f32 + 0.5) / (h as f32);
+            let dist = (u - tx).hypot(v - ty);
+            if dist >= radius * 0.85 && dist < radius {
+                let idx = (y * w + x) * 3;
+                let truth = base[idx] as f64 / 255.0;
+                let p8 = healed_8pt[idx] as f64 / 255.0;
+                let src = sample_gray(&base, sx + (u - tx), sy + (v - ty)) as f64;
+                let p4 = (src + flat_delta as f64).clamp(0.0, 1.0);
+                let d4 = (p4 - truth).abs();
+                let d8 = (p8 - truth).abs();
+                mae_4tap += d4;
+                mae_8pt += d8;
+                mse_4tap += d4 * d4;
+                mse_8pt += d8 * d8;
+                rim_count += 1;
+            }
+        }
+    }
+
+    assert!(
+        rim_count > 100,
+        "Expected >100 rim pixels, got {}",
+        rim_count
+    );
+    let mse_reduction = 1.0 - (mse_8pt / mse_4tap);
+    let mae_reduction = 1.0 - (mae_8pt / mae_4tap);
+    assert!(
+        mse_reduction >= 0.40,
+        "8-point directional Spot Heal must reduce rim-boundary squared error by >= 40% vs 4-tap flat offset, got {:.2}%",
+        mse_reduction * 100.0
+    );
+    assert!(
+        mae_reduction >= 0.30,
+        "8-point directional Spot Heal must reduce rim-boundary MAE by >= 30% vs 4-tap flat offset, got {:.2}%",
+        mae_reduction * 100.0
+    );
+}
+
+#[test]
+fn test_d11_texture_brush_defringe_three_way_parity() {
+    let tol = 2.0 / 255.0;
+
+    // 1. Capsule-SDF Brush Mask: GoldenVector float vs 8-bit vs 16-bit HDR parity
+    let brush_mask = MaskLayer {
+        id: "d11-brush-parity".to_string(),
+        name: "Brush Parity".to_string(),
+        mask_type: MaskType::Brush,
+        enabled: true,
+        inverted: false,
+        brush_strokes: vec![
+            BrushStrokeSegment {
+                x0: 0.25,
+                y0: 0.50,
+                x1: 0.75,
+                y1: 0.50,
+                radius: 0.10,
+                feather: 30.0,
+                flow: 90.0,
+                erase: false,
+            },
+            BrushStrokeSegment {
+                x0: 0.50,
+                y0: 0.50,
+                x1: 0.50,
+                y1: 0.50,
+                radius: 0.07,
+                feather: 20.0,
+                flow: 100.0,
+                erase: true,
+            },
+        ],
+        adjustments: MaskAdjustments {
+            exposure: -1.8,
+            temperature: 20.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let brush_edits = EditSettings {
+        masks: vec![brush_mask],
+        ..Default::default()
+    };
+    let input_rgb = [0.60_f32, 0.52, 0.44];
+    let in_px = Rgb([
+        (input_rgb[0] * 255.0).round() as u8,
+        (input_rgb[1] * 255.0).round() as u8,
+        (input_rgb[2] * 255.0).round() as u8,
+    ]);
+    let w = 201usize;
+    let h = 201usize;
+    let img8 = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(w as u32, h as u32, in_px)),
+        &brush_edits,
+    )
+    .into_rgb8();
+    let mut raw16 = Vec::with_capacity(w * h * 3);
+    for _ in 0..(w * h) {
+        raw16.push((input_rgb[0] * 65_535.0).round() as u16);
+        raw16.push((input_rgb[1] * 65_535.0).round() as u16);
+        raw16.push((input_rgb[2] * 65_535.0).round() as u16);
+    }
+    let out16 = apply_edits_to_rgb16(&raw16, w as u32, h as u32, &brush_edits);
+
+    for uv in [[0.30_f32, 0.50], [0.50, 0.50], [0.70, 0.50], [0.50, 0.15]] {
+        let gv = GoldenVector {
+            id: "d11-brush-check".to_string(),
+            input_rgb,
+            edits: brush_edits.clone(),
+            uv: Some(uv),
+            pixel_coords: None,
+            expected_rgb: [0.0; 3],
+        };
+        let float_rgb = eval_golden_vector_float(&gv);
+        let sx = ((uv[0] * w as f32) - 0.5)
+            .round()
+            .clamp(0.0, (w - 1) as f32) as usize;
+        let sy = ((uv[1] * h as f32) - 0.5)
+            .round()
+            .clamp(0.0, (h - 1) as f32) as usize;
+        let px8 = img8.get_pixel(sx as u32, sy as u32).0;
+        let idx16 = (sy * w + sx) * 3;
+        for c in 0..3 {
+            let v8 = px8[c] as f32 / 255.0;
+            let v16 = out16[idx16 + c] as f32 / 65_535.0;
+            assert!(
+                (float_rgb[c] - v8).abs() <= tol,
+                "Brush mask float vs 8-bit mismatch at uv={:?} ch={}: {:.5} vs {:.5}",
+                uv,
+                c,
+                float_rgb[c],
+                v8
+            );
+            assert!(
+                (float_rgb[c] - v16).abs() <= tol,
+                "Brush mask float vs 16-bit mismatch at uv={:?} ch={}: {:.5} vs {:.5}",
+                uv,
+                c,
+                float_rgb[c],
+                v16
+            );
+        }
+    }
+
+    // 2. Process v2 flat-patch Defringe GoldenVector parity (edge_contrast = 0.0 preserves purple)
+    let flat_defringe_vec = GoldenVector {
+        id: "d11-defringe-v2-flat".to_string(),
+        input_rgb: [0.85, 0.20, 0.85],
+        edits: EditSettings {
+            process_version: 2,
+            lens_defringe: 100.0,
+            ..Default::default()
+        },
+        uv: Some([0.5, 0.5]),
+        pixel_coords: None,
+        expected_rgb: [0.85, 0.20, 0.85],
+    };
+    let flat_res = eval_golden_vector_float(&flat_defringe_vec);
+    for (actual, expected) in flat_res.iter().zip(flat_defringe_vec.expected_rgb.iter()) {
+        assert!((actual - expected).abs() <= 1e-6);
+    }
+
+    // 3. Band-Pass Texture single-pixel formula & 8-bit vs 16-bit HDR parity
+    let (tr, tg, tb) = apply_texture_px(
+        0.50,
+        0.50,
+        0.50,
+        (0.56, 0.56, 0.56),
+        (0.50, 0.50, 0.50),
+        80.0,
+    );
+    let expected_edge_stop = (-(0.06_f32 / 0.22).powi(2)).exp();
+    let expected_val = (0.50 + 0.06 * 0.80 * 1.45 * expected_edge_stop).clamp(0.0, 1.0);
+    assert!((tr - expected_val).abs() <= 1e-5);
+    assert!((tg - expected_val).abs() <= 1e-5);
+    assert!((tb - expected_val).abs() <= 1e-5);
+
+    let (tw, th) = (48usize, 48usize);
+    let mut t_img8 = RgbImage::new(tw as u32, th as u32);
+    let mut t_raw16 = vec![0u16; tw * th * 3];
+    for y in 0..th {
+        for x in 0..tw {
+            let v = if (x / 2 + y / 2) % 2 == 0 {
+                0.57_f32
+            } else {
+                0.43_f32
+            };
+            let u8v = (v * 255.0).round() as u8;
+            let u16v = (v * 65_535.0).round() as u16;
+            t_img8.put_pixel(x as u32, y as u32, Rgb([u8v, u8v, u8v]));
+            let idx = (y * tw + x) * 3;
+            t_raw16[idx] = u16v;
+            t_raw16[idx + 1] = u16v;
+            t_raw16[idx + 2] = u16v;
+        }
+    }
+    let tex_edits = EditSettings {
+        texture: 80.0,
+        ..Default::default()
+    };
+    let t_out8 =
+        apply_edits_to_image_owned(DynamicImage::ImageRgb8(t_img8), &tex_edits).into_rgb8();
+    let t_out16 = apply_edits_to_rgb16(&t_raw16, tw as u32, th as u32, &tex_edits);
+    for y in 4..(th - 4) {
+        for x in 4..(tw - 4) {
+            let v8 = t_out8.get_pixel(x as u32, y as u32).0[0] as f32 / 255.0;
+            let v16 = t_out16[(y * tw + x) * 3] as f32 / 65_535.0;
+            assert!(
+                (v8 - v16).abs() <= tol,
+                "Texture 8-bit vs 16-bit parity mismatch at ({},{}): {:.5} vs {:.5}",
+                x,
+                y,
+                v8,
+                v16
+            );
+        }
+    }
+}
+
+#[test]
+fn test_d12_spatial_dcp_dehaze_float_8bit_hdr16_and_v1_legacy_parity() {
+    let tol = 2.0 / 255.0;
+
+    // 1. Radius helper matches clamp(round(0.004 * max(w, h)), 2, 10)
+    assert_eq!(dcp_dehaze_radius_px(1, 1), 2);
+    assert_eq!(dcp_dehaze_radius_px(1000, 1000), 4);
+    assert_eq!(dcp_dehaze_radius_px(6000, 4000), 10);
+
+    // 2. Uniform patch: single-pixel apply_edits_to_rgb (v2) == apply_dcp_dehaze_px == 8-bit == 16-bit HDR
+    for &(in_rgb, dh) in &[
+        ([0.55_f32, 0.58, 0.62], 80.0_f64),
+        ([0.62_f32, 0.65, 0.70], 50.0_f64),
+        ([0.25_f32, 0.30, 0.35], -60.0_f64),
+        ([0.45_f32, 0.52, 0.60], -35.0_f64),
+    ] {
+        let edits = EditSettings {
+            process_version: 2,
+            dehaze: dh,
+            ..Default::default()
+        };
+        let (fr, fg, fb) = apply_edits_to_rgb(in_rgb[0], in_rgb[1], in_rgb[2], &edits);
+        let j_dark = in_rgb[0].min(in_rgb[1]).min(in_rgb[2]);
+        let (pr, pg, pb) = apply_dcp_dehaze_px(in_rgb[0], in_rgb[1], in_rgb[2], j_dark, dh as f32);
+        assert!((fr - pr).abs() <= 1e-6 && (fg - pg).abs() <= 1e-6 && (fb - pb).abs() <= 1e-6);
+
+        let px8 = Rgb([
+            (in_rgb[0] * 255.0).round() as u8,
+            (in_rgb[1] * 255.0).round() as u8,
+            (in_rgb[2] * 255.0).round() as u8,
+        ]);
+        let out8 = apply_edits_to_image_owned(
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(16, 16, px8)),
+            &edits,
+        )
+        .into_rgb8();
+        let p8 = out8.get_pixel(8, 8).0;
+
+        let raw16: Vec<u16> = (0..(16 * 16))
+            .flat_map(|_| {
+                [
+                    (in_rgb[0] * 65_535.0).round() as u16,
+                    (in_rgb[1] * 65_535.0).round() as u16,
+                    (in_rgb[2] * 65_535.0).round() as u16,
+                ]
+            })
+            .collect();
+        let out16 = apply_edits_to_rgb16(&raw16, 16, 16, &edits);
+        let idx = (8 * 16 + 8) * 3;
+        for (c, expected) in [fr, fg, fb].iter().enumerate() {
+            let v8 = p8[c] as f32 / 255.0;
+            let v16 = out16[idx + c] as f32 / 65_535.0;
+            assert!(
+                (v8 - expected).abs() <= tol && (v16 - expected).abs() <= tol,
+                "DCP dehaze={} ch={} parity mismatch: ref={:.5}, u8={:.5}, u16={:.5}",
+                dh,
+                c,
+                expected,
+                v8,
+                v16
+            );
+        }
+    }
+
+    // 3. Process v1 legacy dehaze stays bit-exact with apply_dehaze (untouched by DCP)
+    let v1_edits = EditSettings {
+        process_version: 1,
+        dehaze: 80.0,
+        ..Default::default()
+    };
+    let (lr, lg, lb) = apply_dehaze(0.42, 0.50, 0.58, 80.0);
+    let (ar, ag, ab) = apply_edits_to_rgb(0.42, 0.50, 0.58, &v1_edits);
+    assert!((ar - lr).abs() <= 1e-6 && (ag - lg).abs() <= 1e-6 && (ab - lb).abs() <= 1e-6);
+}
+
+#[test]
+fn test_d13_bw_mix_and_mask_intersection_parity() {
+    let tol = 2.0 / 255.0;
+
+    // 1. 8-Channel B&W Mixer closed-form parity: float == 8-bit == 16-bit HDR (<= 2/255)
+    let bw_cases: &[([f32; 3], EditSettings)] = &[
+        // Neutral gray invariance under extreme channel weights
+        (
+            [0.50, 0.50, 0.50],
+            EditSettings {
+                bw_enabled: true,
+                bw_mix: BwMixAdjustments {
+                    red: 90.0,
+                    blue: -100.0,
+                    green: 75.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        // Ansel Adams dark blue sky
+        (
+            [0.15, 0.40, 0.88],
+            EditSettings {
+                bw_enabled: true,
+                bw_mix: BwMixAdjustments {
+                    blue: -80.0,
+                    aqua: -40.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        // Warm skin/orange lift + red wrap-around interpolation (H ~345 deg)
+        (
+            [0.85, 0.20, 0.36],
+            EditSettings {
+                bw_enabled: true,
+                bw_mix: BwMixAdjustments {
+                    red: 60.0,
+                    magenta: -20.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        // Selenium split-toned B&W print (Stage D.5 B&W Mix -> Pass 2 3-Way Color Grading)
+        (
+            [0.20, 0.55, 0.85],
+            EditSettings {
+                bw_enabled: true,
+                bw_mix: BwMixAdjustments {
+                    blue: -50.0,
+                    ..Default::default()
+                },
+                split_highlight_hue: 38.0,
+                split_highlight_sat: 45.0,
+                split_shadow_hue: 220.0,
+                split_shadow_sat: 55.0,
+                split_midtone_hue: 30.0,
+                split_midtone_sat: 20.0,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (idx, (in_rgb, edits)) in bw_cases.iter().enumerate() {
+        let gv = GoldenVector {
+            id: format!("d13_bw_{}", idx),
+            input_rgb: *in_rgb,
+            edits: edits.clone(),
+            uv: None,
+            pixel_coords: None,
+            expected_rgb: [0.0; 3],
+        };
+        let expected = eval_golden_vector_float(&gv);
+
+        // Verify direct apply_bw_mix matches apply_edits_to_rgb when only B&W is active
+        if !edits.has_split_toning_edits() {
+            let (mr, mg, mb) = apply_bw_mix(in_rgb[0], in_rgb[1], in_rgb[2], &edits.bw_mix);
+            assert!(
+                (mr - expected[0]).abs() <= 1e-6
+                    && (mg - expected[1]).abs() <= 1e-6
+                    && (mb - expected[2]).abs() <= 1e-6
+            );
+        }
+
+        let px8 = Rgb([
+            (in_rgb[0] * 255.0).round() as u8,
+            (in_rgb[1] * 255.0).round() as u8,
+            (in_rgb[2] * 255.0).round() as u8,
+        ]);
+        let out8 = apply_edits_to_image_owned(
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 4, px8)),
+            edits,
+        )
+        .into_rgb8();
+        let p8 = out8.get_pixel(2, 2).0;
+
+        let raw16: Vec<u16> = (0..16)
+            .flat_map(|_| {
+                [
+                    (in_rgb[0] * 65_535.0).round() as u16,
+                    (in_rgb[1] * 65_535.0).round() as u16,
+                    (in_rgb[2] * 65_535.0).round() as u16,
+                ]
+            })
+            .collect();
+        let out16 = apply_edits_to_rgb16(&raw16, 4, 4, edits);
+        let base = (2 * 4 + 2) * 3;
+        for c in 0..3 {
+            let v8 = p8[c] as f32 / 255.0;
+            let v16 = out16[base + c] as f32 / 65_535.0;
+            assert!(
+                (v8 - expected[c]).abs() <= tol && (v16 - expected[c]).abs() <= tol,
+                "D13 B&W case {} ch {} parity mismatch: float={:.5}, u8={:.5}, u16={:.5}",
+                idx,
+                c,
+                expected[c],
+                v8,
+                v16
+            );
+        }
+    }
+
+    // 2. Mask Range Intersection parity: alpha == alpha_primary * alpha_intersect + 8-bit/16-bit parity
+    let base_linear = MaskLayer {
+        id: "d13-lin".to_string(),
+        mask_type: MaskType::Linear,
+        start_x: 0.5,
+        start_y: 0.1,
+        end_x: 0.5,
+        end_y: 0.9,
+        adjustments: MaskAdjustments {
+            exposure: -1.8,
+            saturation: 25.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let luma_mask = MaskLayer {
+        intersect: MaskIntersectConfig {
+            mode: MaskIntersectMode::Luminance,
+            luma_min: 0.45,
+            luma_max: 0.95,
+            feather: 35.0,
+            ..Default::default()
+        },
+        ..base_linear.clone()
+    };
+    let color_mask = MaskLayer {
+        intersect: MaskIntersectConfig {
+            mode: MaskIntersectMode::ColorRange,
+            color_hue: 210.0,
+            color_range: 30.0,
+            color_sat_min: 0.15,
+            feather: 35.0,
+            ..Default::default()
+        },
+        ..base_linear.clone()
+    };
+
+    for &(uv, rgb) in &[
+        ([0.5_f32, 0.25], [0.20_f32, 0.50, 0.90]),
+        ([0.5_f32, 0.25], [0.12_f32, 0.12, 0.14]),
+        ([0.5_f32, 0.50], [0.85_f32, 0.30, 0.20]),
+        ([0.5_f32, 0.80], [0.20_f32, 0.50, 0.90]),
+    ] {
+        let a_pri = evaluate_mask_alpha(&base_linear, uv[0], uv[1], rgb[0], rgb[1], rgb[2]);
+        let a_luma = evaluate_luminance_range_alpha(0.45, 0.95, 35.0, rgb[0], rgb[1], rgb[2]);
+        let a_col = evaluate_color_range_alpha(210.0, 30.0, 0.15, 35.0, rgb[0], rgb[1], rgb[2]);
+
+        let got_luma = evaluate_mask_alpha(&luma_mask, uv[0], uv[1], rgb[0], rgb[1], rgb[2]);
+        let got_col = evaluate_mask_alpha(&color_mask, uv[0], uv[1], rgb[0], rgb[1], rgb[2]);
+        assert!((got_luma - (a_pri * a_luma)).abs() <= 1e-6);
+        assert!((got_col - (a_pri * a_col)).abs() <= 1e-6);
+
+        // Full 8-bit & 16-bit HDR pipeline parity at UV on 41x41 grid
+        for (label, mask) in [("luminance", &luma_mask), ("colorRange", &color_mask)] {
+            let edits = EditSettings {
+                masks: vec![mask.clone()],
+                ..Default::default()
+            };
+            let gv = GoldenVector {
+                id: format!("d13_intersect_{}", label),
+                input_rgb: rgb,
+                edits: edits.clone(),
+                uv: Some(uv),
+                pixel_coords: None,
+                expected_rgb: [0.0; 3],
+            };
+            let expected = eval_golden_vector_float(&gv);
+            let (w, h) = (41_u32, 41_u32);
+            let sx = ((uv[0] * w as f32) - 0.5)
+                .round()
+                .clamp(0.0, (w - 1) as f32) as u32;
+            let sy = ((uv[1] * h as f32) - 0.5)
+                .round()
+                .clamp(0.0, (h - 1) as f32) as u32;
+            let px8 = Rgb([
+                (rgb[0] * 255.0).round() as u8,
+                (rgb[1] * 255.0).round() as u8,
+                (rgb[2] * 255.0).round() as u8,
+            ]);
+            let out8 = apply_edits_to_image_owned(
+                DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, px8)),
+                &edits,
+            )
+            .into_rgb8();
+            let p8 = out8.get_pixel(sx, sy).0;
+            let raw16: Vec<u16> = (0..(w * h))
+                .flat_map(|_| {
+                    [
+                        (rgb[0] * 65_535.0).round() as u16,
+                        (rgb[1] * 65_535.0).round() as u16,
+                        (rgb[2] * 65_535.0).round() as u16,
+                    ]
+                })
+                .collect();
+            let out16 = apply_edits_to_rgb16(&raw16, w, h, &edits);
+            let idx = (sy as usize * w as usize + sx as usize) * 3;
+            for c in 0..3 {
+                let v8 = p8[c] as f32 / 255.0;
+                let v16 = out16[idx + c] as f32 / 65_535.0;
+                assert!(
+                    (v8 - expected[c]).abs() <= tol && (v16 - expected[c]).abs() <= tol,
+                    "D13 Mask Intersect {} parity mismatch ch {}: float={:.5}, u8={:.5}, u16={:.5}",
+                    label,
+                    c,
+                    expected[c],
+                    v8,
+                    v16
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_d14_ac1_wide_gamut_color_space_parity() {
+    let samples: [[f32; 3]; 6] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [0.5, 0.5, 0.5],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+
+    for cs in [
+        ExportColorSpace::Srgb,
+        ExportColorSpace::DisplayP3,
+        ExportColorSpace::AdobeRgb,
+    ] {
+        // 1. D65 white point invariance <= 1e-5
+        let (wr, wg, wb) = convert_srgb_pixel_to_color_space(1.0, 1.0, 1.0, cs);
+        assert!(
+            (wr - 1.0).abs() <= 1e-5 && (wg - 1.0).abs() <= 1e-5 && (wb - 1.0).abs() <= 1e-5,
+            "D65 white drift in {:?}: ({}, {}, {})",
+            cs,
+            wr,
+            wg,
+            wb
+        );
+
+        // 2. Float vs RGB8 vs RGB16 parity across all canonical color swatches
+        for rgb in samples {
+            let (er, eg, eb) = convert_srgb_pixel_to_color_space(rgb[0], rgb[1], rgb[2], cs);
+            let mut b8 = [
+                (rgb[0] * 255.0).round() as u8,
+                (rgb[1] * 255.0).round() as u8,
+                (rgb[2] * 255.0).round() as u8,
+            ];
+            let mut b16 = [
+                (rgb[0] * 65_535.0).round() as u16,
+                (rgb[1] * 65_535.0).round() as u16,
+                (rgb[2] * 65_535.0).round() as u16,
+            ];
+            convert_rgb8_color_space(&mut b8, cs);
+            convert_rgb16_color_space(&mut b16, cs);
+            let expected = [er, eg, eb];
+            for c in 0..3 {
+                let v8 = b8[c] as f32 / 255.0;
+                let v16 = b16[c] as f32 / 65_535.0;
+                assert!(
+                    (v8 - expected[c]).abs() <= 2.0 / 255.0,
+                    "D14 {:?} RGB8 parity mismatch ch {}: got {:.5}, expected {:.5}",
+                    cs,
+                    c,
+                    v8,
+                    expected[c]
+                );
+                assert!(
+                    (v16 - expected[c]).abs() <= 1e-4,
+                    "D14 {:?} RGB16 parity mismatch ch {}: got {:.5}, expected {:.5}",
+                    cs,
+                    c,
+                    v16,
+                    expected[c]
+                );
+            }
+        }
+
+        // 3. Valid ICC v2.1 profile generated for each color space
+        let icc = build_icc_profile(cs);
+        assert!(icc.len() <= 3584 && icc.len() >= 256);
+        assert_eq!(&icc[36..40], b"acsp");
+    }
+}
+
+#[test]
+fn test_d16_3dlut_cube_roundtrip_builtins_trilinear_and_hdr16_parity() {
+    // 1. All 4 canonical 17³ built-ins serialize to valid .cube and round-trip cleanly.
+    for id in BUILTIN_LUT_IDS {
+        let cube = build_builtin_lut3d(id).expect("built-in 3D LUT must exist");
+        assert_eq!(cube.size, 17);
+        assert_eq!(cube.data.len(), 17 * 17 * 17 * 3);
+        assert_eq!(builtin_lut3d(id), Some(&cube));
+
+        let serialized = serialize_cube_lut(&cube).unwrap();
+        assert!(serialized.contains("LUT_3D_SIZE 17"));
+        let reparsed = parse_cube_lut(&serialized).unwrap();
+        assert_eq!(reparsed.size, 17);
+        assert_eq!(reparsed.title, cube.title);
+        for (a, b) in cube.data.iter().zip(reparsed.data.iter()) {
+            assert!((a - b).abs() <= 1e-5);
+        }
+    }
+
+    // 2. Identity at intensity == 0.0 and when id is None.
+    let kodak = builtin_lut3d("lut-kodak-2383").unwrap();
+    let (ir, ig, ib) = apply_lut3d_pixel(0.62, 0.38, 0.24, kodak, 0.0);
+    assert_eq!((ir, ig, ib), (0.62, 0.38, 0.24));
+    assert!(resolve_active_lut3d(&Lut3dSettings::default()).is_none());
+    assert!(resolve_active_lut3d(&Lut3dSettings {
+        id: Some("lut-kodak-2383".to_string()),
+        intensity: 0.0,
+        ..Default::default()
+    })
+    .is_none());
+
+    // 3. Exact trilinear interpolation matches linear blend at 50% and 100% intensity,
+    //    and matches both 8-bit and 16-bit HDR pipelines within <= 2/255.
+    let sample = [0.65_f32, 0.42_f32, 0.28_f32];
+    for id in BUILTIN_LUT_IDS {
+        let lut = builtin_lut3d(id).unwrap();
+        let (tr, tg, tb) = sample_lut3d_trilinear(lut, sample[0], sample[1], sample[2]);
+        let (h_r, h_g, h_b) = apply_lut3d_pixel(sample[0], sample[1], sample[2], lut, 50.0);
+        assert!((h_r - (sample[0] + (tr - sample[0]) * 0.5)).abs() <= 1e-5);
+        assert!((h_g - (sample[1] + (tg - sample[1]) * 0.5)).abs() <= 1e-5);
+        assert!((h_b - (sample[2] + (tb - sample[2]) * 0.5)).abs() <= 1e-5);
+
+        let edits = EditSettings {
+            lut3d: Lut3dSettings {
+                id: Some(id.to_string()),
+                name: Some(lut.title.clone()),
+                intensity: 100.0,
+                size: None,
+                cube_data: None,
+            },
+            ..Default::default()
+        };
+        let px8 = Rgb([
+            (sample[0] * 255.0).round() as u8,
+            (sample[1] * 255.0).round() as u8,
+            (sample[2] * 255.0).round() as u8,
+        ]);
+        let out8 = apply_edits_to_image_owned(
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 4, px8)),
+            &edits,
+        )
+        .into_rgb8();
+        let p8 = out8.get_pixel(2, 2).0;
+        let in16 = [
+            (sample[0] * 65_535.0).round() as u16,
+            (sample[1] * 65_535.0).round() as u16,
+            (sample[2] * 65_535.0).round() as u16,
+        ];
+        let out16 = apply_edits_to_rgb16(&in16, 1, 1, &edits);
+        let expected = [tr, tg, tb];
+        for c in 0..3 {
+            assert!((p8[c] as f32 / 255.0 - expected[c]).abs() <= 2.0 / 255.0);
+            assert!((out16[c] as f32 / 65_535.0 - expected[c]).abs() <= 1e-4);
+        }
+    }
+
+    // 4. Silver Oxide produces monochrome-toned output (nearly neutral, cool silver shadow bias).
+    let silver = builtin_lut3d("lut-silver-oxide").unwrap();
+    let (sr, sg, sb) = sample_lut3d_trilinear(silver, 0.85, 0.25, 0.15);
+    assert!(
+        sb >= sg && sg >= sr,
+        "Silver Oxide cool toning check failed"
+    );
+    assert!((sb - sr) < 0.08, "Silver Oxide must stay near-monochrome");
+}
+
+#[test]
+fn test_d18_halation_parity_uniform_spatial_and_hdr16() {
+    // 1. Radii calculation matches Spec §3.1: r1 = clamp(round(0.003 * spread * max(W, H)), 1, 8)
+    assert_eq!(halation_radii_px(100, 100, 50.0), (1, 2, 1));
+    assert_eq!(halation_radii_px(2000, 1500, 50.0), (3, 6, 4));
+    assert_eq!(halation_radii_px(6000, 4000, 100.0), (8, 16, 11));
+
+    // 2. Exact zero no-op at halation_amount == 0.0 and below threshold.
+    assert_eq!(
+        apply_halation_uniform_px(0.95, 0.90, 0.85, 0.0, 82.0),
+        (0.95, 0.90, 0.85)
+    );
+    assert_eq!(specular_excess(0.40, 0.40, 0.40, 0.82), 0.0);
+    assert_eq!(
+        apply_halation_uniform_px(0.40, 0.40, 0.40, 85.0, 82.0),
+        (0.40, 0.40, 0.40)
+    );
+
+    // 3. Uniform bright patch: 8-bit pipeline, 16-bit HDR pipeline, and single-pixel uniform formula agree <= 2/255.
+    let edits = EditSettings {
+        halation_amount: 85.0,
+        halation_threshold: 75.0,
+        halation_spread: 50.0,
+        ..Default::default()
+    };
+    let sample = [0.88_f32, 0.84_f32, 0.80_f32];
+    let (ur, ug, ub) = apply_halation_uniform_px(sample[0], sample[1], sample[2], 85.0, 75.0);
+    assert!(ur > sample[0] && ug > sample[1] && ub > sample[2]);
+    assert!(
+        (ur - sample[0]) > (ug - sample[1]) && (ug - sample[1]) > (ub - sample[2]),
+        "Halation must bloom warm red-orange (dR > dG > dB)"
+    );
+
+    let px8 = Rgb([
+        (sample[0] * 255.0).round() as u8,
+        (sample[1] * 255.0).round() as u8,
+        (sample[2] * 255.0).round() as u8,
+    ]);
+    let out8 = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(16, 16, px8)),
+        &edits,
+    )
+    .into_rgb8();
+    let p8 = out8.get_pixel(8, 8).0;
+
+    let in16: Vec<u16> = (0..16 * 16)
+        .flat_map(|_| {
+            [
+                (sample[0] * 65_535.0).round() as u16,
+                (sample[1] * 65_535.0).round() as u16,
+                (sample[2] * 65_535.0).round() as u16,
+            ]
+        })
+        .collect();
+    let out16 = apply_edits_to_rgb16(&in16, 16, 16, &edits);
+    let idx16 = (8 * 16 + 8) * 3;
+    let expected = [ur, ug, ub];
+    for c in 0..3 {
+        assert!((p8[c] as f32 / 255.0 - expected[c]).abs() <= 2.0 / 255.0);
+        assert!((out16[idx16 + c] as f32 / 65_535.0 - expected[c]).abs() <= 1e-4);
+    }
+
+    // 4. Spatial specular neon source on dark background: blooms warm red-orange halo around highlight,
+    //    leaves distant dark pixels 100% uncrushed.
+    let (w, h) = (32usize, 32usize);
+    let mut raw = vec![18u8; w * h * 3];
+    let mut fbuf = vec![18.0_f32 / 255.0; w * h * 3];
+    for y in 14..18 {
+        for x in 14..18 {
+            let i = (y * w + x) * 3;
+            raw[i] = 255;
+            raw[i + 1] = 255;
+            raw[i + 2] = 255;
+            fbuf[i] = 1.0;
+            fbuf[i + 1] = 1.0;
+            fbuf[i + 2] = 1.0;
+        }
+    }
+    apply_halation_in_place(&mut raw, w, h, 3, 85.0, 82.0, 50.0);
+    apply_halation_f32(&mut fbuf, w, h, 85.0, 82.0, 50.0);
+
+    // Adjacent halo pixel (13, 15): warm red-orange bloom
+    let adj = (15 * w + 13) * 3;
+    assert!(raw[adj] > 40, "Expected strong red halo, got {}", raw[adj]);
+    assert!(
+        raw[adj] > raw[adj + 1] && raw[adj + 1] > raw[adj + 2],
+        "Expected warm red-orange halo (R > G > B), got {:?}",
+        &raw[adj..adj + 3]
+    );
+    assert!(raw[adj + 2] >= 18, "Screen blend must never crush shadows");
+    for c in 0..3 {
+        assert!((raw[adj + c] as f32 / 255.0 - fbuf[adj + c]).abs() <= 1.0 / 255.0);
+    }
+
+    // Distant corner pixel (0, 0): zero change, zero shadow crush
+    assert_eq!(&raw[0..3], &[18, 18, 18]);
+    let (br, bg, bb) = apply_halation_blend(0.1, 0.1, 0.1, 0.0, 0.0, 0.85);
+    assert_eq!((br, bg, bb), (0.1, 0.1, 0.1));
+}

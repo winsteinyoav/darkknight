@@ -1,0 +1,2979 @@
+{
+  "version": "0.28.0",
+  "description": "Canonical DarkKnight cross-engine golden parity vectors (TS CPU, WebGL2 GPU, Rust Export) — Sprint 1-8 v1 Legacy (54) + Sprint D2 v2 HDR/Filmic (12) + Sprint D8 Color Range Masks (4) + Sprint D9 Perspective Keystone (4) + Sprint D10 3-Way Color Grading (4) + Sprint D11 Brush Mask, Edge-Gated Defringe & Texture (6) + Sprint D12 Spatial DCP Atmospheric Dehaze (4) + Sprint D13 8-Channel B&W Mix & Mask Range Intersection (8) + Sprint D14 Film Curve Presets & Full Pipeline Stress (4) + Sprint D16 True 3D LUT Engine (4) + Sprint D18 Physical Film Halation (4) = 108 vectors",
+  "maxChannelDelta": 0.007843,
+  "vectors": [
+    {
+      "id": "identity_black",
+      "inputRgb": [
+        0,
+        0,
+        0
+      ],
+      "edits": {
+        "processVersion": 1
+      },
+      "expectedRgb": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "identity_midgray",
+      "inputRgb": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1
+      },
+      "expectedRgb": [
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "id": "identity_white",
+      "inputRgb": [
+        1,
+        1,
+        1
+      ],
+      "edits": {
+        "processVersion": 1
+      },
+      "expectedRgb": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": "identity_color",
+      "inputRgb": [
+        0.78,
+        0.42,
+        0.19
+      ],
+      "edits": {
+        "processVersion": 1
+      },
+      "expectedRgb": [
+        0.78,
+        0.42,
+        0.19
+      ]
+    },
+    {
+      "id": "exposure_plus_2",
+      "inputRgb": [
+        0.35,
+        0.4,
+        0.3
+      ],
+      "edits": {
+        "processVersion": 1,
+        "exposure": 2
+      },
+      "expectedRgb": [
+        0.657252,
+        0.751145,
+        0.563359
+      ]
+    },
+    {
+      "id": "exposure_minus_2",
+      "inputRgb": [
+        0.6,
+        0.5,
+        0.4
+      ],
+      "edits": {
+        "processVersion": 1,
+        "exposure": -2
+      },
+      "expectedRgb": [
+        0.319512,
+        0.26626,
+        0.213008
+      ]
+    },
+    {
+      "id": "exposure_zero_fast_skip",
+      "inputRgb": [
+        0.45,
+        0.55,
+        0.65
+      ],
+      "edits": {
+        "processVersion": 1,
+        "exposure": 0,
+        "contrast": 25
+      },
+      "expectedRgb": [
+        0.44375,
+        0.55625,
+        0.66875
+      ]
+    },
+    {
+      "id": "wb_warm_temp_80",
+      "inputRgb": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "temperature": 80
+      },
+      "expectedRgb": [
+        0.6,
+        0.5,
+        0.4
+      ]
+    },
+    {
+      "id": "wb_cool_temp_minus_80",
+      "inputRgb": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "temperature": -80
+      },
+      "expectedRgb": [
+        0.4,
+        0.5,
+        0.6
+      ]
+    },
+    {
+      "id": "wb_tint_magenta_70",
+      "inputRgb": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "tint": 70
+      },
+      "expectedRgb": [
+        0.5175,
+        0.43,
+        0.5175
+      ]
+    },
+    {
+      "id": "contrast_midgray_anchor",
+      "inputRgb": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "contrast": 100
+      },
+      "expectedRgb": [
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "id": "contrast_plus_80_bright",
+      "inputRgb": [
+        0.75,
+        0.75,
+        0.75
+      ],
+      "edits": {
+        "processVersion": 1,
+        "contrast": 80
+      },
+      "expectedRgb": [
+        0.85,
+        0.85,
+        0.85
+      ]
+    },
+    {
+      "id": "tone_shadows_plus_80",
+      "inputRgb": [
+        0.18,
+        0.2,
+        0.22
+      ],
+      "edits": {
+        "processVersion": 1,
+        "shadows": 80
+      },
+      "expectedRgb": [
+        0.41202,
+        0.43202,
+        0.45202
+      ]
+    },
+    {
+      "id": "tone_highlights_minus_80",
+      "inputRgb": [
+        0.85,
+        0.82,
+        0.78
+      ],
+      "edits": {
+        "processVersion": 1,
+        "highlights": -80
+      },
+      "expectedRgb": [
+        0.605871,
+        0.575871,
+        0.535871
+      ]
+    },
+    {
+      "id": "tone_whites_blacks",
+      "inputRgb": [
+        0.25,
+        0.5,
+        0.85
+      ],
+      "edits": {
+        "processVersion": 1,
+        "whites": 60,
+        "blacks": -60
+      },
+      "expectedRgb": [
+        0.249347,
+        0.499347,
+        0.849347
+      ]
+    },
+    {
+      "id": "vibrance_plus_80_muted",
+      "inputRgb": [
+        0.55,
+        0.48,
+        0.45
+      ],
+      "edits": {
+        "processVersion": 1,
+        "vibrance": 80
+      },
+      "expectedRgb": [
+        0.591244,
+        0.470844,
+        0.419244
+      ]
+    },
+    {
+      "id": "saturation_minus_100_grayscale",
+      "inputRgb": [
+        0.85,
+        0.32,
+        0.18
+      ],
+      "edits": {
+        "processVersion": 1,
+        "saturation": -100
+      },
+      "expectedRgb": [
+        0.42257,
+        0.42257,
+        0.42257
+      ]
+    },
+    {
+      "id": "tone_curve_s_curve_dark",
+      "inputRgb": [
+        0.35,
+        0.35,
+        0.35
+      ],
+      "edits": {
+        "processVersion": 1,
+        "curveLights": 80,
+        "curveDarks": -60
+      },
+      "expectedRgb": [
+        0.238793,
+        0.238793,
+        0.238793
+      ]
+    },
+    {
+      "id": "tone_curve_s_curve_light",
+      "inputRgb": [
+        0.65,
+        0.65,
+        0.65
+      ],
+      "edits": {
+        "processVersion": 1,
+        "curveLights": 80,
+        "curveDarks": -60
+      },
+      "expectedRgb": [
+        0.809233,
+        0.809233,
+        0.809233
+      ]
+    },
+    {
+      "id": "tone_curve_anchors_extreme",
+      "inputRgb": [
+        0,
+        0.5,
+        1
+      ],
+      "edits": {
+        "processVersion": 1,
+        "curveShadows": 100,
+        "curveDarks": -100,
+        "curveLights": 100,
+        "curveHighlights": -100
+      },
+      "expectedRgb": [
+        0,
+        0.5,
+        1
+      ]
+    },
+    {
+      "id": "hsl_blue_sat_minus_100_on_blue",
+      "inputRgb": [
+        0.1,
+        0.1,
+        0.9
+      ],
+      "edits": {
+        "processVersion": 1,
+        "hsl": {
+          "blue": {
+            "h": 0,
+            "s": -100,
+            "l": 0
+          }
+        }
+      },
+      "expectedRgb": [
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "id": "hsl_blue_sat_minus_100_on_red",
+      "inputRgb": [
+        0.9,
+        0.15,
+        0.15
+      ],
+      "edits": {
+        "processVersion": 1,
+        "hsl": {
+          "blue": {
+            "h": 0,
+            "s": -100,
+            "l": 0
+          }
+        }
+      },
+      "expectedRgb": [
+        0.9,
+        0.15,
+        0.15
+      ]
+    },
+    {
+      "id": "hsl_red_hue_plus_100",
+      "inputRgb": [
+        0.9,
+        0.1,
+        0.1
+      ],
+      "edits": {
+        "processVersion": 1,
+        "hsl": {
+          "red": {
+            "h": 100,
+            "s": 0,
+            "l": 0
+          }
+        }
+      },
+      "expectedRgb": [
+        0.9,
+        0.5,
+        0.1
+      ]
+    },
+    {
+      "id": "dehaze_plus_80",
+      "inputRgb": [
+        0.42,
+        0.5,
+        0.62
+      ],
+      "edits": {
+        "processVersion": 1,
+        "dehaze": 80
+      },
+      "expectedRgb": [
+        0.451133,
+        0.566286,
+        0.739017
+      ]
+    },
+    {
+      "id": "vignette_minus_100_corner",
+      "inputRgb": [
+        0.6,
+        0.55,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "vignette": -100
+      },
+      "uv": [
+        0,
+        0
+      ],
+      "expectedRgb": [
+        0.090054,
+        0.08255,
+        0.075045
+      ]
+    },
+    {
+      "id": "vignette_minus_100_center",
+      "inputRgb": [
+        0.6,
+        0.55,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "vignette": -100
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.6,
+        0.55,
+        0.5
+      ]
+    },
+    {
+      "id": "split_toning_warm_cool_highlight",
+      "inputRgb": [
+        0.85,
+        0.85,
+        0.85
+      ],
+      "edits": {
+        "processVersion": 1,
+        "splitHighlightHue": 40,
+        "splitHighlightSat": 85,
+        "splitShadowHue": 220,
+        "splitShadowSat": 85,
+        "splitBalance": 0
+      },
+      "expectedRgb": [
+        0.875819,
+        0.818444,
+        0.703694
+      ]
+    },
+    {
+      "id": "split_toning_warm_cool_shadow",
+      "inputRgb": [
+        0.2,
+        0.2,
+        0.2
+      ],
+      "edits": {
+        "processVersion": 1,
+        "splitHighlightHue": 40,
+        "splitHighlightSat": 85,
+        "splitShadowHue": 220,
+        "splitShadowSat": 85,
+        "splitBalance": 0
+      },
+      "expectedRgb": [
+        0.173225,
+        0.191075,
+        0.226775
+      ]
+    },
+    {
+      "id": "grain_deterministic_midtone",
+      "inputRgb": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "grainAmount": 80
+      },
+      "pixelCoords": [
+        17,
+        42
+      ],
+      "expectedRgb": [
+        0.437381,
+        0.437381,
+        0.437381
+      ]
+    },
+    {
+      "id": "combined_multistage_s3_s4",
+      "inputRgb": [
+        0.32,
+        0.48,
+        0.68
+      ],
+      "edits": {
+        "processVersion": 1,
+        "temperature": 22,
+        "tint": -6,
+        "exposure": 0.65,
+        "contrast": 18,
+        "highlights": -28,
+        "shadows": 32,
+        "whites": 12,
+        "blacks": -14,
+        "vibrance": 24,
+        "saturation": 8,
+        "curveHighlights": -20,
+        "curveLights": 25,
+        "curveDarks": -18,
+        "curveShadows": 15,
+        "hsl": {
+          "blue": {
+            "h": -18,
+            "s": -35,
+            "l": -15
+          },
+          "orange": {
+            "h": -6,
+            "s": 14,
+            "l": 6
+          }
+        },
+        "dehaze": 30,
+        "vignette": -40,
+        "splitHighlightHue": 40,
+        "splitHighlightSat": 45,
+        "splitShadowHue": 220,
+        "splitShadowSat": 45,
+        "splitBalance": 10
+      },
+      "uv": [
+        0.1,
+        0.15
+      ],
+      "expectedRgb": [
+        0.280732,
+        0.518549,
+        0.646338
+      ]
+    },
+    {
+      "id": "mask_linear_start_full",
+      "inputRgb": [
+        0.4,
+        0.45,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "masks": [
+          {
+            "id": "gv-mask-linear-1",
+            "name": "Linear Gradient 1",
+            "type": "linear",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "adjustments": {
+              "exposure": 1.5,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.1
+      ],
+      "expectedRgb": [
+        0.641664,
+        0.721872,
+        0.80208
+      ]
+    },
+    {
+      "id": "mask_linear_mid_feather",
+      "inputRgb": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "masks": [
+          {
+            "id": "gv-mask-linear-2",
+            "name": "Linear Gradient 2",
+            "type": "linear",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "adjustments": {
+              "exposure": -1.5,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 40,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.4
+      ],
+      "expectedRgb": [
+        0.421429,
+        0.405845,
+        0.39026
+      ]
+    },
+    {
+      "id": "mask_radial_center_warm",
+      "inputRgb": [
+        0.45,
+        0.42,
+        0.38
+      ],
+      "edits": {
+        "processVersion": 1,
+        "masks": [
+          {
+            "id": "gv-mask-radial-1",
+            "name": "Radial Gradient 1",
+            "type": "radial",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "adjustments": {
+              "exposure": 0.8,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 30,
+              "tint": 0,
+              "saturation": 25,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.640162,
+        0.53763,
+        0.42746
+      ]
+    },
+    {
+      "id": "mask_radial_inverted_edge",
+      "inputRgb": [
+        0.55,
+        0.5,
+        0.45
+      ],
+      "edits": {
+        "processVersion": 1,
+        "masks": [
+          {
+            "id": "gv-mask-radial-inv",
+            "name": "Radial Inverted",
+            "type": "radial",
+            "enabled": true,
+            "inverted": true,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "adjustments": {
+              "exposure": -1,
+              "contrast": 30,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.05,
+        0.05
+      ],
+      "expectedRgb": [
+        0.386561,
+        0.344601,
+        0.30264
+      ]
+    },
+    {
+      "id": "mask_luminance_highlights_hit",
+      "inputRgb": [
+        0.82,
+        0.78,
+        0.72
+      ],
+      "edits": {
+        "processVersion": 1,
+        "masks": [
+          {
+            "id": "gv-mask-luma-hi",
+            "name": "Luminance Range 1",
+            "type": "luminance",
+            "enabled": true,
+            "inverted": false,
+            "feather": 30,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "adjustments": {
+              "exposure": 0,
+              "contrast": 0,
+              "highlights": -60,
+              "shadows": 0,
+              "temperature": -25,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.605942,
+        0.617192,
+        0.602192
+      ]
+    },
+    {
+      "id": "mask_luminance_shadows_miss",
+      "inputRgb": [
+        0.15,
+        0.16,
+        0.18
+      ],
+      "edits": {
+        "processVersion": 1,
+        "masks": [
+          {
+            "id": "gv-mask-luma-miss",
+            "name": "Luminance Range 2",
+            "type": "luminance",
+            "enabled": true,
+            "inverted": false,
+            "feather": 30,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "adjustments": {
+              "exposure": 2,
+              "contrast": 0,
+              "highlights": -60,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.15,
+        0.16,
+        0.18
+      ]
+    },
+    {
+      "id": "lens_vignette_plus_80_corner",
+      "inputRgb": [
+        0.45,
+        0.4,
+        0.35
+      ],
+      "edits": {
+        "processVersion": 1,
+        "lensVignette": 80
+      },
+      "uv": [
+        0,
+        0
+      ],
+      "expectedRgb": [
+        0.684,
+        0.608,
+        0.532
+      ]
+    },
+    {
+      "id": "lens_vignette_minus_70_corner",
+      "inputRgb": [
+        0.6,
+        0.55,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "lensVignette": -70
+      },
+      "uv": [
+        0,
+        0
+      ],
+      "expectedRgb": [
+        0.327,
+        0.29975,
+        0.2725
+      ]
+    },
+    {
+      "id": "lens_vignette_center_identity",
+      "inputRgb": [
+        0.6,
+        0.55,
+        0.5
+      ],
+      "edits": {
+        "processVersion": 1,
+        "lensVignette": 80
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.6,
+        0.55,
+        0.5
+      ]
+    },
+    {
+      "id": "lens_defringe_purple_100",
+      "inputRgb": [
+        0.85,
+        0.25,
+        0.8
+      ],
+      "edits": {
+        "processVersion": 1,
+        "lensDefringe": 100
+      },
+      "expectedRgb": [
+        0.41727,
+        0.41727,
+        0.41727
+      ]
+    },
+    {
+      "id": "lens_defringe_green_untouched",
+      "inputRgb": [
+        0.2,
+        0.75,
+        0.3
+      ],
+      "edits": {
+        "processVersion": 1,
+        "lensDefringe": 100
+      },
+      "expectedRgb": [
+        0.2,
+        0.75,
+        0.3
+      ]
+    },
+    {
+      "id": "lens_distortion_combined_with_color",
+      "inputRgb": [
+        0.65,
+        0.3,
+        0.62
+      ],
+      "edits": {
+        "processVersion": 1,
+        "lensDistortion": -40,
+        "lensVignette": 45,
+        "lensDefringe": 60,
+        "exposure": 0.5,
+        "contrast": 20
+      },
+      "uv": [
+        0.1,
+        0.15
+      ],
+      "expectedRgb": [
+        0.628654,
+        0.514722,
+        0.618889
+      ]
+    },
+    {
+      "id": "point_curve_rgb_matte_lift",
+      "inputRgb": [
+        0.05,
+        0.12,
+        0.25
+      ],
+      "edits": {
+        "processVersion": 1,
+        "pointCurveRgb": [
+          {
+            "x": 0,
+            "y": 0.18
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ]
+      },
+      "expectedRgb": [
+        0.221,
+        0.2784,
+        0.385
+      ]
+    },
+    {
+      "id": "point_curve_rgb_s_curve",
+      "inputRgb": [
+        0.18,
+        0.42,
+        0.82
+      ],
+      "edits": {
+        "processVersion": 1,
+        "pointCurveRgb": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0.25,
+            "y": 0.14
+          },
+          {
+            "x": 0.75,
+            "y": 0.86
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ]
+      },
+      "expectedRgb": [
+        0.084833,
+        0.369002,
+        0.915167
+      ]
+    },
+    {
+      "id": "point_curve_red_blue_channels",
+      "inputRgb": [
+        0.2,
+        0.5,
+        0.2
+      ],
+      "edits": {
+        "processVersion": 1,
+        "pointCurveRed": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0.5,
+            "y": 0.65
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        "pointCurveBlue": [
+          {
+            "x": 0,
+            "y": 0.16
+          },
+          {
+            "x": 0.5,
+            "y": 0.5
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ]
+      },
+      "expectedRgb": [
+        0.2744,
+        0.5,
+        0.28832
+      ]
+    },
+    {
+      "id": "calibration_neutral_invariance",
+      "inputRgb": [
+        0.501961,
+        0.501961,
+        0.501961
+      ],
+      "edits": {
+        "processVersion": 1,
+        "calBlueHue": -100,
+        "calBlueSat": 80,
+        "calRedHue": 60,
+        "calGreenSat": -40
+      },
+      "expectedRgb": [
+        0.501961,
+        0.501961,
+        0.501961
+      ]
+    },
+    {
+      "id": "calibration_teal_orange_primary_shift",
+      "inputRgb": [
+        0.22,
+        0.45,
+        0.85
+      ],
+      "edits": {
+        "processVersion": 1,
+        "calBlueHue": -80,
+        "calBlueSat": 60,
+        "calRedHue": 50,
+        "calRedSat": 40
+      },
+      "expectedRgb": [
+        0.114298,
+        0.496089,
+        0.907191
+      ]
+    },
+    {
+      "id": "calibration_shadow_tint_magenta",
+      "inputRgb": [
+        0.18,
+        0.2,
+        0.22
+      ],
+      "edits": {
+        "processVersion": 1,
+        "calShadowTint": 80
+      },
+      "expectedRgb": [
+        0.23156,
+        0.09688,
+        0.27156
+      ]
+    },
+    {
+      "id": "spot_removal_clone_active",
+      "inputRgb": [
+        0.42,
+        0.48,
+        0.54
+      ],
+      "edits": {
+        "processVersion": 1,
+        "exposure": 0.6,
+        "spots": [
+          {
+            "id": "gv-spot-clone-1",
+            "mode": "clone",
+            "targetX": 0.5,
+            "targetY": 0.5,
+            "sourceX": 0.25,
+            "sourceY": 0.25,
+            "radius": 0.08,
+            "feather": 50,
+            "opacity": 100
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.507398,
+        0.579883,
+        0.652368
+      ]
+    },
+    {
+      "id": "spot_removal_heal_active",
+      "inputRgb": [
+        0.32,
+        0.44,
+        0.58
+      ],
+      "edits": {
+        "processVersion": 1,
+        "contrast": 30,
+        "spots": [
+          {
+            "id": "gv-spot-heal-1",
+            "mode": "heal",
+            "targetX": 0.5,
+            "targetY": 0.5,
+            "sourceX": 0.25,
+            "sourceY": 0.25,
+            "radius": 0.08,
+            "feather": 60,
+            "opacity": 100
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.293,
+        0.431,
+        0.592
+      ]
+    },
+    {
+      "id": "denoise_luminance_bilateral_75",
+      "inputRgb": [
+        0.42,
+        0.51,
+        0.63
+      ],
+      "edits": {
+        "processVersion": 1,
+        "nrLuminance": 75
+      },
+      "expectedRgb": [
+        0.42,
+        0.51,
+        0.63
+      ]
+    },
+    {
+      "id": "denoise_luminance_edge_100",
+      "inputRgb": [
+        0.28,
+        0.55,
+        0.72
+      ],
+      "edits": {
+        "processVersion": 1,
+        "nrLuminance": 100,
+        "clarity": 25
+      },
+      "expectedRgb": [
+        0.28,
+        0.55,
+        0.72
+      ]
+    },
+    {
+      "id": "denoise_color_ycbcr_85",
+      "inputRgb": [
+        0.76,
+        0.34,
+        0.62
+      ],
+      "edits": {
+        "processVersion": 1,
+        "nrColor": 85
+      },
+      "expectedRgb": [
+        0.76,
+        0.34,
+        0.62
+      ]
+    },
+    {
+      "id": "combined_s7_s8_mastery_stack",
+      "inputRgb": [
+        0.35,
+        0.48,
+        0.62
+      ],
+      "edits": {
+        "processVersion": 1,
+        "exposure": 0.35,
+        "calBlueHue": -45,
+        "calBlueSat": 35,
+        "calShadowTint": 20,
+        "pointCurveRgb": [
+          {
+            "x": 0,
+            "y": 0.06
+          },
+          {
+            "x": 0.5,
+            "y": 0.54
+          },
+          {
+            "x": 1,
+            "y": 0.96
+          }
+        ],
+        "pointCurveBlue": [
+          {
+            "x": 0,
+            "y": 0.1
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        "nrLuminance": 50,
+        "nrColor": 60,
+        "sharpness": 30
+      },
+      "expectedRgb": [
+        0.416118,
+        0.57816,
+        0.738808
+      ]
+    },
+    {
+      "id": "v2_identity_pure_white",
+      "inputRgb": [
+        1,
+        1,
+        1
+      ],
+      "edits": {
+        "processVersion": 2
+      },
+      "expectedRgb": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": "v2_identity_bright_color",
+      "inputRgb": [
+        0.88,
+        0.54,
+        0.27
+      ],
+      "edits": {
+        "processVersion": 2
+      },
+      "expectedRgb": [
+        0.88,
+        0.54,
+        0.27
+      ]
+    },
+    {
+      "id": "v2_hdr_exp_plus2_highlights_minus80_lo",
+      "inputRgb": [
+        0.65,
+        0.65,
+        0.65
+      ],
+      "edits": {
+        "processVersion": 2,
+        "exposure": 2,
+        "highlights": -80
+      },
+      "expectedRgb": [
+        0.761862,
+        0.761862,
+        0.761862
+      ]
+    },
+    {
+      "id": "v2_hdr_exp_plus2_highlights_minus80_hi",
+      "inputRgb": [
+        0.85,
+        0.85,
+        0.85
+      ],
+      "edits": {
+        "processVersion": 2,
+        "exposure": 2,
+        "highlights": -80
+      },
+      "expectedRgb": [
+        0.901092,
+        0.901092,
+        0.901092
+      ]
+    },
+    {
+      "id": "v2_c1_filmic_shoulder_overexposed",
+      "inputRgb": [
+        0.85,
+        0.82,
+        0.78
+      ],
+      "edits": {
+        "processVersion": 2,
+        "exposure": 2.5
+      },
+      "expectedRgb": [
+        0.994525,
+        0.992711,
+        0.990092
+      ]
+    },
+    {
+      "id": "v2_chromatic_convergence_warm_sky",
+      "inputRgb": [
+        0.92,
+        0.55,
+        0.25
+      ],
+      "edits": {
+        "processVersion": 2,
+        "exposure": 2.2,
+        "temperature": 30
+      },
+      "expectedRgb": [
+        0.986363,
+        0.93699,
+        0.784477
+      ]
+    },
+    {
+      "id": "v2_shadows_plus80_black_anchor",
+      "inputRgb": [
+        0,
+        0,
+        0
+      ],
+      "edits": {
+        "processVersion": 2,
+        "shadows": 80
+      },
+      "expectedRgb": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "v2_shadows_plus80_dark_lift",
+      "inputRgb": [
+        0.12,
+        0.14,
+        0.18
+      ],
+      "edits": {
+        "processVersion": 2,
+        "shadows": 80
+      },
+      "expectedRgb": [
+        0.203034,
+        0.236873,
+        0.304551
+      ]
+    },
+    {
+      "id": "v2_whites_plus60_blacks_minus50",
+      "inputRgb": [
+        0.75,
+        0.72,
+        0.68
+      ],
+      "edits": {
+        "processVersion": 2,
+        "whites": 60,
+        "blacks": -50
+      },
+      "expectedRgb": [
+        0.792085,
+        0.760755,
+        0.718491
+      ]
+    },
+    {
+      "id": "v2_contrast_plus80_hdr_knee",
+      "inputRgb": [
+        0.82,
+        0.78,
+        0.74
+      ],
+      "edits": {
+        "processVersion": 2,
+        "contrast": 80,
+        "exposure": 1
+      },
+      "expectedRgb": [
+        0.96619,
+        0.958581,
+        0.949506
+      ]
+    },
+    {
+      "id": "v2_wb_warm_unclamped_recovery",
+      "inputRgb": [
+        0.9,
+        0.8,
+        0.7
+      ],
+      "edits": {
+        "processVersion": 2,
+        "temperature": 80,
+        "highlights": -75
+      },
+      "expectedRgb": [
+        0.809011,
+        0.600707,
+        0.420495
+      ]
+    },
+    {
+      "id": "v2_combined_backlit_filmic_stack",
+      "inputRgb": [
+        0.68,
+        0.58,
+        0.42
+      ],
+      "edits": {
+        "processVersion": 2,
+        "temperature": 18,
+        "tint": -8,
+        "exposure": 1.4,
+        "contrast": 24,
+        "highlights": -65,
+        "shadows": 55,
+        "whites": 20,
+        "blacks": -15,
+        "vibrance": 16,
+        "saturation": 6
+      },
+      "expectedRgb": [
+        0.860235,
+        0.701059,
+        0.414876
+      ]
+    },
+    {
+      "id": "mask_color_range_blue_sky_hit",
+      "inputRgb": [
+        0.18,
+        0.45,
+        0.72
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-color-blue-hit",
+            "name": "Color Range 1",
+            "type": "colorRange",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "adjustments": {
+              "exposure": -2,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 15,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.077315,
+        0.242662,
+        0.40801
+      ]
+    },
+    {
+      "id": "mask_color_range_warm_foreground_miss",
+      "inputRgb": [
+        0.82,
+        0.34,
+        0.16
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-color-warm-miss",
+            "name": "Color Range 2",
+            "type": "colorRange",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "adjustments": {
+              "exposure": -2,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 15,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.82,
+        0.34,
+        0.16
+      ]
+    },
+    {
+      "id": "mask_color_range_neutral_gray_sat_miss",
+      "inputRgb": [
+        0.49,
+        0.5,
+        0.51
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-color-gray-miss",
+            "name": "Color Range 3",
+            "type": "colorRange",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "adjustments": {
+              "exposure": -2,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 15,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.49,
+        0.5,
+        0.51
+      ]
+    },
+    {
+      "id": "mask_color_range_inverted_hit",
+      "inputRgb": [
+        0.82,
+        0.34,
+        0.16
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-color-inv-hit",
+            "name": "Color Range 4",
+            "type": "colorRange",
+            "enabled": true,
+            "inverted": true,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "adjustments": {
+              "exposure": 1,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 20,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        1,
+        0.465919,
+        0.208293
+      ]
+    },
+    {
+      "id": "perspective_vertical_minus_80_corner",
+      "inputRgb": [
+        0.72,
+        0.58,
+        0.44
+      ],
+      "edits": {
+        "processVersion": 2,
+        "perspectiveVertical": -80
+      },
+      "uv": [
+        0,
+        0
+      ],
+      "expectedRgb": [
+        0.72,
+        0.58,
+        0.44
+      ]
+    },
+    {
+      "id": "perspective_horizontal_plus_60_corner",
+      "inputRgb": [
+        0.38,
+        0.62,
+        0.78
+      ],
+      "edits": {
+        "processVersion": 2,
+        "perspectiveHorizontal": 60
+      },
+      "uv": [
+        1,
+        0
+      ],
+      "expectedRgb": [
+        0.38,
+        0.62,
+        0.78
+      ]
+    },
+    {
+      "id": "perspective_combined_with_v2_tone_vignette",
+      "inputRgb": [
+        0.65,
+        0.52,
+        0.36
+      ],
+      "edits": {
+        "processVersion": 2,
+        "perspectiveVertical": -60,
+        "perspectiveHorizontal": 50,
+        "exposure": 0.75,
+        "contrast": 20,
+        "vignette": -35
+      },
+      "uv": [
+        0.1,
+        0.9
+      ],
+      "expectedRgb": [
+        0.644765,
+        0.516546,
+        0.345895
+      ]
+    },
+    {
+      "id": "perspective_extreme_corners_safe",
+      "inputRgb": [
+        0.85,
+        0.8,
+        0.75
+      ],
+      "edits": {
+        "processVersion": 2,
+        "perspectiveVertical": -100,
+        "perspectiveHorizontal": 100,
+        "highlights": -40,
+        "shadows": 30
+      },
+      "uv": [
+        1,
+        1
+      ],
+      "expectedRgb": [
+        0.741138,
+        0.697542,
+        0.653945
+      ]
+    },
+    {
+      "id": "color_grading_3way_midtone_warm",
+      "inputRgb": [
+        0.48,
+        0.5,
+        0.52
+      ],
+      "edits": {
+        "processVersion": 2,
+        "splitMidtoneHue": 35,
+        "splitMidtoneSat": 70
+      },
+      "expectedRgb": [
+        0.545501,
+        0.510497,
+        0.454499
+      ]
+    },
+    {
+      "id": "color_grading_3way_blending_hard",
+      "inputRgb": [
+        0.35,
+        0.38,
+        0.42
+      ],
+      "edits": {
+        "processVersion": 2,
+        "splitShadowHue": 220,
+        "splitShadowSat": 65,
+        "splitHighlightHue": 45,
+        "splitHighlightSat": 65,
+        "splitBlending": 0
+      },
+      "expectedRgb": [
+        0.314169,
+        0.367033,
+        0.462998
+      ]
+    },
+    {
+      "id": "color_grading_3way_blending_soft",
+      "inputRgb": [
+        0.35,
+        0.38,
+        0.42
+      ],
+      "edits": {
+        "processVersion": 2,
+        "splitShadowHue": 220,
+        "splitShadowSat": 65,
+        "splitHighlightHue": 45,
+        "splitHighlightSat": 65,
+        "splitBlending": 100
+      },
+      "expectedRgb": [
+        0.351495,
+        0.385851,
+        0.43239
+      ]
+    },
+    {
+      "id": "color_grading_3way_zone_luminance",
+      "inputRgb": [
+        0.62,
+        0.58,
+        0.54
+      ],
+      "edits": {
+        "processVersion": 2,
+        "splitShadowLum": -40,
+        "splitMidtoneLum": 30,
+        "splitHighlightLum": 60,
+        "splitMidtoneHue": 180,
+        "splitMidtoneSat": 40
+      },
+      "expectedRgb": [
+        0.712453,
+        0.729088,
+        0.691266
+      ]
+    },
+    {
+      "id": "brush_mask_paint_inside_stroke",
+      "inputRgb": [
+        0.55,
+        0.5,
+        0.45
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-brush-paint",
+            "name": "Brush 1",
+            "type": "brush",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "brushStrokes": [
+              {
+                "x0": 0.2,
+                "y0": 0.5,
+                "x1": 0.8,
+                "y1": 0.5,
+                "radius": 0.12,
+                "feather": 50,
+                "flow": 100,
+                "erase": false
+              }
+            ],
+            "adjustments": {
+              "exposure": -1.5,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 20,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.348217,
+        0.310814,
+        0.273412
+      ]
+    },
+    {
+      "id": "brush_mask_erase_cutout",
+      "inputRgb": [
+        0.48,
+        0.54,
+        0.6
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-brush-erase",
+            "name": "Brush 2",
+            "type": "brush",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "brushStrokes": [
+              {
+                "x0": 0.2,
+                "y0": 0.5,
+                "x1": 0.8,
+                "y1": 0.5,
+                "radius": 0.15,
+                "feather": 30,
+                "flow": 100,
+                "erase": false
+              },
+              {
+                "x0": 0.5,
+                "y0": 0.35,
+                "x1": 0.5,
+                "y1": 0.65,
+                "radius": 0.1,
+                "feather": 20,
+                "flow": 100,
+                "erase": true
+              }
+            ],
+            "adjustments": {
+              "exposure": 1.8,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.48,
+        0.54,
+        0.6
+      ]
+    },
+    {
+      "id": "defringe_v2_flat_purple_preserved",
+      "inputRgb": [
+        0.72,
+        0.18,
+        0.78
+      ],
+      "edits": {
+        "processVersion": 2,
+        "lensDefringe": 100
+      },
+      "expectedRgb": [
+        0.72,
+        0.18,
+        0.78
+      ]
+    },
+    {
+      "id": "defringe_v2_flat_green_preserved",
+      "inputRgb": [
+        0.16,
+        0.74,
+        0.22
+      ],
+      "edits": {
+        "processVersion": 2,
+        "lensDefringe": 100
+      },
+      "expectedRgb": [
+        0.16,
+        0.74,
+        0.22
+      ]
+    },
+    {
+      "id": "texture_identity_uniform_patch",
+      "inputRgb": [
+        0.52,
+        0.48,
+        0.44
+      ],
+      "edits": {
+        "processVersion": 2,
+        "texture": 80,
+        "exposure": 0.5,
+        "contrast": 15
+      },
+      "expectedRgb": [
+        0.616877,
+        0.56654,
+        0.516203
+      ]
+    },
+    {
+      "id": "brush_mask_inverted_feather",
+      "inputRgb": [
+        0.6,
+        0.52,
+        0.44
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-brush-inv-feather",
+            "name": "Brush 3",
+            "type": "brush",
+            "enabled": true,
+            "inverted": true,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "brushStrokes": [
+              {
+                "x0": 0.2,
+                "y0": 0.2,
+                "x1": 0.3,
+                "y1": 0.2,
+                "radius": 0.1,
+                "feather": 80,
+                "flow": 80,
+                "erase": false
+              }
+            ],
+            "adjustments": {
+              "exposure": -1,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 25,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.25,
+        0.25
+      ],
+      "expectedRgb": [
+        0.538923,
+        0.45632,
+        0.377024
+      ]
+    },
+    {
+      "id": "dcp_dehaze_v2_hazy_plus_80",
+      "inputRgb": [
+        0.62,
+        0.65,
+        0.72
+      ],
+      "edits": {
+        "processVersion": 2,
+        "dehaze": 80
+      },
+      "expectedRgb": [
+        0.384337,
+        0.441021,
+        0.573282
+      ]
+    },
+    {
+      "id": "dcp_dehaze_v2_dark_shadow_plus_80",
+      "inputRgb": [
+        0.12,
+        0.14,
+        0.18
+      ],
+      "edits": {
+        "processVersion": 2,
+        "dehaze": 80
+      },
+      "expectedRgb": [
+        0.04635,
+        0.070818,
+        0.119756
+      ]
+    },
+    {
+      "id": "dcp_dehaze_v2_soft_mist_minus_60",
+      "inputRgb": [
+        0.25,
+        0.35,
+        0.48
+      ],
+      "edits": {
+        "processVersion": 2,
+        "dehaze": -60
+      },
+      "expectedRgb": [
+        0.482099,
+        0.548461,
+        0.634732
+      ]
+    },
+    {
+      "id": "dcp_dehaze_v2_combined_color_grade",
+      "inputRgb": [
+        0.42,
+        0.54,
+        0.68
+      ],
+      "edits": {
+        "processVersion": 2,
+        "dehaze": 45,
+        "exposure": 0.4,
+        "vibrance": 20
+      },
+      "expectedRgb": [
+        0.346887,
+        0.547018,
+        0.780504
+      ]
+    },
+    {
+      "id": "bw_mix_blue_sky_darken",
+      "inputRgb": [
+        0.18,
+        0.45,
+        0.82
+      ],
+      "edits": {
+        "processVersion": 2,
+        "bwEnabled": true,
+        "bwMix": {
+          "red": 0,
+          "orange": 0,
+          "yellow": 0,
+          "green": 0,
+          "aqua": 0,
+          "blue": -80,
+          "purple": 0,
+          "magenta": 0
+        }
+      },
+      "expectedRgb": [
+        0.24649,
+        0.24649,
+        0.24649
+      ]
+    },
+    {
+      "id": "bw_mix_neutral_gray_invariant",
+      "inputRgb": [
+        0.52,
+        0.52,
+        0.52
+      ],
+      "edits": {
+        "processVersion": 2,
+        "bwEnabled": true,
+        "bwMix": {
+          "red": 80,
+          "orange": -70,
+          "yellow": 60,
+          "green": -50,
+          "aqua": 90,
+          "blue": -100,
+          "purple": 40,
+          "magenta": -80
+        }
+      },
+      "expectedRgb": [
+        0.52,
+        0.52,
+        0.52
+      ]
+    },
+    {
+      "id": "bw_mix_red_skin_lift",
+      "inputRgb": [
+        0.76,
+        0.46,
+        0.34
+      ],
+      "edits": {
+        "processVersion": 2,
+        "bwEnabled": true,
+        "bwMix": {
+          "red": 45,
+          "orange": 60,
+          "yellow": 0,
+          "green": 0,
+          "aqua": 0,
+          "blue": -40,
+          "purple": 0,
+          "magenta": 0
+        }
+      },
+      "expectedRgb": [
+        0.669632,
+        0.669632,
+        0.669632
+      ]
+    },
+    {
+      "id": "bw_mix_selenium_split_toned_print",
+      "inputRgb": [
+        0.22,
+        0.52,
+        0.78
+      ],
+      "edits": {
+        "processVersion": 2,
+        "bwEnabled": true,
+        "bwMix": {
+          "red": 0,
+          "orange": 0,
+          "yellow": 35,
+          "green": 0,
+          "aqua": -30,
+          "blue": -55,
+          "purple": 0,
+          "magenta": 0
+        },
+        "splitShadowHue": 25,
+        "splitShadowSat": 45,
+        "splitHighlightHue": 45,
+        "splitHighlightSat": 35,
+        "splitBalance": -10
+      },
+      "expectedRgb": [
+        0.352768,
+        0.325815,
+        0.305679
+      ]
+    },
+    {
+      "id": "mask_intersect_linear_luma_pass",
+      "inputRgb": [
+        0.78,
+        0.8,
+        0.84
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-inter-lin-luma-pass",
+            "name": "Linear Intersect Luma Pass",
+            "type": "linear",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "intersect": {
+              "mode": "luminance",
+              "lumaMin": 0.55,
+              "lumaMax": 1,
+              "colorHue": 210,
+              "colorRange": 30,
+              "colorSatMin": 0.15,
+              "feather": 30
+            },
+            "adjustments": {
+              "exposure": -1.5,
+              "contrast": 20,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.2
+      ],
+      "expectedRgb": [
+        0.493123,
+        0.507014,
+        0.534794
+      ]
+    },
+    {
+      "id": "mask_intersect_linear_luma_blocked",
+      "inputRgb": [
+        0.16,
+        0.18,
+        0.2
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-inter-lin-luma-block",
+            "name": "Linear Intersect Luma Block",
+            "type": "linear",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.3,
+            "radiusY": 0.3,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "intersect": {
+              "mode": "luminance",
+              "lumaMin": 0.55,
+              "lumaMax": 1,
+              "colorHue": 210,
+              "colorRange": 30,
+              "colorSatMin": 0.15,
+              "feather": 30
+            },
+            "adjustments": {
+              "exposure": -1.5,
+              "contrast": 20,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.2
+      ],
+      "expectedRgb": [
+        0.16,
+        0.18,
+        0.2
+      ]
+    },
+    {
+      "id": "mask_intersect_radial_color_pass",
+      "inputRgb": [
+        0.18,
+        0.46,
+        0.76
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-inter-rad-color-pass",
+            "name": "Radial Intersect Color Pass",
+            "type": "radial",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.35,
+            "radiusY": 0.35,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "intersect": {
+              "mode": "colorRange",
+              "lumaMin": 0.5,
+              "lumaMax": 1,
+              "colorHue": 210,
+              "colorRange": 30,
+              "colorSatMin": 0.15,
+              "feather": 35
+            },
+            "adjustments": {
+              "exposure": -1.2,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 35,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.065266,
+        0.324262,
+        0.601758
+      ]
+    },
+    {
+      "id": "mask_intersect_radial_color_blocked",
+      "inputRgb": [
+        0.76,
+        0.38,
+        0.18
+      ],
+      "edits": {
+        "processVersion": 2,
+        "masks": [
+          {
+            "id": "gv-mask-inter-rad-color-block",
+            "name": "Radial Intersect Color Block",
+            "type": "radial",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.15,
+            "endX": 0.5,
+            "endY": 0.65,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.35,
+            "radiusY": 0.35,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "intersect": {
+              "mode": "colorRange",
+              "lumaMin": 0.5,
+              "lumaMax": 1,
+              "colorHue": 210,
+              "colorRange": 30,
+              "colorSatMin": 0.15,
+              "feather": 35
+            },
+            "adjustments": {
+              "exposure": -1.2,
+              "contrast": 0,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 35,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "expectedRgb": [
+        0.76,
+        0.38,
+        0.18
+      ]
+    },
+    {
+      "id": "curve_preset_matte_film_fade",
+      "inputRgb": [
+        0.04,
+        0.05,
+        0.06
+      ],
+      "edits": {
+        "processVersion": 2,
+        "pointCurveRgb": [
+          { "x": 0, "y": 0.1 },
+          { "x": 0.25, "y": 0.24 },
+          { "x": 0.75, "y": 0.78 },
+          { "x": 1, "y": 0.94 }
+        ]
+      },
+      "expectedRgb": [
+        0.121002,
+        0.12592,
+        0.130755
+      ]
+    },
+    {
+      "id": "curve_preset_strong_contrast_s",
+      "inputRgb": [
+        0.75,
+        0.72,
+        0.68
+      ],
+      "edits": {
+        "processVersion": 2,
+        "pointCurveRgb": [
+          { "x": 0, "y": 0 },
+          { "x": 0.25, "y": 0.16 },
+          { "x": 0.75, "y": 0.84 },
+          { "x": 1, "y": 1 }
+        ]
+      },
+      "expectedRgb": [
+        0.84,
+        0.808134,
+        0.760404
+      ]
+    },
+    {
+      "id": "stress_hdr_3way_dcp_combined",
+      "inputRgb": [
+        0.62,
+        0.56,
+        0.48
+      ],
+      "edits": {
+        "processVersion": 2,
+        "exposure": 0.9,
+        "highlights": -55,
+        "shadows": 40,
+        "dehaze": 40,
+        "splitMidtoneHue": 32,
+        "splitMidtoneSat": 45,
+        "splitMidtoneLum": 15,
+        "splitHighlightHue": 205,
+        "splitHighlightSat": 35,
+        "splitHighlightLum": -10,
+        "splitBlending": 60
+      },
+      "expectedRgb": [
+        0.661579,
+        0.578084,
+        0.456296
+      ]
+    },
+    {
+      "id": "stress_bw_intersect_grain_combined",
+      "inputRgb": [
+        0.24,
+        0.52,
+        0.78
+      ],
+      "edits": {
+        "processVersion": 2,
+        "bwEnabled": true,
+        "bwMix": {
+          "red": 25,
+          "orange": 15,
+          "yellow": 0,
+          "green": -10,
+          "aqua": -25,
+          "blue": -60,
+          "purple": 0,
+          "magenta": 0
+        },
+        "grainAmount": 45,
+        "masks": [
+          {
+            "id": "gv-mask-stress-bw-inter-grain",
+            "name": "Stress BW Intersect",
+            "type": "linear",
+            "enabled": true,
+            "inverted": false,
+            "feather": 50,
+            "startX": 0.5,
+            "startY": 0.7,
+            "endX": 0.5,
+            "endY": 0.95,
+            "centerX": 0.5,
+            "centerY": 0.5,
+            "radiusX": 0.35,
+            "radiusY": 0.35,
+            "lumaMin": 0.55,
+            "lumaMax": 1,
+            "colorHue": 210,
+            "colorSatMin": 0.15,
+            "colorRange": 30,
+            "colorFeather": 40,
+            "intersect": {
+              "mode": "luminance",
+              "lumaMin": 0.18,
+              "lumaMax": 0.85,
+              "colorHue": 210,
+              "colorRange": 30,
+              "colorSatMin": 0.15,
+              "feather": 25
+            },
+            "adjustments": {
+              "exposure": 0.75,
+              "contrast": 20,
+              "highlights": 0,
+              "shadows": 0,
+              "temperature": 0,
+              "tint": 0,
+              "saturation": 0,
+              "clarity": 0,
+              "sharpness": 0
+            }
+          }
+        ]
+      },
+      "uv": [
+        0.5,
+        0.5
+      ],
+      "pixelCoords": [
+        32,
+        32
+      ],
+      "expectedRgb": [
+        0.402999,
+        0.402999,
+        0.402999
+      ]
+    },
+    {
+      "id": "lut3d_kodak_2383_full",
+      "inputRgb": [
+        0.68,
+        0.48,
+        0.34
+      ],
+      "edits": {
+        "processVersion": 2,
+        "lut3d": {
+          "id": "lut-kodak-2383",
+          "name": "Kodak 2383 Print",
+          "intensity": 100
+        }
+      },
+      "expectedRgb": [
+        0.688531,
+        0.482363,
+        0.327766
+      ]
+    },
+    {
+      "id": "lut3d_fuji_eterna_half",
+      "inputRgb": [
+        0.32,
+        0.56,
+        0.64
+      ],
+      "edits": {
+        "processVersion": 2,
+        "lut3d": {
+          "id": "lut-fuji-eterna",
+          "name": "Fuji Eterna Warm",
+          "intensity": 50
+        }
+      },
+      "expectedRgb": [
+        0.343407,
+        0.556048,
+        0.623317
+      ]
+    },
+    {
+      "id": "lut3d_silver_oxide_monochrome",
+      "inputRgb": [
+        0.74,
+        0.42,
+        0.28
+      ],
+      "edits": {
+        "processVersion": 2,
+        "lut3d": {
+          "id": "lut-silver-oxide",
+          "name": "Monochrome Silver Oxide",
+          "intensity": 100
+        }
+      },
+      "expectedRgb": [
+        0.477253,
+        0.487094,
+        0.514394
+      ]
+    },
+    {
+      "id": "lut3d_teal_orange_with_grading_stack",
+      "inputRgb": [
+        0.58,
+        0.46,
+        0.38
+      ],
+      "edits": {
+        "processVersion": 2,
+        "exposure": 0.35,
+        "contrast": 15,
+        "splitMidtoneHue": 40,
+        "splitMidtoneSat": 20,
+        "lut3d": {
+          "id": "lut-cine-teal-orange",
+          "name": "Cine Teal & Orange",
+          "intensity": 75
+        }
+      },
+      "expectedRgb": [
+        0.682307,
+        0.517843,
+        0.392369
+      ]
+    },
+    {
+      "id": "halation_specular_cine_800t",
+      "inputRgb": [
+        0.960784,
+        0.933333,
+        0.894118
+      ],
+      "edits": {
+        "processVersion": 2,
+        "halationAmount": 85,
+        "halationThreshold": 75,
+        "halationSpread": 50
+      },
+      "expectedRgb": [
+        0.986871,
+        0.952466,
+        0.906729
+      ]
+    },
+    {
+      "id": "halation_midtone_no_crush",
+      "inputRgb": [
+        0.352941,
+        0.372549,
+        0.411765
+      ],
+      "edits": {
+        "processVersion": 2,
+        "halationAmount": 90,
+        "halationThreshold": 82,
+        "halationSpread": 50
+      },
+      "expectedRgb": [
+        0.352941,
+        0.372549,
+        0.411765
+      ]
+    },
+    {
+      "id": "halation_subtle_high_threshold",
+      "inputRgb": [
+        0.980392,
+        0.960784,
+        0.941176
+      ],
+      "edits": {
+        "processVersion": 2,
+        "halationAmount": 45,
+        "halationThreshold": 88,
+        "halationSpread": 70
+      },
+      "expectedRgb": [
+        0.986842,
+        0.966349,
+        0.94464
+      ]
+    },
+    {
+      "id": "halation_exposure_push_stack",
+      "inputRgb": [
+        0.823529,
+        0.784314,
+        0.745098
+      ],
+      "edits": {
+        "processVersion": 2,
+        "exposure": 0.45,
+        "contrast": 15,
+        "halationAmount": 75,
+        "halationThreshold": 78,
+        "halationSpread": 60
+      },
+      "expectedRgb": [
+        0.951356,
+        0.912119,
+        0.874767
+      ]
+    }
+  ]
+}

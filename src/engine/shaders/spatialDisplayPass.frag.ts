@@ -1,0 +1,367 @@
+import type { SplitOrientation } from "../../types/darkknight";
+import { LUT3D_APPLY_GLSL, LUT3D_UNIFORMS_GLSL } from "./lut3dSnippet.glsl";
+import { MASK_INTERSECT_UNIFORMS_GLSL } from "./maskIntersectGlsl";
+import {
+  SPATIAL_PASS_DENOISE_STAGE_GLSL,
+  SPATIAL_PASS_HELPER_FUNCTIONS_GLSL,
+  SPATIAL_PASS_MASK_STAGE_GLSL,
+} from "./spatialPassHelpers.glsl";
+import { SPLIT_BEFORE_UNIFORMS_GLSL } from "./splitBeforeGlsl";
+
+/**
+ * Pass 2 Fragment Shader (ARCH-001 2-Pass FBO Pipeline + Sprint 5 Local Masking)
+ *
+ * Samples the Pass 1 FBO texture directly onto the screen canvas OR the
+ * dedicated 160x120 unclipped Histogram FBO:
+ *   Stage E.2: Spatial Clarity (4-tap cross on Pass 1 FBO — zero color-stage overdraw!)
+ *   Stage F:   Post-Crop Vignette
+ *   Stage F.2: Color Grading / Split Toning (with CPU-precomputed tint RGB uniforms)
+ *   Stage F.3: Spatial Sharpness (4-tap 1px unsharp mask on Pass 1 FBO)
+ *   Stage F.4: Deterministic Film Grain
+ *   Stage F.5: Multi-Mask Local Adjustments (up to 8 Linear / Radial / Luminance layers)
+ *   Stage G.1: Display-Only Ruby-Red Mask Overlay (0 during Histogram FBO & export)
+ *   Stage G.2: Display-Only Shadow/Highlight Clipping Overlays (0 during Histogram FBO & export)
+ */
+const SPATIAL_DISPLAY_PASS_BASE_SHADER_SOURCE = `#version 300 es
+precision highp float;
+
+#define MAX_MASKS 8
+
+in vec2 v_fboUv;
+in vec2 v_outUv;
+out vec4 fragColor;
+
+uniform sampler2D u_pass1Tex;
+
+// Before / Split
+uniform int u_showBefore;
+uniform float u_splitX;
+${SPLIT_BEFORE_UNIFORMS_GLSL}
+
+// Crop metadata (for post-crop Vignette & Masks during Crop Mode)
+uniform vec4 u_cropRect;
+uniform int u_applyCrop;
+
+// Spatial tap dimensions in Pass 1 FBO UV space
+uniform vec2 u_fboTexelSize;
+uniform float u_texture;
+uniform float u_textureR1;
+uniform float u_textureR2;
+uniform float u_clarity;
+uniform float u_clarityRadius;
+uniform float u_vignette;
+#ifdef ENABLE_DCP_DEHAZE
+uniform float u_dcpDehaze;
+uniform float u_dcpRadius;
+#endif
+
+// 3-Way Color Grading (CPU-precomputed tint RGB uniforms -> zero per-pixel hslToRgb!)
+uniform vec3 u_splitHighlightTint;
+uniform float u_splitHighlightSat;
+uniform vec3 u_splitMidtoneTint;
+uniform float u_splitMidtoneSat;
+uniform vec3 u_splitShadowTint;
+uniform float u_splitShadowSat;
+uniform float u_splitBalance;
+uniform float u_splitShadowLum;
+uniform float u_splitMidtoneLum;
+uniform float u_splitHighlightLum;
+uniform float u_splitBlending;
+${LUT3D_UNIFORMS_GLSL}
+#ifdef ENABLE_HALATION
+uniform float u_halationAmount;
+uniform float u_halationThreshold;
+uniform float u_halationSpread;
+#endif
+
+// Noise Reduction (Stage F.25: Color NR, Bilateral Luminance NR & Sprint 10 Night Denoise)
+uniform float u_nrLuminance;
+uniform float u_nrColor;
+uniform float u_nrRadius;
+uniform float u_nrDetail;
+uniform float u_nrSmoothness;
+uniform int u_nrNightMode;
+
+// Sharpness & Film Grain
+uniform float u_sharpness;
+uniform float u_grainAmount;
+uniform float u_grainSize;
+uniform vec2 u_outputSize;
+
+#ifdef ENABLE_MASKS
+// Stage F.5: Multi-Mask Local Adjustments (up to 8 layers)
+uniform int u_maskCount;
+uniform int u_showMaskOverlay;
+uniform int u_activeMaskIndex;
+uniform vec4 u_maskMeta[MAX_MASKS];      // (type: 0=lin 1=rad 2=lum 3=colorRange 4=brush, enabled, inverted, feather)
+uniform vec4 u_maskGeom[MAX_MASKS];      // lin/rad/lum/col or brush:(startIdx,count,0,0)
+uniform vec4 u_maskAdj0[MAX_MASKS];      // (exposure, contrast, highlights, shadows)
+uniform vec4 u_maskAdj1[MAX_MASKS];      // (temperature, tint, saturation, clarity)
+uniform float u_maskSharpness[MAX_MASKS];
+${MASK_INTERSECT_UNIFORMS_GLSL}
+#ifdef ENABLE_BRUSH_MASK
+#define MAX_BRUSH_STROKES 32
+uniform int u_brushStrokeCount;
+uniform float u_brushAspect;
+uniform vec4 u_brushGeom[MAX_BRUSH_STROKES];  // (x0, y0, x1, y1)
+uniform vec4 u_brushStyle[MAX_BRUSH_STROKES]; // (radius, feather, flow, erase)
+#endif
+#endif
+
+// Stage G: Display-Only Clipping Overlays & Sprint 10 Alt-Drag Threshold Mask
+uniform int u_showShadowClipping;
+uniform int u_showHighlightClipping;
+uniform int u_clippingThresholdMode; // 0 = off, 1 = highlights (Alt-drag), 2 = shadows (Alt-drag)
+#ifdef ENABLE_SOFT_PROOF
+uniform int u_softProofMode;
+#endif
+
+${SPATIAL_PASS_HELPER_FUNCTIONS_GLSL}
+
+void main() {
+  if (u_showBefore == 1) {
+    fragColor = vec4(clamp(texture(u_pass1Tex, v_fboUv).rgb, 0.0, 1.0), 1.0);
+    return;
+  }
+  if (u_splitX >= 0.0) {
+    bool isBeforeSide = (u_splitOrientation == 1) ? (v_outUv.y < u_splitX) : (v_outUv.x < u_splitX);
+    if (isBeforeSide) {
+      fragColor = vec4(clamp(texture(u_sourceTex, mapSplitBeforeUv(v_outUv)).rgb, 0.0, 1.0), 1.0);
+      return;
+    }
+  }
+  vec3 pass1Rgb = texture(u_pass1Tex, v_fboUv).rgb;
+  vec3 rgb = pass1Rgb;
+  float minTapX = 0.0;
+  bool hasBlurClarity = false;
+  vec3 blurClarity = pass1Rgb;
+  bool hasBlur1px = false;
+  vec3 blur1px = pass1Rgb;
+
+#ifdef ENABLE_DCP_DEHAZE
+  // Stage E.1 (v2) — Spatial Dark Channel Prior (DCP) Atmospheric Dehaze (ARCH-050)
+  if (abs(u_dcpDehaze) > 0.0001) {
+    vec2 dStep = u_dcpRadius * u_fboTexelSize;
+    float mMin = min(rgb.r, min(rgb.g, rgb.b)), mSum = mMin;
+    const vec2 dcpOff[8] = vec2[8](
+      vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0),
+      vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0)
+    );
+    for (int k = 0; k < 8; k++) {
+      vec2 qUv = vec2(clamp(v_fboUv.x + dcpOff[k].x * dStep.x, minTapX, 1.0), clamp(v_fboUv.y + dcpOff[k].y * dStep.y, 0.0, 1.0));
+      vec3 q = texture(u_pass1Tex, qUv).rgb;
+      float mq = min(q.r, min(q.g, q.b));
+      mMin = min(mMin, mq); mSum += mq;
+    }
+    float jDark = mix(mMin, mSum / 9.0, 0.35), dh = u_dcpDehaze / 100.0;
+    if (dh > 0.0) {
+      float t = clamp(1.0 - 0.78 * dh * (jDark / 0.96), 0.22, 1.0);
+      vec3 rec = clamp((rgb - 0.96) / t + 0.96, 0.0, 1.0);
+      rgb = clamp(mix(vec3(dot(rec, vec3(0.2126, 0.7152, 0.0722))), rec, 1.0 + dh * 0.16), 0.0, 1.0);
+    } else {
+      rgb = clamp(mix(rgb, vec3(0.94), clamp(-dh * 0.65 * (0.45 + 0.55 * (1.0 - jDark)), 0.0, 0.72)), 0.0, 1.0);
+    }
+  }
+#endif
+
+  // Stage E.2 — Clarity (4-tap cross directly on Pass 1 FBO texture)
+  if (abs(u_clarity) > 0.0001) {
+    float cl = u_clarity / 100.0;
+    blurClarity = sampleCrossBlur(v_fboUv, u_clarityRadius * u_fboTexelSize, minTapX);
+    hasBlurClarity = true;
+    float lumC = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    rgb = clamp(rgb + (rgb - blurClarity) * cl * 0.85 * (4.0 * lumC * (1.0 - lumC)), 0.0, 1.0);
+  }
+
+  // Stage E.25 — Band-Pass Edge-Stopped Texture (ARCH-046: DoG 5-tap cross blurs)
+  if (abs(u_texture) > 0.0001) {
+    vec3 b1 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(v_fboUv, u_textureR1 * u_fboTexelSize, minTapX)) / 6.0;
+    vec3 b2 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(v_fboUv, u_textureR2 * u_fboTexelSize, minTapX)) / 6.0;
+    float dL = abs(dot(b1 - b2, vec3(0.2126, 0.7152, 0.0722)));
+    float edgeStop = exp(-(dL / 0.22) * (dL / 0.22));
+    vec3 bandPass = clamp(b1 - b2, vec3(-0.18), vec3(0.18));
+    rgb = clamp(rgb + bandPass * (u_texture / 100.0) * 1.45 * edgeStop, 0.0, 1.0);
+  }
+
+  vec2 postCropUv = (u_applyCrop == 1)
+    ? v_outUv
+    : clamp((v_outUv - u_cropRect.xy) / max(u_cropRect.zw, vec2(0.0001)), 0.0, 1.0);
+
+  // Stage F — Post-Crop Vignette
+  if (abs(u_vignette) > 0.0001) {
+    float vig = u_vignette / 100.0;
+    float dx = (postCropUv.x - 0.5) * 2.0;
+    float dy = (postCropUv.y - 0.5) * 2.0;
+    float dist = sqrt(dx * dx + dy * dy);
+    float vigMask = smoothstep(0.45, 1.42, dist);
+    if (vig < 0.0) {
+      rgb = clamp(rgb * (1.0 + vig * 0.85 * vigMask), 0.0, 1.0);
+    } else {
+      rgb = clamp(mix(rgb, vec3(1.0), vig * 0.65 * vigMask), 0.0, 1.0);
+    }
+  }
+
+  // Stage F.2 — True 3-Way Color Grading (Shadows / Midtones / Highlights + Blending & Luminance)
+  if (
+    u_splitHighlightSat > 0.0001 || u_splitShadowSat > 0.0001 || u_splitMidtoneSat > 0.0001
+    || abs(u_splitShadowLum) > 0.0001 || abs(u_splitMidtoneLum) > 0.0001 || abs(u_splitHighlightLum) > 0.0001
+  ) {
+    float lumS = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    float pivot = clamp(0.5 - (u_splitBalance / 100.0) * 0.35, 0.15, 0.85);
+    float halfSpan = 0.05 + (u_splitBlending / 100.0) * 0.40;
+    float lo = max(0.0, pivot - halfSpan);
+    float hi = pivot + halfSpan;
+    float shadowWeight = 1.0 - smoothstep(lo, hi, lumS);
+    float highlightWeight = 1.0 - shadowWeight;
+    float midtoneWeight = clamp(4.0 * shadowWeight * highlightWeight, 0.0, 1.0);
+    if (u_splitShadowSat > 0.0001) {
+      float sMix = (u_splitShadowSat / 100.0) * 0.45 * shadowWeight;
+      rgb = mix(rgb, rgb * (0.65 + 0.70 * u_splitShadowTint), sMix);
+    }
+    if (u_splitHighlightSat > 0.0001) {
+      float hMix = (u_splitHighlightSat / 100.0) * 0.45 * highlightWeight;
+      rgb = mix(rgb, mix(rgb, u_splitHighlightTint, 0.45), hMix);
+    }
+    if (u_splitMidtoneSat > 0.0001) {
+      float mMix = (u_splitMidtoneSat / 100.0) * 0.45 * midtoneWeight;
+      rgb = mix(rgb, mix(rgb, u_splitMidtoneTint, 0.40), mMix);
+    }
+    if (abs(u_splitShadowLum) > 0.0001 || abs(u_splitMidtoneLum) > 0.0001 || abs(u_splitHighlightLum) > 0.0001) {
+      float lumDelta = (u_splitShadowLum / 100.0) * 0.22 * shadowWeight
+                     + (u_splitMidtoneLum / 100.0) * 0.22 * midtoneWeight
+                     + (u_splitHighlightLum / 100.0) * 0.22 * highlightWeight;
+      rgb = clamp(rgb + vec3(lumDelta), 0.0, 1.0);
+    } else {
+      rgb = clamp(rgb, 0.0, 1.0);
+    }
+  }
+${LUT3D_APPLY_GLSL}
+#ifdef ENABLE_HALATION
+  // Stage F.23 — Physical 35mm Film Halation & Highlight Bloom (ARCH-074)
+  rgb = applyHalationStage(rgb, v_fboUv, u_fboTexelSize, minTapX, u_halationAmount, u_halationThreshold, u_halationSpread);
+#endif
+
+${SPATIAL_PASS_DENOISE_STAGE_GLSL}
+
+  // Stage F.3 — Sharpness (4-tap resolution-normalized unsharp mask on Pass 1 FBO)
+  float sharpRadius = max(1.0, floor(0.001 * max(u_outputSize.x, u_outputSize.y) + 0.5));
+  if (u_sharpness > 0.0001) {
+    blur1px = sampleCrossBlur(v_fboUv, sharpRadius * u_fboTexelSize, minTapX);
+    hasBlur1px = true;
+    rgb = clamp(rgb + (pass1Rgb - blur1px) * (u_sharpness / 100.0) * 1.2, 0.0, 1.0);
+  }
+
+  // Stage F.4 — Deterministic Film Grain (resolution-normalized cellSize aligned with TS & Rust)
+  if (u_grainAmount > 0.0001) {
+    vec2 pxCoord = floor(v_outUv * u_outputSize);
+    float resGrainCell = max(1.0, floor(max(u_outputSize.x, u_outputSize.y) / 1000.0 + 0.5));
+    float cell = resGrainCell * ((u_grainSize > 0.0001) ? (1.0 + u_grainSize / 25.0) : 1.0);
+    if (cell > 1.0001) {
+      pxCoord = floor(pxCoord / cell);
+    }
+    float n = hashGrainCoord(uint(max(0.0, pxCoord.x)), uint(max(0.0, pxCoord.y)));
+    float lumG = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    float lumMask = 0.35 + 0.65 * (4.0 * lumG * (1.0 - lumG));
+    rgb = clamp(rgb + vec3(n * (u_grainAmount / 100.0) * 0.14 * lumMask), 0.0, 1.0);
+  }
+
+${SPATIAL_PASS_MASK_STAGE_GLSL}
+
+#ifdef ENABLE_SOFT_PROOF
+  // Stage G.15 — Display-Only Print-CMYK Gamut Warning (Preview ONLY; lazy-compiled, 0 during Histogram FBO & export)
+  if (u_softProofMode == 1 && u_clippingThresholdMode == 0) {
+    float maxC = max(rgb.r, max(rgb.g, rgb.b));
+    float minC = min(rgb.r, min(rgb.g, rgb.b));
+    float chroma = maxC - minC;
+    bool oobBlueCyan = (rgb.b > 0.72 && chroma > 0.58 && (rgb.b - rgb.r) > 0.45);
+    bool oobNeonGreen = (rgb.g > 0.70 && chroma > 0.55 && (rgb.g - rgb.r) > 0.38 && (rgb.g - rgb.b) > 0.28);
+    bool oobHighChroma = (chroma > 0.76 && maxC > 0.85);
+    if (oobBlueCyan || oobNeonGreen || oobHighChroma) {
+      rgb = mix(rgb, vec3(0.92, 0.16, 0.78), 0.72);
+    }
+  }
+#endif
+
+  // Stage G.2 — Display-Only Clipping Overlays & Alt-Drag Threshold Mask (Preview ONLY; 0 during Histogram FBO & export)
+  if (u_clippingThresholdMode == 1) {
+    rgb = step(254.0 / 255.0, rgb);
+  } else if (u_clippingThresholdMode == 2) {
+    rgb = step(1.5 / 255.0, rgb);
+  } else if (u_showHighlightClipping == 1 && max(rgb.r, max(rgb.g, rgb.b)) >= (254.0 / 255.0)) {
+    rgb = vec3(1.0, 36.0 / 255.0, 36.0 / 255.0);
+  } else if (u_showShadowClipping == 1 && min(rgb.r, min(rgb.g, rgb.b)) <= (1.0 / 255.0)) {
+    rgb = vec3(36.0 / 255.0, 110.0 / 255.0, 1.0);
+  }
+
+  fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+}
+`;
+
+export interface SpatialDisplayPassShaderOptions {
+  enableNightDenoise?: boolean;
+  enableMasks?: boolean;
+  enableSoftProof?: boolean;
+  enableBrushMask?: boolean;
+  enableDcpDehaze?: boolean;
+  enable3dLut?: boolean;
+  enableHalation?: boolean;
+}
+
+export function buildSpatialDisplayPassFragmentShaderSource(
+  options: boolean | SpatialDisplayPassShaderOptions = false
+): string {
+  const enableNightDenoise = typeof options === "boolean" ? options : Boolean(options.enableNightDenoise);
+  const enableMasks = typeof options === "boolean" ? false : Boolean(options.enableMasks);
+  const enableSoftProof = typeof options === "boolean" ? false : Boolean(options.enableSoftProof);
+  const enableBrushMask = typeof options === "boolean" ? false : Boolean(options.enableMasks && options.enableBrushMask);
+  const enableDcpDehaze = typeof options === "boolean" ? false : Boolean(options.enableDcpDehaze);
+  const enable3dLut = typeof options === "boolean" ? false : Boolean(options.enable3dLut);
+  const enableHalation = typeof options === "boolean" ? false : Boolean(options.enableHalation);
+  if (!enableNightDenoise && !enableMasks && !enableSoftProof && !enableDcpDehaze && !enable3dLut && !enableHalation) {
+    return SPATIAL_DISPLAY_PASS_BASE_SHADER_SOURCE;
+  }
+  const defines: string[] = [];
+  if (enableNightDenoise) defines.push("#define ENABLE_NIGHT_DENOISE 1");
+  if (enableMasks) defines.push("#define ENABLE_MASKS 1");
+  if (enableBrushMask) defines.push("#define ENABLE_BRUSH_MASK 1");
+  if (enableSoftProof) defines.push("#define ENABLE_SOFT_PROOF 1");
+  if (enableDcpDehaze) defines.push("#define ENABLE_DCP_DEHAZE 1");
+  if (enable3dLut) defines.push("#define ENABLE_3D_LUT 1");
+  if (enableHalation) defines.push("#define ENABLE_HALATION 1");
+  return SPATIAL_DISPLAY_PASS_BASE_SHADER_SOURCE.replace(
+    /^#version 300 es\r?\n/,
+    `#version 300 es\n${defines.join("\n")}\n`
+  );
+}
+
+export const SPATIAL_DISPLAY_PASS_FRAGMENT_SHADER_SOURCE =
+  buildSpatialDisplayPassFragmentShaderSource(false);
+
+export function applySoftProofOverlay2d(
+  data: Uint8ClampedArray, unclipped: Uint8ClampedArray,
+  width: number, height: number, splitX: number,
+  showShadowClipping: boolean, showHighlightClipping: boolean,
+  splitOrientation: SplitOrientation = "vertical"
+): void {
+  const startX = splitX >= 0 && splitOrientation === "vertical" ? Math.max(0, Math.floor(splitX * width)) : 0;
+  const startY = splitX >= 0 && splitOrientation === "horizontal" ? Math.max(0, Math.floor(splitX * height)) : 0;
+  for (let y = startY; y < height; y++) {
+    const row = y * width;
+    for (let x = startX; x < width; x++) {
+      const i = (row + x) << 2;
+      if (
+        (showHighlightClipping && Math.max(unclipped[i], unclipped[i + 1], unclipped[i + 2]) >= 254) ||
+        (showShadowClipping && Math.min(unclipped[i], unclipped[i + 1], unclipped[i + 2]) <= 1)
+      ) continue;
+      const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
+      const maxC = Math.max(r, g, b), chroma = maxC - Math.min(r, g, b);
+      const oobBlueCyan = b > 0.72 && chroma > 0.58 && b - r > 0.45;
+      const oobNeonGreen = g > 0.7 && chroma > 0.55 && g - r > 0.38 && g - b > 0.28;
+      if (oobBlueCyan || oobNeonGreen || (chroma > 0.76 && maxC > 0.85)) {
+        data[i] = Math.round((r * 0.28 + 0.92 * 0.72) * 255);
+        data[i + 1] = Math.round((g * 0.28 + 0.16 * 0.72) * 255);
+        data[i + 2] = Math.round((b * 0.28 + 0.78 * 0.72) * 255);
+      }
+    }
+  }
+}

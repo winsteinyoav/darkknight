@@ -1,0 +1,342 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageBuffer, Rgb};
+
+use crate::imaging::cache::write_bytes_atomically;
+use crate::imaging::color_space::{convert_dynamic_image_color_space, convert_rgb16_color_space};
+use crate::imaging::export_sharpen::{
+    apply_output_sharpening_dynamic, apply_watermark_rgb16, deduplicate_batch_filename,
+};
+pub use crate::imaging::export_sharpen::{
+    apply_output_sharpening_rgb16, apply_output_sharpening_rgb8, format_export_filename,
+    output_sharpen_gain,
+};
+use crate::imaging::frame_border::{apply_frame_border_dynamic, apply_frame_border_u16};
+use crate::imaging::metadata_inject::{
+    encode_tiff16_bytes_with_metadata, inject_jpeg_metadata_with_iptc,
+    inject_png_metadata_with_iptc,
+};
+use crate::imaging::pipeline::apply_edits_to_image_owned;
+use crate::imaging::pipeline_hdr16::apply_edits_to_dynamic_image_u16;
+use crate::imaging::watermark::apply_watermark_in_place;
+use crate::imaging::{
+    encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes, normalize_path, open_dynamic_image,
+    resize_down_only_owned,
+};
+use crate::models::{
+    BatchExportItemResult, BatchExportOptions, BatchExportResult, ExportBorderOptions,
+    ExportColorSpace, ExportFormat, ExportOptions, ExportResult, ExportWatermark,
+    OutputSharpeningOptions, PhotoRecord,
+};
+
+struct RenderExportParams<'a> {
+    format: ExportFormat,
+    quality: u8,
+    max_edge: Option<u32>,
+    watermark: Option<&'a ExportWatermark>,
+    output_sharpening: Option<&'a OutputSharpeningOptions>,
+    include_exif: bool,
+    color_space: ExportColorSpace,
+    border: Option<&'a ExportBorderOptions>,
+}
+
+fn render_and_encode_photo(
+    photo: &PhotoRecord,
+    source_path: &Path,
+    params: &RenderExportParams<'_>,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let original = open_dynamic_image(source_path)?;
+
+    if params.format == ExportFormat::Tiff16 {
+        let (mut rgb16, mut width, mut height) =
+            apply_edits_to_dynamic_image_u16(original, &photo.edits);
+        if let Some(edge) = params.max_edge {
+            if edge > 0 && width.max(height) > edge {
+                if let Some(buf) = ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(width, height, rgb16)
+                {
+                    let resized = resize_down_only_owned(
+                        DynamicImage::ImageRgb16(buf),
+                        edge,
+                        FilterType::Lanczos3,
+                    )
+                    .into_rgb16();
+                    width = resized.width();
+                    height = resized.height();
+                    rgb16 = resized.into_raw();
+                } else {
+                    return Err("TIFF16 resize buffer size mismatch".to_string());
+                }
+            }
+        }
+        if let Some(sharpen) = params.output_sharpening {
+            apply_output_sharpening_rgb16(&mut rgb16, width, height, sharpen);
+        }
+        if let Some(wm) = params.watermark {
+            apply_watermark_rgb16(&mut rgb16, width, height, wm);
+        }
+        if let Some(b) = params.border {
+            let ex = Some(&photo.exif);
+            (rgb16, width, height) =
+                apply_frame_border_u16(&rgb16, width, height, b, ex, photo.iptc.as_ref());
+        }
+        convert_rgb16_color_space(&mut rgb16, params.color_space);
+        let encoded = encode_tiff16_bytes_with_metadata(
+            &rgb16,
+            width,
+            height,
+            Some(&photo.exif),
+            photo.captured_at.as_deref(),
+            photo.iptc.as_ref(),
+            params.include_exif,
+            params.color_space,
+        )?;
+        return Ok((encoded, width, height));
+    }
+
+    let mut edited = apply_edits_to_image_owned(original, &photo.edits);
+    if let Some(edge) = params.max_edge {
+        if edge > 0 {
+            edited = resize_down_only_owned(edited, edge, FilterType::Lanczos3);
+        }
+    }
+    if let Some(sharpen) = params.output_sharpening {
+        apply_output_sharpening_dynamic(&mut edited, sharpen);
+    }
+    if let Some(wm) = params.watermark {
+        apply_watermark_in_place(&mut edited, wm);
+    }
+    if let Some(b) = params.border {
+        edited = apply_frame_border_dynamic(edited, b, Some(&photo.exif), photo.iptc.as_ref());
+    }
+    convert_dynamic_image_color_space(&mut edited, params.color_space);
+    let width = edited.width();
+    let height = edited.height();
+
+    let encoded_bytes = match params.format {
+        ExportFormat::Jpeg => {
+            let raw = encode_jpeg_bytes(&edited, params.quality.clamp(1, 100))?;
+            inject_jpeg_metadata_with_iptc(
+                &raw,
+                Some(&photo.exif),
+                photo.captured_at.as_deref(),
+                photo.iptc.as_ref(),
+                params.include_exif,
+                params.color_space,
+            )
+        }
+        ExportFormat::Png => {
+            let raw = encode_png_bytes(&edited)?;
+            inject_png_metadata_with_iptc(
+                &raw,
+                Some(&photo.exif),
+                photo.captured_at.as_deref(),
+                photo.iptc.as_ref(),
+                params.include_exif,
+                params.color_space,
+            )
+        }
+        ExportFormat::Webp => encode_webp_bytes(&edited)?,
+        ExportFormat::Tiff16 => unreachable!("Tiff16 handled above"),
+    };
+    drop(edited);
+    Ok((encoded_bytes, width, height))
+}
+
+/// Decodes full-resolution original, applies persisted `EditSettings` in-place via rayon,
+/// encodes JPEG/PNG/WebP/16-bit TIFF with embedded sRGB ICC & optional EXIF, and writes
+/// atomically without ever modifying the source file.
+pub fn export_photo_file(
+    photo: &PhotoRecord,
+    options: &ExportOptions,
+) -> Result<ExportResult, String> {
+    let output_trimmed = options.output_path.trim();
+    if output_trimmed.is_empty() {
+        return Err("Export outputPath cannot be empty".to_string());
+    }
+
+    let source_path = Path::new(&photo.file_path);
+    let dest_path = Path::new(output_trimmed);
+
+    // Prevent accidental overwrite of the original source photo (100% non-destructive guarantee).
+    let norm_src = normalize_path(source_path);
+    let norm_dest = normalize_path(dest_path);
+    if norm_src.eq_ignore_ascii_case(&norm_dest) {
+        return Err("Export destination cannot overwrite the original source photo".to_string());
+    }
+
+    let (encoded_bytes, width, height) = render_and_encode_photo(
+        photo,
+        source_path,
+        &RenderExportParams {
+            format: options.format,
+            quality: options.quality,
+            max_edge: None,
+            watermark: options.watermark.as_ref(),
+            output_sharpening: options.output_sharpening.as_ref(),
+            include_exif: options.include_exif,
+            color_space: options.color_space,
+            border: options.border.as_ref(),
+        },
+    )?;
+
+    write_bytes_atomically(dest_path, &encoded_bytes)?;
+
+    let file_size = fs::metadata(dest_path)
+        .map(|m| m.len())
+        .unwrap_or(encoded_bytes.len() as u64);
+
+    Ok(ExportResult {
+        photo_id: photo.id.clone(),
+        output_path: output_trimmed.to_string(),
+        width,
+        height,
+        file_size,
+        format: options.format,
+    })
+}
+
+fn failed_batch_item(
+    photo_id: String,
+    file_name: String,
+    output_path: String,
+    error: String,
+) -> BatchExportItemResult {
+    BatchExportItemResult {
+        photo_id,
+        file_name,
+        output_path,
+        width: 0,
+        height: 0,
+        file_size: 0,
+        success: false,
+        error: Some(error),
+    }
+}
+
+/// Batch exports multiple photos into `options.output_dir` with naming templates, optional
+/// longest-edge resizing (never upscaling), JPEG/PNG/WebP encoding, and atomic writes.
+pub fn export_batch_files(
+    resolved_items: &[(String, Option<PhotoRecord>)],
+    options: &BatchExportOptions,
+) -> Result<BatchExportResult, String> {
+    if resolved_items.is_empty() {
+        return Err("Batch export requires at least one photoId".to_string());
+    }
+
+    let output_dir_trimmed = options.output_dir.trim();
+    if output_dir_trimmed.is_empty() {
+        return Err("Batch export outputDir cannot be empty".to_string());
+    }
+
+    let output_dir = Path::new(output_dir_trimmed);
+    fs::create_dir_all(output_dir).map_err(|e| {
+        format!(
+            "Failed to create batch export directory '{}': {}",
+            output_dir.display(),
+            e
+        )
+    })?;
+
+    let mut items = Vec::with_capacity(resolved_items.len());
+    let mut succeeded_count: usize = 0;
+    let mut failed_count: usize = 0;
+    let mut used_names: HashSet<String> = HashSet::new();
+
+    for (idx, (photo_id, maybe_photo)) in resolved_items.iter().enumerate() {
+        let seq = idx + 1;
+        let Some(photo) = maybe_photo else {
+            failed_count += 1;
+            items.push(failed_batch_item(
+                photo_id.clone(),
+                String::new(),
+                String::new(),
+                format!("Photo '{}' not found in catalog", photo_id),
+            ));
+            continue;
+        };
+
+        let raw_name = format_export_filename(
+            &options.naming_template,
+            &photo.file_name,
+            photo.captured_at.as_deref(),
+            &photo.imported_at,
+            seq,
+            options.format,
+        );
+        let file_name = deduplicate_batch_filename(raw_name, options.format, &mut used_names);
+        let dest_path = output_dir.join(&file_name);
+        let dest_path_str = dest_path.to_string_lossy().to_string();
+
+        let source_path = Path::new(&photo.file_path);
+        let norm_src = normalize_path(source_path);
+        let norm_dest = normalize_path(&dest_path);
+        if norm_src.eq_ignore_ascii_case(&norm_dest) {
+            failed_count += 1;
+            items.push(failed_batch_item(
+                photo.id.clone(),
+                file_name,
+                dest_path_str,
+                "Export destination cannot overwrite the original source photo".to_string(),
+            ));
+            continue;
+        }
+
+        let item_result = (|| -> Result<(u32, u32, u64), String> {
+            let (encoded, width, height) = render_and_encode_photo(
+                photo,
+                source_path,
+                &RenderExportParams {
+                    format: options.format,
+                    quality: options.quality,
+                    max_edge: options.max_edge,
+                    watermark: options.watermark.as_ref(),
+                    output_sharpening: options.output_sharpening.as_ref(),
+                    include_exif: options.include_exif,
+                    color_space: options.color_space,
+                    border: options.border.as_ref(),
+                },
+            )?;
+            write_bytes_atomically(&dest_path, &encoded)?;
+            let file_size = fs::metadata(&dest_path)
+                .map(|m| m.len())
+                .unwrap_or(encoded.len() as u64);
+            Ok((width, height, file_size))
+        })();
+
+        match item_result {
+            Ok((width, height, file_size)) => {
+                succeeded_count += 1;
+                items.push(BatchExportItemResult {
+                    photo_id: photo.id.clone(),
+                    file_name,
+                    output_path: dest_path_str,
+                    width,
+                    height,
+                    file_size,
+                    success: true,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                failed_count += 1;
+                items.push(failed_batch_item(
+                    photo.id.clone(),
+                    file_name,
+                    dest_path_str,
+                    err,
+                ));
+            }
+        }
+    }
+
+    Ok(BatchExportResult {
+        total_count: resolved_items.len(),
+        succeeded_count,
+        failed_count,
+        output_dir: output_dir_trimmed.to_string(),
+        items,
+    })
+}

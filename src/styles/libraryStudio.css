@@ -1,0 +1,482 @@
+/* ============================================================================
+   Sprint 4 — Library Studio (Collections, Virtual Copies, Multi-Select, Compare)
+   ============================================================================ */
+
+/* Panel header with right-aligned action icon */
+.panel-section-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.panel-header-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.panel-header-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+/* Collections inline creation form */
+.collection-create-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.collection-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  background: #181818;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.collection-name-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.collection-form-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.collection-form-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.collection-form-btn.is-confirm {
+  background: rgba(76, 139, 245, 0.18);
+  border-color: rgba(76, 139, 245, 0.45);
+  color: #8ab4ff;
+}
+
+.collection-form-btn.is-confirm:hover:not(:disabled) {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.collection-form-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Collection rows */
+.collections-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.collection-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 4px;
+  transition: background-color 120ms ease;
+}
+
+.collection-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.collection-row.is-active {
+  background: rgba(76, 139, 245, 0.18);
+}
+
+.collection-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.collection-row.is-active .collection-row-main {
+  color: #ffffff;
+}
+
+.collection-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+}
+
+.collection-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.collection-action-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.collection-action-btn.is-danger:hover:not(:disabled) {
+  background: rgba(217, 74, 74, 0.22);
+  color: #ff7b7b;
+}
+
+.collection-action-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+/* Selection count pill in FilterBar */
+.selection-count-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(76, 139, 245, 0.2);
+  border: 1px solid rgba(76, 139, 245, 0.5);
+  color: #a8c7ff;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Multi-select card refinement */
+.photo-card.is-selected:not(.is-primary-selected) {
+  border-color: rgba(76, 139, 245, 0.72);
+  box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.35);
+}
+
+.filmstrip-item.is-selected:not(.is-primary-selected) {
+  border-color: rgba(76, 139, 245, 0.72);
+  background: rgba(76, 139, 245, 0.14);
+}
+
+/* Folded-corner Virtual Copy badge & RAW badge on Grid cards */
+.photo-card-vc-badge {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: flex-end;
+  padding: 3px 6px 2px 5px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #141414;
+  background: linear-gradient(135deg, #e2e8f0 0%, #c8d3e3 55%, #94a3b8 100%);
+  border-top-right-radius: 4px;
+  box-shadow: 1px -1px 4px rgba(0, 0, 0, 0.45);
+  line-height: 1.1;
+  pointer-events: none;
+}
+
+.photo-card-raw-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(20, 20, 20, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #e5c07b;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  pointer-events: none;
+}
+
+.photo-card-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.photo-card-copy-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #8ab4ff;
+  background: rgba(76, 139, 245, 0.14);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+/* Filmstrip Virtual Copy badge */
+.filmstrip-vc-badge {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  padding: 1px 3px;
+  font-size: 8px;
+  font-weight: 700;
+  color: #141414;
+  background: #cbd5e1;
+  border-top-right-radius: 3px;
+  line-height: 1.1;
+  pointer-events: none;
+}
+
+/* Inspector Studio Actions & Multi-select Banner */
+.inspector-multi-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  background: rgba(76, 139, 245, 0.14);
+  border-bottom: 1px solid rgba(76, 139, 245, 0.35);
+  color: #bcd4ff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.inspector-multi-sub {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.inspector-vc-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inspector-vc-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #cbd5e1;
+  color: #141414;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.inspector-studio-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+/* ============================================================================
+   Side-by-Side Compare View (C)
+   ============================================================================ */
+
+.compare-stage {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #141414;
+}
+
+.compare-panes {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 10px;
+}
+
+.compare-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: #1a1a1a;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.compare-pane-select {
+  border-color: rgba(76, 139, 245, 0.55);
+}
+
+.compare-pane-candidate {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.compare-pane.is-rejected .compare-canvas-stage {
+  opacity: 0.45;
+}
+
+.compare-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #202020;
+  border-bottom: 1px solid var(--border-subtle);
+  min-height: 32px;
+}
+
+.compare-pane-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.compare-role-badge {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.compare-role-badge.badge-select {
+  background: rgba(76, 139, 245, 0.24);
+  border: 1px solid rgba(76, 139, 245, 0.65);
+  color: #9ec0ff;
+}
+
+.compare-role-badge.badge-candidate {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #d4d4d4;
+}
+
+.compare-pane-filename {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.compare-pane-filename.muted {
+  color: var(--text-secondary);
+}
+
+.compare-vc-pill,
+.compare-edited-pill {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+
+.compare-pane-exif {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.compare-canvas-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: #141414;
+  overflow: hidden;
+  transition: opacity 140ms ease;
+}
+
+.compare-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 2px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
+}
+
+.compare-pane-empty {
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+  max-width: 260px;
+}
+
+.compare-pane-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: #202020;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.compare-pane-cull-group,
+.compare-pane-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.compare-toolbar {
+  gap: 10px;
+}
+
+.compare-counter {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 0 4px;
+}
+
+.dk-btn.is-active-pick {
+  background: rgba(76, 175, 110, 0.22);
+  color: #8ee0a8;
+  border-color: rgba(76, 175, 110, 0.5);
+}
+
+.dk-btn.is-active-reject {
+  background: rgba(217, 74, 74, 0.22);
+  color: #ff9494;
+  border-color: rgba(217, 74, 74, 0.5);
+}

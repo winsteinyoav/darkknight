@@ -1,0 +1,228 @@
+//! Canonical 12-Lens Optical Profile Database & Piecewise-Linear Focal Interpolator (`ARCH-065`).
+//!
+//! Mirrors `shared/lens_profiles.json` verbatim so Rust export/preview pipelines and the
+//! TypeScript Develop UI resolve identical distortion, vignette, and chromatic aberration values.
+
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+
+pub const BUILTIN_LENS_PROFILES_JSON: &str = include_str!("../../../shared/lens_profiles.json");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LensFocalPoint {
+    pub focal_mm: f64,
+    pub distortion: f64,
+    pub vignette: f64,
+    pub chromatic_aberration: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LensProfileEntry {
+    pub id: String,
+    pub mount: String,
+    pub display_name: String,
+    pub match_patterns: Vec<String>,
+    pub focal_points: Vec<LensFocalPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LensProfileDb {
+    pub version: String,
+    pub profiles: Vec<LensProfileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedLensCorrection {
+    pub profile_id: String,
+    pub display_name: String,
+    pub mount: String,
+    pub focal_mm: f64,
+    pub lens_distortion: f64,
+    pub lens_vignette: f64,
+    pub lens_chromatic_aberration: f64,
+}
+
+/// Normalizes a raw EXIF lens model string by trimming, collapsing whitespace runs
+/// to a single ASCII space, and lowercasing.
+pub fn normalize_lens_name(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+#[inline]
+fn strip_spaces(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+#[inline]
+fn round_clamped(value: f64) -> f64 {
+    let rounded = value.round().clamp(-100.0, 100.0);
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
+}
+
+/// Parses and validates a canonical `lens_profiles.json` payload.
+///
+/// Enforces non-empty `id`, non-empty `focal_points`, finite values, and strictly
+/// ascending `focal_mm` ordering on every profile entry.
+pub fn parse_lens_profiles_json(raw_json: &str) -> Result<Vec<LensProfileEntry>, String> {
+    let db: LensProfileDb = serde_json::from_str(raw_json)
+        .map_err(|err| format!("Invalid lens profiles JSON: {err}"))?;
+
+    for (idx, entry) in db.profiles.iter().enumerate() {
+        if entry.id.trim().is_empty() {
+            return Err(format!("Lens profile at index {idx} has empty id"));
+        }
+        if entry.focal_points.is_empty() {
+            return Err(format!("Lens profile '{}' has empty focalPoints", entry.id));
+        }
+        for fp in &entry.focal_points {
+            if !fp.focal_mm.is_finite()
+                || fp.focal_mm <= 0.0
+                || !fp.distortion.is_finite()
+                || !fp.vignette.is_finite()
+                || !fp.chromatic_aberration.is_finite()
+            {
+                return Err(format!(
+                    "Lens profile '{}' contains non-finite or non-positive focal point values",
+                    entry.id
+                ));
+            }
+        }
+        for pair in entry.focal_points.windows(2) {
+            if pair[1].focal_mm <= pair[0].focal_mm {
+                return Err(format!(
+                    "Lens profile '{}' focalPoints are not sorted ascending ({} -> {})",
+                    entry.id, pair[0].focal_mm, pair[1].focal_mm
+                ));
+            }
+        }
+    }
+
+    Ok(db.profiles)
+}
+
+fn interpolate_focal_points(
+    points: &[LensFocalPoint],
+    requested_focal_mm: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let first = points.first()?;
+    let last = points.last()?;
+    let focal_mm = requested_focal_mm.clamp(first.focal_mm, last.focal_mm);
+
+    if points.len() == 1 || focal_mm <= first.focal_mm {
+        return Some((
+            focal_mm,
+            round_clamped(first.distortion),
+            round_clamped(first.vignette),
+            round_clamped(first.chromatic_aberration),
+        ));
+    }
+    if focal_mm >= last.focal_mm {
+        return Some((
+            focal_mm,
+            round_clamped(last.distortion),
+            round_clamped(last.vignette),
+            round_clamped(last.chromatic_aberration),
+        ));
+    }
+
+    for pair in points.windows(2) {
+        let lo = &pair[0];
+        let hi = &pair[1];
+        if focal_mm >= lo.focal_mm && focal_mm <= hi.focal_mm {
+            let span = hi.focal_mm - lo.focal_mm;
+            let t = if span > 0.0 {
+                (focal_mm - lo.focal_mm) / span
+            } else {
+                0.0
+            };
+            let dist = lo.distortion + (hi.distortion - lo.distortion) * t;
+            let vig = lo.vignette + (hi.vignette - lo.vignette) * t;
+            let ca =
+                lo.chromatic_aberration + (hi.chromatic_aberration - lo.chromatic_aberration) * t;
+            return Some((
+                focal_mm,
+                round_clamped(dist),
+                round_clamped(vig),
+                round_clamped(ca),
+            ));
+        }
+    }
+
+    Some((
+        focal_mm,
+        round_clamped(last.distortion),
+        round_clamped(last.vignette),
+        round_clamped(last.chromatic_aberration),
+    ))
+}
+
+/// Matches an EXIF lens model string against `profiles` and evaluates piecewise-linear
+/// optical corrections at `focal_length_mm` (defaulting to the profile's minimum focal length).
+pub fn match_lens_profile(
+    profiles: &[LensProfileEntry],
+    lens_model: &str,
+    focal_length_mm: Option<f64>,
+) -> Option<ResolvedLensCorrection> {
+    let normalized = normalize_lens_name(lens_model);
+    if normalized.is_empty() {
+        return None;
+    }
+    let compact = strip_spaces(&normalized);
+
+    let profile = profiles.iter().find(|entry| {
+        entry.match_patterns.iter().any(|pattern| {
+            let pat = normalize_lens_name(pattern);
+            !pat.is_empty() && (normalized.contains(&pat) || compact.contains(&strip_spaces(&pat)))
+        })
+    })?;
+
+    let first_focal = profile.focal_points.first()?.focal_mm;
+    let requested_focal = focal_length_mm
+        .filter(|v| v.is_finite())
+        .unwrap_or(first_focal);
+    let (focal_mm, lens_distortion, lens_vignette, lens_chromatic_aberration) =
+        interpolate_focal_points(&profile.focal_points, requested_focal)?;
+
+    Some(ResolvedLensCorrection {
+        profile_id: profile.id.clone(),
+        display_name: profile.display_name.clone(),
+        mount: profile.mount.clone(),
+        focal_mm,
+        lens_distortion,
+        lens_vignette,
+        lens_chromatic_aberration,
+    })
+}
+
+fn builtin_profiles_cached() -> &'static [LensProfileEntry] {
+    static PROFILES: OnceLock<Vec<LensProfileEntry>> = OnceLock::new();
+    PROFILES.get_or_init(|| {
+        parse_lens_profiles_json(BUILTIN_LENS_PROFILES_JSON)
+            .expect("BUILTIN_LENS_PROFILES_JSON must be valid canonical lens profile JSON")
+    })
+}
+
+/// Returns all 12 canonical built-in optical lens profiles.
+pub fn builtin_lens_profiles() -> Vec<LensProfileEntry> {
+    builtin_profiles_cached().to_vec()
+}
+
+/// Resolves optical lens corrections against the built-in 12-lens profile database.
+pub fn resolve_builtin_lens_profile(
+    lens_model: &str,
+    focal_length_mm: Option<f64>,
+) -> Option<ResolvedLensCorrection> {
+    match_lens_profile(builtin_profiles_cached(), lens_model, focal_length_mm)
+}

@@ -1,0 +1,380 @@
+import { BW_MIX_UNIFORMS_GLSL } from "./bwMixGlsl";
+import { COLOR_PASS_HELPERS_GLSL } from "./colorPassHelpers.glsl";
+
+/**
+ * Pass 1 Fragment Shader (ARCH-001 2-Pass FBO Pipeline)
+ *
+ * Executes strictly ONCE per output pixel into the offscreen Pass 1 FBO:
+ *   Stage A: Geometry (Crop, Straighten, Flip, Discrete 90deg Rotation)
+ *   Stage B: Basic 7-step (WB, Exposure, Contrast, Tone Regions, Vibrance, Saturation)
+ *   Stage C: Parametric 4-Zone Tone Curve
+ *   Stage D: 8-Channel HSL / Color Mixer
+ *   Stage E.1: Dehaze
+ *
+ * Eliminates the 5x-9x redundant `processColorStages` overdraw caused by
+ * single-pass Clarity & Sharpness taps.
+ */
+export const COLOR_PASS_FRAGMENT_SHADER_SOURCE = `#version 300 es
+precision highp float;
+
+#ifdef ENABLE_SPOTS
+#define MAX_SPOTS 32
+#endif
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_image;
+uniform sampler2D u_pointCurveLut;
+
+// Stage B.0: Sprint 9 Camera Color Profile (0=standard, 1=portrait, 2=landscape, 3=neutral, 4=monochrome)
+uniform int u_cameraProfile;
+
+// Deepening Sprint D2: Process Version (1 = legacy Sprint 1-10, 2 = HDR C1 Filmic Shoulder)
+uniform int u_processVersion;
+
+// Stage B: Basic
+uniform float u_temperature;
+uniform float u_tint;
+uniform float u_exposure;
+uniform float u_contrast;
+uniform float u_highlights;
+uniform float u_shadows;
+uniform float u_whites;
+uniform float u_blacks;
+uniform float u_vibrance;
+uniform float u_saturation;
+
+// Before early-exit (Split curtain runs strictly in Pass 2 for ARCH-056 Pass-1 cache)
+uniform int u_showBefore;
+
+// Stage A: Geometry
+uniform vec4 u_cropRect;        // x, y, w, h
+uniform int u_applyCrop;        // 1 = render cropped, 0 = full frame (Crop Mode)
+uniform float u_perspectiveVertical;   // -100..100 (ARCH-040)
+uniform float u_perspectiveHorizontal; // -100..100 (ARCH-040)
+uniform float u_straightenRad;  // radians
+uniform float u_straightenScale;// inscribed zoom factor >= 1.0
+uniform float u_rotAspect;      // rotW / rotH
+uniform int u_rotation;         // 0, 90, 180, 270
+uniform int u_flipH;            // 0 or 1
+uniform int u_flipV;            // 0 or 1
+
+// Stage C: Parametric 4-zone tone curve (shadows, darks, lights, highlights)
+uniform vec4 u_curve;
+
+// Stage D: 8-channel HSL
+uniform int u_hasHsl;
+uniform vec3 u_hsl[8];
+${BW_MIX_UNIFORMS_GLSL}
+
+// Stage E.1: Dehaze
+uniform float u_dehaze;
+
+// Stage A.2: Sprint 6 Optical Lens Corrections (pre-crop)
+uniform float u_lensDistortion;
+uniform float u_lensChromaticAberration;
+uniform float u_lensDefringe;
+uniform float u_lensVignette;
+
+#ifdef ENABLE_SPOTS
+// Stage A.3: Sprint 7 Spot Removal (Heal & Clone, up to 32 spots)
+uniform int u_spotCount;
+uniform float u_outputAspect;
+uniform vec4 u_spotTargetSource[MAX_SPOTS]; // (targetX, targetY, sourceX, sourceY)
+uniform vec4 u_spotParams[MAX_SPOTS];       // (radius, feather, opacity, mode: 0=heal 1=clone)
+#endif
+
+// Stage B.7: Sprint 7 Camera Color Calibration
+uniform int u_hasCalibration;
+uniform float u_calShadowTint;
+uniform mat3 u_calMatrix;
+
+// Stage C.2: Sprint 7 Composed RGB / R / G / B Point Curve 256x1 LUT
+uniform int u_hasPointCurve;
+
+${COLOR_PASS_HELPERS_GLSL}
+
+void main() {
+  vec2 srcUv = mapOutputToSourceUv(v_texCoord);
+
+  if (u_showBefore == 1) {
+    vec3 beforeRgb = clamp(texture(u_image, srcUv).rgb, 0.0, 1.0);
+    fragColor = vec4(beforeRgb, 1.0);
+    return;
+  }
+
+  // Stage A.2 — Optical Lens Corrections (fast-skipped when all 4 uniforms are 0)
+  bool hasLens = (
+    abs(u_lensDistortion) +
+    abs(u_lensChromaticAberration) +
+    abs(u_lensDefringe) +
+    abs(u_lensVignette)
+  ) > 0.0001;
+
+  vec3 rgb = sampleStageAForOutUv(v_texCoord, hasLens);
+
+#ifdef ENABLE_SPOTS
+  // Stage A.3 — Spot Removal (Heal & Clone, fast-skipped when u_spotCount == 0)
+  if (u_spotCount > 0) {
+    vec2 postCropUv = (u_applyCrop == 1)
+      ? v_texCoord
+      : (v_texCoord - u_cropRect.xy) / max(u_cropRect.zw, vec2(0.0001));
+    float aspect = max(u_outputAspect, 0.0001);
+    for (int i = 0; i < MAX_SPOTS; i++) {
+      if (i >= u_spotCount) break;
+      vec4 ts = u_spotTargetSource[i];
+      vec4 sp = u_spotParams[i];
+      float radius = sp.x;
+      vec2 deltaUv = postCropUv - ts.xy;
+      float dx = deltaUv.x * aspect;
+      float dy = deltaUv.y;
+      float dist = sqrt(dx * dx + dy * dy);
+      if (dist >= radius) continue;
+
+      float inner = radius * clamp(1.0 - sp.y / 100.0, 0.0, 0.999);
+      float alpha = (1.0 - smoothstep(inner, radius, dist)) * (sp.z / 100.0);
+      if (alpha <= 0.0001) continue;
+
+      vec2 srcPc = clamp(ts.zw + deltaUv, 0.0, 1.0);
+      vec3 srcRgb = samplePostCrop(srcPc, hasLens);
+      vec3 patchRgb = srcRgb;
+      if (sp.w < 0.5) {
+        float rimRx = (radius * 1.05) / aspect;
+        float rimRy = radius * 1.05;
+        const vec2 rimDirs[8] = vec2[8](
+          vec2(1.0, 0.0), vec2(0.70710678, 0.70710678),
+          vec2(0.0, 1.0), vec2(-0.70710678, 0.70710678),
+          vec2(-1.0, 0.0), vec2(-0.70710678, -0.70710678),
+          vec2(0.0, -1.0), vec2(0.70710678, -0.70710678)
+        );
+        vec2 dirP = (dist >= 1e-4) ? vec2(dx / dist, dy / dist) : vec2(0.0);
+        vec3 sumDelta = vec3(0.0);
+        float sumW = 0.0;
+        for (int k = 0; k < 8; k++) {
+          vec2 dOff = vec2(rimDirs[k].x * rimRx, rimDirs[k].y * rimRy);
+          vec3 deltaK = samplePostCrop(ts.xy + dOff, hasLens)
+                      - samplePostCrop(ts.zw + dOff, hasLens);
+          float wK = 0.25;
+          if (dist >= 1e-4) {
+            float d = max(0.0, dot(dirP, rimDirs[k])) * 0.5 + 0.5;
+            wK = d * d;
+          }
+          sumDelta += wK * deltaK;
+          sumW += wK;
+        }
+        patchRgb = clamp(srcRgb + (sumDelta / max(sumW, 1e-6)) * 0.80, 0.0, 1.0);
+      }
+      rgb = mix(rgb, patchRgb, alpha);
+    }
+  }
+#endif
+
+  // Stage B.0 — Camera Color Profile (exact identity fast-skip when u_cameraProfile == 0)
+  if (u_cameraProfile > 0) {
+    rgb = applyCameraProfile(rgb, u_cameraProfile);
+  }
+
+  // Stage B.1 - B.4: Basic Tone Pipeline (v1 legacy vs v2 Extended HDR + C1 Filmic Shoulder)
+  float t = u_temperature / 100.0;
+  float gShift = u_tint / 100.0;
+  float rWb = 1.0 + t * 0.25 + gShift * 0.05;
+  float gWb = 1.0 - gShift * 0.20;
+  float bWb = 1.0 - t * 0.25 + gShift * 0.05;
+
+  if (u_processVersion == 1) {
+    // Legacy Sprint 1-10 Stage B (exact 54-vector v1 compatibility)
+    rgb.r *= rWb;
+    rgb.g *= gWb;
+    rgb.b *= bWb;
+
+    if (abs(u_exposure) > 0.0001) {
+      float expGain = pow(2.0, u_exposure / 2.2);
+      rgb = clamp(max(rgb, vec3(0.0)) * expGain, 0.0, 1.0);
+    } else {
+      rgb = clamp(rgb, 0.0, 1.0);
+    }
+
+    if (abs(u_contrast) > 0.0001) {
+      float factor = (u_contrast / 100.0) * 0.5;
+      rgb = clamp((rgb - 0.5) * (1.0 + factor) + 0.5, 0.0, 1.0);
+    }
+
+    if (abs(u_shadows) + abs(u_highlights) + abs(u_blacks) + abs(u_whites) > 0.0001) {
+      float lum = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+      float oneMinusLum = 1.0 - lum;
+      float shadowMask = oneMinusLum * oneMinusLum;
+      float highlightMask = lum * lum;
+      float blackBase = clamp(1.0 - lum * 2.0, 0.0, 1.0);
+      float blackMask = blackBase * blackBase;
+      float whiteBase = clamp((lum - 0.5) * 2.0, 0.0, 1.0);
+      float whiteMask = whiteBase * whiteBase;
+
+      float delta = (u_shadows / 100.0) * 0.45 * shadowMask
+                  + (u_highlights / 100.0) * 0.45 * highlightMask
+                  + (u_blacks / 100.0) * 0.35 * blackMask
+                  + (u_whites / 100.0) * 0.35 * whiteMask;
+      rgb = clamp(rgb + vec3(delta), 0.0, 1.0);
+    }
+  } else {
+    // processVersion >= 2: ARCH-021 Extended-Headroom HDR + Adaptive C1 Filmic Shoulder
+    // 1. White Balance (lower-clamp >= 0 ONLY; keep highlights unclamped above 1.0)
+    rgb = max(vec3(0.0), rgb * vec3(rWb, gWb, bWb));
+
+    // 2. Exposure (lower-clamp >= 0 ONLY)
+    if (abs(u_exposure) > 0.0001) {
+      float expGain = pow(2.0, u_exposure / 2.2);
+      rgb = max(vec3(0.0), rgb * expGain);
+    }
+
+    // 3. Multiplicative Highlights & Black-Anchored Shadows
+    if (abs(u_highlights) + abs(u_shadows) > 0.0001) {
+      float L = max(1e-5, 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b);
+      float wH = smoothstep(0.38, 1.15, L);
+      float gainH = pow(2.0, (u_highlights / 100.0) * 0.85 * wH);
+      float wS = (1.0 - smoothstep(0.0, 0.52, L)) * smoothstep(0.0, 0.015, L);
+      float gainS = pow(2.0, (u_shadows / 100.0) * 1.15 * wS);
+      rgb *= (gainH * gainS);
+    }
+
+    // 4. Whites & Blacks
+    if (abs(u_whites) + abs(u_blacks) > 0.0001) {
+      float L2 = max(1e-5, 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b);
+      float whiteMask = smoothstep(0.50, 1.20, L2);
+      float blackBase = clamp(1.0 - L2 * 2.0, 0.0, 1.0);
+      float blackMask = blackBase * blackBase;
+      rgb = max(
+        vec3(0.0),
+        rgb * pow(2.0, (u_whites / 100.0) * 0.55 * whiteMask)
+          + vec3((u_blacks / 100.0) * 0.22 * blackMask)
+      );
+    }
+
+    // 5. Contrast (lower-clamp >= 0 ONLY)
+    if (abs(u_contrast) > 0.0001) {
+      float slope = 1.0 + (u_contrast / 100.0) * 0.5;
+      rgb = max(vec3(0.0), (rgb - 0.5) * slope + 0.5);
+    }
+
+    // 6. Adaptive Headroom Ceiling & Chromatic Convergence + C1 Hyperbolic Shoulder
+    float maxWb = max(1.0, max(rWb, max(gWb, bWb)));
+    float expGainPos = pow(2.0, max(0.0, u_exposure) / 2.2);
+    float whiteGainPos = pow(2.0, (max(0.0, u_whites) / 100.0) * 0.55);
+    float contrastPos = 1.0 + (max(0.0, u_contrast) / 100.0) * 0.5;
+    // Cap filmic headroom at 2.0 (~+2.2 EV) so moderate highlight recovery stays silky
+    // while extreme +3..+5 EV overexposure genuinely clips past 1.0 for J / Alt-drag clipping warnings.
+    float H = clamp(maxWb * expGainPos * whiteGainPos * contrastPos, 1.0, 2.0);
+
+    float L3 = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    if (H > 1.0001 && peak > 0.82) {
+      float desat = clamp((peak - 0.82) / 1.8, 0.0, 0.85);
+      rgb = mix(rgb, vec3(L3), desat * desat);
+    }
+
+    float k = 0.78;
+    float m = 0.22;
+    float W = max(H - k, m);
+    float a = 1.0 - m / W;
+    if (rgb.r > k) {
+      float u = rgb.r - k;
+      rgb.r = k + (m * u) / (m + a * u);
+    }
+    if (rgb.g > k) {
+      float u = rgb.g - k;
+      rgb.g = k + (m * u) / (m + a * u);
+    }
+    if (rgb.b > k) {
+      float u = rgb.b - k;
+      rgb.b = k + (m * u) / (m + a * u);
+    }
+
+    rgb = clamp(rgb, 0.0, 1.0);
+  }
+
+  // Stage B.5 — Vibrance
+  if (abs(u_vibrance) > 0.0001) {
+    float maxC = max(rgb.r, max(rgb.g, rgb.b));
+    float minC = min(rgb.r, min(rgb.g, rgb.b));
+    float sat = maxC - minC;
+    float vibAmt = (u_vibrance / 100.0) * (1.0 - sat);
+    float lum2 = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    rgb = mix(vec3(lum2), rgb, 1.0 + vibAmt);
+  }
+
+  // Stage B.6 — Saturation
+  if (abs(u_saturation) > 0.0001) {
+    float lum3 = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    rgb = clamp(mix(vec3(lum3), rgb, 1.0 + u_saturation / 100.0), 0.0, 1.0);
+  } else {
+    rgb = clamp(rgb, 0.0, 1.0);
+  }
+
+  // Stage B.7 — Camera Color Calibration (fast-skipped when all 7 cal* fields are 0)
+  if (u_hasCalibration == 1) {
+    if (abs(u_calShadowTint) > 0.0001) {
+      float lumCal = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+      float omlCal = 1.0 - lumCal;
+      float st = (u_calShadowTint / 100.0) * 0.20 * omlCal * omlCal;
+      rgb = clamp(vec3(rgb.r + st * 0.5, rgb.g - st, rgb.b + st * 0.5), 0.0, 1.0);
+    }
+    rgb = clamp(u_calMatrix * rgb, 0.0, 1.0);
+  }
+
+  // Stage C — Parametric 4-Zone Tone Curve
+  if (abs(u_curve.x) + abs(u_curve.y) + abs(u_curve.z) + abs(u_curve.w) > 0.0001) {
+    rgb = vec3(
+      evalCurveChannel(rgb.r),
+      evalCurveChannel(rgb.g),
+      evalCurveChannel(rgb.b)
+    );
+  }
+
+  // Stage C.2 — Composed RGB / R / G / B Point Curve 256x1 LUT
+  if (u_hasPointCurve == 1) {
+    float ur = (clamp(rgb.r, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+    float ug = (clamp(rgb.g, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+    float ub = (clamp(rgb.b, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+    rgb = vec3(
+      texture(u_pointCurveLut, vec2(ur, 0.5)).r,
+      texture(u_pointCurveLut, vec2(ug, 0.5)).g,
+      texture(u_pointCurveLut, vec2(ub, 0.5)).b
+    );
+  }
+
+  // Stage D — 8-Channel HSL
+  if (u_hasHsl == 1) {
+    rgb = applyHsl(rgb);
+  }
+  if (u_bwEnabled == 1) {
+    rgb = applyBwMix(rgb);
+  }
+
+  // Stage E.1 — Legacy Per-Pixel Dehaze (processVersion <= 1 ONLY; v2+ runs Spatial DCP in Pass 2!)
+  if (u_processVersion <= 1 && abs(u_dehaze) > 0.0001) {
+    float dh = u_dehaze / 100.0;
+    float minD = min(rgb.r, min(rgb.g, rgb.b));
+    rgb = clamp((rgb - dh * 0.14 * (1.0 - minD)) * (1.0 + dh * 0.28) + dh * 0.04, 0.0, 1.0);
+    float lumD = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    rgb = clamp(mix(vec3(lumD), rgb, 1.0 + dh * 0.22), 0.0, 1.0);
+  }
+
+  fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+}
+`;
+
+/**
+ * ARCH-019 Shader Variant Specialization:
+ * Builds the lean base Pass 1 fragment shader (without the 32-spot loop) when
+ * `enableSpots === false`, or injects `#define ENABLE_SPOTS 1` right after
+ * `#version 300 es` when spot removal pins are active.
+ */
+export function buildColorPassFragmentShaderSource(enableSpots: boolean): string {
+  if (!enableSpots) {
+    return COLOR_PASS_FRAGMENT_SHADER_SOURCE;
+  }
+  return COLOR_PASS_FRAGMENT_SHADER_SOURCE.replace(
+    /^#version 300 es\r?\n/,
+    "#version 300 es\n#define ENABLE_SPOTS 1\n"
+  );
+}

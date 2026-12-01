@@ -1,0 +1,358 @@
+/* ============================================================================
+   Sprint 04 — Batch Export Studio, Color Grading (Split Toning) & Detail/Grain
+   Calibrated Neutral Darkroom Palette (#1a1a1a–#3a3a3a, #4c8bf5 accent)
+   ============================================================================ */
+
+/* ============================================================================
+   Color Grading (Split Toning) & Detail / Grain Accordion Panels
+   ============================================================================ */
+
+.develop-grading-accordion {
+  display: flex;
+  flex-direction: column;
+}
+
+.grading-panel {
+  gap: 10px;
+}
+
+.grading-zone-group {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 9px 7px;
+  background: #1e1e1e;
+  border: 1px solid #2e2e2e;
+  border-radius: 4px;
+}
+
+.grading-zone-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.grading-zone-title {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #a6a6a6;
+}
+
+.grading-color-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.7);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+  transition: background-color 80ms linear;
+}
+
+.grading-balance-group {
+  padding-top: 2px;
+}
+
+/* Full 360-degree rainbow HSL spectrum track for Split Toning Hue sliders */
+.slider-track-hue-spectrum {
+  background: linear-gradient(
+    90deg,
+    #ff3b30 0%,
+    #ff9500 16.67%,
+    #ffcc00 33.33%,
+    #34c759 50%,
+    #00c7be 62.5%,
+    #007aff 75%,
+    #af52de 87.5%,
+    #ff3b30 100%
+  );
+  height: 5px;
+  border-radius: 3px;
+}
+
+.slider-track-tint-sat {
+  height: 5px;
+  border-radius: 3px;
+}
+
+.detail-panel .slider-row:last-child {
+  margin-bottom: 0;
+}
+
+/* ============================================================================
+   Batch Export Studio Modal
+   ============================================================================ */
+
+.modal-card-export {
+  max-width: 520px;
+}
+
+.export-header-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.export-count-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--bg-elevated, #2e2e2e);
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.export-count-badge.is-batch {
+  background: rgba(76, 139, 245, 0.16);
+  border-color: rgba(76, 139, 245, 0.55);
+  color: #cfe0ff;
+}
+
+.export-modal-body {
+  max-height: calc(100vh - 170px);
+  overflow-y: auto;
+  gap: 13px;
+}
+
+/* Stacked multi-photo thumbnail preview */
+.export-batch-thumbs {
+  position: relative;
+  width: 68px;
+  height: 50px;
+  flex-shrink: 0;
+}
+
+.export-batch-thumb-card {
+  position: absolute;
+  width: 52px;
+  height: 38px;
+  object-fit: cover;
+  background: #181818;
+  border: 1px solid #484848;
+  border-radius: 3px;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+}
+
+.export-batch-thumb-card.stack-0 {
+  top: 8px;
+  left: 0;
+  z-index: 3;
+}
+
+.export-batch-thumb-card.stack-1 {
+  top: 4px;
+  left: 7px;
+  z-index: 2;
+  opacity: 0.85;
+}
+
+.export-batch-thumb-card.stack-2 {
+  top: 0;
+  left: 14px;
+  z-index: 1;
+  opacity: 0.65;
+}
+
+.export-batch-thumb-placeholder {
+  width: 64px;
+  height: 48px;
+  border-radius: 3px;
+  background: #1a1a1a;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  color: var(--text-secondary, #9a9a9a);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 3-column Format Grid (JPEG / PNG / WebP) */
+.format-toggle-row-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+/* Resize Longest Edge Controls */
+.export-resize-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.export-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary, #e0e0e0);
+  cursor: pointer;
+}
+
+.export-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent, #4c8bf5);
+  cursor: pointer;
+}
+
+.export-max-edge-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.export-edge-number {
+  width: 92px;
+  flex: 0 0 92px;
+  height: 27px;
+  padding: 0 8px;
+  text-align: right;
+  font-size: 11.5px;
+}
+
+.export-edge-number:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.export-unit-suffix {
+  font-size: 11px;
+  color: var(--text-secondary, #9a9a9a);
+}
+
+.export-edge-presets,
+.export-template-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.export-preset-chip {
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background: #1f1f1f;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 100ms ease,
+    border-color 100ms ease,
+    color 100ms ease;
+}
+
+.export-preset-chip:hover:not(:disabled) {
+  background: var(--bg-hover, #383838);
+  color: var(--text-primary, #e0e0e0);
+}
+
+.export-preset-chip.is-active {
+  background: rgba(76, 139, 245, 0.16);
+  border-color: var(--accent, #4c8bf5);
+  color: #ffffff;
+}
+
+/* Naming Template & Live Preview */
+.export-template-section {
+  padding: 10px 11px;
+  background: #1e1e1e;
+  border: 1px solid #303030;
+  border-radius: 5px;
+}
+
+.export-token-hint {
+  font-size: 10px;
+  color: #7e7e7e;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.export-preview-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  background: #171717;
+  border: 1px solid #2c2c2c;
+  border-radius: 4px;
+}
+
+.export-preview-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #848484;
+  flex-shrink: 0;
+}
+
+.export-preview-filename {
+  font-size: 11px;
+  color: #8ab4f8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-template-toggle-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent, #4c8bf5);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.export-template-toggle-link:hover:not(:disabled) {
+  color: var(--accent-hover, #6099f7);
+  text-decoration: underline;
+}
+
+/* Batch Export Progress Bar */
+.export-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  background: #1d1d1d;
+  border: 1px solid #333333;
+  border-radius: 5px;
+}
+
+.export-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-primary, #e0e0e0);
+}
+
+.export-progress-track {
+  width: 100%;
+  height: 6px;
+  background: #2b2b2b;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.export-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #3b7be8 0%, #6099f7 100%);
+  border-radius: 3px;
+  transition: width 140ms ease-out;
+}

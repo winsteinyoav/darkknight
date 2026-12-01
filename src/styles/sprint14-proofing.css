@@ -1,0 +1,123 @@
+/* Deepening Sprint D4 (v0.14.0) — Darkroom Proofing, Detail Loupe Zoom,
+   Auto Enhance Amount & Pro 16-Bit TIFF / EXIF Export UI */
+
+/* Per-Channel RGB Color-Coded Histogram Clipping Triangles (ARCH-029) */
+.histogram-clip-btn[data-shadow-clip-color="none"],
+.histogram-clip-btn[data-highlight-clip-color="none"] {
+  color: #555555;
+}
+.histogram-clip-btn[data-shadow-clip-color="red"],
+.histogram-clip-btn[data-highlight-clip-color="red"] {
+  color: #e04848;
+  border-color: rgba(224, 72, 72, 0.65);
+}
+.histogram-clip-btn[data-shadow-clip-color="green"],
+.histogram-clip-btn[data-highlight-clip-color="green"] {
+  color: #4cb866;
+  border-color: rgba(76, 184, 102, 0.65);
+}
+.histogram-clip-btn[data-shadow-clip-color="blue"],
+.histogram-clip-btn[data-highlight-clip-color="blue"] {
+  color: #4a89dc;
+  border-color: rgba(74, 137, 220, 0.65);
+}
+.histogram-clip-btn[data-shadow-clip-color="yellow"],
+.histogram-clip-btn[data-highlight-clip-color="yellow"] {
+  color: #e0c83c;
+  border-color: rgba(224, 200, 60, 0.7);
+}
+.histogram-clip-btn[data-shadow-clip-color="cyan"],
+.histogram-clip-btn[data-highlight-clip-color="cyan"] {
+  color: #3cc4c4;
+  border-color: rgba(60, 196, 196, 0.7);
+}
+.histogram-clip-btn[data-shadow-clip-color="magenta"],
+.histogram-clip-btn[data-highlight-clip-color="magenta"] {
+  color: #d455a8;
+  border-color: rgba(212, 85, 168, 0.7);
+}
+.histogram-clip-btn[data-shadow-clip-color="white"],
+.histogram-clip-btn[data-highlight-clip-color="white"] {
+  color: #f0f0f0;
+  border-color: rgba(240, 240, 240, 0.7);
+}
+.histogram-clip-btn.is-active {
+  color: #ffffff;
+}
+
+/* 1:1 / 2:1 / 4:1 Detail Loupe Magnification Pills */
+.detail-loupe-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 3px;
+  overflow: hidden;
+  background: #1b1b1b;
+}
+.detail-loupe-zoom-btn {
+  height: 18px;
+  padding: 0 5px;
+  border: 0;
+  border-right: 1px solid var(--border-subtle, #3a3a3a);
+  background: transparent;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.detail-loupe-zoom-btn:last-child {
+  border-right: 0;
+}
+.detail-loupe-zoom-btn:hover:not(:disabled) {
+  background: #2e2e2e;
+  color: #ffffff;
+}
+.detail-loupe-zoom-btn.is-active {
+  background: rgba(76, 139, 245, 0.28);
+  color: #dbeafe;
+}
+
+/* Auto Enhance 0%–150% Amount Control */
+.auto-enhance-amount-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  background: #1c1c1c;
+  border: 1px solid #303030;
+  border-radius: 4px;
+}
+.auto-enhance-amount-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary, #a8a8a8);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.auto-enhance-amount-slider {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.auto-enhance-amount-value {
+  min-width: 34px;
+  text-align: right;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-primary, #e0e0e0);
+}
+
+/* Pro Export UI: 4-Column Format Grid & EXIF/ICC Metadata Toggle */
+.format-toggle-row-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+.export-metadata-field {
+  gap: 4px;
+}
+.export-metadata-hint {
+  font-size: 10.5px;
+  color: var(--text-secondary, #9a9a9a);
+  padding-left: 21px;
+}

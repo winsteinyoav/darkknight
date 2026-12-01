@@ -1,0 +1,251 @@
+/* ============================================================================
+   Sprint 7 — Interactive Spot Removal Overlay, 5-Zone Histogram Scrubbing
+   & Preset Strength / .dkpreset Controls
+   ============================================================================ */
+
+/* --- Spot Removal On-Canvas Overlay (Q) --- */
+.spot-canvas-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: crosshair;
+  user-select: none;
+  touch-action: none;
+}
+
+.spot-canvas-overlay.is-dragging {
+  cursor: grabbing;
+}
+
+.spot-overlay-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+
+.spot-connector-line {
+  stroke: rgba(224, 224, 224, 0.72);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+}
+
+.spot-connector-line.is-active {
+  stroke: #4c8bf5;
+  stroke-width: 1.5;
+  stroke-dasharray: none;
+}
+
+.spot-cursor-ring {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.spot-ring {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  box-sizing: border-box;
+  transition: box-shadow 90ms ease;
+}
+
+.spot-ring-target {
+  border: 1.75px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.72),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+.spot-ring-target.is-active {
+  border-color: #4c8bf5;
+  border-width: 2px;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.8),
+    0 0 8px rgba(76, 139, 245, 0.45);
+}
+
+.spot-ring-source {
+  border: 1.5px dashed rgba(224, 224, 224, 0.86);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
+}
+
+.spot-ring-source.is-active {
+  border-color: #e0e0e0;
+  border-width: 1.75px;
+}
+
+.spot-ring:hover,
+.spot-ring:focus-visible {
+  box-shadow:
+    0 0 0 1.5px rgba(76, 139, 245, 0.85),
+    0 2px 8px rgba(0, 0, 0, 0.75);
+}
+
+.spot-ring.is-dragging {
+  cursor: grabbing;
+}
+
+.spot-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #dcdcdc;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.spot-hud-mode {
+  color: #4c8bf5;
+  font-weight: 600;
+}
+
+.spot-hud-sep {
+  color: #6b7280;
+}
+
+/* --- Direct 5-Zone Interactive Histogram Scrubbing --- */
+.histogram-box {
+  position: relative;
+}
+
+.histogram-canvas.is-scrubbable {
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.histogram-zone-hud {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(18, 18, 18, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e6e6e6;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.histogram-zone-hud.is-dragging {
+  border-color: var(--accent, #4c8bf5);
+  background: rgba(20, 24, 32, 0.94);
+}
+
+.histogram-zone-hud-val {
+  color: #4c8bf5;
+  font-weight: 600;
+}
+
+.histogram-zone-labels span {
+  transition: color 90ms ease;
+}
+
+.histogram-zone-labels span.is-active {
+  color: #e6e6e6;
+  font-weight: 600;
+}
+
+/* --- Preset Strength (0..200%) & .dkpreset Import/Export --- */
+.preset-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.preset-amount-box {
+  padding: 6px 8px 8px;
+  margin-bottom: 8px;
+  border-radius: 4px;
+  background: #1a1a1a;
+  border: 1px solid #2f2f2f;
+}
+
+.preset-amount-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.preset-amount-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary, #9a9a9a);
+  cursor: pointer;
+}
+
+.preset-amount-label:hover {
+  color: var(--text-primary, #e6e6e6);
+}
+
+.preset-amount-val {
+  font-size: 11px;
+  color: var(--text-primary, #e6e6e6);
+  font-weight: 500;
+  min-width: 38px;
+  text-align: right;
+}
+
+.preset-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.row-export-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #9a9a9a);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: background 100ms ease, color 100ms ease, opacity 100ms ease;
+}
+
+.preset-row:hover .row-export-btn,
+.row-export-btn:focus-visible {
+  opacity: 1;
+}
+
+.row-export-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}

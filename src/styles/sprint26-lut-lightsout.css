@@ -1,0 +1,288 @@
+/* ============================================================================
+   Deepening Sprint D16 (v0.26.0)
+   3D LUT Panel, IPTC Metadata Batch Editor, Fine-Art Gallery Border & Lights Out
+   ============================================================================ */
+
+/* --- Lights Out Mode (ARCH-069) --- */
+
+.darkknight-shell .top-bar,
+.darkknight-shell .filter-bar-shell,
+.darkknight-shell .side-panel,
+.darkknight-shell .filmstrip,
+.darkknight-shell .panel-edge-toggle,
+.darkknight-shell .develop-toolbar {
+  transition: opacity 180ms ease, background-color 180ms ease;
+}
+
+.darkknight-shell[data-lights-out="dimmed"] {
+  background: #0b0b0b;
+}
+
+.darkknight-shell[data-lights-out="dimmed"] .workspace-body,
+.darkknight-shell[data-lights-out="dimmed"] .center-stage,
+.darkknight-shell[data-lights-out="dimmed"] .develop-stage,
+.darkknight-shell[data-lights-out="dimmed"] .develop-stage-viewport,
+.darkknight-shell[data-lights-out="dimmed"] .loupe-stage {
+  background: #0b0b0b;
+}
+
+.darkknight-shell[data-lights-out="dimmed"] .top-bar,
+.darkknight-shell[data-lights-out="dimmed"] .filter-bar-shell,
+.darkknight-shell[data-lights-out="dimmed"] .side-panel,
+.darkknight-shell[data-lights-out="dimmed"] .filmstrip,
+.darkknight-shell[data-lights-out="dimmed"] .panel-edge-toggle,
+.darkknight-shell[data-lights-out="dimmed"] .develop-toolbar {
+  opacity: 0.25;
+}
+
+.darkknight-shell[data-lights-out="black"] {
+  background: #000000;
+}
+
+.darkknight-shell[data-lights-out="black"] .workspace-body,
+.darkknight-shell[data-lights-out="black"] .center-stage,
+.darkknight-shell[data-lights-out="black"] .develop-stage,
+.darkknight-shell[data-lights-out="black"] .develop-stage-viewport,
+.darkknight-shell[data-lights-out="black"] .loupe-stage {
+  background: #000000;
+}
+
+.darkknight-shell[data-lights-out="black"] .top-bar,
+.darkknight-shell[data-lights-out="black"] .filter-bar-shell,
+.darkknight-shell[data-lights-out="black"] .side-panel,
+.darkknight-shell[data-lights-out="black"] .filmstrip,
+.darkknight-shell[data-lights-out="black"] .panel-edge-toggle,
+.darkknight-shell[data-lights-out="black"] .develop-toolbar {
+  opacity: 0.04;
+}
+
+.darkknight-shell[data-lights-out="dimmed"] .top-bar:hover,
+.darkknight-shell[data-lights-out="dimmed"] .top-bar:focus-within,
+.darkknight-shell[data-lights-out="dimmed"] .filter-bar-shell:hover,
+.darkknight-shell[data-lights-out="dimmed"] .filter-bar-shell:focus-within,
+.darkknight-shell[data-lights-out="dimmed"] .side-panel:hover,
+.darkknight-shell[data-lights-out="dimmed"] .side-panel:focus-within,
+.darkknight-shell[data-lights-out="dimmed"] .filmstrip:hover,
+.darkknight-shell[data-lights-out="dimmed"] .filmstrip:focus-within,
+.darkknight-shell[data-lights-out="dimmed"] .panel-edge-toggle:hover,
+.darkknight-shell[data-lights-out="dimmed"] .panel-edge-toggle:focus-within,
+.darkknight-shell[data-lights-out="dimmed"] .develop-toolbar:hover,
+.darkknight-shell[data-lights-out="dimmed"] .develop-toolbar:focus-within,
+.darkknight-shell[data-lights-out="black"] .top-bar:hover,
+.darkknight-shell[data-lights-out="black"] .top-bar:focus-within,
+.darkknight-shell[data-lights-out="black"] .filter-bar-shell:hover,
+.darkknight-shell[data-lights-out="black"] .filter-bar-shell:focus-within,
+.darkknight-shell[data-lights-out="black"] .side-panel:hover,
+.darkknight-shell[data-lights-out="black"] .side-panel:focus-within,
+.darkknight-shell[data-lights-out="black"] .filmstrip:hover,
+.darkknight-shell[data-lights-out="black"] .filmstrip:focus-within,
+.darkknight-shell[data-lights-out="black"] .panel-edge-toggle:hover,
+.darkknight-shell[data-lights-out="black"] .panel-edge-toggle:focus-within,
+.darkknight-shell[data-lights-out="black"] .develop-toolbar:hover,
+.darkknight-shell[data-lights-out="black"] .develop-toolbar:focus-within {
+  opacity: 1;
+}
+
+.darkknight-shell[data-lights-out="dimmed"] [data-testid="develop-canvas"],
+.darkknight-shell[data-lights-out="black"] [data-testid="develop-canvas"],
+.darkknight-shell[data-lights-out="dimmed"] .develop-canvas,
+.darkknight-shell[data-lights-out="black"] .develop-canvas,
+.darkknight-shell[data-lights-out="dimmed"] .stage-canvas,
+.darkknight-shell[data-lights-out="black"] .stage-canvas {
+  opacity: 1;
+}
+
+.lights-out-btn.is-dimmed {
+  color: #f0b84c;
+  background: rgba(240, 184, 76, 0.14);
+  border-color: rgba(240, 184, 76, 0.35);
+}
+
+.lights-out-btn.is-black {
+  color: #7cc4ff;
+  background: rgba(124, 196, 255, 0.14);
+  border-color: rgba(124, 196, 255, 0.4);
+}
+
+/* --- 3D LUT Panel (ARCH-066) --- */
+
+.lut3d-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lut3d-select-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lut3d-field-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+}
+
+.lut3d-select {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.lut3d-select.is-modified {
+  border-color: var(--accent);
+}
+
+.lut3d-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lut3d-intensity-row.is-muted {
+  opacity: 0.65;
+}
+
+.lut3d-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lut3d-action-btn {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 4px 7px;
+}
+
+.lut3d-reset-btn {
+  flex: 0 0 auto;
+}
+
+/* --- IPTC Metadata Batch Editor (ARCH-067) --- */
+
+.iptc-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.iptc-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.iptc-form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.iptc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.iptc-field-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.iptc-input,
+.iptc-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-family: inherit;
+}
+
+.iptc-textarea {
+  resize: vertical;
+  min-height: 40px;
+  line-height: 1.35;
+}
+
+.iptc-input:focus-visible,
+.iptc-textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.iptc-actions-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.iptc-save-btn,
+.iptc-batch-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* --- Fine-Art Gallery Border Export Section (ARCH-068) --- */
+
+.export-border-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-subtle);
+}
+
+.export-border-header {
+  align-items: center;
+}
+
+.export-border-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+}
+
+.export-border-swatch {
+  width: 16px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1px solid var(--border-subtle);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.export-border-swatch.has-inner-frame {
+  box-shadow: inset 0 0 0 1px #d4cec2;
+}
+
+.export-border-width-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.export-border-width-row.is-muted {
+  opacity: 0.5;
+}

@@ -1,0 +1,38 @@
+{
+  "name": "darkknight",
+  "private": true,
+  "version": "0.28.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "quality": "vitest run tests/quality",
+    "test:e2e": "playwright test",
+    "bench": "vitest run --config vitest.perf.config.ts",
+    "test:perf:cpu": "vitest run --config vitest.perf.config.ts",
+    "test:perf:browser": "playwright test --config playwright.perf.config.ts",
+    "test:perf": "npm.cmd run test:perf:cpu && npm.cmd run test:perf:browser"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^3.0.5"
+  }
+}

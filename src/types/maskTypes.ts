@@ -1,0 +1,113 @@
+/**
+ * Sprint 05 — Local Adjustments & Selective Masking Types
+ *
+ * Delegates canonical mask schemas and clamping helpers to `src/types/darkknight.ts`
+ * while providing panel slider specs and geometry patch types.
+ */
+
+export {
+  DEFAULT_MASK_ADJUSTMENTS,
+  DEFAULT_MASK_INTERSECT,
+  MAX_BRUSH_STROKES,
+  MAX_MASK_LAYERS,
+  clampBrushStrokeSegment,
+  clampBrushStrokes,
+  clampMaskAdjustments,
+  clampMaskIntersect,
+  clampMaskLayer,
+  createDefaultMaskAdjustments,
+  createDefaultMaskIntersect,
+  createDefaultMaskLayer,
+  formatMaskAdjustmentValue,
+  generateMaskId,
+  hasMaskAdjustments,
+} from "./darkknight";
+export type {
+  BrushStrokeSegment,
+  MaskAdjustmentKey,
+  MaskAdjustments,
+  MaskIntersectConfig,
+  MaskIntersectMode,
+  MaskLayer,
+  MaskType,
+} from "./darkknight";
+import type { MaskAdjustmentKey, MaskLayer, MaskType } from "./darkknight";
+import { clampNumber, cleanZero } from "./editsPrimitives";
+
+export type MaskGeometryPatch = Partial<
+  Pick<
+    MaskLayer,
+    | "feather"
+    | "startX"
+    | "startY"
+    | "endX"
+    | "endY"
+    | "centerX"
+    | "centerY"
+    | "radiusX"
+    | "radiusY"
+    | "lumaMin"
+    | "lumaMax"
+    | "colorHue"
+    | "colorSatMin"
+    | "colorRange"
+    | "colorFeather"
+    | "brushStrokes"
+    | "intersect"
+  >
+>;
+
+export interface MaskAdjustmentSpec {
+  key: MaskAdjustmentKey;
+  label: string;
+  group: "Tone" | "White Balance" | "Presence";
+  min: number;
+  max: number;
+  step: number;
+  decimals: number;
+  defaultValue: number;
+  trackClass?: string;
+}
+
+export const MASK_ADJUSTMENT_SPECS: readonly MaskAdjustmentSpec[] = [
+  { key: "exposure", label: "Exposure", group: "Tone", min: -4.0, max: 4.0, step: 0.05, decimals: 2, defaultValue: 0 },
+  { key: "contrast", label: "Contrast", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "highlights", label: "Highlights", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "shadows", label: "Shadows", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "temperature", label: "Temp", group: "White Balance", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0, trackClass: "slider-track-temperature" },
+  { key: "tint", label: "Tint", group: "White Balance", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0, trackClass: "slider-track-tint" },
+  { key: "saturation", label: "Saturation", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "clarity", label: "Clarity", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "sharpness", label: "Sharpness", group: "Presence", min: 0, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+] as const;
+
+export const MASK_TYPE_LABELS: Readonly<Record<MaskType, string>> =
+  Object.freeze({
+    linear: "Linear Gradient",
+    radial: "Radial Gradient",
+    luminance: "Luminance Range",
+    colorRange: "Color Range",
+    brush: "Brush",
+  });
+
+export const DEFAULT_RADIAL_FEATHER = 50;
+export const DEFAULT_LUMINANCE_FEATHER = 30;
+export const DEFAULT_LINEAR_FEATHER = 50;
+export const DEFAULT_LUMA_MIN = 0.55;
+export const DEFAULT_LUMA_MAX = 1.0;
+export const DEFAULT_COLOR_HUE = 210;
+export const DEFAULT_COLOR_SAT_MIN = 0.15;
+export const DEFAULT_COLOR_RANGE = 30;
+export const DEFAULT_COLOR_FEATHER = 40;
+export const DEFAULT_BRUSH_RADIUS = 0.06;
+export const DEFAULT_BRUSH_FEATHER = 50;
+export const DEFAULT_BRUSH_FLOW = 100;
+
+export function clampMaskAdjustmentValue(
+  key: MaskAdjustmentKey,
+  value: number
+): number {
+  if (key === "exposure") return cleanZero(clampNumber(value, -4.0, 4.0, 0), 100);
+  if (key === "sharpness") return cleanZero(clampNumber(value, 0, 100, 0), 100);
+  return cleanZero(clampNumber(value, -100, 100, 0), 100);
+}

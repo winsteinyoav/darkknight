@@ -1,0 +1,190 @@
+/* ============================================================================
+   Sprint D14 (v0.24.0) — 4-Column EXIF Metadata Facet Bar &
+   Wide-Gamut Export Color Space Selector
+   Calibrated Neutral Darkroom Palette (#141414–#3a3a3a, #4c8bf5 accent)
+   ============================================================================ */
+
+.filter-bar-shell {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background: var(--bg-panel, #242424);
+}
+
+/* --- Metadata Facets Toggle Button in FilterBar --- */
+
+.metadata-facets-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background: var(--bg-canvas, #181818);
+  color: var(--text-secondary, #a8a8a8);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.metadata-facets-toggle-btn:hover {
+  background: var(--bg-elevated, #2c2c2c);
+  color: var(--text-primary, #e6e6e6);
+}
+
+.metadata-facets-toggle-btn.is-open,
+.metadata-facets-toggle-btn.has-active-facets {
+  background: rgba(76, 139, 245, 0.16);
+  border-color: var(--accent, #4c8bf5);
+  color: var(--text-primary, #f0f0f0);
+}
+
+.metadata-facets-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent, #4c8bf5);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* --- 4-Column EXIF Metadata Facet Strip --- */
+
+.metadata-facet-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  gap: 1px;
+  background: var(--border-subtle, #363636);
+  border-bottom: 1px solid var(--border-subtle, #3a3a3a);
+  max-height: 148px;
+}
+
+.metadata-facet-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-surface, #1c1c1c);
+  overflow: hidden;
+}
+
+.metadata-facet-col-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: var(--bg-panel, #222222);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
+.metadata-facet-col-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary, #a4a4a4);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.metadata-facet-col-clear {
+  border: none;
+  background: transparent;
+  color: var(--accent, #4c8bf5);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.metadata-facet-col-clear:hover {
+  background: rgba(76, 139, 245, 0.14);
+}
+
+.metadata-facet-list {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  max-height: 118px;
+  padding: 3px 4px;
+  gap: 1px;
+}
+
+.metadata-facet-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-primary, #dadada);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 90ms ease, border-color 90ms ease, color 90ms ease;
+}
+
+.metadata-facet-item:hover {
+  background: var(--bg-elevated, #2a2a2a);
+}
+
+.metadata-facet-item.is-active {
+  background: rgba(76, 139, 245, 0.2);
+  border-color: rgba(76, 139, 245, 0.65);
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.metadata-facet-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.metadata-facet-count {
+  flex-shrink: 0;
+  color: var(--text-secondary, #8e8e8e);
+  font-size: 10.5px;
+}
+
+.metadata-facet-item.is-active .metadata-facet-count {
+  color: #d6e6ff;
+}
+
+.metadata-facet-empty {
+  padding: 8px 7px;
+  color: var(--text-muted, #6e6e6e);
+  font-size: 11px;
+  font-style: italic;
+}
+
+/* --- Wide-Gamut Export Color Space Selector --- */
+
+.export-color-space-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.metadata-facets-toggle-btn:focus-visible,
+.metadata-facet-item:focus-visible,
+.metadata-facet-col-clear:focus-visible,
+.export-color-space-field .export-preset-select:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
+  outline-offset: 1px;
+}

@@ -1,0 +1,546 @@
+/* ============================================================================
+   Deepening Sprint D17 (v0.27.0)
+   Broadcast BT.709 Vectorscope, Duplicate/Burst Review Modal & Contact Sheet
+   Strict keyboard focus-visible rings across all interactive controls
+   ============================================================================ */
+
+/* --- TopBar Compact D17 Action Buttons (Zero-Overflow @ 1024x680) --- */
+
+.top-bar-compact-btn {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+@media (max-width: 1320px) {
+  .top-bar-compact-label {
+    display: none;
+  }
+}
+
+/* --- Broadcast BT.709 Vectorscope (ARCH-070) --- */
+
+.vectorscope-stage {
+  background: #141414;
+  width: 100%;
+}
+
+.vectorscope-wrapper {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  background: #141414;
+}
+
+.vectorscope-canvas {
+  display: block;
+  width: 100%;
+  height: 172px;
+  background: #141414;
+}
+
+.vectorscope-skin-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: #181818;
+  border-top: 1px solid #2a2a2a;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.vectorscope-skin-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #6e6e6e;
+}
+
+.vectorscope-skin-hint.is-aligned {
+  color: #b7e4c7;
+}
+
+.vectorscope-skin-hint.is-aligned .vectorscope-skin-dot {
+  background: #4caf6e;
+}
+
+.vectorscope-skin-hint.is-green-cast {
+  color: #f6d38b;
+}
+
+.vectorscope-skin-hint.is-green-cast .vectorscope-skin-dot {
+  background: #9ccc65;
+}
+
+.vectorscope-skin-hint.is-magenta-cast {
+  color: #f4b6d8;
+}
+
+.vectorscope-skin-hint.is-magenta-cast .vectorscope-skin-dot {
+  background: #e066c4;
+}
+
+.vectorscope-skin-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vectorscope-iline-badge {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(229, 166, 87, 0.14);
+  border: 1px solid rgba(229, 166, 87, 0.4);
+  color: #e5a657;
+}
+
+/* --- Duplicate / Burst Review Modal (ARCH-071) --- */
+
+.modal-card-dup {
+  max-width: 640px;
+}
+
+.dup-controls-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dup-sensitivity-field {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dup-select,
+.cs-select,
+.cs-input {
+  width: 100%;
+  height: 29px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.dup-select:focus-visible,
+.cs-select:focus-visible,
+.cs-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.dup-scan-btn {
+  height: 29px;
+  flex-shrink: 0;
+}
+
+.dup-spin {
+  animation: dk-d17-spin 900ms linear infinite;
+}
+
+@keyframes dk-d17-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.dup-metrics-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: #1c1c1c;
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.dup-summary-text {
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.dup-integrity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dup-integrity-pill.is-clean {
+  background: rgba(76, 175, 110, 0.14);
+  border: 1px solid rgba(76, 175, 110, 0.42);
+  color: #a8e6bd;
+}
+
+.dup-integrity-pill.has-offline {
+  background: rgba(217, 74, 74, 0.16);
+  border: 1px solid rgba(217, 74, 74, 0.5);
+  color: #f6b0b0;
+}
+
+.dup-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: rgba(217, 74, 74, 0.14);
+  border: 1px solid rgba(217, 74, 74, 0.45);
+  color: #f6b0b0;
+  font-size: 11.5px;
+}
+
+.dup-empty-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 22px 14px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.dup-groups-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dup-group-card {
+  padding: 10px;
+  border-radius: 6px;
+  background: #1d1d1d;
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dup-group-card.is-resolved {
+  border-color: rgba(76, 175, 110, 0.45);
+  background: rgba(76, 175, 110, 0.05);
+}
+
+.dup-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dup-group-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.dup-kind-pill {
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.dup-kind-pill.is-duplicate {
+  background: rgba(76, 139, 245, 0.18);
+  border: 1px solid rgba(76, 139, 245, 0.45);
+  color: #b7d3ff;
+}
+
+.dup-kind-pill.is-burst {
+  background: rgba(240, 184, 76, 0.16);
+  border: 1px solid rgba(240, 184, 76, 0.42);
+  color: #f5d38c;
+}
+
+.dup-sim-badge {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dup-frame-count {
+  color: var(--text-secondary);
+}
+
+.dup-keep-best-btn {
+  font-size: 11px;
+  height: 26px;
+  padding: 0 9px;
+}
+
+.dup-thumb-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+}
+
+.dup-photo-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 4px;
+  background: #141414;
+  border: 1px solid #2e2e2e;
+}
+
+.dup-photo-tile.is-best {
+  border-color: var(--success);
+}
+
+.dup-photo-tile.is-rejected {
+  opacity: 0.52;
+}
+
+.dup-tile-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  background: #101010;
+  border-radius: 2px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dup-tile-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dup-tile-placeholder {
+  width: 100%;
+  height: 100%;
+  background: #232323;
+}
+
+.dup-badge-best,
+.dup-badge-reject {
+  position: absolute;
+  top: 3px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.dup-badge-best {
+  left: 3px;
+  background: rgba(76, 175, 110, 0.9);
+  color: #0e1e14;
+}
+
+.dup-badge-reject {
+  right: 3px;
+  background: rgba(217, 74, 74, 0.88);
+  color: #ffffff;
+}
+
+.dup-tile-name {
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.dup-footer-note {
+  margin-right: auto;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+/* --- Print Contact Sheet Modal (ARCH-072) --- */
+
+.modal-card-contact-sheet {
+  max-width: 680px;
+}
+
+.cs-modal-grid {
+  display: grid;
+  grid-template-columns: minmax(230px, 1fr) minmax(220px, 260px);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 640px) {
+  .cs-modal-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cs-controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cs-toggles-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.cs-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.cs-checkbox-row input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cs-meta-pill {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #1c1c1c;
+  border: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.cs-preview-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 6px;
+  background: #171717;
+  border: 1px solid var(--border-subtle);
+}
+
+.cs-preview-caption {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  align-self: flex-start;
+}
+
+.cs-sheet-preview {
+  width: 100%;
+  max-width: 230px;
+  max-height: 260px;
+  padding: 10px;
+  border-radius: 3px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.cs-sheet-preview.is-light {
+  background: #f6f5f2;
+  color: #1c1c1c;
+  border: 1px solid #d5d2ca;
+}
+
+.cs-sheet-preview.is-dark {
+  background: #181818;
+  color: #ececec;
+  border: 1px solid #353535;
+}
+
+.cs-sheet-header {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border-bottom: 1px solid currentColor;
+  padding-bottom: 3px;
+  opacity: 0.85;
+}
+
+.cs-sheet-cells {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+
+.cs-preview-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cs-preview-cell-img-box {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  background: rgba(128, 128, 128, 0.22);
+  border-radius: 1.5px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cs-preview-cell-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cs-preview-empty-slot {
+  width: 100%;
+  height: 100%;
+  opacity: 0.25;
+}
+
+.cs-preview-cell-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  font-size: 7px;
+  line-height: 1.1;
+  opacity: 0.8;
+}
+
+.cs-preview-fname {
+  min-width: 0;
+}
+
+.cs-preview-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  color: #d4a734;
+  flex-shrink: 0;
+}

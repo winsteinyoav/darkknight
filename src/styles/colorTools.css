@@ -1,0 +1,281 @@
+/* ============================================================================
+   Sprint 03 — Tone Curve, 8-Channel HSL / Color Mixer & Effects Panels
+   Calibrated Neutral Darkroom Palette (#1a1a1a–#3a3a3a, #4c8bf5 accent)
+   ============================================================================ */
+
+.develop-color-accordion {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-subtle, #3a3a3a);
+}
+
+.color-accordion-section {
+  border-bottom: 1px solid var(--border-subtle, #3a3a3a);
+}
+
+.color-accordion-header {
+  height: 30px;
+  padding: 0 12px 0 10px;
+  background: #202020;
+  transition: background 100ms ease;
+}
+
+.color-accordion-header:hover {
+  background: #282828;
+}
+
+.color-accordion-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #4c8bf5);
+  box-shadow: 0 0 6px rgba(76, 139, 245, 0.55);
+  flex-shrink: 0;
+}
+
+.color-panel-body {
+  padding: 9px 13px 11px;
+  background: var(--bg-panel, #242424);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.color-panel-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.color-panel-subtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary, #9a9a9a);
+  letter-spacing: 0.03em;
+}
+
+.curve-zone-tag {
+  color: var(--text-primary, #e0e0e0);
+  font-weight: 600;
+}
+
+.curve-zone-val {
+  color: var(--accent, #4c8bf5);
+  font-weight: 600;
+}
+
+.color-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background: var(--bg-elevated, #2e2e2e);
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 100ms ease,
+    color 100ms ease,
+    border-color 100ms ease,
+    opacity 100ms ease;
+}
+
+.color-reset-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #383838);
+  color: var(--text-primary, #e0e0e0);
+  border-color: #4d4d4d;
+}
+
+.color-reset-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.color-sliders-list {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ============================================================================
+   Tone Curve SVG Graph
+   ============================================================================ */
+
+.tone-curve-graph-wrap {
+  background: #1c1c1c;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 4px;
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.tone-curve-graph-wrap:hover:not(.is-disabled) {
+  border-color: #4a4a4a;
+}
+
+.tone-curve-graph-wrap.is-dragging {
+  border-color: var(--accent, #4c8bf5);
+}
+
+.tone-curve-graph-wrap.is-disabled {
+  opacity: 0.45;
+}
+
+.tone-curve-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 220 / 140;
+  background: #1c1c1c;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.tone-curve-graph-wrap.is-disabled .tone-curve-svg {
+  cursor: not-allowed;
+}
+
+.tone-curve-zone-axis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 3px 6px;
+  background: #181818;
+  border-top: 1px solid #2b2b2b;
+  font-size: 9px;
+  color: #7c7c7c;
+  text-align: center;
+  letter-spacing: 0.03em;
+}
+
+.tone-curve-panel .slider-row.is-zone-highlighted .slider-label {
+  color: var(--text-primary, #e0e0e0);
+}
+
+/* ============================================================================
+   8-Channel HSL / Color Mixer
+   ============================================================================ */
+
+.hsl-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hsl-tab-strip {
+  display: inline-flex;
+  align-items: center;
+  background: #1c1c1c;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 4px;
+  padding: 2px;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.hsl-tab-btn {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    background 100ms ease,
+    color 100ms ease;
+}
+
+.hsl-tab-btn:hover {
+  color: var(--text-primary, #e0e0e0);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.hsl-tab-btn.is-active {
+  background: var(--bg-elevated, #2e2e2e);
+  color: var(--text-primary, #e0e0e0);
+  box-shadow: inset 0 -1.5px 0 var(--accent, #4c8bf5);
+}
+
+.hsl-tab-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent, #4c8bf5);
+  flex-shrink: 0;
+}
+
+.hsl-channels-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hsl-channel-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.hsl-channel-group-title {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #848484;
+  padding-bottom: 5px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid #2e2e2e;
+}
+
+.hsl-band-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hsl-swatch-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.hsl-slider-row {
+  margin-bottom: 8px;
+}
+
+.hsl-slider-row:last-child {
+  margin-bottom: 0;
+}
+
+/* ============================================================================
+   Effects Panel
+   ============================================================================ */
+
+.slider-track-vignette {
+  background: linear-gradient(90deg, #161616 0%, #525252 50%, #c8c8c8 100%);
+}

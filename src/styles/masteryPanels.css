@@ -1,0 +1,654 @@
+/* ============================================================================
+   Sprint 07 — Pro Darkroom Mastery Panels
+   Point Curve Editor, Camera Calibration & Spot Removal (Q) Inspector
+   Calibrated Neutral Darkroom Palette (#141414–#3a3a3a, #4c8bf5 accent)
+   ============================================================================ */
+
+/* ============================================================================
+   Curve Mode Segmented Toggle (Parametric | Point inside ToneCurvePanel)
+   ============================================================================ */
+
+.curve-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: #1a1a1a;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 4px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.curve-mode-btn {
+  height: 20px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 100ms ease,
+    color 100ms ease;
+}
+
+.curve-mode-btn:hover:not(:disabled) {
+  color: var(--text-primary, #e0e0e0);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.curve-mode-btn.is-active {
+  background: var(--bg-elevated, #2e2e2e);
+  color: var(--text-primary, #e0e0e0);
+  box-shadow: inset 0 -1.5px 0 var(--accent, #4c8bf5);
+}
+
+.curve-mode-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ============================================================================
+   Interactive RGB / Red / Green / Blue Point Curve Editor
+   ============================================================================ */
+
+.point-curve-panel {
+  gap: 8px;
+}
+
+.point-curve-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.point-curve-channel-strip {
+  display: inline-flex;
+  align-items: center;
+  background: #1a1a1a;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 4px;
+  padding: 2px;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.point-curve-channel-btn {
+  flex: 1;
+  min-width: 0;
+  height: 21px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background 100ms ease,
+    color 100ms ease;
+}
+
+.point-curve-tab-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.point-curve-channel-swatch {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.point-curve-mod-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+.point-curve-channel-btn:hover:not(:disabled) {
+  color: var(--text-primary, #e0e0e0);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.point-curve-channel-btn.is-active {
+  background: var(--bg-elevated, #2e2e2e);
+  color: var(--text-primary, #e0e0e0);
+}
+
+.point-curve-channel-btn.is-ch-rgb.is-active {
+  box-shadow: inset 0 -1.5px 0 #e0e0e0;
+}
+
+.point-curve-channel-btn.is-ch-red.is-active {
+  box-shadow: inset 0 -1.5px 0 #e05555;
+}
+
+.point-curve-channel-btn.is-ch-green.is-active {
+  box-shadow: inset 0 -1.5px 0 #4caf6e;
+}
+
+.point-curve-channel-btn.is-ch-blue.is-active {
+  box-shadow: inset 0 -1.5px 0 #4c8bf5;
+}
+
+.point-curve-channel-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.point-curve-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 16px;
+  font-size: 10px;
+}
+
+.point-curve-coords {
+  color: var(--text-secondary, #9a9a9a);
+  font-weight: 500;
+}
+
+.point-curve-coord-label {
+  color: #7c7c7c;
+}
+
+.point-curve-coord-val {
+  color: var(--text-primary, #e0e0e0);
+  font-weight: 600;
+}
+
+.point-curve-coord-sep {
+  margin: 0 5px;
+  color: #555555;
+}
+
+.point-curve-hint {
+  color: #707070;
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.point-curve-graph-wrap {
+  background: #1a1a1a;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 4px;
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.point-curve-graph-wrap:hover:not(.is-disabled) {
+  border-color: #4d4d4d;
+}
+
+.point-curve-graph-wrap.is-dragging {
+  border-color: var(--accent, #4c8bf5);
+}
+
+.point-curve-graph-wrap.is-disabled {
+  opacity: 0.45;
+}
+
+.point-curve-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 220 / 160;
+  background: #1a1a1a;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.point-curve-graph-wrap.is-disabled .point-curve-svg {
+  cursor: not-allowed;
+}
+
+.point-curve-handle {
+  cursor: grab;
+  transition: r 80ms ease;
+}
+
+.point-curve-handle:hover {
+  filter: brightness(1.15);
+}
+
+.point-curve-handle.is-dragging {
+  cursor: grabbing;
+}
+
+.point-curve-handle:focus-visible {
+  filter: drop-shadow(0 0 3px rgba(76, 139, 245, 0.9));
+}
+
+.point-curve-axis-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 3px 6px;
+  background: #161616;
+  border-top: 1px solid #2b2b2b;
+  font-size: 9px;
+  color: #7a7a7a;
+  text-align: center;
+  letter-spacing: 0.03em;
+}
+
+/* ============================================================================
+   Camera Color Calibration Panel
+   ============================================================================ */
+
+.develop-calibration-accordion {
+  display: flex;
+  flex-direction: column;
+}
+
+.calibration-panel-body {
+  gap: 10px;
+}
+
+.calibration-groups-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.calibration-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.calibration-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid #2e2e2e;
+}
+
+.calibration-group-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.calibration-group-title {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #8c8c8c;
+}
+
+.calibration-sliders-list .slider-row:last-child {
+  margin-bottom: 0;
+}
+
+/* Subtle calibrated spectrum tracks for Camera Calibration sliders */
+.slider-track-cal-shadow-tint {
+  background: linear-gradient(90deg, #3c8c58 0%, #4b4b4b 50%, #a34d8a 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-cal-red-hue {
+  background: linear-gradient(90deg, #a63d6e 0%, #c44a45 50%, #c77b38 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-cal-red-sat {
+  background: linear-gradient(90deg, #4b4b4b 0%, #7d4a4a 50%, #d44d4d 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-cal-green-hue {
+  background: linear-gradient(90deg, #a39a3c 0%, #489c5e 50%, #38948e 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-cal-green-sat {
+  background: linear-gradient(90deg, #4b4b4b 0%, #4a7859 50%, #46b569 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-cal-blue-hue {
+  background: linear-gradient(90deg, #3891a6 0%, #4a7bd4 50%, #7b52b8 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-cal-blue-sat {
+  background: linear-gradient(90deg, #4b4b4b 0%, #4a628c 50%, #4c8bf5 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+/* ============================================================================
+   Spot Removal (Heal / Clone) Inspector Panel
+   ============================================================================ */
+
+.develop-spots-accordion {
+  display: flex;
+  flex-direction: column;
+}
+
+.spots-header-indicators {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.spot-shortcut-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid #3a3a3a;
+  background: #1b1b1b;
+  color: #8a8a8a;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.spots-panel-body {
+  gap: 9px;
+}
+
+.spots-tool-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.spots-activate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background: var(--bg-elevated, #2e2e2e);
+  color: var(--text-primary, #e0e0e0);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 100ms ease,
+    border-color 100ms ease,
+    color 100ms ease;
+}
+
+.spots-activate-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #383838);
+  border-color: #4f4f4f;
+}
+
+.spots-activate-btn.is-active {
+  background: rgba(76, 139, 245, 0.2);
+  border-color: var(--accent, #4c8bf5);
+  color: #dbe8ff;
+}
+
+.spots-activate-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.spots-count-pill {
+  font-size: 10px;
+  color: var(--text-secondary, #9a9a9a);
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: #1c1c1c;
+  border: 1px solid #323232;
+}
+
+.spot-mode-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+  padding: 2px;
+  background: #1a1a1a;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  border-radius: 4px;
+}
+
+.spot-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 22px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 100ms ease,
+    color 100ms ease;
+}
+
+.spot-mode-btn:hover:not(:disabled) {
+  color: var(--text-primary, #e0e0e0);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.spot-mode-btn.is-active {
+  background: var(--bg-elevated, #2e2e2e);
+  color: var(--text-primary, #e0e0e0);
+  box-shadow: inset 0 -1.5px 0 var(--accent, #4c8bf5);
+}
+
+.spot-mode-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.spots-sliders-list .slider-row:last-child {
+  margin-bottom: 0;
+}
+
+.spots-limit-note {
+  padding: 5px 8px;
+  border-radius: 3px;
+  background: rgba(217, 184, 60, 0.1);
+  border: 1px solid rgba(217, 184, 60, 0.3);
+  color: #d9b83c;
+  font-size: 10px;
+}
+
+.spots-empty-state {
+  padding: 8px 9px;
+  border-radius: 4px;
+  background: #1c1c1c;
+  border: 1px dashed #333333;
+  color: #848484;
+  font-size: 10.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.spots-empty-state kbd {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid #3f3f3f;
+  background: #282828;
+  color: #d0d0d0;
+  font-family: inherit;
+  font-size: 9.5px;
+}
+
+.spots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 156px;
+  overflow-y: auto;
+}
+
+.spot-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px 4px 8px;
+  border-radius: 4px;
+  border: 1px solid #2f2f2f;
+  background: #1d1d1d;
+  cursor: pointer;
+  transition:
+    background 100ms ease,
+    border-color 100ms ease;
+}
+
+.spot-list-row:hover {
+  background: #252525;
+  border-color: #3f3f3f;
+}
+
+.spot-list-row.is-active {
+  background: rgba(76, 139, 245, 0.14);
+  border-color: rgba(76, 139, 245, 0.6);
+}
+
+.spot-item-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.spot-item-index {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-primary, #e0e0e0);
+  min-width: 18px;
+}
+
+.spot-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.spot-mode-pill.is-mode-heal {
+  background: rgba(76, 175, 110, 0.16);
+  color: #7fd49a;
+  border: 1px solid rgba(76, 175, 110, 0.32);
+}
+
+.spot-mode-pill.is-mode-clone {
+  background: rgba(76, 139, 245, 0.16);
+  color: #8cb7fa;
+  border: 1px solid rgba(76, 139, 245, 0.32);
+}
+
+.spot-item-meta {
+  font-size: 10px;
+  color: var(--text-secondary, #9a9a9a);
+  margin-left: auto;
+}
+
+.spot-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #808080;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background 100ms ease,
+    color 100ms ease;
+}
+
+.spot-delete-btn:hover:not(:disabled) {
+  background: rgba(217, 74, 74, 0.18);
+  color: #f07575;
+}
+
+.spot-delete-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.spots-footer-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.spots-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background: #232323;
+  color: var(--text-secondary, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 100ms ease,
+    color 100ms ease,
+    border-color 100ms ease;
+}
+
+.spots-clear-btn:hover:not(:disabled) {
+  background: rgba(217, 74, 74, 0.15);
+  border-color: rgba(217, 74, 74, 0.45);
+  color: #f08080;
+}
+
+.spots-clear-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}

@@ -1,0 +1,178 @@
+pub mod commands;
+pub mod db;
+pub mod imaging;
+pub mod migrations;
+pub mod models;
+pub mod raw;
+pub mod smart_collections;
+pub mod xmp;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tauri::{Emitter, Manager, WindowEvent};
+
+use crate::commands::{AppState, CatalogService};
+
+/// Tauri event emitted on the first `CloseRequested` event so the frontend can
+/// flush any pending debounced Develop edits to SQLite before the window exits.
+pub const FLUSH_BEFORE_CLOSE_EVENT: &str = "dk://flush-before-close";
+
+/// Safety timeout (ms) before forcing window close if the WebView does not
+/// acknowledge `confirm_close_ready`, ensuring the app can never hang on quit.
+pub const CLOSE_FLUSH_TIMEOUT_MS: u64 = 400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseFlushAction {
+    AllowImmediateClose,
+    StartFlush,
+    AlreadyFlushing,
+}
+
+/// Lock-free state machine coordinating the one-shot `CloseRequested` ->
+/// `"dk://flush-before-close"` -> `confirm_close_ready` (or 400ms timeout) handshake.
+#[derive(Debug, Default)]
+pub struct CloseFlushState {
+    flush_requested: AtomicBool,
+    allow_close: AtomicBool,
+}
+
+impl CloseFlushState {
+    pub fn begin_close_flush(&self) -> CloseFlushAction {
+        if self.allow_close.load(Ordering::Acquire) {
+            return CloseFlushAction::AllowImmediateClose;
+        }
+        if !self.flush_requested.swap(true, Ordering::AcqRel) {
+            CloseFlushAction::StartFlush
+        } else {
+            CloseFlushAction::AlreadyFlushing
+        }
+    }
+
+    /// Marks the flush acknowledged by the frontend. Returns `true` iff this call
+    /// transitioned `allow_close` from `false` -> `true` and should trigger `window.close()`.
+    pub fn acknowledge_flush(&self) -> bool {
+        if !self.flush_requested.load(Ordering::Acquire) {
+            return false;
+        }
+        !self.allow_close.swap(true, Ordering::AcqRel)
+    }
+
+    /// Marks the safety timeout expired. Returns `true` iff the frontend has not
+    /// already acknowledged and the caller should trigger `window.close()`.
+    pub fn expire_timeout(&self) -> bool {
+        !self.allow_close.swap(true, Ordering::AcqRel)
+    }
+
+    /// Marks close allowed immediately (e.g., if emitting the flush event failed).
+    pub fn force_allow_close(&self) {
+        self.allow_close.store(true, Ordering::Release);
+    }
+}
+
+#[tauri::command]
+pub fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlushState>) {
+    if state.acknowledge_flush() {
+        let _ = window.close();
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("darkknight"));
+            let db_path = data_dir.join("catalog.db");
+            let cache_dir = data_dir.join("cache");
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let _ = app.asset_protocol_scope().allow_directory(&cache_dir, true);
+
+            let service = CatalogService::new(db_path, cache_dir).map_err(std::io::Error::other)?;
+
+            app.manage(AppState(Arc::new(service)));
+            app.manage(CloseFlushState::default());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let flush_state = window.app_handle().state::<CloseFlushState>();
+                match flush_state.begin_close_flush() {
+                    CloseFlushAction::AllowImmediateClose => {}
+                    CloseFlushAction::AlreadyFlushing => {
+                        api.prevent_close();
+                    }
+                    CloseFlushAction::StartFlush => {
+                        api.prevent_close();
+                        if window.emit(FLUSH_BEFORE_CLOSE_EVENT, ()).is_err() {
+                            flush_state.force_allow_close();
+                            let _ = window.close();
+                            return;
+                        }
+                        let win_clone = window.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(CLOSE_FLUSH_TIMEOUT_MS));
+                            let state = win_clone.app_handle().state::<CloseFlushState>();
+                            if state.expire_timeout() {
+                                let _ = win_clone.close();
+                            }
+                        });
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            confirm_close_ready,
+            commands::import_folder,
+            commands::list_photos,
+            commands::get_photo_thumbnail,
+            commands::get_photo_preview,
+            commands::update_photo_metadata,
+            commands::update_photo_edits,
+            commands::reset_photo_edits,
+            commands::export_photo,
+            commands::delete_photo_from_catalog,
+            commands::list_presets,
+            commands::create_preset,
+            commands::delete_preset,
+            commands::list_snapshots,
+            commands::create_snapshot,
+            commands::delete_snapshot,
+            commands::create_virtual_copy,
+            commands::export_batch,
+            commands::list_collections,
+            commands::create_collection,
+            commands::delete_collection,
+            commands::add_to_collection,
+            commands::remove_from_collection,
+            commands::list_keywords,
+            commands::add_keywords,
+            commands::remove_keyword,
+            commands::list_smart_collections,
+            commands::create_smart_collection,
+            commands::delete_smart_collection,
+            commands::export_xmp_sidecar,
+            commands::import_xmp_sidecar,
+            commands::list_export_presets,
+            commands::create_export_preset,
+            commands::delete_export_preset,
+            commands::enhance_photo_super_res,
+            commands::sync_photo_edits_batch,
+            commands::backup_catalog,
+            commands::restore_catalog,
+            commands::export_xmp_sidecars_batch,
+            commands::update_photo_iptc_batch,
+            commands::scan_catalog_duplicates_and_integrity,
+            commands::export_contact_sheet,
+            commands::shift_capture_time_batch,
+            commands::stack_photos,
+            commands::unstack_photos,
+            commands::auto_stack_by_capture_time,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running DarkKnight Tauri application");
+}

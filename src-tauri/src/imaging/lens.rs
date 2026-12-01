@@ -1,0 +1,413 @@
+use image::{DynamicImage, RgbImage, RgbaImage};
+use rayon::prelude::*;
+
+use crate::imaging::color_math::smoothstep;
+use crate::models::EditSettings;
+
+const INV_255: f32 = 1.0 / 255.0;
+
+#[inline]
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Computes radial lens-distorted UV coordinates per Section 4.1.
+/// Uses auto-scale compensation when `k < 0` so corners never expose black borders.
+#[inline]
+pub fn warp_lens_uv(u: f32, v: f32, lens_distortion: f32) -> (f32, f32) {
+    if lens_distortion == 0.0 {
+        return (u, v);
+    }
+    let px = (u - 0.5) * 2.0;
+    let py = (v - 0.5) * 2.0;
+    let r2 = px * px + py * py;
+    let k = (lens_distortion / 100.0) * 0.25;
+    let scale = if k < 0.0 { 1.0 / (1.0 + k * 2.0) } else { 1.0 };
+    let factor = (1.0 + k * r2) * scale;
+    let uw = (px * factor * 0.5 + 0.5).clamp(0.0, 1.0);
+    let vw = (py * factor * 0.5 + 0.5).clamp(0.0, 1.0);
+    (uw, vw)
+}
+
+/// Resolution-normalized Edge-Gated Defringe neighbor tap radius (`ARCH-049`):
+/// `rad = max(1, round(0.0015 * max(width, height)))`.
+#[inline]
+pub fn defringe_radius_px(width: usize, height: usize) -> usize {
+    (0.0015 * width.max(height) as f32).round().max(1.0) as usize
+}
+
+/// Applies pre-crop optical Lens Vignette to an RGB pixel `[0..1]`.
+#[inline]
+pub fn apply_lens_vignette_px(
+    mut r: f32,
+    mut g: f32,
+    mut b: f32,
+    u: f32,
+    v: f32,
+    lens_vignette: f32,
+) -> (f32, f32, f32) {
+    if lens_vignette != 0.0 {
+        let px = (u - 0.5) * 2.0;
+        let py = (v - 0.5) * 2.0;
+        let r2 = px * px + py * py;
+        let gain = (1.0 + (lens_vignette / 100.0) * 0.65 * (r2 * 0.5).clamp(0.0, 1.0)).max(0.1);
+        r = (r * gain).clamp(0.0, 1.0);
+        g = (g * gain).clamp(0.0, 1.0);
+        b = (b * gain).clamp(0.0, 1.0);
+    }
+    (r, g, b)
+}
+
+/// Deepening Sprint D11 (`ARCH-049`): Edge-Gated Purple & Green Axial Optical Defringe (`process_version >= 2`).
+/// Preserves flat purple/green subjects (`edge_contrast <= 0.08` -> `edge_gate == 0.0`) while selectively
+/// desaturating backlit purple and green axial chromatic fringes along high-contrast edges.
+#[inline]
+pub fn apply_lens_defringe_v2_px(
+    r: f32,
+    g: f32,
+    b: f32,
+    lens_defringe: f32,
+    edge_contrast: f32,
+) -> (f32, f32, f32) {
+    if lens_defringe <= 0.0 {
+        return (r, g, b);
+    }
+    let edge_gate = smoothstep(0.08, 0.28, edge_contrast);
+    if edge_gate <= 0.0 {
+        return (r, g, b);
+    }
+    let purple_fringe = (r.min(b) - g).clamp(0.0, 1.0);
+    let green_fringe = (g - r.max(b)).clamp(0.0, 1.0);
+    let fringe = purple_fringe.max(green_fringe * 0.85);
+    if fringe <= 0.0 {
+        return (r, g, b);
+    }
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let desat_amt = (fringe * 4.0 * (lens_defringe / 100.0) * edge_gate).clamp(0.0, 1.0);
+    (
+        (r + (lum - r) * desat_amt).clamp(0.0, 1.0),
+        (g + (lum - g) * desat_amt).clamp(0.0, 1.0),
+        (b + (lum - b) * desat_amt).clamp(0.0, 1.0),
+    )
+}
+
+/// Applies pre-crop optical Lens Vignette and legacy Sprint 6 (`process_version <= 1`) global
+/// Purple/Magenta Defringe to an RGB pixel `[0..1]`.
+#[inline]
+pub fn apply_lens_color_px(
+    r: f32,
+    g: f32,
+    b: f32,
+    u: f32,
+    v: f32,
+    lens_vignette: f32,
+    lens_defringe: f32,
+) -> (f32, f32, f32) {
+    let (mut r, mut g, mut b) = apply_lens_vignette_px(r, g, b, u, v, lens_vignette);
+
+    if lens_defringe > 0.0 {
+        let fringe = (r.min(b) - g).clamp(0.0, 1.0);
+        if fringe > 0.0 {
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let desat = (fringe * 3.5 * (lens_defringe / 100.0)).clamp(0.0, 1.0);
+            r = (r + (lum - r) * desat).clamp(0.0, 1.0);
+            g = (g + (lum - g) * desat).clamp(0.0, 1.0);
+            b = (b + (lum - b) * desat).clamp(0.0, 1.0);
+        }
+    }
+
+    (r, g, b)
+}
+
+/// Applies spatial Edge-Gated Purple & Green Axial Defringe (`ARCH-049`) across an 8-bit RGB/RGBA buffer.
+pub fn apply_edge_gated_defringe_u8(
+    raw: &mut Vec<u8>,
+    w: usize,
+    h: usize,
+    ch: usize,
+    lens_defringe: f32,
+) {
+    if w == 0 || h == 0 || ch < 3 || lens_defringe <= 0.0 {
+        return;
+    }
+    let stride = w * ch;
+    let rad = defringe_radius_px(w, h);
+    let (w_max, h_max) = (w - 1, h - 1);
+    let src: &[u8] = raw;
+    let mut dst = vec![0u8; raw.len()];
+
+    let lum_u8 = |idx: usize| -> f32 {
+        (0.2126 * src[idx] as f32 + 0.7152 * src[idx + 1] as f32 + 0.0722 * src[idx + 2] as f32)
+            * INV_255
+    };
+
+    dst.par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let row = y * stride;
+            let row_n = y.saturating_sub(rad) * stride;
+            let row_s = (y + rad).min(h_max) * stride;
+            for x in 0..w {
+                let i = x * ch;
+                let iw = x.saturating_sub(rad) * ch;
+                let ie = (x + rad).min(w_max) * ch;
+                let edge_contrast = (lum_u8(row + ie) - lum_u8(row + iw))
+                    .abs()
+                    .max((lum_u8(row_n + i) - lum_u8(row_s + i)).abs());
+                let (r, g, b) = apply_lens_defringe_v2_px(
+                    src[row + i] as f32 * INV_255,
+                    src[row + i + 1] as f32 * INV_255,
+                    src[row + i + 2] as f32 * INV_255,
+                    lens_defringe,
+                    edge_contrast,
+                );
+                dst_row[i] = to_u8(r);
+                dst_row[i + 1] = to_u8(g);
+                dst_row[i + 2] = to_u8(b);
+                if ch == 4 {
+                    dst_row[i + 3] = src[row + i + 3];
+                }
+            }
+        });
+    *raw = dst;
+}
+
+/// Applies spatial Edge-Gated Purple & Green Axial Defringe (`ARCH-049`) across a 3-channel `f32` HDR buffer.
+pub fn apply_edge_gated_defringe_f32(buf: &mut Vec<f32>, w: usize, h: usize, lens_defringe: f32) {
+    if w == 0 || h == 0 || lens_defringe <= 0.0 {
+        return;
+    }
+    let stride = w * 3;
+    let rad = defringe_radius_px(w, h);
+    let (w_max, h_max) = (w - 1, h - 1);
+    let src: &[f32] = buf;
+    let mut dst = vec![0.0_f32; buf.len()];
+
+    let lum_f32 =
+        |idx: usize| -> f32 { 0.2126 * src[idx] + 0.7152 * src[idx + 1] + 0.0722 * src[idx + 2] };
+
+    dst.par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let row = y * stride;
+            let row_n = y.saturating_sub(rad) * stride;
+            let row_s = (y + rad).min(h_max) * stride;
+            for x in 0..w {
+                let i = x * 3;
+                let iw = x.saturating_sub(rad) * 3;
+                let ie = (x + rad).min(w_max) * 3;
+                let edge_contrast = (lum_f32(row + ie) - lum_f32(row + iw))
+                    .abs()
+                    .max((lum_f32(row_n + i) - lum_f32(row_s + i)).abs());
+                let (r, g, b) = apply_lens_defringe_v2_px(
+                    src[row + i],
+                    src[row + i + 1],
+                    src[row + i + 2],
+                    lens_defringe,
+                    edge_contrast,
+                );
+                dst_row[i] = r;
+                dst_row[i + 1] = g;
+                dst_row[i + 2] = b;
+            }
+        });
+    *buf = dst;
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn sample_bilinear_channel(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    ch: usize,
+    stride: usize,
+    u: f32,
+    v: f32,
+    c: usize,
+) -> f32 {
+    let sx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+    let sy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+    let x0 = sx.floor() as usize;
+    let y0 = sy.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = sx - x0 as f32;
+    let fy = sy - y0 as f32;
+    let inv_fx = 1.0 - fx;
+    let inv_fy = 1.0 - fy;
+
+    let i00 = y0 * stride + x0 * ch + c;
+    let i10 = y0 * stride + x1 * ch + c;
+    let i01 = y1 * stride + x0 * ch + c;
+    let i11 = y1 * stride + x1 * ch + c;
+
+    let top = src[i00] as f32 * inv_fx + src[i10] as f32 * fx;
+    let bot = src[i01] as f32 * inv_fx + src[i11] as f32 * fx;
+    (top * inv_fy + bot * fy) * INV_255
+}
+
+#[inline]
+fn sample_bilinear_rgb(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    ch: usize,
+    stride: usize,
+    u: f32,
+    v: f32,
+) -> (f32, f32, f32, u8) {
+    let sx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+    let sy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+    let x0 = sx.floor() as usize;
+    let y0 = sy.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = sx - x0 as f32;
+    let fy = sy - y0 as f32;
+    let inv_fx = 1.0 - fx;
+    let inv_fy = 1.0 - fy;
+
+    let i00 = y0 * stride + x0 * ch;
+    let i10 = y0 * stride + x1 * ch;
+    let i01 = y1 * stride + x0 * ch;
+    let i11 = y1 * stride + x1 * ch;
+
+    let interp = |c: usize| -> f32 {
+        let top = src[i00 + c] as f32 * inv_fx + src[i10 + c] as f32 * fx;
+        let bot = src[i01 + c] as f32 * inv_fx + src[i11 + c] as f32 * fx;
+        top * inv_fy + bot * fy
+    };
+
+    let r = interp(0) * INV_255;
+    let g = interp(1) * INV_255;
+    let b = interp(2) * INV_255;
+    let a = if ch == 4 {
+        interp(3).round().clamp(0.0, 255.0) as u8
+    } else {
+        255
+    };
+    (r, g, b, a)
+}
+
+fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &EditSettings) {
+    if w == 0 || h == 0 || !e.has_lens_edits() {
+        return;
+    }
+
+    let stride = w * ch;
+    let inv_w = 1.0 / (w as f32);
+    let inv_h = 1.0 / (h as f32);
+    let dist = e.lens_distortion as f32;
+    let ca = (e.lens_chromatic_aberration as f32 / 100.0) * 0.006;
+    let vig = e.lens_vignette as f32;
+    let defringe = e.lens_defringe as f32;
+    let use_v2_defringe = e.process_version >= 2 && defringe > 0.0;
+    let inline_defringe = if use_v2_defringe { 0.0 } else { defringe };
+
+    if dist == 0.0 && ca == 0.0 {
+        if vig != 0.0 || inline_defringe > 0.0 {
+            // Pure color-domain optical pass (Lens Vignette + legacy v1 Defringe): zero-allocation in-place!
+            raw.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
+                let v = (y as f32 + 0.5) * inv_h;
+                for x in 0..w {
+                    let i = x * ch;
+                    let u = (x as f32 + 0.5) * inv_w;
+                    let (r, g, b) = apply_lens_color_px(
+                        row[i] as f32 * INV_255,
+                        row[i + 1] as f32 * INV_255,
+                        row[i + 2] as f32 * INV_255,
+                        u,
+                        v,
+                        vig,
+                        inline_defringe,
+                    );
+                    row[i] = to_u8(r);
+                    row[i + 1] = to_u8(g);
+                    row[i + 2] = to_u8(b);
+                }
+            });
+        }
+        if use_v2_defringe {
+            apply_edge_gated_defringe_u8(raw, w, h, ch, defringe);
+        }
+        return;
+    }
+
+    let src: &[u8] = raw;
+    let mut dst = vec![0u8; raw.len()];
+    dst.par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let v = (y as f32 + 0.5) * inv_h;
+            for x in 0..w {
+                let u = (x as f32 + 0.5) * inv_w;
+                let (uw, vw) = warp_lens_uv(u, v, dist);
+
+                let (r, g, b, a) = if ca != 0.0 {
+                    let ur = ((uw - 0.5) * (1.0 + ca) + 0.5).clamp(0.0, 1.0);
+                    let vr = ((vw - 0.5) * (1.0 + ca) + 0.5).clamp(0.0, 1.0);
+                    let ub = ((uw - 0.5) * (1.0 - ca) + 0.5).clamp(0.0, 1.0);
+                    let vb = ((vw - 0.5) * (1.0 - ca) + 0.5).clamp(0.0, 1.0);
+
+                    let r = sample_bilinear_channel(src, w, h, ch, stride, ur, vr, 0);
+                    let g = sample_bilinear_channel(src, w, h, ch, stride, uw, vw, 1);
+                    let b = sample_bilinear_channel(src, w, h, ch, stride, ub, vb, 2);
+                    let a = if ch == 4 {
+                        to_u8(sample_bilinear_channel(src, w, h, ch, stride, uw, vw, 3))
+                    } else {
+                        255
+                    };
+                    (r, g, b, a)
+                } else {
+                    sample_bilinear_rgb(src, w, h, ch, stride, uw, vw)
+                };
+
+                let (r, g, b) = apply_lens_color_px(r, g, b, u, v, vig, inline_defringe);
+                let out_i = x * ch;
+                dst_row[out_i] = to_u8(r);
+                dst_row[out_i + 1] = to_u8(g);
+                dst_row[out_i + 2] = to_u8(b);
+                if ch == 4 {
+                    dst_row[out_i + 3] = a;
+                }
+            }
+        });
+
+    *raw = dst;
+    if use_v2_defringe {
+        apply_edge_gated_defringe_u8(raw, w, h, ch, defringe);
+    }
+}
+
+/// Applies pre-crop Optical Lens Corrections (Distortion, Chromatic Aberration,
+/// Optical Vignette, and Purple/Magenta Defringe) to an owned `DynamicImage`.
+pub(crate) fn apply_lens_corrections_owned(img: DynamicImage, e: &EditSettings) -> DynamicImage {
+    let clamped = e.clamped();
+    if !clamped.has_lens_edits() || img.width() == 0 || img.height() == 0 {
+        return img;
+    }
+
+    if img.color().has_alpha() {
+        let buf = img.into_rgba8();
+        let (w, h) = buf.dimensions();
+        let mut raw = buf.into_raw();
+        process_lens_buffer(&mut raw, w as usize, h as usize, 4, &clamped);
+        DynamicImage::ImageRgba8(
+            RgbaImage::from_raw(w, h, raw).expect("lens RGBA buffer size mismatch"),
+        )
+    } else {
+        let buf = img.into_rgb8();
+        let (w, h) = buf.dimensions();
+        let mut raw = buf.into_raw();
+        process_lens_buffer(&mut raw, w as usize, h as usize, 3, &clamped);
+        DynamicImage::ImageRgb8(
+            RgbImage::from_raw(w, h, raw).expect("lens RGB buffer size mismatch"),
+        )
+    }
+}
+
+/// Borrowed convenience wrapper for applying pre-crop Optical Lens Corrections.
+pub fn apply_lens_corrections(img: &DynamicImage, e: &EditSettings) -> DynamicImage {
+    apply_lens_corrections_owned(img.clone(), e)
+}

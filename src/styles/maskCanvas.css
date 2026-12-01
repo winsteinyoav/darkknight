@@ -1,0 +1,282 @@
+/* ============================================================================
+   Sprint 5 — Interactive Mask Canvas Overlay (Linear / Radial / Luminance)
+   ============================================================================ */
+
+.mask-canvas-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  touch-action: none;
+}
+
+.mask-canvas-overlay.is-disabled {
+  opacity: 0.45;
+}
+
+.mask-overlay-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+
+/* Linear Gradient Vector Guides */
+.mask-axis-line {
+  stroke: rgba(255, 255, 255, 0.88);
+  stroke-width: 1.4;
+  stroke-dasharray: 5 4;
+}
+
+.mask-guide-line {
+  fill: none;
+  stroke-width: 1;
+}
+
+.mask-guide-strong {
+  stroke: rgba(76, 139, 245, 0.72);
+  stroke-dasharray: 6 4;
+}
+
+.mask-guide-mid {
+  stroke: rgba(255, 255, 255, 0.45);
+}
+
+.mask-guide-fade {
+  stroke: rgba(255, 255, 255, 0.58);
+  stroke-dasharray: 4 4;
+}
+
+/* Radial Gradient Vector Ellipses */
+.mask-radial-ellipse {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.9);
+  stroke-width: 1.4;
+  stroke-dasharray: 6 4;
+}
+
+.mask-radial-inner {
+  fill: none;
+  stroke: rgba(76, 139, 245, 0.72);
+  stroke-width: 1.1;
+  stroke-dasharray: 3 4;
+  transition: stroke 90ms ease, stroke-width 90ms ease;
+}
+
+.mask-radial-inner.is-dragging {
+  stroke: rgba(255, 255, 255, 0.94);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+/* Draggable Pins (Linear Start/End & Radial Center) */
+.mask-pin {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 90ms ease;
+}
+
+.mask-pin::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1.5px rgba(0, 0, 0, 0.8),
+    0 2px 6px rgba(0, 0, 0, 0.75);
+}
+
+.mask-pin-start::before,
+.mask-pin-center::before {
+  background: #4c8bf5;
+  border: 2.5px solid #ffffff;
+}
+
+.mask-pin-end::before {
+  background: rgba(20, 20, 20, 0.65);
+  border: 2.5px solid #ffffff;
+}
+
+.mask-pin:hover,
+.mask-pin:focus-visible {
+  transform: translate(-50%, -50%) scale(1.14);
+}
+
+.mask-pin.is-dragging {
+  cursor: grabbing;
+  transform: translate(-50%, -50%) scale(1.18);
+}
+
+/* Draggable Radial Radius Handles (East X & South Y) */
+.mask-radius-handle {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 90ms ease;
+}
+
+.mask-radius-handle::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #ffffff;
+  border: 1.5px solid #141414;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+.mask-radius-handle-x {
+  cursor: ew-resize;
+}
+
+.mask-radius-handle-y {
+  cursor: ns-resize;
+}
+
+.mask-radius-handle:hover::before,
+.mask-radius-handle.is-dragging::before {
+  background: #4c8bf5;
+  border-color: #ffffff;
+}
+
+.mask-radius-handle:hover,
+.mask-radius-handle:focus-visible {
+  transform: translate(-50%, -50%) scale(1.15);
+}
+
+/* Draggable Inner Radial Feather Ring Diamond Handle */
+.mask-feather-handle {
+  position: absolute;
+  z-index: 3;
+  width: 20px;
+  height: 20px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: ns-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  transition: transform 90ms ease;
+}
+
+.mask-feather-handle::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 1.5px;
+  transform: rotate(45deg);
+  background: #4c8bf5;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  transition: background 90ms ease, border-color 90ms ease;
+}
+
+.mask-feather-handle:hover::before,
+.mask-feather-handle.is-dragging::before {
+  background: #ef4444;
+  border-color: #ffffff;
+}
+
+.mask-feather-handle:hover,
+.mask-feather-handle:focus-visible {
+  transform: translate(-50%, -50%) scale(1.16);
+}
+
+.mask-feather-handle.is-dragging {
+  cursor: grabbing;
+  transform: translate(-50%, -50%) scale(1.2);
+}
+
+/* Live Drag HUD Readout Pill (Feather / Angle / Radius) */
+.mask-drag-hud {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  z-index: 5;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f3f4f6;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+}
+
+.mask-drag-hud-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
+}
+
+/* Luminance Range HUD Pill */
+.mask-luma-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e6e6e6;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.mask-luma-hud-sep {
+  color: #6b7280;
+}
+
+.mask-luma-hud-hint {
+  color: #f87171;
+  font-weight: 500;
+}
+
+/* Develop Toolbar Ruby-Red Overlay Active Accent */
+.btn-mask-overlay-active {
+  background: rgba(230, 46, 46, 0.24) !important;
+  border-color: #e62e2e !important;
+  color: #ffd5d5 !important;
+}
+
+.btn-mask-overlay-active:hover {
+  background: rgba(230, 46, 46, 0.34) !important;
+}

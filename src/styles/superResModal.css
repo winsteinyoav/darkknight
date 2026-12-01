@@ -1,0 +1,526 @@
+/* ============================================================================
+   Sprint 10 — AI Super Resolution (2× / 4×) Modal & Night Denoise Controls
+   Calibrated Neutral Darkroom Palette (#141414–#3a3a3a, #4c8bf5 accent)
+   ============================================================================ */
+
+/* --------------------------------------------------------------------------
+   Super Resolution Modal
+   -------------------------------------------------------------------------- */
+
+.super-res-backdrop {
+  z-index: 120;
+}
+
+.super-res-modal-card {
+  max-width: 780px;
+  background: #1b1b1b;
+  border: 1px solid #3a3a3a;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
+}
+
+.super-res-header {
+  background: #202020;
+  border-bottom: 1px solid #323232;
+  padding: 12px 16px;
+}
+
+.super-res-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.super-res-accent-icon {
+  color: var(--accent, #4c8bf5);
+  flex-shrink: 0;
+}
+
+.super-res-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: #262626;
+  border: 1px solid #3a3a3a;
+  color: #b4b4b4;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.super-res-engine-badge.is-onnx {
+  background: rgba(76, 139, 245, 0.14);
+  border-color: rgba(76, 139, 245, 0.55);
+  color: #9ec0ff;
+}
+
+.super-res-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(250px, 1fr);
+  gap: 16px;
+  padding: 16px;
+  background: #181818;
+}
+
+@media (max-width: 720px) {
+  .super-res-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Live 1× vs 2×/4× Interactive Split Preview */
+.super-res-preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.super-res-preview-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 448 / 304;
+  background: #121212;
+  border: 1px solid #333333;
+  border-radius: 5px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+}
+
+.super-res-preview-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.super-res-preview-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.super-res-loupe-tag {
+  position: absolute;
+  top: 8px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(18, 18, 18, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #d8d8d8;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
+.super-res-loupe-tag.is-left {
+  left: 8px;
+}
+
+.super-res-loupe-tag.is-right {
+  right: 8px;
+  border-color: rgba(76, 139, 245, 0.48);
+  color: #b5d0ff;
+}
+
+.super-res-split-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #202020;
+  border: 1px solid #2f2f2f;
+  border-radius: 4px;
+}
+
+.super-res-split-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary, #9a9a9a);
+  white-space: nowrap;
+}
+
+.super-res-split-range {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.super-res-split-pct {
+  font-size: 10.5px;
+  color: #cfcfcf;
+  min-width: 30px;
+  text-align: right;
+}
+
+/* Right Controls Column */
+.super-res-controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.super-res-dims-card {
+  padding: 9px 11px;
+  background: #202020;
+  border: 1px solid #323232;
+  border-radius: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.super-res-dims-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.super-res-file-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary, #e0e0e0);
+}
+
+.super-res-dims-readout {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: 0.01em;
+}
+
+.super-res-non-destructive-note {
+  font-size: 10.5px;
+  color: var(--success, #4caf6e);
+}
+
+/* 2× / 4× Scale Toggle Grid */
+.super-res-scale-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.super-res-scale-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 10px;
+  background: #242424;
+  border: 1px solid #3a3a3a;
+  border-radius: 5px;
+  color: #b0b0b0;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
+}
+
+.super-res-scale-btn:hover:not(:disabled) {
+  background: #2d2d2d;
+  border-color: #4f4f4f;
+  color: #e6e6e6;
+}
+
+.super-res-scale-btn.is-active {
+  background: rgba(76, 139, 245, 0.16);
+  border-color: var(--accent, #4c8bf5);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(76, 139, 245, 0.25);
+}
+
+.super-res-scale-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.super-res-scale-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.super-res-scale-sub {
+  font-size: 10px;
+  color: var(--text-secondary, #9a9a9a);
+}
+
+.super-res-scale-btn.is-active .super-res-scale-sub {
+  color: #a9c7ff;
+}
+
+.super-res-slider-field {
+  gap: 5px;
+}
+
+/* Local ONNX Model Drop-In Box */
+.super-res-onnx-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  background: #1f1f1f;
+  border: 1px solid #303030;
+  border-radius: 5px;
+}
+
+.super-res-onnx-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.super-res-onnx-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  background: transparent;
+  border: 1px solid #3a3a3a;
+  border-radius: 3px;
+  color: #a0a0a0;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.super-res-onnx-clear:hover:not(:disabled) {
+  background: #2d2d2d;
+  color: #e6e6e6;
+}
+
+.super-res-onnx-dropzone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px;
+  background: #161616;
+  border: 1px dashed #424242;
+  border-radius: 4px;
+  color: #b8b8b8;
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.super-res-onnx-dropzone:hover {
+  border-color: var(--accent, #4c8bf5);
+  background: #1b1f27;
+  color: #e4e4e4;
+}
+
+.super-res-onnx-file-input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.super-res-onnx-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.super-res-onnx-status.is-valid {
+  color: #7cc994;
+}
+
+.super-res-onnx-status.is-error {
+  color: #ef8686;
+}
+
+.super-res-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  background: rgba(217, 74, 74, 0.14);
+  border: 1px solid rgba(217, 74, 74, 0.5);
+  color: #f39393;
+  font-size: 11px;
+}
+
+.super-res-footer {
+  background: #1e1e1e;
+  border-top: 1px solid #323232;
+}
+
+.super-res-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@keyframes superResSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.super-res-spin {
+  animation: superResSpin 0.9s linear infinite;
+}
+
+/* --------------------------------------------------------------------------
+   Night Denoise Controls (Mounted inside NoiseReductionSection)
+   -------------------------------------------------------------------------- */
+
+.night-denoise-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #303030;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.night-denoise-header {
+  display: flex;
+  align-items: center;
+}
+
+.night-denoise-preset-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 4px;
+  border: 1px solid #3d485d;
+  background: linear-gradient(180deg, #252c3b 0%, #1d2330 100%);
+  color: #d6e3ff;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    color 120ms ease;
+}
+
+.night-denoise-preset-btn:hover:not(:disabled) {
+  border-color: var(--accent, #4c8bf5);
+  background: linear-gradient(180deg, #2b364c 0%, #222a3c 100%);
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.25);
+}
+
+.night-denoise-preset-btn.is-active {
+  border-color: var(--accent, #4c8bf5);
+  background: rgba(76, 139, 245, 0.2);
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(76, 139, 245, 0.22);
+}
+
+.night-denoise-preset-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.night-denoise-moon-icon {
+  color: #8cb6ff;
+  flex-shrink: 0;
+}
+
+.night-mode-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.night-mode-toggle-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary, #9a9a9a);
+}
+
+.night-denoise-section.is-night-active .night-mode-toggle-label {
+  color: var(--text-primary, #e0e0e0);
+}
+
+.night-mode-switch {
+  position: relative;
+  width: 30px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid #444444;
+  background: #1a1a1a;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.night-mode-switch.is-on {
+  background: rgba(76, 139, 245, 0.85);
+  border-color: var(--accent, #4c8bf5);
+}
+
+.night-mode-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.night-mode-switch-thumb {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #d8d8d8;
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.night-mode-switch.is-on .night-mode-switch-thumb {
+  transform: translateX(14px);
+  background: #ffffff;
+}
+
+.night-denoise-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slider-track-nr-detail {
+  background: linear-gradient(90deg, #323232 0%, #506684 55%, #7ca4dc 100%);
+  height: 4px;
+  border-radius: 2px;
+}
+
+.slider-track-nr-smoothness {
+  background: linear-gradient(90deg, #323232 0%, #4b5d82 50%, #7d62a3 100%);
+  height: 4px;
+  border-radius: 2px;
+}

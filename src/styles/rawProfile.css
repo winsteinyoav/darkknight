@@ -1,0 +1,171 @@
+/* ============================================================================
+   Sprint 09 — RAW & Camera Profile Banner (Develop Right Panel)
+   Calibrated Neutral Darkroom Palette (#1c1c1c–#3a3a3a) + Subtle CR3 Accent
+   ============================================================================ */
+
+.raw-profile-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px 10px;
+  background: #1f1f1f;
+  border-bottom: 1px solid var(--border-subtle, #3a3a3a);
+}
+
+.raw-profile-panel.is-raw-source {
+  background: linear-gradient(180deg, #22201d 0%, #1e1e1e 100%);
+}
+
+.raw-profile-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.raw-format-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.3;
+  text-transform: uppercase;
+  border: 1px solid #3a3a3a;
+  background: #2b2b2b;
+  color: #c8c8c8;
+  white-space: nowrap;
+}
+
+.raw-format-pill.is-cr3 {
+  background: #383226;
+  border-color: rgba(217, 164, 65, 0.45);
+  color: #e4b558;
+}
+
+.raw-format-pill.is-raw {
+  background: #242d3a;
+  border-color: rgba(76, 139, 245, 0.42);
+  color: #79abff;
+}
+
+.raw-bitdepth-indicator {
+  font-size: 10px;
+  color: var(--text-secondary, #9a9a9a);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.raw-camera-readout {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-primary, #e0e0e0);
+  min-width: 0;
+}
+
+.raw-camera-icon {
+  flex: 0 0 auto;
+  color: var(--text-secondary, #9a9a9a);
+}
+
+.raw-profile-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 1px;
+}
+
+.raw-profile-label {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary, #9a9a9a);
+  cursor: pointer;
+}
+
+.raw-profile-label:hover {
+  color: var(--text-primary, #e0e0e0);
+}
+
+.raw-profile-select-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.raw-profile-select {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 22px 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background-color: #1c1c1c;
+  color: var(--text-primary, #e0e0e0);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.raw-profile-select:hover:not(:disabled) {
+  background-color: #252525;
+  border-color: #4f4f4f;
+}
+
+.raw-profile-select:focus-visible {
+  border-color: var(--accent, #4c8bf5);
+  box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.35);
+}
+
+.raw-profile-select.is-modified {
+  border-color: rgba(76, 139, 245, 0.55);
+  color: #ffffff;
+}
+
+.raw-profile-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.raw-profile-select option {
+  background-color: #242424;
+  color: #e0e0e0;
+}
+
+.raw-profile-reset-btn {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle, #3a3a3a);
+  background: #262626;
+  color: var(--text-secondary, #9a9a9a);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.raw-profile-reset-btn:hover:not(:disabled) {
+  background: #333333;
+  color: var(--text-primary, #e0e0e0);
+}
+
+.raw-profile-reset-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

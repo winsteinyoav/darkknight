@@ -1,0 +1,627 @@
+/* ============================================================================
+   Loupe & Develop Stage
+   ============================================================================ */
+
+.loupe-stage,
+.develop-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.develop-stage {
+  container-type: inline-size;
+  container-name: develop-stage;
+}
+
+.loupe-canvas-wrap,
+.develop-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 24px;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.stage-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.55);
+  background: #141414;
+}
+
+.stage-nav-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 52px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(28, 28, 28, 0.72);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 5;
+}
+
+.stage-nav-arrow:hover:not(:disabled) {
+  background: rgba(56, 56, 56, 0.9);
+}
+
+.stage-nav-arrow:disabled {
+  opacity: 0.22;
+  cursor: default;
+}
+
+.stage-nav-left {
+  left: 14px;
+}
+
+.stage-nav-right {
+  right: 14px;
+}
+
+.before-badge {
+  position: absolute;
+  top: 16px;
+  left: 18px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: rgba(20, 20, 20, 0.86);
+  border: 1px solid var(--accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.stage-bottom-toolbar {
+  height: 38px;
+  min-height: 38px;
+  min-width: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.stage-bottom-toolbar .dk-btn {
+  flex-shrink: 0;
+}
+
+.stage-bottom-toolbar .toolbar-group {
+  flex-shrink: 0;
+}
+
+.stage-bottom-toolbar .toolbar-divider {
+  flex-shrink: 0;
+}
+
+.develop-readout {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
+.develop-readout-filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
+.toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+}
+
+.toolbar-spacer {
+  flex: 1;
+}
+
+.toolbar-icon-btn,
+.toolbar-star-btn {
+  width: 26px;
+  height: 24px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.toolbar-icon-btn:hover,
+.toolbar-star-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.toolbar-icon-btn.is-active {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+  color: #ffffff;
+}
+
+.toolbar-star-btn.is-filled {
+  color: #e2c056;
+}
+
+.stage-counter {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.develop-readout {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.readout-sep {
+  opacity: 0.45;
+}
+
+.renderer-pill {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+/* ============================================================================
+   Develop Right Panel — Histogram & Basic Sliders
+   ============================================================================ */
+
+.histogram-section {
+  padding: 10px 12px 9px;
+}
+
+.histogram-box {
+  background: #1c1c1c;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.histogram-canvas {
+  display: block;
+  width: 100%;
+  height: 108px;
+}
+
+.histogram-zone-labels {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  padding: 3px 4px;
+  background: #181818;
+  border-top: 1px solid #2a2a2a;
+  font-size: 9px;
+  color: #777777;
+  text-align: center;
+  letter-spacing: 0.03em;
+}
+
+.develop-sliders-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.basic-panel-header {
+  padding: 8px 13px;
+  background: #202020;
+}
+
+.basic-panel-header .panel-section-header {
+  margin-bottom: 0;
+}
+
+.slider-group {
+  padding: 10px 13px 8px;
+}
+
+.slider-group-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 9px;
+}
+
+.slider-row {
+  margin-bottom: 10px;
+}
+
+.slider-row:last-child {
+  margin-bottom: 2px;
+}
+
+.slider-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.slider-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+
+.slider-row.is-modified .slider-label,
+.slider-label:hover {
+  color: var(--text-primary);
+}
+
+.slider-value {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  min-width: 44px;
+  text-align: right;
+  cursor: pointer;
+}
+
+.slider-row.is-modified .slider-value {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.slider-track-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 16px;
+}
+
+.slider-center-tick {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 1px;
+  height: 9px;
+  background: rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.slider-track-temperature {
+  background: linear-gradient(90deg, #3c78d8 0%, #6d6d6d 50%, #e09c38 100%);
+}
+
+.slider-track-tint {
+  background: linear-gradient(90deg, #43a065 0%, #6d6d6d 50%, #c852a8 100%);
+}
+
+.develop-reset-footer {
+  padding: 10px 13px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.develop-left-panel {
+  width: 248px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.develop-photo-strip {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #202020;
+  flex-shrink: 0;
+}
+
+.develop-strip-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.develop-strip-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.develop-accordions {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.history-list-body {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.preset-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 6px;
+}
+
+.preset-group:last-child {
+  margin-bottom: 0;
+}
+
+.preset-group-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #777777;
+  padding: 3px 8px 2px;
+}
+
+.history-row.is-redo-future {
+  opacity: 0.45;
+  color: var(--text-secondary);
+}
+
+.preset-category-tag {
+  font-size: 9.5px;
+  color: var(--text-secondary);
+  background: var(--bg-canvas);
+  border: 1px solid #333333;
+  border-radius: 3px;
+  padding: 0 5px;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   Sprint 2 — Basic Panel Auto / Copy / Paste Enhancements
+   ============================================================================ */
+
+.basic-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.auto-tone-btn {
+  height: 22px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.develop-footer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.15fr;
+  gap: 6px;
+}
+
+/* ============================================================================
+   Sprint 2 — Split-Screen Before / After Wipe
+   ============================================================================ */
+
+.develop-canvas-frame {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.split-label {
+  position: absolute;
+  top: 10px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  background: rgba(18, 18, 18, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.split-before-label {
+  left: 10px;
+}
+
+.split-after-label {
+  right: 10px;
+  border-color: var(--accent);
+}
+
+.split-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  margin-left: -9px;
+  cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 8;
+  touch-action: none;
+}
+
+.split-divider-line {
+  width: 2px;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+
+.split-divider-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(24, 24, 24, 0.92);
+  border: 1.5px solid #ffffff;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+}
+
+.split-divider:hover .split-divider-handle,
+.split-divider:focus .split-divider-handle {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* ============================================================================
+   Responsive Develop Toolbar & Sidebars (Zero-Overflow @ 1024x680)
+   ============================================================================ */
+
+@container develop-stage (max-width: 1380px) {
+  .stage-bottom-toolbar .develop-readout-dims,
+  .stage-bottom-toolbar .develop-readout-sep-dims {
+    display: none;
+  }
+}
+
+@container develop-stage (max-width: 1340px) {
+  .stage-bottom-toolbar {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .stage-bottom-toolbar .toolbar-btn-label {
+    display: none;
+  }
+
+  .stage-bottom-toolbar .dk-btn-sm {
+    padding: 0 6px;
+    min-width: 26px;
+    gap: 0;
+  }
+}
+
+@container develop-stage (max-width: 760px) {
+  .stage-bottom-toolbar .develop-readout {
+    display: none;
+  }
+
+  .stage-bottom-toolbar .toolbar-spacer {
+    display: none;
+  }
+}
+
+@container develop-stage (max-width: 580px) {
+  .stage-bottom-toolbar {
+    padding: 0 6px;
+    gap: 3px;
+  }
+
+  .stage-bottom-toolbar .dk-btn-sm {
+    padding: 0 5px;
+    min-width: 24px;
+  }
+
+  .stage-bottom-toolbar .toolbar-zoom-select {
+    padding: 0 3px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .develop-left-panel {
+    width: 204px;
+  }
+}
+
+/* ============================================================================
+   Sprint D5 — Soft-Proofing Print-CMYK Gamut Warning (Shift+S)
+   ============================================================================ */
+
+.btn-soft-proof-active {
+  background: rgba(235, 41, 199, 0.22);
+  border-color: rgba(235, 41, 199, 0.72);
+  color: #fce7f3;
+}
+
+.btn-soft-proof-active:hover:not(:disabled) {
+  background: rgba(235, 41, 199, 0.32);
+  border-color: rgba(244, 114, 182, 0.9);
+}
+
+.soft-proof-badge {
+  position: absolute;
+  top: 12px;
+  left: 18px;
+  z-index: 22;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 4px;
+  background: rgba(16, 16, 16, 0.92);
+  border: 1px solid rgba(235, 41, 199, 0.72);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65);
+  color: #fbcfe8;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  backdrop-filter: blur(4px);
+}
+
+.soft-proof-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #ff2bd6;
+  box-shadow: 0 0 8px rgba(255, 43, 214, 0.85);
+}

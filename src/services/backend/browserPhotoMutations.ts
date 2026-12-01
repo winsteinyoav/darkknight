@@ -1,0 +1,368 @@
+import {
+  AutoStackResult,
+  BatchEditUpdateItem,
+  BatchSyncEditsResult,
+  EditSettings,
+  IptcMetadata,
+  PhotoMetadataPatch,
+  PhotoRecord,
+  ShiftCaptureTimeInput,
+  ShiftCaptureTimeResult,
+  StackOperationResult,
+  createDefaultEditSettings,
+  normalizeEditSettings,
+  normalizeIptcMetadata,
+} from "../../types/darkknight";
+import type { BrowserBackendState } from "./browserState";
+import { BackendService, cloneRecord, generateUuid } from "./types";
+
+export type BrowserPhotoMutationMethods = Pick<
+  BackendService,
+  | "updatePhotoMetadata"
+  | "updatePhotoIptcBatch"
+  | "updatePhotoEdits"
+  | "syncPhotoEditsBatch"
+  | "resetPhotoEdits"
+  | "deletePhotoFromCatalog"
+  | "createVirtualCopy"
+  | "shiftCaptureTimeBatch"
+  | "stackPhotos"
+  | "unstackPhotos"
+  | "autoStackByCaptureTime"
+>;
+
+function cleanupSingletonStacks(catalog: PhotoRecord[]): void {
+  const counts = new Map<string, number>();
+  for (const photo of catalog) {
+    if (photo.stackId) {
+      counts.set(photo.stackId, (counts.get(photo.stackId) ?? 0) + 1);
+    }
+  }
+  for (let i = 0; i < catalog.length; i++) {
+    const sid = catalog[i].stackId;
+    if (sid && (counts.get(sid) ?? 0) < 2) {
+      catalog[i] = { ...catalog[i], stackId: null, stackOrder: 0 };
+    }
+  }
+}
+
+export function createBrowserPhotoMutationMethods(
+  state: BrowserBackendState
+): BrowserPhotoMutationMethods {
+  return {
+    async updatePhotoMetadata(
+      photoId: string,
+      patch: PhotoMetadataPatch
+    ): Promise<PhotoRecord> {
+      await state.ensureInitialized();
+      const idx = state.catalog.findIndex((p) => p.id === photoId);
+      if (idx === -1) throw new Error(`Photo not found: ${photoId}`);
+      const current = state.catalog[idx];
+      const next: PhotoRecord = {
+        ...current,
+        rating:
+          patch.rating !== undefined
+            ? Math.max(0, Math.min(5, Math.round(patch.rating)))
+            : current.rating,
+        flag: patch.flag !== undefined ? patch.flag : current.flag,
+        colorLabel:
+          patch.colorLabel !== undefined ? patch.colorLabel : current.colorLabel,
+      };
+      state.catalog[idx] = next;
+      state.persist();
+      return cloneRecord(next);
+    },
+
+    async updatePhotoIptcBatch(
+      photoIds: string[],
+      iptc: IptcMetadata
+    ): Promise<PhotoRecord[]> {
+      await state.ensureInitialized();
+      if (!Array.isArray(photoIds) || photoIds.length === 0) return [];
+      const cleanIptc = normalizeIptcMetadata(iptc);
+      const idSet = new Set(photoIds.filter((id) => typeof id === "string" && id.length > 0));
+      const updated: PhotoRecord[] = [];
+      for (let i = 0; i < state.catalog.length; i++) {
+        if (!idSet.has(state.catalog[i].id)) continue;
+        const next: PhotoRecord = { ...state.catalog[i], iptc: { ...cleanIptc } };
+        state.catalog[i] = next;
+        updated.push(cloneRecord(next));
+      }
+      if (updated.length > 0) state.persist();
+      return updated;
+    },
+
+    async updatePhotoEdits(
+      photoId: string,
+      edits: EditSettings
+    ): Promise<PhotoRecord> {
+      await state.ensureInitialized();
+      const idx = state.catalog.findIndex((p) => p.id === photoId);
+      if (idx === -1) throw new Error(`Photo not found: ${photoId}`);
+      const next: PhotoRecord = {
+        ...state.catalog[idx],
+        edits: normalizeEditSettings(edits),
+      };
+      state.catalog[idx] = next;
+      state.persist();
+      return cloneRecord(next);
+    },
+
+    async syncPhotoEditsBatch(
+      items: BatchEditUpdateItem[]
+    ): Promise<BatchSyncEditsResult> {
+      await state.ensureInitialized();
+      if (!Array.isArray(items) || items.length === 0) {
+        return { updatedCount: 0, photos: [] };
+      }
+      const indexById = new Map<string, number>();
+      for (let i = 0; i < state.catalog.length; i++) {
+        indexById.set(state.catalog[i].id, i);
+      }
+      const updatedById = new Map<string, PhotoRecord>();
+      for (const item of items) {
+        if (!item || typeof item.photoId !== "string") continue;
+        const idx = indexById.get(item.photoId);
+        if (idx === undefined) continue;
+        const next: PhotoRecord = {
+          ...state.catalog[idx],
+          edits: normalizeEditSettings(item.edits),
+        };
+        state.catalog[idx] = next;
+        updatedById.set(next.id, next);
+      }
+      if (updatedById.size > 0) state.persist();
+      const photos = Array.from(updatedById.values(), cloneRecord);
+      return { updatedCount: photos.length, photos };
+    },
+
+    async resetPhotoEdits(photoId: string): Promise<PhotoRecord> {
+      await state.ensureInitialized();
+      const idx = state.catalog.findIndex((p) => p.id === photoId);
+      if (idx === -1) throw new Error(`Photo not found: ${photoId}`);
+      const next: PhotoRecord = {
+        ...state.catalog[idx],
+        edits: createDefaultEditSettings(),
+      };
+      state.catalog[idx] = next;
+      state.persist();
+      return cloneRecord(next);
+    },
+
+    async deletePhotoFromCatalog(photoId: string): Promise<boolean> {
+      await state.ensureInitialized();
+      const idx = state.catalog.findIndex((p) => p.id === photoId);
+      if (idx === -1) return false;
+      state.catalog.splice(idx, 1);
+      cleanupSingletonStacks(state.catalog);
+
+      const prevSnapCount = state.snapshots.length;
+      state.snapshots = state.snapshots.filter((s) => s.photoId !== photoId);
+      if (state.snapshots.length !== prevSnapCount) state.persistSnapshots();
+
+      let colChanged = false;
+      for (const colId of Object.keys(state.collectionPhotos)) {
+        const filtered = state.collectionPhotos[colId].filter((id) => id !== photoId);
+        if (filtered.length !== state.collectionPhotos[colId].length) {
+          state.collectionPhotos[colId] = filtered;
+          colChanged = true;
+        }
+      }
+      if (colChanged) state.persistCollections();
+
+      if (!state.catalog.some((p) => p.parentPhotoId === photoId)) {
+        await state.deleteImportedMediaAsync(photoId);
+      }
+      state.persist();
+      return true;
+    },
+
+    async createVirtualCopy(
+      photoId: string,
+      copyName?: string | null
+    ): Promise<PhotoRecord> {
+      await state.ensureInitialized();
+      const source = state.catalog.find((p) => p.id === photoId);
+      if (!source) throw new Error(`Photo not found: ${photoId}`);
+      const rootMasterId = source.parentPhotoId ?? source.id;
+      const existingNames = new Set(
+        state.catalog
+          .filter((p) => p.isVirtualCopy && p.parentPhotoId === rootMasterId)
+          .map((p) => (p.copyName ?? "").trim().toLowerCase())
+      );
+      let resolvedCopyName = copyName?.trim().slice(0, 64) ?? "";
+      if (!resolvedCopyName) {
+        let n = 1;
+        while (existingNames.has(`copy ${n}`)) n++;
+        resolvedCopyName = `Copy ${n}`;
+      }
+      const copy: PhotoRecord = {
+        ...cloneRecord(source),
+        id: generateUuid(),
+        importedAt: new Date().toISOString(),
+        isVirtualCopy: true,
+        parentPhotoId: rootMasterId,
+        copyName: resolvedCopyName,
+        stackId: null,
+        stackOrder: 0,
+      };
+      state.catalog.push(copy);
+      state.persist();
+      return cloneRecord(copy);
+    },
+
+    async shiftCaptureTimeBatch(
+      input: ShiftCaptureTimeInput
+    ): Promise<ShiftCaptureTimeResult> {
+      await state.ensureInitialized();
+      if (
+        !input ||
+        !Array.isArray(input.photoIds) ||
+        input.photoIds.length === 0 ||
+        typeof input.offsetSeconds !== "number" ||
+        !Number.isFinite(input.offsetSeconds)
+      ) {
+        return { updatedCount: 0, photos: [] };
+      }
+      const offsetMs = Math.round(input.offsetSeconds) * 1000;
+      const idSet = new Set(
+        input.photoIds.filter((id) => typeof id === "string" && id.length > 0)
+      );
+      const updated: PhotoRecord[] = [];
+      for (let i = 0; i < state.catalog.length; i++) {
+        const photo = state.catalog[i];
+        if (!idSet.has(photo.id)) continue;
+        const baseIso = photo.capturedAt ?? photo.importedAt;
+        let baseMs = Date.parse(baseIso);
+        if (Number.isNaN(baseMs)) baseMs = Date.parse(photo.importedAt);
+        if (Number.isNaN(baseMs)) continue;
+        const next: PhotoRecord = {
+          ...photo,
+          capturedAt: new Date(baseMs + offsetMs).toISOString(),
+        };
+        state.catalog[i] = next;
+        updated.push(cloneRecord(next));
+      }
+      if (updated.length > 0) state.persist();
+      return { updatedCount: updated.length, photos: updated };
+    },
+
+    async stackPhotos(photoIds: string[]): Promise<StackOperationResult> {
+      await state.ensureInitialized();
+      if (!Array.isArray(photoIds) || photoIds.length < 2) {
+        return { stackId: "", count: 0, photos: [] };
+      }
+      const indexById = new Map<string, number>();
+      for (let i = 0; i < state.catalog.length; i++) {
+        indexById.set(state.catalog[i].id, i);
+      }
+      const seen = new Set<string>();
+      const validIds: string[] = [];
+      for (const id of photoIds) {
+        if (typeof id !== "string" || seen.has(id) || !indexById.has(id)) continue;
+        seen.add(id);
+        validIds.push(id);
+      }
+      if (validIds.length < 2) {
+        return { stackId: "", count: 0, photos: [] };
+      }
+      const stackId = generateUuid();
+      const photos: PhotoRecord[] = [];
+      for (let order = 0; order < validIds.length; order++) {
+        const idx = indexById.get(validIds[order])!;
+        const next: PhotoRecord = {
+          ...state.catalog[idx],
+          stackId,
+          stackOrder: order,
+        };
+        state.catalog[idx] = next;
+        photos.push(cloneRecord(next));
+      }
+      cleanupSingletonStacks(state.catalog);
+      state.persist();
+      return { stackId, count: photos.length, photos };
+    },
+
+    async unstackPhotos(stackId: string): Promise<StackOperationResult> {
+      await state.ensureInitialized();
+      const trimmed = typeof stackId === "string" ? stackId.trim() : "";
+      if (!trimmed) return { stackId: "", count: 0, photos: [] };
+      const updated: PhotoRecord[] = [];
+      for (let i = 0; i < state.catalog.length; i++) {
+        if (state.catalog[i].stackId !== trimmed) continue;
+        const next: PhotoRecord = {
+          ...state.catalog[i],
+          stackId: null,
+          stackOrder: 0,
+        };
+        state.catalog[i] = next;
+        updated.push(cloneRecord(next));
+      }
+      if (updated.length > 0) state.persist();
+      return { stackId: trimmed, count: updated.length, photos: updated };
+    },
+
+    async autoStackByCaptureTime(
+      thresholdSeconds?: number | null
+    ): Promise<AutoStackResult> {
+      await state.ensureInitialized();
+      const thresholdSec =
+        typeof thresholdSeconds === "number" &&
+        Number.isFinite(thresholdSeconds) &&
+        thresholdSeconds > 0
+          ? Math.max(1, Math.round(thresholdSeconds))
+          : 3;
+      const thresholdMs = thresholdSec * 1000;
+
+      const candidates: Array<{ idx: number; ts: number; fileName: string; id: string }> = [];
+      for (let i = 0; i < state.catalog.length; i++) {
+        const photo = state.catalog[i];
+        if (photo.stackId || !photo.capturedAt) continue;
+        const ts = Date.parse(photo.capturedAt);
+        if (Number.isNaN(ts)) continue;
+        candidates.push({ idx: i, ts, fileName: photo.fileName, id: photo.id });
+      }
+      candidates.sort((a, b) =>
+        a.ts !== b.ts
+          ? a.ts - b.ts
+          : a.fileName !== b.fileName
+            ? a.fileName.localeCompare(b.fileName)
+            : a.id.localeCompare(b.id)
+      );
+
+      let stacksCreated = 0;
+      let photosStacked = 0;
+      const stackedPhotos: PhotoRecord[] = [];
+
+      let runStart = 0;
+      while (runStart < candidates.length) {
+        let runEnd = runStart + 1;
+        while (
+          runEnd < candidates.length &&
+          candidates[runEnd].ts - candidates[runEnd - 1].ts <= thresholdMs
+        ) {
+          runEnd++;
+        }
+        if (runEnd - runStart >= 2) {
+          const stackId = generateUuid();
+          stacksCreated += 1;
+          for (let order = 0; order < runEnd - runStart; order++) {
+            const c = candidates[runStart + order];
+            const next: PhotoRecord = {
+              ...state.catalog[c.idx],
+              stackId,
+              stackOrder: order,
+            };
+            state.catalog[c.idx] = next;
+            stackedPhotos.push(cloneRecord(next));
+            photosStacked += 1;
+          }
+        }
+        runStart = runEnd;
+      }
+
+      if (stacksCreated > 0) state.persist();
+      return { stacksCreated, photosStacked, photos: stackedPhotos };
+    },
+  };
+}

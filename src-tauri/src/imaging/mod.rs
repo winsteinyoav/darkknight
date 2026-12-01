@@ -1,0 +1,279 @@
+pub mod bw_mix;
+pub mod cache;
+pub mod color_math;
+pub mod color_space;
+pub mod contact_sheet;
+pub mod cr3;
+pub mod cr3_boxes;
+pub mod dehaze_dcp;
+pub mod denoise;
+pub mod exif;
+pub mod export;
+pub mod export_sharpen;
+pub mod frame_border;
+pub mod geometry;
+pub mod halation;
+pub mod lens;
+pub mod lens_profiles;
+pub mod lut3d;
+pub mod masks;
+pub mod mastery;
+pub mod metadata_inject;
+pub mod perceptual_hash;
+pub mod pipeline;
+pub mod pipeline_hdr16;
+pub mod split_toning;
+pub mod super_res;
+pub(crate) mod super_res_tensor;
+pub mod watermark;
+
+use std::fs;
+use std::path::Path;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::codecs::webp::WebPEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageReader};
+
+use crate::models::ExportFormat;
+use crate::raw;
+
+pub use bw_mix::apply_bw_mix;
+pub use cache::{
+    cleanup_photo_cache, compute_disk_cache_bytes, enforce_disk_cache_limit,
+    get_or_generate_preview, get_or_generate_preview_fast, get_or_generate_preview_with_options,
+    get_or_generate_thumbnail, get_or_generate_thumbnail_fast,
+    get_or_generate_thumbnail_with_options, is_cache_entry_fresh, preview_cache_paths,
+    thumbnail_cache_path, write_bytes_atomically, DEFAULT_DISK_CACHE_MAX_BYTES,
+    PREVIEW_JPEG_QUALITY, PREVIEW_MAX_EDGE, THUMBNAIL_JPEG_QUALITY, THUMBNAIL_MAX_EDGE,
+};
+pub use color_space::{
+    convert_dynamic_image_color_space, convert_rgb16_color_space, convert_rgb8_color_space,
+    convert_rgba8_color_space, convert_srgb_pixel_to_color_space, linear_to_adobe_rgb,
+    linear_to_srgb, srgb_to_linear,
+};
+pub use contact_sheet::{export_contact_sheet_to_file, render_contact_sheet_rgb};
+pub use cr3::{
+    build_synthetic_cr3_fixture, build_synthetic_cr3_fixture_with_mdat,
+    extract_cr3_embedded_jpeg_from_path, extract_cr3_exif, extract_cr3_exif_from_path,
+    extract_cr3_preview_jpeg, extract_cr3_preview_jpeg_from_path, extract_cr3_thumbnail_jpeg,
+    extract_cr3_thumbnail_jpeg_from_path, is_cr3_bytes, parse_cr3_metadata,
+    parse_cr3_metadata_from_path, parse_cr3_metadata_reader, read_cr3_metadata_dimensions,
+    Cr3Metadata, CANON_META_UUID, CANON_PRVW_UUID,
+};
+pub use dehaze_dcp::{
+    apply_dcp_dehaze_f32, apply_dcp_dehaze_px, apply_dcp_dehaze_u8, dcp_dehaze_radius_px,
+};
+pub use denoise::{
+    apply_denoise_in_place, apply_denoise_in_place_with_options, apply_noise_reduction,
+    denoise_radius_px, rgb_to_ycbcr, ycbcr_to_rgb,
+};
+pub use exif::{
+    extract_exif, extract_exif_from_png_bytes, extract_exif_from_tiff_bytes, extract_exif_software,
+    format_lens_specification, format_shutter_speed, parse_exif_bytes,
+    parse_exif_datetime_to_iso8601, parse_exif_software_bytes, resolve_canon_lens_fallback,
+};
+pub use export::{
+    apply_output_sharpening_rgb16, apply_output_sharpening_rgb8, export_batch_files,
+    export_photo_file, format_export_filename, output_sharpen_gain,
+};
+pub use frame_border::{
+    apply_frame_border_dynamic, apply_frame_border_u16, apply_frame_border_u8, border_mat_rgb,
+    compute_border_padding, format_exif_mat_caption,
+};
+pub use geometry::apply_geometry;
+pub use halation::{
+    apply_halation_blend, apply_halation_f32, apply_halation_in_place, apply_halation_uniform_px,
+    halation_radii_px, specular_excess,
+};
+pub use lens::{
+    apply_edge_gated_defringe_f32, apply_edge_gated_defringe_u8, apply_lens_color_px,
+    apply_lens_corrections, apply_lens_defringe_v2_px, apply_lens_vignette_px, defringe_radius_px,
+    warp_lens_uv,
+};
+pub use lens_profiles::{
+    builtin_lens_profiles, match_lens_profile, normalize_lens_name, parse_lens_profiles_json,
+    resolve_builtin_lens_profile, LensFocalPoint, LensProfileDb, LensProfileEntry,
+    ResolvedLensCorrection, BUILTIN_LENS_PROFILES_JSON,
+};
+pub use lut3d::{
+    apply_lut3d_pixel, build_builtin_lut3d, builtin_lut3d, parse_cube_lut, resolve_active_lut3d,
+    sample_lut3d_trilinear, serialize_cube_lut, Lut3dCube, ResolvedLut3d, BUILTIN_LUT_IDS,
+};
+pub use masks::{
+    apply_local_mask_adjustments, apply_masks_in_place, evaluate_color_range_alpha,
+    evaluate_luminance_range_alpha, evaluate_mask_alpha, evaluate_mask_alpha_with_aspect,
+};
+pub use mastery::{
+    apply_camera_calibration, apply_spots_in_place, build_calibration_matrix,
+    build_point_curve_luts, evaluate_monotonic_spline, PointCurveLuts, POINT_CURVE_LUT_LEN,
+};
+pub use metadata_inject::{
+    build_exif_tiff_block, build_exif_tiff_block_with_iptc, build_icc_profile,
+    build_srgb_icc_profile, crc32_ieee, encode_tiff16_bytes, encode_tiff16_bytes_with_color_space,
+    encode_tiff16_bytes_with_metadata, inject_jpeg_metadata, inject_jpeg_metadata_with_color_space,
+    inject_jpeg_metadata_with_iptc, inject_png_metadata, inject_png_metadata_with_color_space,
+    inject_png_metadata_with_iptc, zlib_store_compress, SOFTWARE_TAG,
+};
+pub use perceptual_hash::{
+    cluster_dhashes, compute_dhash_image, compute_dhash_rgb8, compute_dhash_rgba8, dhash_to_hex,
+    hamming_distance, scan_catalog_duplicates_and_integrity, similarity_pct_from_hamming,
+    DEFAULT_MAX_HAMMING, DUPLICATE_HAMMING_THRESHOLD,
+};
+pub use pipeline::{
+    apply_adaptive_c1_shoulder, apply_camera_profile, apply_dehaze, apply_edits_to_image,
+    apply_edits_to_image_owned, apply_edits_to_rgb, apply_grain_px, apply_hsl_adjustments,
+    apply_split_toning, apply_texture_px, apply_tone_curve_channel, apply_vignette_px,
+    grain_cell_size_px, hsl_to_rgb, rgb_to_hsl, sharpness_radius_px, spatial_radius_px,
+    texture_radii_px,
+};
+pub use pipeline_hdr16::{apply_edits_to_dynamic_image_u16, apply_edits_to_rgb16};
+pub use split_toning::apply_color_grading_3way;
+pub use super_res::{
+    plan_tiles, raised_cosine_weight, upscale_image_super_res, upscale_image_super_res_with_tiling,
+    validate_onnx_bytes, validate_onnx_header, TileRegion, DEFAULT_TILE_OVERLAP, DEFAULT_TILE_SIZE,
+};
+pub use watermark::{apply_watermark_in_place, compute_watermark_metrics};
+
+/// Returns `true` if `ext` (with or without leading dot, case-insensitive) is supported
+/// (standard raster formats + pure-Rust camera RAW formats including Canon `.cr3`).
+pub fn is_supported_extension(ext: &str) -> bool {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    raw::is_raw_extension(&lower)
+        || matches!(
+            lower.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" | "bmp"
+        )
+}
+
+/// Returns the canonical lowercase format string if the file extension is supported
+/// (standard raster formats + pure-Rust camera RAW formats).
+pub fn supported_format_for_path(path: &Path) -> Option<&'static str> {
+    if let Some(raw_fmt) = raw::raw_format_for_path(path) {
+        return Some(raw_fmt);
+    }
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" => Some("jpeg"),
+        "png" => Some("png"),
+        "webp" => Some("webp"),
+        "tif" | "tiff" => Some("tiff"),
+        "bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+/// Canonicalizes a path and strips the Windows verbatim `\\?\` prefix for clean display/comparison.
+pub fn normalize_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = resolved.to_string_lossy().to_string();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s
+    }
+}
+
+/// Reads natural `(width, height)` from image header (or pure-Rust RAW decoder for RAW files).
+pub fn read_image_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    if raw::is_raw_path(path) {
+        return raw::read_raw_dimensions(path);
+    }
+    let reader = ImageReader::open(path)
+        .map_err(|e| format!("Failed to open image '{}': {}", path.display(), e))?
+        .with_guessed_format()
+        .map_err(|e| format!("Failed to detect format for '{}': {}", path.display(), e))?;
+    reader
+        .into_dimensions()
+        .map_err(|e| format!("Failed to read dimensions of '{}': {}", path.display(), e))
+}
+
+pub(crate) fn open_dynamic_image(path: &Path) -> Result<DynamicImage, String> {
+    if raw::is_raw_path(path) {
+        return raw::decode_raw_image(path);
+    }
+    ImageReader::open(path)
+        .map_err(|e| format!("Failed to open image '{}': {}", path.display(), e))?
+        .with_guessed_format()
+        .map_err(|e| format!("Failed to detect format for '{}': {}", path.display(), e))?
+        .decode()
+        .map_err(|e| format!("Failed to decode image '{}': {}", path.display(), e))
+}
+
+pub(crate) fn resize_down_only_owned(
+    img: DynamicImage,
+    max_edge: u32,
+    filter: FilterType,
+) -> DynamicImage {
+    if img.width().max(img.height()) <= max_edge {
+        img
+    } else {
+        img.resize(max_edge, max_edge, filter)
+    }
+}
+
+pub(crate) fn encode_jpeg_bytes(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut buf, quality.clamp(1, 100));
+    if let DynamicImage::ImageRgb8(rgb) = img {
+        rgb.write_with_encoder(encoder)
+            .map_err(|e| format!("Failed to encode JPEG: {}", e))?;
+    } else {
+        let rgb = img.to_rgb8();
+        rgb.write_with_encoder(encoder)
+            .map_err(|e| format!("Failed to encode JPEG: {}", e))?;
+    }
+    Ok(buf)
+}
+
+pub(crate) fn encode_png_bytes(img: &DynamicImage) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let encoder = PngEncoder::new(&mut buf);
+    img.write_with_encoder(encoder)
+        .map_err(|e| format!("Failed to encode PNG: {}", e))?;
+    Ok(buf)
+}
+
+pub(crate) fn encode_webp_bytes(img: &DynamicImage) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let encoder = WebPEncoder::new_lossless(&mut buf);
+    match img {
+        DynamicImage::ImageRgb8(rgb) => rgb
+            .write_with_encoder(encoder)
+            .map_err(|e| format!("Failed to encode WebP: {}", e))?,
+        DynamicImage::ImageRgba8(rgba) => rgba
+            .write_with_encoder(encoder)
+            .map_err(|e| format!("Failed to encode WebP: {}", e))?,
+        _ if img.color().has_alpha() => {
+            let rgba = img.to_rgba8();
+            rgba.write_with_encoder(encoder)
+                .map_err(|e| format!("Failed to encode WebP: {}", e))?;
+        }
+        _ => {
+            let rgb = img.to_rgb8();
+            rgb.write_with_encoder(encoder)
+                .map_err(|e| format!("Failed to encode WebP: {}", e))?;
+        }
+    }
+    Ok(buf)
+}
+
+pub fn encode_image_for_format(
+    img: &DynamicImage,
+    format: ExportFormat,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    match format {
+        ExportFormat::Jpeg => encode_jpeg_bytes(img, quality.clamp(1, 100)),
+        ExportFormat::Png => encode_png_bytes(img),
+        ExportFormat::Webp => encode_webp_bytes(img),
+        ExportFormat::Tiff16 => {
+            let rgb16 = img.to_rgb16();
+            let (w, h) = rgb16.dimensions();
+            metadata_inject::encode_tiff16_bytes(rgb16.as_raw(), w, h, None, None, false)
+        }
+    }
+}

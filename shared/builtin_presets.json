@@ -1,0 +1,154 @@
+[
+  {
+    "id": "builtin-portra-warm",
+    "name": "Portra Warm",
+    "category": "Film",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": 16,
+      "tint": 4,
+      "exposure": 0.2,
+      "contrast": -10,
+      "highlights": -25,
+      "shadows": 28,
+      "whites": -10,
+      "blacks": 15,
+      "vibrance": 12,
+      "saturation": -8
+    }
+  },
+  {
+    "id": "builtin-trix-mono",
+    "name": "Tri-X Monochrome",
+    "category": "B&W",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": 0,
+      "tint": 0,
+      "exposure": 0.1,
+      "contrast": 42,
+      "highlights": -15,
+      "shadows": -12,
+      "whites": 25,
+      "blacks": -22,
+      "vibrance": 0,
+      "saturation": -100
+    }
+  },
+  {
+    "id": "builtin-velvia-vivid",
+    "name": "Velvia Vivid",
+    "category": "Color",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": 6,
+      "tint": 8,
+      "exposure": 0,
+      "contrast": 24,
+      "highlights": -20,
+      "shadows": 10,
+      "whites": 12,
+      "blacks": -15,
+      "vibrance": 38,
+      "saturation": 22
+    }
+  },
+  {
+    "id": "builtin-cine-teal-orange",
+    "name": "Cine Teal & Orange",
+    "category": "Cinema",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": -14,
+      "tint": -6,
+      "exposure": -0.1,
+      "contrast": 28,
+      "highlights": -30,
+      "shadows": 18,
+      "whites": -12,
+      "blacks": -18,
+      "vibrance": 26,
+      "saturation": -6
+    }
+  },
+  {
+    "id": "builtin-matte-film",
+    "name": "Matte Film",
+    "category": "Film",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": 10,
+      "tint": 3,
+      "exposure": 0.15,
+      "contrast": -22,
+      "highlights": -35,
+      "shadows": 22,
+      "whites": -25,
+      "blacks": 38,
+      "vibrance": -8,
+      "saturation": -16
+    }
+  },
+  {
+    "id": "builtin-golden-hour",
+    "name": "Golden Hour",
+    "category": "Landscape",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": 34,
+      "tint": 8,
+      "exposure": 0.25,
+      "contrast": 12,
+      "highlights": -28,
+      "shadows": 30,
+      "whites": 10,
+      "blacks": -8,
+      "vibrance": 24,
+      "saturation": 8
+    }
+  },
+  {
+    "id": "builtin-moody-noir",
+    "name": "Moody Noir",
+    "category": "B&W",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": -8,
+      "tint": 0,
+      "exposure": -0.35,
+      "contrast": 58,
+      "highlights": 10,
+      "shadows": -38,
+      "whites": 30,
+      "blacks": -40,
+      "vibrance": 0,
+      "saturation": -100
+    }
+  },
+  {
+    "id": "builtin-natural-clarity",
+    "name": "Natural Clarity",
+    "category": "Balanced",
+    "isBuiltin": true,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "edits": {
+      "temperature": 2,
+      "tint": 0,
+      "exposure": 0.1,
+      "contrast": 16,
+      "highlights": -18,
+      "shadows": 20,
+      "whites": 10,
+      "blacks": -10,
+      "vibrance": 14,
+      "saturation": 4
+    }
+  }
+]
