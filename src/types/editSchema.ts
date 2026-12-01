@@ -144,8 +144,10 @@ export interface EditSettings {
   // --- Sprint 5 Local Adjustments & Selective Masking ---
   masks: MaskLayer[]; // default [], up to MAX_MASK_LAYERS = 8
 
-  // --- Sprint 6 Optical Lens Corrections ---
+  // --- Sprint 6 & v0.30 Optical Lens Corrections ---
   lensDistortion: number; // -100..100, default 0
+  lensDistortionK2: number; // -100..100, default 0 (2nd-order Brown-Conrady k2*r^4)
+  lensConstrainCrop: boolean; // default true (exact inscribed-frame auto-scale)
   lensChromaticAberration: number; // -100..100, default 0
   lensDefringe: number; // 0..100, default 0
   lensVignette: number; // -100..100, default 0
@@ -224,6 +226,7 @@ export type NumericEditSettingKey =
   | "sharpness"
   | "grainAmount"
   | "lensDistortion"
+  | "lensDistortionK2"
   | "lensChromaticAberration"
   | "lensDefringe"
   | "lensVignette"
@@ -297,6 +300,8 @@ export const DEFAULT_EDIT_SETTINGS: Readonly<EditSettings> = Object.freeze({
   grainAmount: 0,
   masks: EMPTY_MASK_LAYERS as MaskLayer[],
   lensDistortion: 0,
+  lensDistortionK2: 0,
+  lensConstrainCrop: true,
   lensChromaticAberration: 0,
   lensDefringe: 0,
   lensVignette: 0,
@@ -397,6 +402,8 @@ export function createDefaultEditSettings(): EditSettings {
     grainAmount: 0,
     masks: [],
     lensDistortion: 0,
+    lensDistortionK2: 0,
+    lensConstrainCrop: true,
     lensChromaticAberration: 0,
     lensDefringe: 0,
     lensVignette: 0,
@@ -519,6 +526,9 @@ export function normalizeEditSettings(
       ? src.masks.slice(0, MAX_MASK_LAYERS).map((m, idx) => clampMaskLayer(m, idx + 1))
       : [],
     lensDistortion: clamp100(src.lensDistortion),
+    lensDistortionK2: clamp100(src.lensDistortionK2),
+    lensConstrainCrop:
+      typeof src.lensConstrainCrop === "boolean" ? src.lensConstrainCrop : true,
     lensChromaticAberration: clamp100(src.lensChromaticAberration),
     lensDefringe: clamp0to100(src.lensDefringe),
     lensVignette: clamp100(src.lensVignette),

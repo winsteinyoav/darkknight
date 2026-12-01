@@ -83,6 +83,85 @@ export function computeRadialDistortionUv(
   return [uWarped, vWarped];
 }
 
+/**
+ * Computes the exact closed-form inscribed-rectangle auto-scale factor for
+ * aspect-normalized Brown-Conrady `1 + k1*r^2 + k2*r^4` optical distortion so
+ * zero out-of-bounds borders occur for barrel, pincushion, or mustache profiles.
+ */
+export function computeLensAutoScale(
+  aspect: number,
+  lensDistortion: number,
+  lensDistortionK2 = 0
+): number {
+  const d1 = clampLensSigned100(lensDistortion);
+  const d2 = clampLensSigned100(lensDistortionK2);
+  if (Math.abs(d1) <= 1e-4 && Math.abs(d2) <= 1e-4) {
+    return 1.0;
+  }
+  const a = Number.isFinite(aspect) ? Math.max(aspect, 0.01) : 1.0;
+  const invDiagSq = 1.0 / (a * a + 1.0);
+  const ax2 = a * a * invDiagSq;
+  const ay2 = invDiagSq;
+  const r2Min = Math.min(ax2, ay2);
+  const k1 = (d1 / 100.0) * 0.30;
+  const k2 = (d2 / 100.0) * 0.14;
+  const poly = (r2: number): number => 1.0 + k1 * r2 + k2 * r2 * r2;
+
+  let maxPoly = Math.max(poly(r2Min), poly(1.0), poly(Math.max(ax2, ay2)));
+  for (const t2 of [0.0625, 0.25, 0.5625]) {
+    const pTop = poly(ay2 + t2 * ax2);
+    const pSide = poly(ax2 + t2 * ay2);
+    if (pTop > maxPoly) maxPoly = pTop;
+    if (pSide > maxPoly) maxPoly = pSide;
+  }
+  if (Math.abs(k2) > 1e-6) {
+    const r2Crit = Math.min(1.0, Math.max(r2Min, -k1 / (2.0 * k2)));
+    const pCrit = poly(r2Crit);
+    if (pCrit > maxPoly) maxPoly = pCrit;
+  }
+  return 1.0 / Math.max(maxPoly, 0.25);
+}
+
+/**
+ * Computes aspect-normalized Brown-Conrady `1 + k1*r^2 + k2*r^4` optical UV warp
+ * (`r = 1.0` at all 4 image corners, circularly symmetric in physical sensor space)
+ * with optional exact inscribed-rectangle auto-scale (`constrainCrop`).
+ */
+export function warpLensUvOptical(
+  u: number,
+  v: number,
+  aspect: number,
+  lensDistortion: number,
+  lensDistortionK2 = 0,
+  constrainCrop = true
+): UvTuple {
+  const safeU = Number.isFinite(u) ? u : 0.5;
+  const safeV = Number.isFinite(v) ? v : 0.5;
+  const d1 = clampLensSigned100(lensDistortion);
+  const d2 = clampLensSigned100(lensDistortionK2);
+  if (Math.abs(d1) <= 1e-4 && Math.abs(d2) <= 1e-4) {
+    return [clamp01(safeU), clamp01(safeV)];
+  }
+  const a = Number.isFinite(aspect) ? Math.max(aspect, 0.01) : 1.0;
+  const invDiag = 1.0 / Math.sqrt(a * a + 1.0);
+  const ax = a * invDiag;
+  const ay = invDiag;
+  const px = (safeU - 0.5) * 2.0 * ax;
+  const py = (safeV - 0.5) * 2.0 * ay;
+  const r2 = px * px + py * py;
+  const k1 = (d1 / 100.0) * 0.30;
+  const k2 = (d2 / 100.0) * 0.14;
+  const scale = constrainCrop ? computeLensAutoScale(a, d1, d2) : 1.0;
+  const factor = (1.0 + k1 * r2 + k2 * r2 * r2) * scale;
+  return [
+    clamp01((safeU - 0.5) * factor + 0.5),
+    clamp01((safeV - 0.5) * factor + 0.5),
+  ];
+}
+
+/** Backwards-compatible alias for legacy 3-arg radial distortion UV warp. */
+export const warpLensUv = computeRadialDistortionUv;
+
 // ============================================================================
 // 2. Radial Chromatic Aberration (Section 4.1.2)
 // ============================================================================
@@ -382,22 +461,49 @@ export const drawWatermarkOverlay = renderWatermarkToCanvas;
 // ============================================================================
 
 export const LENS_CORRECTIONS_GLSL_SNIPPET = `
-// Sprint 06 — Pre-Crop Optical Lens Corrections (Distortion, CA, Vignette, Defringe)
+// Sprint 06 & v0.30 — Pre-Crop Optical Lens Corrections (Brown-Conrady k1+k2, CA, Vignette, Defringe)
 uniform float u_lensDistortion;
+uniform float u_lensDistortionK2;
+uniform int u_lensConstrainCrop;
+uniform float u_imageAspect;
 uniform float u_lensChromaticAberration;
 uniform float u_lensDefringe;
 uniform float u_lensVignette;
 
+float evalLensPoly(float r2, float k1, float k2) {
+  return 1.0 + k1 * r2 + k2 * r2 * r2;
+}
+
+float computeLensAutoScaleGlsl(float aspect, float k1, float k2) {
+  float a = max(aspect, 0.01);
+  float invDiagSq = 1.0 / (a * a + 1.0);
+  float ax2 = a * a * invDiagSq;
+  float ay2 = invDiagSq;
+  float r2Min = min(ax2, ay2);
+  float maxPoly = max(evalLensPoly(r2Min, k1, k2), max(evalLensPoly(1.0, k1, k2), evalLensPoly(max(ax2, ay2), k1, k2)));
+  maxPoly = max(maxPoly, max(evalLensPoly(ay2 + 0.0625 * ax2, k1, k2), evalLensPoly(ax2 + 0.0625 * ay2, k1, k2)));
+  maxPoly = max(maxPoly, max(evalLensPoly(ay2 + 0.25 * ax2, k1, k2), evalLensPoly(ax2 + 0.25 * ay2, k1, k2)));
+  maxPoly = max(maxPoly, max(evalLensPoly(ay2 + 0.5625 * ax2, k1, k2), evalLensPoly(ax2 + 0.5625 * ay2, k1, k2)));
+  if (abs(k2) > 0.000001) {
+    float r2Crit = clamp(-k1 / (2.0 * k2), r2Min, 1.0);
+    maxPoly = max(maxPoly, evalLensPoly(r2Crit, k1, k2));
+  }
+  return 1.0 / max(maxPoly, 0.25);
+}
+
 vec2 applyLensDistortionUv(vec2 uv) {
-  if (abs(u_lensDistortion) <= 0.0001) {
+  if (abs(u_lensDistortion) <= 0.0001 && abs(u_lensDistortionK2) <= 0.0001) {
     return clamp(uv, 0.0, 1.0);
   }
-  vec2 p = (uv - 0.5) * 2.0;
+  float a = max(u_imageAspect, 0.01);
+  float invDiag = inversesqrt(a * a + 1.0);
+  vec2 p = (uv - 0.5) * 2.0 * vec2(a * invDiag, invDiag);
   float r2 = dot(p, p);
-  float k = (clamp(u_lensDistortion, -100.0, 100.0) / 100.0) * 0.25;
-  float scale = (k < 0.0) ? (1.0 / (1.0 + k * 2.0)) : 1.0;
-  vec2 pWarped = p * (1.0 + k * r2) * scale;
-  return clamp(pWarped * 0.5 + 0.5, 0.0, 1.0);
+  float k1 = (clamp(u_lensDistortion, -100.0, 100.0) / 100.0) * 0.30;
+  float k2 = (clamp(u_lensDistortionK2, -100.0, 100.0) / 100.0) * 0.14;
+  float scale = (u_lensConstrainCrop == 1) ? computeLensAutoScaleGlsl(a, k1, k2) : 1.0;
+  float factor = evalLensPoly(r2, k1, k2) * scale;
+  return clamp((uv - 0.5) * factor + 0.5, 0.0, 1.0);
 }
 
 vec3 sampleLensChromaticAberration(sampler2D img, vec2 uvWarped) {

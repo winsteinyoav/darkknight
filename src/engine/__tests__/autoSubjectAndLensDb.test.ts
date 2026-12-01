@@ -224,13 +224,13 @@ describe("AC-D15.3 / ARCH-064: One-Click < 12 ms Auto Mask Subject Detector", ()
   });
 });
 
-describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile UI", () => {
-  it("loads all 12 canonical optical profiles from shared/lens_profiles.json and matches every profile cleanly", () => {
-    expect(LENS_PROFILES_VERSION).toBe("0.25.0");
-    expect(BUILTIN_LENS_PROFILES).toHaveLength(12);
+describe("AC-D15.4 / ARCH-065 / v0.30: Shared 18-Lens Optical Profile DB & Auto Profile UI", () => {
+  it("loads all 18 canonical optical profiles from shared/lens_profiles.json and matches every profile cleanly", () => {
+    expect(LENS_PROFILES_VERSION).toBe("0.30.0");
+    expect(BUILTIN_LENS_PROFILES).toHaveLength(18);
 
     const ids = new Set(BUILTIN_LENS_PROFILES.map((p) => p.id));
-    expect(ids.size).toBe(12);
+    expect(ids.size).toBe(18);
 
     for (const profile of BUILTIN_LENS_PROFILES) {
       // Sorted focalPoints ascending
@@ -247,14 +247,17 @@ describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile 
       expect(matched).not.toBeNull();
       expect(matched!.profile.id).toBe(profile.id);
       expect(matched!.distortion).toBe(profile.focalPoints[0].distortion);
+      expect(matched!.distortionK2).toBe(profile.focalPoints[0].distortionK2 ?? 0);
       expect(matched!.vignette).toBe(profile.focalPoints[0].vignette);
       expect(matched!.chromaticAberration).toBe(
         profile.focalPoints[0].chromaticAberration
       );
+      expect(matched!.framingScale).toBeGreaterThan(0.5);
+      expect(matched!.framingScale).toBeLessThan(2.0);
     }
   });
 
-  it("interpolates Canon RF-S 18-45mm @ 35mm to exact (-3, +19, +7) and handles clamping, primes, whitespace & unknown lenses", () => {
+  it("interpolates Canon RF-S 18-45mm, Canon RF 16mm F2.8 STM, and SIGMA 18-50mm F2.8 DC DN with k2 & framingScale", () => {
     expect(normalizeLensName("  RF-S   18-45mm  F4.5-6.3  ")).toBe(
       "rf-s 18-45mm f4.5-6.3"
     );
@@ -263,6 +266,7 @@ describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile 
     expect(r50).not.toBeNull();
     expect(r50!.profile.id).toBe("canon-rfs-18-45");
     expect(r50!.distortion).toBe(-3);
+    expect(r50!.distortionK2).toBe(2);
     expect(r50!.vignette).toBe(19);
     expect(r50!.chromaticAberration).toBe(7);
     expect(r50!.badgeLabel).toBe("Canon RF-S 18-45mm · 35mm");
@@ -271,29 +275,57 @@ describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile 
     const messy = matchLensProfile("  canon   RF-S   18-45   IS STM ", 28);
     expect(messy?.profile.id).toBe("canon-rfs-18-45");
     expect(messy?.distortion).toBe(-10);
+    expect(messy?.distortionK2).toBe(3);
     expect(messy?.vignette).toBe(20);
     expect(messy?.chromaticAberration).toBe(8);
 
     // Clamping below min (10mm -> 18mm) and above max (80mm -> 45mm)
     const belowMin = matchLensProfile("RF-S 18-45mm", 10);
-    expect(belowMin?.distortion).toBe(-28);
+    expect(belowMin?.distortion).toBe(-32);
+    expect(belowMin?.distortionK2).toBe(12);
     expect(belowMin?.vignette).toBe(32);
     expect(belowMin?.chromaticAberration).toBe(14);
 
     const aboveMax = matchLensProfile("RF-S 18-45mm", 80);
     expect(aboveMax?.distortion).toBe(8);
+    expect(aboveMax?.distortionK2).toBe(0);
     expect(aboveMax?.vignette).toBe(18);
     expect(aboveMax?.chromaticAberration).toBe(6);
 
     // Null focal length falls back to first focal point
     const noFocal = matchLensProfile("RF-S18-45mm F4.5-6.3 IS STM", null);
     expect(noFocal?.focalMm).toBe(18);
-    expect(noFocal?.distortion).toBe(-28);
+    expect(noFocal?.distortion).toBe(-32);
+    expect(noFocal?.distortionK2).toBe(12);
+
+    // New v0.30 Canon RF 16mm F2.8 STM (extreme barrel + positive k2 mustache)
+    const rf16 = matchLensProfile("RF16mm F2.8 STM", 16);
+    expect(rf16?.profile.id).toBe("canon-rf-16-28");
+    expect(rf16?.distortion).toBe(-48);
+    expect(rf16?.distortionK2).toBe(18);
+    expect(rf16?.vignette).toBe(46);
+    expect(rf16?.chromaticAberration).toBe(16);
+    expect(rf16!.framingScale).toBeGreaterThan(1.03);
+
+    // New v0.30 SIGMA 18-50mm F2.8 DC DN midpoint interpolation @ 24mm (exact midpoint between 18mm and 30mm)
+    const sigma24 = matchLensProfile("18-50mm F2.8 DC DN | C 021", 24);
+    expect(sigma24?.profile.id).toBe("sigma-rfs-18-50-28");
+    expect(sigma24?.distortion).toBe(-18);
+    expect(sigma24?.distortionK2).toBe(6);
+    expect(sigma24?.vignette).toBe(28);
+    expect(sigma24?.chromaticAberration).toBe(9);
+
+    // New v0.30 Sony FE 35mm F1.4 GM, Canon RF 28mm, RF 24-105 STM, RF 100-400
+    expect(matchLensProfile("FE 35mm F1.4 GM", 35)?.profile.id).toBe("sony-fe-35-14-gm");
+    expect(matchLensProfile("RF28mm F2.8 STM", 28)?.profile.id).toBe("canon-rf-28-28");
+    expect(matchLensProfile("RF24-105mm F4-7.1 IS STM", 50)?.profile.id).toBe("canon-rf-24-105-stm");
+    expect(matchLensProfile("RF100-400mm F5.6-8 IS USM", 200)?.profile.id).toBe("canon-rf-100-400");
 
     // Prime lens returns fixed optical constants regardless of passed focal length
     const prime = matchLensProfile("XF33mmF1.4 R LM WR", 33);
     expect(prime?.profile.id).toBe("fuji-xf-33-14");
     expect(prime?.distortion).toBe(-8);
+    expect(prime?.distortionK2).toBe(2);
     expect(prime?.vignette).toBe(24);
     expect(prime?.chromaticAberration).toBe(6);
 
@@ -304,7 +336,7 @@ describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile 
     expect(matchLensProfile(null, 50)).toBeNull();
   });
 
-  it("renders lens-profile-badge in LensCorrectionsPanel and applies optical profile in 1 undoable History step", () => {
+  it("renders lens-profile-badge, k2 slider, Constrain Crop toggle & live Frame scale badge in LensCorrectionsPanel", () => {
     const onChange = vi.fn();
     const onCommit = vi.fn();
 
@@ -322,6 +354,7 @@ describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile 
     const badge = screen.getByTestId("lens-profile-badge");
     expect(badge.textContent).toContain("Canon RF-S 18-45mm · 35mm");
     expect(badge.getAttribute("data-lens-profile-id")).toBe("canon-rfs-18-45");
+    expect(screen.getByTestId("slider-lensDistortionK2")).toBeTruthy();
 
     const autoBtn = screen.getByTestId(
       "btn-auto-lens-profile"
@@ -332,13 +365,41 @@ describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile 
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith({
       lensDistortion: -3,
+      lensDistortionK2: 2,
       lensVignette: 19,
       lensChromaticAberration: 7,
+      lensConstrainCrop: true,
     });
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit).toHaveBeenCalledWith(
       "Auto Lens Profile: Canon RF-S 18-45mm"
     );
+
+    // With Canon RF 16mm distortion active, live framing scale badge renders and toggle works
+    rerender(
+      React.createElement(LensCorrectionsPanel, {
+        edits: {
+          ...DEFAULT_LENS_CORRECTIONS,
+          lensDistortion: -48,
+          lensDistortionK2: 18,
+          lensConstrainCrop: true,
+        },
+        defaultOpen: true,
+        lensModel: "RF16mm F2.8 STM",
+        focalLength: 16,
+        onChange,
+        onCommit,
+      })
+    );
+    const scaleBadge = screen.getByTestId("lens-framing-scale-badge");
+    expect(scaleBadge.textContent).toMatch(/^Frame 1\.\d{2}×$/);
+    const constrainToggle = screen.getByTestId(
+      "toggle-lens-constrain-crop"
+    ) as HTMLInputElement;
+    expect(constrainToggle.checked).toBe(true);
+    fireEvent.click(constrainToggle);
+    expect(onChange).toHaveBeenLastCalledWith({ lensConstrainCrop: false });
+    expect(onCommit).toHaveBeenLastCalledWith("Disable Constrain Crop");
 
     // Unknown lens disables btn-auto-lens-profile with helpful tooltip and hides badge
     rerender(
@@ -428,8 +489,10 @@ describe("AC-D15.4 / ARCH-065: Shared 12-Lens Optical Profile DB & Auto Profile 
     fireEvent.click(screen.getByTestId("btn-auto-lens-profile"));
     expect(onChange).toHaveBeenCalledWith({
       lensDistortion: -3,
+      lensDistortionK2: 2,
       lensVignette: 19,
       lensChromaticAberration: 7,
+      lensConstrainCrop: true,
     });
     expect(onCommit).toHaveBeenCalledWith(
       "Auto Lens Profile: Canon RF-S 18-45mm"

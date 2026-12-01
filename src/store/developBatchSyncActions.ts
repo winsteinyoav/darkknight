@@ -81,8 +81,12 @@ export function buildSprint1To8ClipboardEdits(
         break;
       case "lensCorrections":
         Object.assign(partial, {
-          lensDistortion: src.lensDistortion, lensChromaticAberration: src.lensChromaticAberration,
-          lensDefringe: src.lensDefringe, lensVignette: src.lensVignette,
+          lensDistortion: src.lensDistortion,
+          lensDistortionK2: src.lensDistortionK2,
+          lensConstrainCrop: src.lensConstrainCrop,
+          lensChromaticAberration: src.lensChromaticAberration,
+          lensDefringe: src.lensDefringe,
+          lensVignette: src.lensVignette,
         });
         break;
       case "cropTransform":

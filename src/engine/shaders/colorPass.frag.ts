@@ -71,8 +71,11 @@ ${BW_MIX_UNIFORMS_GLSL}
 // Stage E.1: Dehaze
 uniform float u_dehaze;
 
-// Stage A.2: Sprint 6 Optical Lens Corrections (pre-crop)
+// Stage A.2: Sprint 6 & v0.30 Optical Lens Corrections (pre-crop)
 uniform float u_lensDistortion;
+uniform float u_lensDistortionK2;
+uniform int u_lensConstrainCrop;
+uniform float u_imageAspect;
 uniform float u_lensChromaticAberration;
 uniform float u_lensDefringe;
 uniform float u_lensVignette;
@@ -104,9 +107,10 @@ void main() {
     return;
   }
 
-  // Stage A.2 — Optical Lens Corrections (fast-skipped when all 4 uniforms are 0)
+  // Stage A.2 — Optical Lens Corrections (fast-skipped when all distortion/CA/defringe/vignette uniforms are 0)
   bool hasLens = (
     abs(u_lensDistortion) +
+    abs(u_lensDistortionK2) +
     abs(u_lensChromaticAberration) +
     abs(u_lensDefringe) +
     abs(u_lensVignette)

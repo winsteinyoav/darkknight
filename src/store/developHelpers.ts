@@ -124,6 +124,8 @@ export function buildResetLensCorrectionsEdits(
   return normalizeEditSettings({
     ...edits,
     lensDistortion: 0,
+    lensDistortionK2: 0,
+    lensConstrainCrop: true,
     lensChromaticAberration: 0,
     lensDefringe: 0,
     lensVignette: 0,

@@ -4,6 +4,7 @@ import {
   applyDefringePixel,
   applyLensVignettePixel,
   computeChromaticAberrationUvs,
+  computeLensAutoScale,
   computeLensVignetteGain,
   computeRadialDistortionUv,
   computeWatermarkAnchor,
@@ -11,6 +12,7 @@ import {
   computeWatermarkScaledFontSize,
   drawWatermarkOverlay,
   renderWatermarkToCanvas,
+  warpLensUvOptical,
 } from "../lensWatermarkMath";
 import {
   DEFAULT_LENS_CORRECTIONS,
@@ -95,6 +97,80 @@ describe("computeRadialDistortionUv (Radial Lens Distortion)", () => {
       expect(wv).toBeGreaterThanOrEqual(0);
       expect(wv).toBeLessThanOrEqual(1);
     }
+  });
+});
+
+describe("warpLensUvOptical & computeLensAutoScale (v0.30 Aspect-Normalized Brown-Conrady k1 + k2*r^4)", () => {
+  it("is an exact identity when k1 = 0 and k2 = 0 across any aspect ratio and preserves optical center", () => {
+    for (const aspect of [0.6667, 1.0, 1.5, 16 / 9]) {
+      expect(computeLensAutoScale(aspect, 0, 0)).toBe(1.0);
+      for (const [u, v] of [[0, 0], [0.25, 0.75], [0.5, 0.5], [1, 1]] as [number, number][]) {
+        const [wu, wv] = warpLensUvOptical(u, v, aspect, 0, 0, true);
+        expect(wu).toBeCloseTo(u, 6);
+        expect(wv).toBeCloseTo(v, 6);
+      }
+      for (const [d1, d2] of [[-48, 18], [60, -20], [-100, 100], [100, 100]] as [number, number][]) {
+        const [cu, cv] = warpLensUvOptical(0.5, 0.5, aspect, d1, d2, true);
+        expect(cu).toBeCloseTo(0.5, 6);
+        expect(cv).toBeCloseTo(0.5, 6);
+      }
+    }
+  });
+
+  it("maintains exact physical sensor circular symmetry on non-square 3:2 frames", () => {
+    const aspect = 1.5;
+    const d = 0.25; // physical vertical offset
+    const [uHoriz] = warpLensUvOptical(0.5 + d / aspect, 0.5, aspect, -48, 18, true);
+    const [, vVert] = warpLensUvOptical(0.5, 0.5 + d, aspect, -48, 18, true);
+    const horizFactor = (uHoriz - 0.5) / (d / aspect);
+    const vertFactor = (vVert - 0.5) / d;
+    expect(horizFactor).toBeCloseTo(vertFactor, 6);
+  });
+
+  it("computes exact largest inscribed rectangle with zero out-of-bounds pixels for barrel, pincushion, and mustache profiles", () => {
+    const cases: Array<[string, number, number, number]> = [
+      ["barrel-3:2", 1.5, -100, 0],
+      ["canon-rf16-mustache", 1.5, -48, 18],
+      ["pincushion-3:2", 1.5, 80, 0],
+      ["pincushion-k2-16:9", 16 / 9, 60, 40],
+      ["mustache-pos-k2", 1.5, -80, 100],
+      ["reverse-mustache-neg-k2", 1.5, 35, -100],
+      ["portrait-2:3", 2 / 3, -55, 25],
+    ];
+
+    for (const [label, aspect, d1, d2] of cases) {
+      const scale = computeLensAutoScale(aspect, d1, d2);
+      expect(scale, `${label} scale finite`).toBeGreaterThan(0.5);
+      const invDiag = 1.0 / Math.sqrt(aspect * aspect + 1.0);
+      const ax = aspect * invDiag;
+      const ay = invDiag;
+      const k1 = (d1 / 100.0) * 0.30;
+      const k2 = (d2 / 100.0) * 0.14;
+
+      let maxBoundaryMult = 0;
+      for (let i = 0; i <= 100; i++) {
+        const t = i / 100;
+        // Top/bottom edge and left/right edge
+        for (const [u, v] of [[0.5 + 0.5 * t, 1.0], [1.0, 0.5 + 0.5 * t]] as [number, number][]) {
+          const px = (u - 0.5) * 2.0 * ax;
+          const py = (v - 0.5) * 2.0 * ay;
+          const r2 = px * px + py * py;
+          const mult = (1.0 + k1 * r2 + k2 * r2 * r2) * scale;
+          expect(mult, `${label} OOB at (${u},${v})`).toBeLessThanOrEqual(1.0 + 1e-5);
+          if (mult > maxBoundaryMult) maxBoundaryMult = mult;
+        }
+      }
+      // Exact largest inscribed frame: boundary touches 1.0 within 1e-4!
+      expect(maxBoundaryMult, `${label} exact inscribed touch`).toBeCloseTo(1.0, 4);
+    }
+  });
+
+  it("changes framing proportionally when Constrain Crop is toggled on vs off", () => {
+    const scale = computeLensAutoScale(1.5, -48, 18);
+    expect(scale).toBeGreaterThan(1.03);
+    const [uConstrained] = warpLensUvOptical(0.75, 0.5, 1.5, -48, 18, true);
+    const [uUnconstrained] = warpLensUvOptical(0.75, 0.5, 1.5, -48, 18, false);
+    expect((uConstrained - 0.5) / (uUnconstrained - 0.5)).toBeCloseTo(scale, 5);
   });
 });
 
@@ -400,7 +476,7 @@ describe("Watermark 9-Grid Anchor Math & Canvas2D Stamping", () => {
 
 describe("Clamping, edit detection, formatting & GLSL snippet helpers", () => {
   it("clamps lens values and detects lens edits accurately", () => {
-    expect(LENS_SLIDER_SPECS).toHaveLength(4);
+    expect(LENS_SLIDER_SPECS).toHaveLength(5);
     expect(hasLensCorrectionsEdits(DEFAULT_LENS_CORRECTIONS)).toBe(false);
 
     expect(clampLensSigned100(-250)).toBe(-100);
@@ -414,19 +490,25 @@ describe("Clamping, edit detection, formatting & GLSL snippet helpers", () => {
 
     const clamped = clampLensCorrections({
       lensDistortion: 140,
+      lensDistortionK2: -130,
+      lensConstrainCrop: false,
       lensChromaticAberration: -150,
       lensDefringe: -10,
       lensVignette: 75,
     });
     expect(clamped).toEqual({
       lensDistortion: 100,
+      lensDistortionK2: -100,
+      lensConstrainCrop: false,
       lensChromaticAberration: -100,
       lensDefringe: 0,
       lensVignette: 75,
     });
     expect(hasLensCorrectionsEdits(clamped)).toBe(true);
+    expect(hasLensCorrectionsEdits({ ...DEFAULT_LENS_CORRECTIONS, lensDistortionK2: 12 })).toBe(true);
 
     expect(formatLensValue("lensDistortion", 42)).toBe("+42");
+    expect(formatLensValue("lensDistortionK2", 18)).toBe("+18");
     expect(formatLensValue("lensDistortion", -18)).toBe("-18");
     expect(formatLensValue("lensDistortion", 0)).toBe("0");
     expect(formatLensValue("lensDefringe", 55)).toBe("55");
@@ -465,11 +547,15 @@ describe("Clamping, edit detection, formatting & GLSL snippet helpers", () => {
     expect(isWatermarkActive({ ...clamped, text: "   " })).toBe(false);
   });
 
-  it("exports a WebGL2 GLSL snippet with all 4 Sprint 6 lens uniforms and stage helpers", () => {
+  it("exports a WebGL2 GLSL snippet with all v0.30 optical lens uniforms and stage helpers", () => {
     expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("u_lensDistortion");
+    expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("u_lensDistortionK2");
+    expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("u_lensConstrainCrop");
+    expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("u_imageAspect");
     expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("u_lensChromaticAberration");
     expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("u_lensDefringe");
     expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("u_lensVignette");
+    expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("computeLensAutoScaleGlsl");
     expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain("applyLensDistortionUv");
     expect(LENS_CORRECTIONS_GLSL_SNIPPET).toContain(
       "sampleLensChromaticAberration"

@@ -188,6 +188,7 @@ export function hasLensCorrectionsEdits(
   const e = normalizeEditSettings(edits);
   return (
     Math.abs(e.lensDistortion) > 1e-4 ||
+    Math.abs(e.lensDistortionK2) > 1e-4 ||
     Math.abs(e.lensChromaticAberration) > 1e-4 ||
     e.lensDefringe > 1e-4 ||
     Math.abs(e.lensVignette) > 1e-4
@@ -496,7 +497,7 @@ const SCALAR_KEYS: readonly (keyof EditSettings)[] = [
   "splitHighlightSat", "splitMidtoneHue", "splitMidtoneSat", "splitShadowHue",
   "splitShadowSat", "splitBalance", "splitShadowLum", "splitMidtoneLum",
   "splitHighlightLum", "splitBlending",
-  "sharpness", "grainAmount", "lensDistortion", "lensChromaticAberration",
+  "sharpness", "grainAmount", "lensDistortion", "lensDistortionK2", "lensChromaticAberration",
   "lensDefringe", "lensVignette", "perspectiveVertical", "perspectiveHorizontal",
   "calShadowTint", "calRedHue", "calRedSat",
   "calGreenHue", "calGreenSat", "calBlueHue", "calBlueSat", "nrLuminance",
@@ -515,6 +516,7 @@ export function areEditsEqual(a: EditSettings, b: EditSettings): boolean {
     na.flipV !== nb.flipV ||
     na.bwEnabled !== nb.bwEnabled ||
     na.nrNightMode !== nb.nrNightMode ||
+    na.lensConstrainCrop !== nb.lensConstrainCrop ||
     Math.abs((na.grainSize ?? 0) - (nb.grainSize ?? 0)) >= 1e-4
   ) {
     return false;

@@ -1,16 +1,19 @@
 /**
- * Milestone Sprint D15 — Canonical Shared 12-Lens Optical Profile DB (ARCH-065)
+ * Milestone Sprint D15 / v0.30 — Canonical Shared 18-Lens Optical Profile DB (ARCH-065)
  *
  * Consumes `shared/lens_profiles.json` directly (shared verbatim with Rust's
  * `lens_profiles.rs`) and provides normalized fuzzy lens matching plus clamped
- * piecewise-linear focal-length interpolation for Distortion, Vignette, and CA.
+ * piecewise-linear focal-length interpolation for Distortion (k1 & k2), Vignette,
+ * CA, and exact inscribed-frame auto-scale.
  */
 
 import rawLensProfiles from "../../shared/lens_profiles.json";
+import { computeLensAutoScale } from "./lensWatermarkMath";
 
 export interface LensFocalPoint {
   focalMm: number;
   distortion: number;
+  distortionK2?: number;
   vignette: number;
   chromaticAberration: number;
 }
@@ -34,8 +37,10 @@ export interface MatchedLensProfile {
   badgeLabel: string;
   focalMm: number;
   distortion: number;
+  distortionK2: number;
   vignette: number;
   chromaticAberration: number;
+  framingScale: number;
 }
 
 const DB = rawLensProfiles as LensProfilesDatabase;
@@ -65,12 +70,22 @@ export function formatShortLensName(displayName: string): string {
 function interpolateFocalPoints(
   points: readonly LensFocalPoint[],
   focalMm: number
-): { distortion: number; vignette: number; chromaticAberration: number } {
+): {
+  distortion: number;
+  distortionK2: number;
+  vignette: number;
+  chromaticAberration: number;
+} {
   const first = points[0];
   const last = points[points.length - 1];
+  const k2Of = (pt: LensFocalPoint): number =>
+    typeof pt.distortionK2 === "number" && Number.isFinite(pt.distortionK2)
+      ? pt.distortionK2
+      : 0;
   if (points.length === 1 || focalMm <= first.focalMm) {
     return {
       distortion: cleanInt(first.distortion),
+      distortionK2: cleanInt(k2Of(first)),
       vignette: cleanInt(first.vignette),
       chromaticAberration: cleanInt(first.chromaticAberration),
     };
@@ -78,6 +93,7 @@ function interpolateFocalPoints(
   if (focalMm >= last.focalMm) {
     return {
       distortion: cleanInt(last.distortion),
+      distortionK2: cleanInt(k2Of(last)),
       vignette: cleanInt(last.vignette),
       chromaticAberration: cleanInt(last.chromaticAberration),
     };
@@ -88,8 +104,11 @@ function interpolateFocalPoints(
     if (focalMm >= lo.focalMm && focalMm <= hi.focalMm) {
       const span = hi.focalMm - lo.focalMm;
       const t = span > 1e-6 ? (focalMm - lo.focalMm) / span : 0;
+      const loK2 = k2Of(lo);
+      const hiK2 = k2Of(hi);
       return {
         distortion: cleanInt(lo.distortion + (hi.distortion - lo.distortion) * t),
+        distortionK2: cleanInt(loK2 + (hiK2 - loK2) * t),
         vignette: cleanInt(lo.vignette + (hi.vignette - lo.vignette) * t),
         chromaticAberration: cleanInt(
           lo.chromaticAberration + (hi.chromaticAberration - lo.chromaticAberration) * t
@@ -99,6 +118,7 @@ function interpolateFocalPoints(
   }
   return {
     distortion: cleanInt(last.distortion),
+    distortionK2: cleanInt(k2Of(last)),
     vignette: cleanInt(last.vignette),
     chromaticAberration: cleanInt(last.chromaticAberration),
   };
@@ -129,11 +149,12 @@ export function matchLensProfile(
     typeof focalLengthMm === "number" && Number.isFinite(focalLengthMm) && focalLengthMm > 0
       ? focalLengthMm
       : matched.focalPoints[0].focalMm;
-  const { distortion, vignette, chromaticAberration } = interpolateFocalPoints(
+  const { distortion, distortionK2, vignette, chromaticAberration } = interpolateFocalPoints(
     matched.focalPoints,
     resolvedFocal
   );
   const shortName = formatShortLensName(matched.displayName);
+  const framingScale = computeLensAutoScale(1.5, distortion, distortionK2);
 
   return {
     profile: matched,
@@ -141,7 +162,9 @@ export function matchLensProfile(
     badgeLabel: `${shortName} · ${Math.round(resolvedFocal)}mm`,
     focalMm: resolvedFocal,
     distortion,
+    distortionK2,
     vignette,
     chromaticAberration,
+    framingScale,
   };
 }
