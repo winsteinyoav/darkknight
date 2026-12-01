@@ -637,3 +637,98 @@ describe("AC-D2.6 — Seamless 256×256 Cosine-Feathered Tiled Execution (32px O
     expect(maxAutoDelta).toBeLessThanOrEqual(1);
   });
 });
+
+/** Deterministic Mulberry32 PRNG for reproducible high-ISO noise testing. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Computes Rec.709 luminance standard deviation (in 0..255 levels) over an RGBA buffer. */
+function computeLumaStdDev(rgba: Uint8ClampedArray, w: number, h: number, border = 4): number {
+  let sum = 0, count = 0;
+  for (let y = border; y < h - border; y++) {
+    for (let x = border; x < w - border; x++) {
+      const i = (y * w + x) << 2;
+      sum += 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2];
+      count++;
+    }
+  }
+  const mean = sum / Math.max(1, count);
+  let varSum = 0;
+  for (let y = border; y < h - border; y++) {
+    for (let x = border; x < w - border; x++) {
+      const i = (y * w + x) << 2;
+      const d = 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2] - mean;
+      varSum += d * d;
+    }
+  }
+  return Math.sqrt(varSum / Math.max(1, count));
+}
+
+describe("Critic #5 SR-P0-1 & SR-P1-1 — Zero Diagonal Fringing & High-ISO Noise Non-Amplification", () => {
+  it("Zero Diagonal Color Fringing: neutral 45° black-to-white (20 -> 235) step edge 2× has max(|R-G|, |G-B|) === 0 & overshoot <= 1/255", () => {
+    const W = 192, H = 192;
+    const low = 20, high = 235;
+    const gt = buildAngledEdgeChart(W, H, 45, low, high);
+    const lr = areaDownsampleRgba(gt, W, H, 2);
+    const stRes = upscaleImageRgba(lr, W / 2, H / 2, {
+      scale: 2,
+      denoiseStrength: 0,
+      sharpenStrength: 75,
+    });
+
+    let maxChromaFringe = 0;
+    for (let i = 0; i < stRes.rgba.length; i += 4) {
+      const rg = Math.abs(stRes.rgba[i] - stRes.rgba[i + 1]);
+      const gb = Math.abs(stRes.rgba[i + 1] - stRes.rgba[i + 2]);
+      if (rg > maxChromaFringe) maxChromaFringe = rg;
+      if (gb > maxChromaFringe) maxChromaFringe = gb;
+    }
+    const overshoot = measureMaxOvershoot(stRes.rgba, low, high);
+
+    console.info(
+      `[Critic #5 Zero Diagonal Fringing 45deg 20->235] maxChromaFringe=${maxChromaFringe}/255, overshoot=${overshoot}/255`
+    );
+
+    expect(maxChromaFringe).toBe(0);
+    expect(overshoot).toBeLessThanOrEqual(1);
+  });
+
+  it("High-ISO Noisy Flat Sky Non-Amplification: noisy gray sky (mean=64, sigma=15/255) 2× keeps output luma std-dev <= 1.08x input", () => {
+    const W = 96, H = 96;
+    const rng = mulberry32(20260505);
+    const src = new Uint8ClampedArray(W * H * 4);
+    const mean = 64, sigma = 15;
+    for (let p = 0; p < W * H; p++) {
+      // Box-Muller Gaussian noise per pixel (achromatic + subtle sensor variance)
+      const u1 = Math.max(1e-7, rng());
+      const u2 = rng();
+      const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      const v = clampInt(Math.round(mean + z * sigma), 0, 255);
+      const i = p << 2;
+      src[i] = v; src[i + 1] = v; src[i + 2] = v; src[i + 3] = 255;
+    }
+
+    const inputStd = computeLumaStdDev(src, W, H, 4);
+    const up = upscaleImageRgba(src, W, H, {
+      scale: 2,
+      denoiseStrength: 0,
+      sharpenStrength: 55,
+    });
+    const outputStd = computeLumaStdDev(up.rgba, W * 2, H * 2, 8);
+    const ratio = outputStd / inputStd;
+
+    console.info(
+      `[Critic #5 High-ISO Flat Sky 2x] inputStd=${inputStd.toFixed(2)}, outputStd=${outputStd.toFixed(2)}, ratio=${ratio.toFixed(3)}x`
+    );
+
+    expect(inputStd).toBeGreaterThan(12);
+    expect(outputStd).toBeLessThanOrEqual(inputStd * 1.08);
+  });
+});
