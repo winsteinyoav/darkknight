@@ -1,17 +1,23 @@
 use std::collections::HashSet;
+use std::fs;
 use std::path::Path;
 
+use chrono::Utc;
 use rayon::prelude::*;
 #[cfg(feature = "desktop")]
 use tauri::State;
+use uuid::Uuid;
 
 use super::CatalogService;
 #[cfg(feature = "desktop")]
 use super::{run_blocking, AppState};
+use crate::imaging;
+use crate::imaging::exposure_fusion::{fuse_exposure_bracket, ExposureFusionConfig};
 use crate::models::{
     BatchXmpExportItem, BatchXmpExportResult, CatalogBackupResult, CatalogRestoreResult,
     CollectionPhotosInput, CollectionRecord, CreateCollectionInput, CreateSmartCollectionInput,
-    KeywordRecord, PhotoMetadataPatch, PhotoRecord, SmartCollectionRecord, XmpSidecarResult,
+    EditSettings, KeywordRecord, PhotoMetadataPatch, PhotoRecord, SmartCollectionRecord,
+    XmpSidecarResult,
 };
 use crate::xmp;
 
@@ -202,6 +208,127 @@ impl CatalogService {
             failed_count,
             items,
         })
+    }
+
+    pub fn merge_hdr_bracket(
+        &self,
+        photo_ids: &[String],
+        align: Option<bool>,
+    ) -> Result<PhotoRecord, String> {
+        if photo_ids.len() < 2 {
+            return Err(format!(
+                "Merge HDR requires at least 2 photos, got {}",
+                photo_ids.len()
+            ));
+        }
+
+        let mut sources = Vec::with_capacity(photo_ids.len());
+        for photo_id in photo_ids {
+            sources.push(self.get_photo_or_err(photo_id)?);
+        }
+        let first = &sources[0];
+
+        let decoded: Vec<image::DynamicImage> = sources
+            .par_iter()
+            .map(|photo| imaging::open_dynamic_image(Path::new(&photo.file_path)))
+            .collect::<Result<Vec<_>, String>>()?;
+        let refs: Vec<&image::DynamicImage> = decoded.iter().collect();
+
+        let config = ExposureFusionConfig {
+            align_frames: align.unwrap_or(true),
+            ..ExposureFusionConfig::default()
+        };
+        let fused = fuse_exposure_bracket(&refs, config)?;
+        drop(decoded);
+
+        let out_w = fused.width();
+        let out_h = fused.height();
+        let png_bytes = imaging::encode_png_bytes(&fused)?;
+        drop(fused);
+
+        let first_path = Path::new(&first.file_path);
+        let stem = first_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("photo");
+        let new_id = Uuid::new_v4().to_string();
+        let short_uuid: String = new_id.chars().take(8).collect();
+        let file_name = format!("{}_HDR_{}.png", stem, short_uuid);
+
+        let primary_dir = first_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty() && p.exists())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::temp_dir().join("darkknight_hdr"));
+        let primary_dest = primary_dir.join(&file_name);
+
+        let dest_path = if fs::create_dir_all(&primary_dir).is_ok()
+            && imaging::write_bytes_atomically(&primary_dest, &png_bytes).is_ok()
+        {
+            primary_dest
+        } else {
+            let fallback_dir = std::env::temp_dir().join("darkknight_hdr");
+            fs::create_dir_all(&fallback_dir).map_err(|e| {
+                format!(
+                    "Failed to create fallback HDR directory '{}': {}",
+                    fallback_dir.display(),
+                    e
+                )
+            })?;
+            let fallback_dest = fallback_dir.join(&file_name);
+            imaging::write_bytes_atomically(&fallback_dest, &png_bytes)?;
+            fallback_dest
+        };
+
+        let file_size = fs::metadata(&dest_path)
+            .map(|m| m.len())
+            .unwrap_or(png_bytes.len() as u64);
+        let canonical_dest = imaging::normalize_path(&dest_path);
+        let resolved_name = dest_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or(file_name);
+        let folder_path = dest_path
+            .parent()
+            .map(imaging::normalize_path)
+            .unwrap_or_else(|| first.folder_path.clone());
+
+        let record = PhotoRecord {
+            id: new_id,
+            file_path: canonical_dest,
+            file_name: resolved_name,
+            folder_path,
+            width: out_w,
+            height: out_h,
+            file_size,
+            format: "png".to_string(),
+            captured_at: first.captured_at.clone(),
+            imported_at: Utc::now().to_rfc3339(),
+            rating: first.rating,
+            flag: first.flag,
+            color_label: first.color_label,
+            exif: first.exif.clone(),
+            edits: EditSettings::default(),
+            is_virtual_copy: false,
+            parent_photo_id: None,
+            copy_name: None,
+            keywords: Vec::new(),
+            iptc: first.iptc.clone(),
+            stack_id: None,
+            stack_order: 0,
+        };
+
+        let inserted = self.db.insert_photo_if_new(&record)?;
+        if !inserted {
+            return Err("Merged HDR photo path already exists in catalog".to_string());
+        }
+
+        if !first.keywords.is_empty() {
+            self.db.add_keywords(&record.id, &first.keywords)
+        } else {
+            Ok(record)
+        }
     }
 }
 

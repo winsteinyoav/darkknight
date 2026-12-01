@@ -1,5 +1,5 @@
 import React from "react";
-import { PhotoRecord } from "../types/darkknight";
+import { ListPhotosFilter, PhotoRecord } from "../types/darkknight";
 import { BackendService } from "../services/backend";
 import {
   IptcMetadataLocal,
@@ -17,6 +17,12 @@ export interface CatalogBatchActionDeps {
   selectedPhotoIdsRef: React.MutableRefObject<string[]>;
   setExpandedStackIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   patchLocalPhotos: (updated: PhotoRecord[]) => void;
+  refreshCatalog: (
+    nextFilters?: ListPhotosFilter,
+    preferSelectedId?: string | null
+  ) => Promise<void>;
+  refreshKeywords: () => Promise<void>;
+  refreshSmartCollections: () => Promise<void>;
   stackSelectedPhotos: (
     photoIds?: string[]
   ) => Promise<StackOperationResultLocal | null>;
@@ -37,6 +43,9 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
     selectedPhotoIdsRef,
     setExpandedStackIds,
     patchLocalPhotos,
+    refreshCatalog,
+    refreshKeywords,
+    refreshSmartCollections,
     stackSelectedPhotos,
     showToast,
   } = deps;
@@ -231,10 +240,43 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
     await stackSelectedPhotos();
   };
 
+  const mergeHdrSelected = async (): Promise<PhotoRecord | null> => {
+    const rawIds =
+      selectedPhotoIdsRef.current.length > 0
+        ? selectedPhotoIdsRef.current
+        : selectedPhotoIdRef.current
+          ? [selectedPhotoIdRef.current]
+          : [];
+    const ids = Array.from(new Set(rawIds.filter(Boolean)));
+    if (ids.length < 2) {
+      showToast(
+        "Select 2+ bracketed photos to merge HDR",
+        "Use Shift+Click or Ctrl/Cmd+Click in Library Grid",
+        "info"
+      );
+      return null;
+    }
+    try {
+      const merged = await backend.mergeHdrBracket(ids, true);
+      await Promise.all([
+        refreshCatalog(undefined, merged.id),
+        refreshKeywords(),
+        refreshSmartCollections(),
+      ]);
+      showToast(`Merged ${ids.length}-shot HDR`, merged.fileName, "success");
+      return merged;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast("Failed to merge HDR bracket", msg, "error");
+      return null;
+    }
+  };
+
   return {
     updatePhotoIptcBatch,
     shiftCaptureTimeBatch,
     unstackPhotos,
     toggleStackSelected,
+    mergeHdrSelected,
   };
 }

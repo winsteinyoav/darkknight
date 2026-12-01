@@ -148,6 +148,7 @@ export interface CatalogActions {
   autoStackByCaptureTime: (
     thresholdSeconds?: number
   ) => Promise<AutoStackResultLocal | null>;
+  mergeHdrSelected: () => Promise<PhotoRecord | null>;
 }
 
 export type CatalogContextValue = CatalogState & CatalogActions;

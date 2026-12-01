@@ -373,10 +373,21 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
         selectedPhotoIdsRef,
         setExpandedStackIds,
         patchLocalPhotos,
+        refreshCatalog,
+        refreshKeywords,
+        refreshSmartCollections,
         stackSelectedPhotos: libraryActions.stackSelectedPhotos,
         showToast,
       }),
-    [backend, libraryActions.stackSelectedPhotos, patchLocalPhotos, showToast]
+    [
+      backend,
+      libraryActions.stackSelectedPhotos,
+      patchLocalPhotos,
+      refreshCatalog,
+      refreshKeywords,
+      refreshSmartCollections,
+      showToast,
+    ]
   );
 
   // Register catalog bridge hooks synchronously

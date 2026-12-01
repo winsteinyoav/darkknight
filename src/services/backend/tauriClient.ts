@@ -362,5 +362,26 @@ export function createTauriClient(
         })
       );
     },
+
+    async mergeHdrBracket(
+      photoIds: string[],
+      align?: boolean
+    ): Promise<PhotoRecord> {
+      const allDemo =
+        demoEnabled &&
+        photoIds.length > 0 &&
+        photoIds.every((id) => isDemoOrDemoCopy(id));
+      if (allDemo) {
+        const created = await demoFallback.mergeHdrBracket(photoIds, align);
+        demoCopyIds.add(created.id);
+        return created;
+      }
+      return cloneRecord(
+        await invokeCmd<PhotoRecord>("merge_hdr_bracket", {
+          photoIds,
+          align: align ?? null,
+        })
+      );
+    },
   };
 }

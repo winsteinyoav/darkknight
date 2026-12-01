@@ -124,6 +124,8 @@ export interface BackendService {
   stackPhotos(photoIds: string[]): Promise<StackOperationResult>;
   unstackPhotos(stackId: string): Promise<StackOperationResult>;
   autoStackByCaptureTime(thresholdSeconds?: number | null): Promise<AutoStackResult>;
+  // v0.43.0: Multi-Scale Exposure Fusion HDR Merge
+  mergeHdrBracket(photoIds: string[], align?: boolean): Promise<PhotoRecord>;
 }
 
 export interface BrowserBackendOptions {

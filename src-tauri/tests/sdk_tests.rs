@@ -2,6 +2,9 @@ use std::path::Path;
 
 use chrono::Utc;
 use darkknight_lib::db::CatalogDb;
+use darkknight_lib::imaging::bracket_align::{
+    align_bracket_planes, compute_mtb_and_exclusion, estimate_mtb_shift, shift_rgb_plane_clamped,
+};
 use darkknight_lib::imaging::cr3::build_synthetic_cr3_fixture;
 use darkknight_lib::imaging::lens::warp_lens_uv_optical;
 use darkknight_lib::imaging::lens_profiles::resolve_builtin_lens_profile;
@@ -2473,4 +2476,197 @@ fn sdk_v42_exposure_fusion_handles_odd_dimensions_identical_frames_and_errors() 
     assert!(out_jpg.exists());
     assert_eq!(merged_jpg.format(), "jpeg");
     assert_eq!((merged_jpg.width(), merged_jpg.height()), (65, 47));
+}
+
+fn handheld_hdr_radiance(x: i32, y: i32) -> [f32; 3] {
+    let h1 = (30 - (x - 40).abs()).max(0);
+    let h2 = (22 - ((x - 122).abs() * 2) / 3).max(0);
+    let sky_y = 56 - h1 - h2;
+    let fg_y = 78 + ((x - 80) / 10).clamp(-8, 8);
+    let in_tower = (74..88).contains(&x) && (18..74).contains(&y);
+    let in_house = (26..52).contains(&x) && (72..98).contains(&y);
+
+    if in_tower {
+        // Dark vertical lighthouse spire contrasting sharply against the bright sky.
+        [0.050, 0.055, 0.065]
+    } else if y < sky_y {
+        // Bright HDR sky with sun disc & cloud band (rich at -2 EV, clipped white at +2 EV).
+        let sun_d2 = (x - 24) * (x - 24) + (y - 16) * (y - 16);
+        if sun_d2 <= 100 {
+            [2.30, 2.20, 1.90]
+        } else if (104..148).contains(&x) && (12..24).contains(&y) {
+            [1.95, 2.00, 2.15]
+        } else {
+            [1.10, 1.35, 1.75]
+        }
+    } else if y < fg_y || in_house {
+        // Mid-tone sunlit cliff & stone house where the 50th-percentile median sits across -2..+2 EV.
+        let t = (x.clamp(0, 159) as f32 / 160.0) * 0.04 + (y.clamp(0, 119) as f32 / 120.0) * 0.02;
+        [0.21 + t, 0.19 + t, 0.15 + t]
+    } else if (102..136).contains(&x) && (88..110).contains(&y) {
+        // Textured dark stone block (crushed at -2 EV, detailed at +2 EV).
+        if ((x - 102) / 4 + (y - 88) / 4) % 2 == 0 {
+            [0.080, 0.072, 0.055]
+        } else {
+            [0.026, 0.030, 0.022]
+        }
+    } else {
+        // Shadowed foreground terrain.
+        [0.045, 0.055, 0.035]
+    }
+}
+
+fn render_handheld_hdr_frame(
+    w: u32,
+    h: u32,
+    exposure_scale: f32,
+    shift_x: i32,
+    shift_y: i32,
+) -> DynamicImage {
+    let buf = ImageBuffer::from_fn(w, h, |x, y| {
+        // Shifting frame content by (+shift_x, +shift_y) samples scene(x - shift_x, y - shift_y).
+        let rad = handheld_hdr_radiance(x as i32 - shift_x, y as i32 - shift_y);
+        let q = |c: f32| -> u8 { ((c * exposure_scale).clamp(0.0, 1.0) * 255.0).round() as u8 };
+        Rgb([q(rad[0]), q(rad[1]), q(rad[2])])
+    });
+    DynamicImage::ImageRgb8(buf)
+}
+
+fn interior_rgb16_mse(a: &DynamicImage, b: &DynamicImage, margin: u32) -> f64 {
+    let (a16, b16) = (a.to_rgb16(), b.to_rgb16());
+    assert_eq!(a16.dimensions(), b16.dimensions());
+    let (w, h) = a16.dimensions();
+    let mut sum_sq = 0.0f64;
+    let mut count = 0u64;
+    for y in margin..(h - margin) {
+        for x in margin..(w - margin) {
+            let (pa, pb) = (a16.get_pixel(x, y), b16.get_pixel(x, y));
+            for ch in 0..3 {
+                let d = (f64::from(pa[ch]) - f64::from(pb[ch])) / 65535.0;
+                sum_sq += d * d;
+                count += 1;
+            }
+        }
+    }
+    sum_sq / count.max(1) as f64
+}
+
+#[test]
+fn sdk_v43_ward_mtb_aligns_handheld_shifted_exposure_bracket_without_ghosting() {
+    // 1. Unit sanity on compute_mtb_and_exclusion + shift_rgb_plane_clamped + legacy serde defaults.
+    let sample_luma = [10u8, 48, 50, 52, 200];
+    let (mtb, excl) = compute_mtb_and_exclusion(&sample_luma, 4);
+    assert_eq!(mtb, vec![0, 0, 0, 1, 1]);
+    assert_eq!(excl, vec![1, 0, 0, 0, 1]);
+
+    let legacy_json = r#"{"contrast_weight":1.0,"saturation_weight":1.0,"well_exposedness_weight":1.0,"exposure_sigma":0.2,"pyramid_levels":0}"#;
+    let deserialized: ExposureFusionConfig =
+        serde_json::from_str(legacy_json).expect("backward-compatible serde default");
+    assert!(deserialized.align_frames);
+    assert_eq!(deserialized.max_align_shift_px, 32);
+
+    // 2. Build 160x120 3-shot HDR landscape at -2 EV (0.25x), 0 EV (1.0x), and +2 EV (4.0x).
+    let (w, h) = (160u32, 120u32);
+    let dark_gt = render_handheld_hdr_frame(w, h, 0.25, 0, 0);
+    let mid = render_handheld_hdr_frame(w, h, 1.0, 0, 0);
+    let bright_gt = render_handheld_hdr_frame(w, h, 4.0, 0, 0);
+
+    // Simulate handheld camera shake: -2 EV shifted (+7, -5) px, +2 EV shifted (-6, +4) px.
+    let dark_shifted = render_handheld_hdr_frame(w, h, 0.25, 7, -5);
+    let bright_shifted = render_handheld_hdr_frame(w, h, 4.0, -6, 4);
+
+    // 3. Ward MTB must recover the exact inverse alignment shifts within <= 1 px across ±2 EV.
+    let (dark_dx, dark_dy) = estimate_mtb_shift(&mid, &dark_shifted, 32);
+    assert!(
+        (dark_dx - (-7)).abs() <= 1 && (dark_dy - 5).abs() <= 1,
+        "expected dark alignment shift near (-7, +5), got ({dark_dx}, {dark_dy})"
+    );
+    let (bright_dx, bright_dy) = estimate_mtb_shift(&mid, &bright_shifted, 32);
+    assert!(
+        (bright_dx - 6).abs() <= 1 && (bright_dy - (-4)).abs() <= 1,
+        "expected bright alignment shift near (+6, -4), got ({bright_dx}, {bright_dy})"
+    );
+
+    // Verify align_bracket_planes selects the middle-median (0 EV) anchor regardless of order
+    // and shift_rgb_plane_clamped produces zero black borders.
+    let to_plane = |img: &DynamicImage| -> Vec<[f32; 3]> {
+        img.to_rgb8()
+            .as_raw()
+            .chunks_exact(3)
+            .map(|c| {
+                [
+                    c[0] as f32 / 255.0,
+                    c[1] as f32 / 255.0,
+                    c[2] as f32 / 255.0,
+                ]
+            })
+            .collect()
+    };
+    let planes = vec![
+        to_plane(&dark_shifted),
+        to_plane(&bright_shifted),
+        to_plane(&mid),
+    ];
+    let (aligned_planes, shifts) = align_bracket_planes(&planes, w as usize, h as usize, 32);
+    assert_eq!(shifts[2], (0, 0), "0 EV middle-median frame must be anchor");
+    assert!(
+        (shifts[0].0 + 7).abs() <= 1 && (shifts[0].1 - 5).abs() <= 1,
+        "unexpected dark plane shift: {:?}",
+        shifts[0]
+    );
+    assert!(
+        (shifts[1].0 - 6).abs() <= 1 && (shifts[1].1 + 4).abs() <= 1,
+        "unexpected bright plane shift: {:?}",
+        shifts[1]
+    );
+    let clamped =
+        shift_rgb_plane_clamped(&planes[0], w as usize, h as usize, shifts[0].0, shifts[0].1);
+    assert_eq!(clamped.len(), (w * h) as usize);
+    assert_eq!(clamped[0], aligned_planes[0][0]);
+    // Top-right sky border must be edge-clamped sky, never black [0, 0, 0].
+    let top_right = clamped[(w as usize) - 1];
+    assert!(
+        top_right[0] > 0.15 && top_right[2] > 0.25,
+        "edge-clamped shift must not introduce black border pixels (got {top_right:?})"
+    );
+
+    // 4. Compare Mertens fusion with align_frames: true vs false against unshifted ground truth.
+    let ground_truth = fuse_exposure_bracket(
+        &[&dark_gt, &mid, &bright_gt],
+        ExposureFusionConfig {
+            align_frames: false,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("ground-truth unshifted fusion");
+
+    let fused_unaligned = fuse_exposure_bracket(
+        &[&dark_shifted, &mid, &bright_shifted],
+        ExposureFusionConfig {
+            align_frames: false,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("unaligned shifted fusion");
+
+    let fused_aligned = fuse_exposure_bracket(
+        &[&dark_shifted, &mid, &bright_shifted],
+        ExposureFusionConfig {
+            align_frames: true,
+            max_align_shift_px: 32,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("Ward-MTB aligned fusion");
+
+    let mse_unaligned = interior_rgb16_mse(&ground_truth, &fused_unaligned, 12);
+    let mse_aligned = interior_rgb16_mse(&ground_truth, &fused_aligned, 12);
+    assert!(
+        mse_unaligned > 0.002,
+        "unaligned handheld bracket should show significant ghosting MSE (got {mse_unaligned:.6})"
+    );
+    assert!(
+        mse_aligned * 10.0 < mse_unaligned && mse_aligned < 0.0005,
+        "Ward MTB aligned fusion must dramatically suppress ghosting (aligned={mse_aligned:.6}, unaligned={mse_unaligned:.6})"
+    );
 }

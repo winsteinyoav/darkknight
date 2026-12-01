@@ -1,4 +1,5 @@
 pub mod auto_adjust;
+pub mod bracket_align;
 pub mod bw_mix;
 pub mod cache;
 pub mod color_math;
@@ -50,6 +51,9 @@ use crate::raw;
 pub use auto_adjust::{
     compute_auto_adjust, compute_auto_adjust_dynamic, compute_auto_adjust_styled,
     compute_auto_adjust_styled_dynamic, compute_auto_tone, AutoAdjustOutput, AutoStyle,
+};
+pub use bracket_align::{
+    align_bracket_planes, compute_mtb_and_exclusion, estimate_mtb_shift, shift_rgb_plane_clamped,
 };
 pub use bw_mix::apply_bw_mix;
 pub use cache::{

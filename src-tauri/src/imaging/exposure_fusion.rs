@@ -4,6 +4,7 @@
 //! response calibration or global tone mapping, returning a lossless 16-bit RGB composite
 //! (`DynamicImage::ImageRgb16`).
 
+use crate::imaging::bracket_align;
 use image::{DynamicImage, ImageBuffer, Rgb};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,14 @@ const KERNEL_5: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 
 const METRIC_FLOOR: f32 = 1e-3;
 const WEIGHT_EPS: f32 = 1e-12;
 const MAX_PYRAMID_LEVELS: usize = 8;
+
+fn default_align_frames() -> bool {
+    true
+}
+
+fn default_max_align_shift_px() -> i32 {
+    32
+}
 
 /// Configuration for [`fuse_exposure_bracket`] (Mertens et al., 2007).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -28,6 +37,12 @@ pub struct ExposureFusionConfig {
     pub exposure_sigma: f32,
     /// Number of pyramid levels (`0` = automatic `floor(log2(min(w, h))) - 2`, clamped to `1..=8`).
     pub pyramid_levels: usize,
+    /// Enable Ward MTB (2003) exposure-invariant handheld translation alignment (default `true`).
+    #[serde(default = "default_align_frames")]
+    pub align_frames: bool,
+    /// Maximum per-axis translation search range in pixels for Ward MTB alignment (default `32`).
+    #[serde(default = "default_max_align_shift_px")]
+    pub max_align_shift_px: i32,
 }
 
 impl Default for ExposureFusionConfig {
@@ -38,6 +53,8 @@ impl Default for ExposureFusionConfig {
             well_exposedness_weight: 1.0,
             exposure_sigma: 0.2,
             pyramid_levels: 0,
+            align_frames: default_align_frames(),
+            max_align_shift_px: default_max_align_shift_px(),
         }
     }
 }
@@ -67,11 +84,11 @@ impl SampleOps for f32 {
 impl SampleOps for [f32; 3] {
     const ZERO: Self = [0.0; 3];
     #[inline]
-    fn madd(self, weight: f32, sample: Self) -> Self {
+    fn madd(self, weight: f32, s: Self) -> Self {
         [
-            self[0] + weight * sample[0],
-            self[1] + weight * sample[1],
-            self[2] + weight * sample[2],
+            self[0] + weight * s[0],
+            self[1] + weight * s[1],
+            self[2] + weight * s[2],
         ]
     }
 }
@@ -150,12 +167,11 @@ fn resolve_pyramid_levels(w: usize, h: usize, requested: usize) -> usize {
     }
 }
 
-fn to_rgb_plane(img: &DynamicImage) -> RgbPlane {
-    let (w, h) = (img.width() as usize, img.height() as usize);
+fn to_rgb_data(img: &DynamicImage) -> Vec<[f32; 3]> {
     const INV_255: f32 = 1.0 / 255.0;
     const INV_65535: f32 = 1.0 / 65535.0;
-    let map_u8 = |raw: &[u8], stride: usize| -> Vec<[f32; 3]> {
-        raw.par_chunks_exact(stride)
+    let map_u8 = |raw: &[u8], s: usize| -> Vec<[f32; 3]> {
+        raw.par_chunks_exact(s)
             .map(|c| {
                 [
                     c[0] as f32 * INV_255,
@@ -165,8 +181,8 @@ fn to_rgb_plane(img: &DynamicImage) -> RgbPlane {
             })
             .collect()
     };
-    let map_u16 = |raw: &[u16], stride: usize| -> Vec<[f32; 3]> {
-        raw.par_chunks_exact(stride)
+    let map_u16 = |raw: &[u16], s: usize| -> Vec<[f32; 3]> {
+        raw.par_chunks_exact(s)
             .map(|c| {
                 [
                     c[0] as f32 * INV_65535,
@@ -176,8 +192,8 @@ fn to_rgb_plane(img: &DynamicImage) -> RgbPlane {
             })
             .collect()
     };
-    let map_f32 = |raw: &[f32], stride: usize| -> Vec<[f32; 3]> {
-        raw.par_chunks_exact(stride)
+    let map_f32 = |raw: &[f32], s: usize| -> Vec<[f32; 3]> {
+        raw.par_chunks_exact(s)
             .map(|c| {
                 [
                     sanitize_unit_f32(c[0]),
@@ -187,7 +203,7 @@ fn to_rgb_plane(img: &DynamicImage) -> RgbPlane {
             })
             .collect()
     };
-    let data = match img {
+    match img {
         DynamicImage::ImageRgb8(buf) => map_u8(buf.as_raw(), 3),
         DynamicImage::ImageRgba8(buf) => map_u8(buf.as_raw(), 4),
         DynamicImage::ImageRgb16(buf) => map_u16(buf.as_raw(), 3),
@@ -195,8 +211,7 @@ fn to_rgb_plane(img: &DynamicImage) -> RgbPlane {
         DynamicImage::ImageRgb32F(buf) => map_f32(buf.as_raw(), 3),
         DynamicImage::ImageRgba32F(buf) => map_f32(buf.as_raw(), 4),
         other => map_u16(other.to_rgb16().as_raw(), 3),
-    };
-    Plane { w, h, data }
+    }
 }
 
 fn compute_weight_map(
@@ -386,16 +401,36 @@ pub fn fuse_exposure_bracket(
     };
     let inv_2sigma2 = 0.5 / (sigma * sigma);
 
-    let planes: Vec<RgbPlane> = frames.iter().copied().map(to_rgb_plane).collect();
+    let (w_usize, h_usize) = (width as usize, height as usize);
+    let raw_planes: Vec<Vec<[f32; 3]>> = frames.iter().copied().map(to_rgb_data).collect();
+    let aligned_planes = if config.align_frames && w_usize >= 32 && h_usize >= 32 {
+        bracket_align::align_bracket_planes(
+            &raw_planes,
+            w_usize,
+            h_usize,
+            config.max_align_shift_px,
+        )
+        .0
+    } else {
+        raw_planes
+    };
+    let planes: Vec<RgbPlane> = aligned_planes
+        .into_iter()
+        .map(|data| Plane {
+            w: w_usize,
+            h: h_usize,
+            data,
+        })
+        .collect();
     let mut weights: Vec<ScalarPlane> = planes
         .iter()
         .map(|plane| compute_weight_map(plane, wc, ws, we, inv_2sigma2))
         .collect();
     normalize_weights(&mut weights);
 
-    let levels = resolve_pyramid_levels(width as usize, height as usize, config.pyramid_levels);
+    let levels = resolve_pyramid_levels(w_usize, h_usize, config.pyramid_levels);
     let mut fused_pyr: Vec<RgbPlane> = Vec::with_capacity(levels);
-    let (mut lw, mut lh) = (width as usize, height as usize);
+    let (mut lw, mut lh) = (w_usize, h_usize);
     for _ in 0..levels {
         fused_pyr.push(Plane {
             w: lw,

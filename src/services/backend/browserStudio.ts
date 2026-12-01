@@ -24,6 +24,7 @@ export type BrowserStudioMethods = Pick<
   | "listExportPresets" | "createExportPreset" | "deleteExportPreset"
   | "backupCatalog" | "restoreCatalog" | "exportXmpSidecarsBatch"
   | "scanCatalogDuplicatesAndIntegrity" | "exportContactSheet"
+  | "mergeHdrBracket"
 >;
 
 export function createBrowserStudioMethods(

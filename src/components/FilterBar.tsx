@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Star,
+  Sun,
   X,
 } from "lucide-react";
 import {
@@ -53,6 +54,7 @@ export const FilterBar: React.FC = React.memo(() => {
     enterSurveyView,
     toggleStackSelected,
     autoStackByCaptureTime,
+    mergeHdrSelected,
   } = useCatalog();
 
   const {
@@ -65,6 +67,7 @@ export const FilterBar: React.FC = React.memo(() => {
   } = useUi();
 
   const [facetsOpen, setFacetsOpen] = useState(false);
+  const [isMergingHdr, setIsMergingHdr] = useState(false);
   const [searchText, setSearchText] = useState(filters.searchQuery ?? "");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -109,6 +112,16 @@ export const FilterBar: React.FC = React.memo(() => {
     clearFilters();
   }, [clearFilters]);
 
+  const handleMergeHdr = useCallback(async () => {
+    if (selectedPhotoIds.length < 2 || isMergingHdr) return;
+    setIsMergingHdr(true);
+    try {
+      await mergeHdrSelected();
+    } finally {
+      setIsMergingHdr(false);
+    }
+  }, [isMergingHdr, mergeHdrSelected, selectedPhotoIds.length]);
+
   const activeFlag = filters.flag ?? "all";
   const activeRating = filters.minRating ?? 0;
   const activeColor = filters.colorLabel ?? "all";
@@ -125,6 +138,7 @@ export const FilterBar: React.FC = React.memo(() => {
       selectedRecords.every((p) => p.stackId === firstSelectedStackId)
   );
   const canToggleStack = selectedRecords.length >= 2 || isSelectedStacked;
+  const canMergeHdr = selectedPhotoIds.length >= 2 && !isMergingHdr;
 
   return (
     <div className="filter-bar-shell">
@@ -306,6 +320,22 @@ export const FilterBar: React.FC = React.memo(() => {
         >
           <Layers size={12} />
           <span>{isSelectedStacked ? "Unstack" : "Stack"}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="btn-merge-hdr"
+          className="stack-action-btn"
+          disabled={!canMergeHdr}
+          onClick={() => void handleMergeHdr()}
+          title={
+            selectedPhotoIds.length >= 2
+              ? `Merge ${selectedPhotoIds.length}-shot HDR`
+              : "Select 2+ bracketed photos to merge HDR"
+          }
+        >
+          <Sun size={12} />
+          <span>{isMergingHdr ? "Merging..." : "Merge HDR"}</span>
         </button>
 
         <button

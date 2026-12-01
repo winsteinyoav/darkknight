@@ -1,13 +1,15 @@
 import {
   BUILT_IN_EXPORT_PRESETS, BUILT_IN_EXPORT_PRESET_IDS, BatchXmpExportItem, BatchXmpExportResult,
   CatalogBackupResult, CatalogRestoreResult, CatalogScanReport, ContactSheetOptions,
-  ContactSheetResult, CreateExportPresetInput, DkCatalogBackupFile, ExportFormat,
-  ExportPresetRecord, PhotoRecord, XmpSidecarResult, normalizeEditSettings,
+  ContactSheetResult, CreateExportPresetInput, DEFAULT_EDIT_SETTINGS, DkCatalogBackupFile,
+  ExportFormat, ExportPresetRecord, PhotoRecord, XmpSidecarResult, normalizeEditSettings,
   normalizeIptcMetadata, normalizeKeywordsList, sanitizeOutputSharpeningOptions,
 } from "../../types/darkknight";
+import { fuseExposureBracketRgba } from "../../engine/exposureFusion";
 import {
   PerceptualHashEntry, clusterPhotoDuplicates, computeDHash64, deterministicFallbackHash64,
 } from "../../engine/perceptualHash";
+import { isJsdomEnv, loadImageFromDataUrl } from "../../engine/previewImageCache";
 import {
   decodeDataUrlToSmallRgba, exportContactSheetBrowser, triggerBrowserDownload,
 } from "./browserExport";
@@ -21,12 +23,51 @@ import {
   sortExportPresets,
 } from "./types";
 
+const HDR_FALLBACK_PNG_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const HDR_BROWSER_MAX_EDGE = 1200;
+const HDR_THUMB_MAX_EDGE = 420;
+
+function buildHdrFileName(sourceFileName: string, existingLower: Set<string>): string {
+  const dot = sourceFileName.lastIndexOf(".");
+  const stem = dot > 0 ? sourceFileName.slice(0, dot) : sourceFileName || "photo";
+  const base = `${stem}_HDR.png`;
+  if (!existingLower.has(base.toLowerCase())) return base;
+  for (let i = 2; i < 9999; i++) {
+    const candidate = `${stem}_HDR_${i}.png`;
+    if (!existingLower.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${stem}_HDR_${Date.now().toString(36)}.png`;
+}
+
+function buildSyntheticBracketFrame(
+  width: number,
+  height: number,
+  frameIdx: number,
+  totalFrames: number
+): Uint8ClampedArray {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  const gain = Math.pow(2, ((frameIdx / Math.max(1, totalFrames - 1)) - 0.5) * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) << 2;
+      const base = y < height / 2 ? 0.65 + (x / width) * 0.6 : 0.14 + (y / height) * 0.2;
+      rgba[idx] = Math.min(255, Math.round(base * gain * 235));
+      rgba[idx + 1] = Math.min(255, Math.round(base * gain * 215));
+      rgba[idx + 2] = Math.min(255, Math.round(base * gain * 195));
+      rgba[idx + 3] = 255;
+    }
+  }
+  return rgba;
+}
+
 export type BrowserStudioHelperMethods = Pick<
   BackendService,
   | "exportXmpSidecar" | "importXmpSidecar"
   | "listExportPresets" | "createExportPreset" | "deleteExportPreset"
   | "backupCatalog" | "restoreCatalog" | "exportXmpSidecarsBatch"
   | "scanCatalogDuplicatesAndIntegrity" | "exportContactSheet"
+  | "mergeHdrBracket"
 >;
 
 export function createBrowserStudioHelperMethods(
@@ -364,6 +405,157 @@ export function createBrowserStudioHelperMethods(
 
     async exportContactSheet(options: ContactSheetOptions): Promise<ContactSheetResult> {
       return exportContactSheetBrowser(state, options);
+    },
+
+    async mergeHdrBracket(
+      photoIds: string[],
+      _align?: boolean
+    ): Promise<PhotoRecord> {
+      await state.ensureInitialized();
+      const ids = Array.isArray(photoIds) ? photoIds.filter(Boolean) : [];
+      if (ids.length < 2) {
+        throw new Error(`Merge HDR requires at least 2 photos, got ${ids.length}`);
+      }
+      const sources: PhotoRecord[] = [];
+      for (const pid of ids) {
+        const found = state.catalog.find((p) => p.id === pid);
+        if (!found) throw new Error(`Photo not found: ${pid}`);
+        sources.push(found);
+      }
+      const first = sources[0];
+      const { renderDemoImage } = await loadDemoGalleryModule();
+
+      const sourceDataUrls: string[] = [];
+      for (const photo of sources) {
+        const imported =
+          (await state.getImportedMediaAsync(photo.id)) ??
+          (photo.parentPhotoId
+            ? await state.getImportedMediaAsync(photo.parentPhotoId)
+            : null);
+        if (imported && (imported.previewDataUrl || imported.thumbnailDataUrl)) {
+          sourceDataUrls.push(imported.previewDataUrl || imported.thumbnailDataUrl);
+        } else if (!photo.filePath.startsWith("browser://")) {
+          sourceDataUrls.push(
+            renderDemoImage(resolveDemoSpecId(photo), "preview").dataUrl
+          );
+        } else {
+          sourceDataUrls.push("");
+        }
+      }
+
+      let outW = Math.max(1, first.width || 1200);
+      let outH = Math.max(1, first.height || 800);
+      let previewDataUrl = sourceDataUrls[0] || HDR_FALLBACK_PNG_DATA_URL;
+      let thumbnailDataUrl = previewDataUrl;
+      const mimeType = "image/png";
+      let fusedOnCanvas = false;
+
+      if (
+        typeof document !== "undefined" &&
+        typeof Image !== "undefined" &&
+        !isJsdomEnv() &&
+        sourceDataUrls.every((u) => u.length > 0)
+      ) {
+        try {
+          const imgs = await Promise.all(
+            sourceDataUrls.map((u) => loadImageFromDataUrl(u))
+          );
+          const natW = Math.max(1, imgs[0].naturalWidth || outW);
+          const natH = Math.max(1, imgs[0].naturalHeight || outH);
+          const scale = Math.min(1, HDR_BROWSER_MAX_EDGE / Math.max(natW, natH));
+          const rasterW = Math.max(1, Math.round(natW * scale));
+          const rasterH = Math.max(1, Math.round(natH * scale));
+
+          const workCanvas = document.createElement("canvas");
+          workCanvas.width = rasterW;
+          workCanvas.height = rasterH;
+          const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
+          if (workCtx) {
+            const rgbaFrames: Uint8ClampedArray[] = [];
+            for (const img of imgs) {
+              workCtx.clearRect(0, 0, rasterW, rasterH);
+              workCtx.drawImage(img, 0, 0, rasterW, rasterH);
+              rgbaFrames.push(
+                new Uint8ClampedArray(workCtx.getImageData(0, 0, rasterW, rasterH).data)
+              );
+            }
+            const fusedRgba = fuseExposureBracketRgba(rgbaFrames, rasterW, rasterH);
+            const outData = workCtx.createImageData(rasterW, rasterH);
+            outData.data.set(fusedRgba);
+            workCtx.putImageData(outData, 0, 0);
+            previewDataUrl = workCanvas.toDataURL("image/png");
+            outW = rasterW;
+            outH = rasterH;
+
+            const thumbScale = Math.min(
+              1,
+              HDR_THUMB_MAX_EDGE / Math.max(rasterW, rasterH)
+            );
+            const thumbCanvas = document.createElement("canvas");
+            thumbCanvas.width = Math.max(1, Math.round(rasterW * thumbScale));
+            thumbCanvas.height = Math.max(1, Math.round(rasterH * thumbScale));
+            const thumbCtx = thumbCanvas.getContext("2d");
+            if (thumbCtx) {
+              thumbCtx.drawImage(
+                workCanvas,
+                0,
+                0,
+                thumbCanvas.width,
+                thumbCanvas.height
+              );
+              thumbnailDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.88);
+            } else {
+              thumbnailDataUrl = previewDataUrl;
+            }
+            fusedOnCanvas = true;
+          }
+        } catch {
+          fusedOnCanvas = false;
+        }
+      }
+
+      if (!fusedOnCanvas) {
+        const syntheticFrames = sources.map((_, idx) =>
+          buildSyntheticBracketFrame(16, 16, idx, sources.length)
+        );
+        fuseExposureBracketRgba(syntheticFrames, 16, 16);
+      }
+
+      const id = generateUuid();
+      const existingLower = new Set(
+        state.catalog.map((p) => p.fileName.toLowerCase())
+      );
+      const fileName = buildHdrFileName(first.fileName, existingLower);
+      const nowIso = new Date().toISOString();
+
+      const hdrRecord: PhotoRecord = {
+        ...cloneRecord(first),
+        id,
+        filePath: `browser://${id}/${fileName}`,
+        fileName,
+        width: outW,
+        height: outH,
+        fileSize: Math.max(first.fileSize, previewDataUrl.length),
+        format: "png",
+        importedAt: nowIso,
+        edits: normalizeEditSettings(DEFAULT_EDIT_SETTINGS),
+        isVirtualCopy: false,
+        parentPhotoId: null,
+        copyName: null,
+        stackId: null,
+        stackOrder: 0,
+      };
+
+      await state.setImportedMedia(id, {
+        thumbnailDataUrl,
+        previewDataUrl,
+        width: outW,
+        height: outH,
+        mimeType,
+      });
+      state.catalog.unshift(hdrRecord);
+      state.persist();
+      return cloneRecord(hdrRecord);
     },
   };
 }

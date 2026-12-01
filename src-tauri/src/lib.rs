@@ -85,6 +85,19 @@ fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlush
 }
 
 #[cfg(feature = "desktop")]
+#[tauri::command]
+async fn merge_hdr_bracket(
+    photo_ids: Vec<String>,
+    align: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<crate::models::PhotoRecord, String> {
+    let service = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || service.merge_hdr_bracket(&photo_ids, align))
+        .await
+        .map_err(|e| format!("Merge HDR bracket task failed: {}", e))?
+}
+
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -179,6 +192,7 @@ pub fn run() {
             commands::stack_photos,
             commands::unstack_photos,
             commands::auto_stack_by_capture_time,
+            merge_hdr_bracket,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DarkKnight Tauri application");
