@@ -5,10 +5,43 @@ use crate::imaging::photo_metrics::{
 };
 use crate::models::EditSettings;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoStyle {
+    #[default]
+    Balanced,
+    Natural,
+    Vivid,
+    Filmic,
+    Portrait,
+}
+
+impl AutoStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoStyle::Balanced => "Balanced",
+            AutoStyle::Natural => "Natural",
+            AutoStyle::Vivid => "Vivid",
+            AutoStyle::Filmic => "Filmic",
+            AutoStyle::Portrait => "Portrait",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AutoStyle::Balanced => "balanced",
+            AutoStyle::Natural => "natural",
+            AutoStyle::Vivid => "vivid",
+            AutoStyle::Filmic => "filmic",
+            AutoStyle::Portrait => "portrait",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AutoAdjustOutput {
     pub edits: EditSettings,
     pub scene: SceneClass,
+    pub style: AutoStyle,
     pub metrics: PhotoMetrics,
 }
 
@@ -248,12 +281,110 @@ fn solve_scene_params(m: &PhotoMetrics) -> ToneParams {
     }
 }
 
-/// Computes scene-aware non-destructive auto adjustments scaled by `strength` (`0.0..=1.5`, default `1.0`).
+fn estimate_blue_sky_ratio(samples: &RgbSamples) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sky = 0usize;
+    for rgb in samples {
+        let (r, g, b) = (rgb[0] as f64, rgb[1] as f64, rgb[2] as f64);
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if b > r * 1.18 && b > g * 1.04 && lum > 0.35 {
+            sky += 1;
+        }
+    }
+    sky as f64 / samples.len() as f64
+}
+
+fn apply_style_shaping(p: &mut ToneParams, m: &PhotoMetrics, style: AutoStyle) {
+    let mono = m.scene == SceneClass::Monochrome;
+    let ns = m.estimated_noise_raw;
+    match style {
+        AutoStyle::Balanced => {}
+        AutoStyle::Natural => {
+            p.temp = rc(p.temp * 0.65, -45.0, 45.0);
+            p.tint = rc(p.tint * 0.65, -35.0, 35.0);
+            p.con = rc(p.con * 0.72, -15.0, 28.0);
+            p.vib = rc(p.vib * 0.65, 0.0, 26.0);
+            p.clarity = 0.0;
+            p.dh = 0.0;
+            p.sh = rc(p.sh * 0.85, -20.0, 52.0);
+        }
+        AutoStyle::Vivid => {
+            p.con = rc(p.con + 6.0, -15.0, 34.0);
+            p.vib = if mono {
+                0.0
+            } else {
+                rc(p.vib * 1.35 + 6.0, 0.0, 34.0)
+            };
+            if m.skin_fraction > 0.15 {
+                p.vib = p.vib.min(18.0);
+            }
+            if m.scene != SceneClass::Night && ns <= 0.030 {
+                p.clarity = rc(p.clarity + 4.0, 0.0, 18.0);
+            }
+            if m.scene != SceneClass::Night && ns < 0.028 && m.skin_fraction <= 0.14 {
+                p.dh = rc(p.dh + 4.0, 0.0, 16.0);
+            }
+        }
+        AutoStyle::Filmic => {
+            p.hi = rc(p.hi - 8.0, -75.0, 10.0);
+            p.bl = rc(p.bl - 6.0, -40.0, 12.0);
+            if !mono {
+                p.temp = rc(p.temp + 5.0, -40.0, 45.0);
+            }
+            p.con = rc(p.con + 4.0, -12.0, 26.0);
+            p.vib = if mono {
+                0.0
+            } else {
+                rc(p.vib * 0.80, 0.0, 20.0)
+            };
+            p.clarity = rc(p.clarity * 0.5, 0.0, 6.0);
+            p.dh = 0.0;
+        }
+        AutoStyle::Portrait => {
+            if !mono {
+                p.temp = p.temp.clamp(-6.0, 14.0) + 0.0;
+                p.tint = p.tint.clamp(-10.0, 12.0) + 0.0;
+            }
+            p.clarity = p.clarity.min(2.0);
+            p.dh = 0.0;
+            p.con = rc(p.con * 0.78, -12.0, 16.0);
+            p.sh = rc(p.sh + 6.0, 0.0, 42.0);
+            p.hi = rc(p.hi - 6.0, -65.0, 0.0);
+            p.vib = if mono {
+                0.0
+            } else {
+                rc(p.vib * 0.65, 0.0, 16.0)
+            };
+        }
+    }
+}
+
+fn apply_optical_guards(p: &mut ToneParams, m: &PhotoMetrics, sky_ratio: f64) {
+    if sky_ratio > 0.16 {
+        p.dh = p.dh.min(8.0);
+        if p.vib > 0.0 {
+            p.vib = (p.vib * 0.75).round() + 0.0;
+        }
+    }
+    if m.skin_fraction > 0.14 {
+        p.clarity = p.clarity.min(3.0);
+        p.dh = 0.0;
+    }
+    if p.sh > 0.0 {
+        let damp = ((m.estimated_noise_raw - 0.015) * 14.0).clamp(0.0, 0.72);
+        p.sh = (p.sh * (1.0 - damp)).round() + 0.0;
+    }
+}
+
+/// Computes styled, scene-aware non-destructive auto adjustments scaled by `strength` (`0.0..=1.5`).
 /// Preserves existing non-tonal edits on `base_edits` (crop, masks, spots, lens corrections, etc.).
-pub fn compute_auto_adjust(
+pub fn compute_auto_adjust_styled(
     img: &RgbImage,
     base_edits: &EditSettings,
     strength: f64,
+    style: AutoStyle,
 ) -> AutoAdjustOutput {
     let base = base_edits.clamped();
     let (metrics, samples) = analyze_rgb_with_samples(img);
@@ -267,11 +398,15 @@ pub fn compute_auto_adjust(
         return AutoAdjustOutput {
             edits: base,
             scene,
+            style,
             metrics,
         };
     }
 
+    let sky_ratio = estimate_blue_sky_ratio(&samples);
     let mut p = solve_scene_params(&metrics);
+    apply_style_shaping(&mut p, &metrics, style);
+    apply_optical_guards(&mut p, &metrics, sky_ratio);
     let (t_n, g_n) = (p.temp * 0.01, p.tint * 0.01);
     let max_wb = (1.0 + t_n * 0.25 + g_n * 0.05)
         .max(1.0 - g_n * 0.2)
@@ -308,7 +443,32 @@ pub fn compute_auto_adjust(
     AutoAdjustOutput {
         edits: out.clamped(),
         scene,
+        style,
         metrics,
+    }
+}
+
+/// Computes scene-aware non-destructive auto adjustments scaled by `strength` (`0.0..=1.5`, default `1.0`).
+/// Preserves existing non-tonal edits on `base_edits` (crop, masks, spots, lens corrections, etc.).
+pub fn compute_auto_adjust(
+    img: &RgbImage,
+    base_edits: &EditSettings,
+    strength: f64,
+) -> AutoAdjustOutput {
+    compute_auto_adjust_styled(img, base_edits, strength, AutoStyle::Balanced)
+}
+
+pub fn compute_auto_adjust_styled_dynamic(
+    img: &DynamicImage,
+    base_edits: &EditSettings,
+    strength: f64,
+    style: AutoStyle,
+) -> AutoAdjustOutput {
+    match img {
+        DynamicImage::ImageRgb8(rgb) => {
+            compute_auto_adjust_styled(rgb, base_edits, strength, style)
+        }
+        _ => compute_auto_adjust_styled(&img.to_rgb8(), base_edits, strength, style),
     }
 }
 
@@ -317,10 +477,7 @@ pub fn compute_auto_adjust_dynamic(
     base_edits: &EditSettings,
     strength: f64,
 ) -> AutoAdjustOutput {
-    match img {
-        DynamicImage::ImageRgb8(rgb) => compute_auto_adjust(rgb, base_edits, strength),
-        _ => compute_auto_adjust(&img.to_rgb8(), base_edits, strength),
-    }
+    compute_auto_adjust_styled_dynamic(img, base_edits, strength, AutoStyle::Balanced)
 }
 
 /// Fast histogram-based auto tone (exposure, contrast, highlights, shadows, whites, blacks).

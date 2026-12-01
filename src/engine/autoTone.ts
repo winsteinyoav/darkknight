@@ -2,6 +2,7 @@ import { EditSettings, clampEditSettings } from "../types/darkknight";
 import { HistogramData } from "./colorPipeline";
 import {
   AutoEnhanceResult,
+  AutoStyle,
   SCENE_LABELS,
   SceneClass,
   computeDeepAutoEnhance,
@@ -144,7 +145,8 @@ export function computeAutoEnhance(
   sourceHistogram: HistogramData,
   currentEdits?: EditSettings | null,
   sourceRgbStats?: SourceRgbStats | null,
-  sourceRgba?: SourceRgbaBuffer | null
+  sourceRgba?: SourceRgbaBuffer | null,
+  style: AutoStyle = "balanced"
 ): EditSettings {
   if (
     sourceRgba &&
@@ -156,7 +158,8 @@ export function computeAutoEnhance(
       sourceRgba.data,
       sourceRgba.width,
       sourceRgba.height,
-      currentEdits ?? undefined
+      currentEdits ?? undefined,
+      style
     ).edits;
   }
 
@@ -197,30 +200,70 @@ export function computeAutoEnhance(
   const rawTemp = Math.round(
     ((meanB - meanR) / Math.max(meanR + meanB, 1)) * 95
   );
-  const temperature = clamp(rawTemp, -35, 35) || 0;
+  let temperature = clamp(rawTemp, -35, 35) || 0;
 
   const rbAvg = 0.5 * (meanR + meanB);
   const rawTint = Math.round(
     ((meanG - rbAvg) / Math.max(meanG + rbAvg, 1)) * 95
   );
-  const tint = clamp(rawTint, -25, 25) || 0;
+  let tint = clamp(rawTint, -25, 25) || 0;
 
   const toned =
     total > 0 ? computeAutoTone(sourceHistogram, baseEdits) : baseEdits;
+
+  let contrast = toned.contrast;
+  let highlights = toned.highlights;
+  let shadows = toned.shadows;
+  let blacks = toned.blacks;
+  let vibrance = 18;
+  let clarity = 12;
+  let dehaze = 6;
+
+  if (style === "natural") {
+    temperature = Math.round(temperature * 0.65) || 0;
+    tint = Math.round(tint * 0.65) || 0;
+    contrast = Math.round(contrast * 0.72) || 0;
+    shadows = Math.round(shadows * 0.85) || 0;
+    vibrance = Math.round(vibrance * 0.65);
+    clarity = 0;
+    dehaze = 0;
+  } else if (style === "vivid") {
+    contrast = clamp(contrast + 6, -15, 34);
+    vibrance = clamp(Math.round(vibrance * 1.35 + 6), 0, 34);
+    clarity = clamp(clarity + 4, 0, 18);
+    dehaze = clamp(dehaze + 4, 0, 16);
+  } else if (style === "filmic") {
+    highlights = clamp(highlights - 8, -75, 10);
+    blacks = clamp(blacks - 6, -40, 12);
+    temperature = clamp(temperature + 5, -40, 45);
+    contrast = clamp(contrast + 4, -12, 26);
+    vibrance = clamp(Math.round(vibrance * 0.8), 0, 20);
+    clarity = clamp(Math.round(clarity * 0.5), 0, 6);
+    dehaze = 0;
+  } else if (style === "portrait") {
+    temperature = clamp(temperature, -6, 14);
+    tint = clamp(tint, -10, 12);
+    contrast = clamp(Math.round(contrast * 0.78), -12, 16);
+    shadows = clamp(shadows + 6, 0, 42);
+    highlights = clamp(highlights - 6, -65, 0);
+    vibrance = clamp(Math.round(vibrance * 0.65), 0, 16);
+    clarity = Math.min(clarity, 2);
+    dehaze = 0;
+  }
 
   return clampEditSettings({
     ...baseEdits,
     temperature,
     tint,
     exposure: toned.exposure,
-    contrast: toned.contrast,
-    highlights: toned.highlights,
-    shadows: toned.shadows,
+    contrast,
+    highlights,
+    shadows,
     whites: toned.whites,
-    blacks: toned.blacks,
-    vibrance: 18,
-    clarity: 12,
-    dehaze: 6,
+    blacks,
+    vibrance,
+    clarity,
+    dehaze,
   });
 }
 
@@ -246,8 +289,9 @@ export function computeAutoEnhanceWithScene(
   sourceHistogram: HistogramData,
   currentEdits?: EditSettings | null,
   sourceRgbStats?: SourceRgbStats | null,
-  sourceRgba?: SourceRgbaBuffer | null
-): Pick<AutoEnhanceResult, "edits" | "scene" | "sceneLabel"> {
+  sourceRgba?: SourceRgbaBuffer | null,
+  style: AutoStyle = "balanced"
+): Pick<AutoEnhanceResult, "edits" | "scene" | "sceneLabel" | "style"> {
   if (
     sourceRgba &&
     sourceRgba.width > 0 &&
@@ -258,11 +302,17 @@ export function computeAutoEnhanceWithScene(
       sourceRgba.data,
       sourceRgba.width,
       sourceRgba.height,
-      currentEdits ?? undefined
+      currentEdits ?? undefined,
+      style
     );
-    return { edits: deep.edits, scene: deep.scene, sceneLabel: deep.sceneLabel };
+    return {
+      edits: deep.edits,
+      scene: deep.scene,
+      sceneLabel: deep.sceneLabel,
+      style: deep.style,
+    };
   }
-  const edits = computeAutoEnhance(sourceHistogram, currentEdits, sourceRgbStats);
+  const edits = computeAutoEnhance(sourceHistogram, currentEdits, sourceRgbStats, null, style);
   const scene = classifyHistogramFallbackScene(sourceHistogram);
-  return { edits, scene, sceneLabel: SCENE_LABELS[scene] };
+  return { edits, scene, sceneLabel: SCENE_LABELS[scene], style };
 }

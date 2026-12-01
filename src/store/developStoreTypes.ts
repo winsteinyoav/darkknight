@@ -29,7 +29,7 @@ import {
   ZoomLevel,
 } from "../types/darkknight";
 import { HistogramData } from "../engine/colorPipeline";
-import { SceneClass } from "../engine/sceneAutoEnhance";
+import { AutoStyle, SceneClass } from "../engine/sceneAutoEnhance";
 import { SourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
 import type { DevelopPanelSection } from "../components/PanelBypassSwitch";
 
@@ -42,12 +42,14 @@ export interface AutoEnhanceSceneInfo {
   photoId: string;
   scene: SceneClass;
   label: string;
+  style?: AutoStyle;
 }
 
 export interface AutoEnhanceSession extends AutoEnhanceSceneInfo {
   baselineEdits: EditSettings;
   targetEdits: EditSettings;
   amount: number;
+  style: AutoStyle;
 }
 
 export interface PendingSliderCommit {
@@ -180,6 +182,7 @@ export interface DevelopState {
   exportPresets: ExportPresetRecord[];
   lastAutoEnhanceScene: AutoEnhanceSceneInfo | null;
   autoEnhanceAmount: number;
+  autoEnhanceStyle: AutoStyle;
 }
 
 export interface DevelopActions {
@@ -206,6 +209,7 @@ export interface DevelopActions {
   applyAutoTone: () => void;
   applyAutoEnhance: () => void;
   setAutoEnhanceAmount: (amount: number, commit?: boolean) => void;
+  setAutoEnhanceStyle: (style: AutoStyle) => void;
   copySettings: (
     selectedKeys: EditSettingKey[],
     selectedGroups?: readonly ExtendedCopyGroupKey[]

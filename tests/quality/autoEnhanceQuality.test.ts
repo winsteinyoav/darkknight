@@ -6,9 +6,13 @@ import {
 } from "../../src/engine/colorPipeline";
 import { computeAutoEnhance } from "../../src/engine/autoTone";
 import {
+  AUTO_STYLES,
+  AUTO_STYLE_LABELS,
+  AutoStyle,
   analyzeSceneMetrics,
   computeDeepAutoEnhance,
 } from "../../src/engine/sceneAutoEnhance";
+import { interpolateAutoEnhanceEdits } from "../../src/store/developBatchSyncActions";
 import {
   SPATIAL_DISPLAY_PASS_FRAGMENT_SHADER_SOURCE,
   buildSpatialDisplayPassFragmentShaderSource,
@@ -388,5 +392,175 @@ describe("Deepening Sprint D1 — 2D Scene-Adaptive Auto Enhance IQ Suite (AC-D1
     const fullMedianMs = fullTimings[Math.floor(fullTimings.length / 2)];
     expect(analyzeMedianMs).toBeLessThanOrEqual(10);
     expect(fullMedianMs).toBeLessThanOrEqual(10);
+  });
+});
+
+// --- v0.30.0 Deep Auto Styles & Optical Guards Quantitative IQ Suite ---
+
+function makeNaturalPortraitFrame(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    const dx = (u - 0.5) / 0.28, dy = (v - 0.48) / 0.34;
+    if (dx * dx + dy * dy <= 1.0) {
+      const shade = 0.92 + 0.08 * (1 - Math.hypot(dx, dy));
+      return [0.76 * shade, 0.56 * shade, 0.42 * shade];
+    }
+    const bg = 0.26 + 0.28 * v;
+    return [bg * 0.94, bg * 0.98, bg * 1.08];
+  }, 130);
+}
+
+function makeBrightBlueSkyLandscape(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    if (v < 0.55) {
+      const grad = 1 - v / 0.55;
+      return [0.34 + 0.14 * grad, 0.56 + 0.16 * grad, 0.84 + 0.11 * grad];
+    }
+    return [0.16 + 0.18 * u, 0.24 + 0.22 * u, 0.12 + 0.10 * u];
+  }, 131);
+}
+
+function makeDuskFrame(noisy: boolean): Uint8ClampedArray {
+  return buildScene((x, y, rng) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    let r = v < 0.45 ? 0.34 + 0.34 * (v / 0.45) : 0.06 + 0.16 * u;
+    let g = v < 0.45 ? 0.36 + 0.28 * (v / 0.45) : 0.07 + 0.18 * u;
+    let b = v < 0.45 ? 0.54 + 0.18 * (v / 0.45) : 0.09 + 0.18 * u;
+    if (noisy) {
+      const nY = (rng() - 0.5) * 0.18, nC = (rng() - 0.5) * 0.05;
+      r += nY + nC; g += nY; b += nY - nC;
+    }
+    return [r, g, b];
+  }, 132);
+}
+
+function measureRegionMeanHueDeg(
+  buf: Uint8ClampedArray, x0F: number, x1F: number, y0F: number, y1F: number
+): number {
+  let sumR = 0, sumG = 0, sumB = 0, count = 0;
+  for (let y = Math.floor(H * y0F); y < Math.ceil(H * y1F); y++) {
+    for (let x = Math.floor(W * x0F); x < Math.ceil(W * x1F); x++) {
+      const o = (y * W + x) << 2;
+      sumR += buf[o] / 255; sumG += buf[o + 1] / 255; sumB += buf[o + 2] / 255; count++;
+    }
+  }
+  const r = sumR / count, g = sumG / count, b = sumB / count;
+  const maxC = Math.max(r, g, b), minC = Math.min(r, g, b), d = maxC - minC;
+  if (d < 1e-6) return 0;
+  if (maxC === r) return (((g - b) / d + (g < b ? 6 : 0)) * 60) % 360;
+  return maxC === g ? ((b - r) / d + 2) * 60 : ((r - g) / d + 4) * 60;
+}
+
+describe("v0.30.0 — Opinionated Auto Styles & Photographic Optical Guards IQ Suite", () => {
+  it("protects portrait skin tones in Portrait, Balanced, and Vivid (clarity <= 3, dehaze === 0, natural hue)", () => {
+    const portrait = makeNaturalPortraitFrame();
+    const srcHue = measureRegionMeanHueDeg(portrait, 0.40, 0.60, 0.36, 0.60);
+    const balanced = computeDeepAutoEnhance(portrait, W, H, undefined, "balanced");
+    const portraitStyle = computeDeepAutoEnhance(portrait, W, H, undefined, "portrait");
+    const vivid = computeDeepAutoEnhance(portrait, W, H, undefined, "vivid");
+
+    expect(balanced.metrics.skinFraction).toBeGreaterThan(0.14);
+    expect(balanced.edits.clarity).toBeLessThanOrEqual(3);
+    expect(balanced.edits.dehaze).toBe(0);
+    expect(portraitStyle.edits.clarity).toBeLessThanOrEqual(2);
+    expect(portraitStyle.edits.dehaze).toBe(0);
+    expect(portraitStyle.edits.temperature).toBeGreaterThanOrEqual(-6);
+    expect(portraitStyle.edits.temperature).toBeLessThanOrEqual(14);
+    expect(portraitStyle.edits.tint).toBeGreaterThanOrEqual(-10);
+    expect(portraitStyle.edits.tint).toBeLessThanOrEqual(12);
+    expect(vivid.edits.clarity).toBeLessThanOrEqual(3);
+    expect(vivid.edits.dehaze).toBe(0);
+
+    for (const res of [balanced, portraitStyle]) {
+      const { dst, metrics } = renderAndMeasure(portrait, res.edits);
+      const outHue = measureRegionMeanHueDeg(dst, 0.40, 0.60, 0.36, 0.60);
+      expect(outHue).toBeGreaterThanOrEqual(14);
+      expect(outHue).toBeLessThanOrEqual(46);
+      expect(Math.abs(outHue - srcHue)).toBeLessThanOrEqual(10);
+      expect(metrics.clipHighRatio).toBeLessThanOrEqual(0.015);
+    }
+  });
+
+  it("protects bright blue-sky landscapes in Vivid & Balanced (clip <= 1.5%, dehaze <= 8, no blue blowout)", () => {
+    const skyBuf = makeBrightBlueSkyLandscape();
+    const balanced = computeDeepAutoEnhance(skyBuf, W, H, undefined, "balanced");
+    const vivid = computeDeepAutoEnhance(skyBuf, W, H, undefined, "vivid");
+
+    expect(balanced.edits.dehaze).toBeLessThanOrEqual(8);
+    expect(vivid.edits.dehaze).toBeLessThanOrEqual(8);
+    expect(vivid.edits.vibrance).toBeLessThanOrEqual(26);
+
+    for (const [label, res] of [["balanced", balanced], ["vivid", vivid]] as const) {
+      const { dst, metrics } = renderAndMeasure(skyBuf, res.edits);
+      expect(metrics.clipHighRatio, `${label} sky clipHighRatio`).toBeLessThanOrEqual(0.015);
+      let skyPixels = 0, blueClipped = 0, satSum = 0;
+      for (let y = 0; y < Math.floor(H * 0.5); y++) {
+        for (let x = 0; x < W; x++) {
+          const o = (y * W + x) << 2;
+          const r = dst[o] / 255, g = dst[o + 1] / 255, b = dst[o + 2] / 255;
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, l = 0.5 * (mx + mn);
+          satSum += d > 1e-6 ? d / Math.max(1 - Math.abs(2 * l - 1), 1e-6) : 0;
+          if (b >= 0.99) blueClipped++;
+          skyPixels++;
+        }
+      }
+      expect(blueClipped / skyPixels, `${label} blue-channel clip`).toBeLessThanOrEqual(0.02);
+      expect(satSum / skyPixels, `${label} mean sky sat`).toBeLessThan(0.85);
+    }
+  });
+
+  it("reduces shadow lift via universal noise-gated recovery on high-ISO noisy dusk vs clean dusk", () => {
+    const cleanDusk = makeDuskFrame(false), noisyDusk = makeDuskFrame(true);
+    const cleanRes = computeDeepAutoEnhance(cleanDusk, W, H, undefined, "balanced");
+    const noisyRes = computeDeepAutoEnhance(noisyDusk, W, H, undefined, "balanced");
+
+    expect(cleanRes.scene).not.toBe("night");
+    expect(noisyRes.scene).not.toBe("night");
+    expect(cleanRes.metrics.estimatedNoise).toBeLessThan(0.015);
+    expect(noisyRes.metrics.estimatedNoise).toBeGreaterThan(0.030);
+    expect(cleanRes.edits.shadows).toBeGreaterThan(noisyRes.edits.shadows);
+    expect(noisyRes.edits.clarity).toBe(0);
+    expect(noisyRes.edits.dehaze).toBe(0);
+
+    const cleanPortrait = computeDeepAutoEnhance(cleanDusk, W, H, undefined, "portrait");
+    const noisyPortrait = computeDeepAutoEnhance(noisyDusk, W, H, undefined, "portrait");
+    expect(cleanPortrait.edits.shadows).toBeGreaterThan(noisyPortrait.edits.shadows);
+  });
+
+  it("produces 5 distinct, bounded AutoStyle presets on the same scene and exact 0 edits at strength 0", () => {
+    const scene = makeUnderexposedDaylight(), defaults = createDefaultEditSettings();
+    const hist = computeHistogramFromRgba(scene, 1);
+    const byStyle = new Map<AutoStyle, ReturnType<typeof computeDeepAutoEnhance>>();
+
+    for (const style of AUTO_STYLES) {
+      expect(AUTO_STYLE_LABELS[style].length).toBeGreaterThan(0);
+      const res = computeDeepAutoEnhance(scene, W, H, defaults, style);
+      expect(res.style).toBe(style);
+      byStyle.set(style, res);
+
+      const viaWrapper = computeAutoEnhance(hist, defaults, null, { data: scene, width: W, height: H }, style);
+      expect(viaWrapper).toEqual(res.edits);
+
+      const { metrics } = renderAndMeasure(scene, res.edits);
+      expect(metrics.clipHighRatio, `${style} clipHighRatio`).toBeLessThanOrEqual(0.015);
+      expect(computeDeepAutoEnhance(scene, W, H, defaults, style, 0).edits).toEqual(defaults);
+      expect(interpolateAutoEnhanceEdits(defaults, res.edits, 0)).toEqual(defaults);
+    }
+
+    const signatures = new Set(AUTO_STYLES.map((s) => JSON.stringify(byStyle.get(s)!.edits)));
+    expect(signatures.size).toBe(5);
+    const bal = byStyle.get("balanced")!.edits, nat = byStyle.get("natural")!.edits;
+    const viv = byStyle.get("vivid")!.edits, flm = byStyle.get("filmic")!.edits;
+    const por = byStyle.get("portrait")!.edits;
+
+    expect(nat.clarity).toBe(0);
+    expect(nat.dehaze).toBe(0);
+    expect(viv.contrast).toBeGreaterThanOrEqual(bal.contrast);
+    expect(viv.vibrance).toBeGreaterThanOrEqual(bal.vibrance);
+    expect(flm.highlights).toBeLessThanOrEqual(bal.highlights);
+    expect(flm.dehaze).toBe(0);
+    expect(por.clarity).toBeLessThanOrEqual(2);
+    expect(por.dehaze).toBe(0);
   });
 });

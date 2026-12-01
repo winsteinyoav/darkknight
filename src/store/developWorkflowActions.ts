@@ -5,6 +5,7 @@ import {
   XmpSidecarResult, applyClipboardToEdits, normalizeEditSettings,
 } from "../types/darkknight";
 import { computeAutoEnhanceWithScene, computeAutoTone } from "../engine/autoTone";
+import { AUTO_STYLE_LABELS, AutoStyle } from "../engine/sceneAutoEnhance";
 import { PhotoHistory, pushHistory } from "../engine/historyStack";
 import { BackendService } from "../services/backend";
 import { getSourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
@@ -38,6 +39,7 @@ export interface DevelopWorkflowActionDeps {
   bridgeRef: React.MutableRefObject<StoreBridge>;
   clipboardRef: React.MutableRefObject<EditClipboard | null>;
   autoEnhanceSessionRef: React.MutableRefObject<AutoEnhanceSession | null>;
+  autoEnhanceStyleRef: React.MutableRefObject<AutoStyle>;
   pendingSliderRef: React.MutableRefObject<PendingSliderCommit | null>;
   setClipboard: React.Dispatch<React.SetStateAction<EditClipboard | null>>;
   setPreviewEdits: React.Dispatch<React.SetStateAction<EditSettings | null>>;
@@ -63,16 +65,18 @@ export interface DevelopWorkflowActionDeps {
   onPresetDeleted: (presetId: string) => void;
   setLastAutoEnhanceScene: (info: AutoEnhanceSceneInfo | null) => void;
   setAutoEnhanceAmountState: React.Dispatch<React.SetStateAction<number>>;
+  setAutoEnhanceStyleState: React.Dispatch<React.SetStateAction<AutoStyle>>;
 }
 
 export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
   const {
-    backend, bridgeRef, clipboardRef, autoEnhanceSessionRef, pendingSliderRef,
+    backend, bridgeRef, clipboardRef, autoEnhanceSessionRef, autoEnhanceStyleRef, pendingSliderRef,
     setClipboard, setPreviewEdits, setExportModalOpenRaw, setCopySettingsModalOpenRaw,
     setActiveEditsSync, setPhotoHistorySync, ensurePhotoHistorySync, getLivePhoto,
     commitPendingSliderHistory, flushPendingEdits, scheduleEditPersist,
     refreshPresets, refreshSnapshots, applyDiscreteEdit, showToast,
     onPresetApplied, onPresetDeleted, setLastAutoEnhanceScene, setAutoEnhanceAmountState,
+    setAutoEnhanceStyleState,
   } = deps;
 
   const { syncSettingsToSelectedPhotos } = createDevelopBatchSyncActions({
@@ -169,7 +173,7 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     applyDiscreteEdit(current.id, "Auto Tone", computeAutoTone(srcHist, current.edits));
   };
 
-  const applyAutoEnhance = () => {
+  const runAutoEnhanceForStyle = (style: AutoStyle, preserveAmount = false) => {
     const current = getLivePhoto();
     const srcHist = getCurrentSourceHistogram();
     const srcRgba = current ? getSourceAnalysisBuffer(current.id) : null;
@@ -185,15 +189,36 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
       r: new Uint32Array(256), g: new Uint32Array(256), b: new Uint32Array(256),
       luma: new Uint32Array(256), maxCount: 1, pixelCount: 0,
     };
-    const result = computeAutoEnhanceWithScene(fallbackHist, baselineEdits, null, srcRgba);
+    const result = computeAutoEnhanceWithScene(fallbackHist, baselineEdits, null, srcRgba, style);
     const targetEdits = normalizeEditSettings(result.edits);
-    applyDiscreteEdit(current.id, "Auto Enhance", targetEdits);
+    const amount = preserveAmount && existing && existing.photoId === current.id ? existing.amount : 100;
+    const appliedEdits =
+      amount === 100
+        ? targetEdits
+        : interpolateAutoEnhanceEdits(baselineEdits, targetEdits, amount);
+    const label = style === "balanced" ? "Auto Enhance" : `Auto Enhance (${AUTO_STYLE_LABELS[style]})`;
+
+    applyDiscreteEdit(current.id, label, appliedEdits);
     autoEnhanceSessionRef.current = {
       photoId: current.id, baselineEdits, targetEdits,
-      amount: 100, scene: result.scene, label: result.sceneLabel,
+      amount, scene: result.scene, label: result.sceneLabel, style,
     };
-    setAutoEnhanceAmountState(100);
-    setLastAutoEnhanceScene({ photoId: current.id, scene: result.scene, label: result.sceneLabel });
+    setAutoEnhanceAmountState(amount);
+    setLastAutoEnhanceScene({ photoId: current.id, scene: result.scene, label: result.sceneLabel, style });
+  };
+
+  const applyAutoEnhance = () => {
+    runAutoEnhanceForStyle(autoEnhanceStyleRef.current, false);
+  };
+
+  const setAutoEnhanceStyle = (style: AutoStyle) => {
+    autoEnhanceStyleRef.current = style;
+    setAutoEnhanceStyleState(style);
+    const current = getLivePhoto();
+    const existing = autoEnhanceSessionRef.current;
+    if (current && existing && existing.photoId === current.id) {
+      runAutoEnhanceForStyle(style, true);
+    }
   };
 
   const setAutoEnhanceAmount = (rawAmount: number, commit = false) => {
@@ -379,7 +404,7 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
   return {
     applyPreset, createUserPreset, deleteUserPreset,
     createPhotoSnapshot, deletePhotoSnapshot, applySnapshot,
-    applyAutoTone, applyAutoEnhance, setAutoEnhanceAmount,
+    applyAutoTone, applyAutoEnhance, setAutoEnhanceAmount, setAutoEnhanceStyle,
     copySettings, pasteSettings, syncSettingsToSelectedPhotos,
     exportSelectedPhoto, exportBatchPhotos, exportPhotoXmp, importPhotoXmp,
     rotate90CW: () => applyTransform("Rotate 90° CW", (e) => buildRotatedEdits(e, 90)),
