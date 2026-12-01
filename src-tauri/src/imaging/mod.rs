@@ -18,6 +18,7 @@ pub mod frame_border;
 pub mod geometry;
 pub mod halation;
 pub mod lens;
+pub mod lens_hdr;
 pub mod lens_profiles;
 pub mod lut3d;
 pub mod masks;
@@ -104,6 +105,7 @@ pub use lens::{
     apply_lens_vignette_px, compute_lens_auto_scale, defringe_radius_px, warp_lens_uv,
     warp_lens_uv_optical,
 };
+pub use lens_hdr::apply_lens_warp_f32;
 pub use lens_profiles::{
     builtin_lens_profiles, match_lens_profile, match_lens_profile_with_options,
     normalize_lens_name, parse_lens_profiles_json, resolve_builtin_lens_profile,
