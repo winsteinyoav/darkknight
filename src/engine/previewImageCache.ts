@@ -126,12 +126,22 @@ export const previewImageLruCache = new DecodedImageLruCache(
 );
 
 export function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {
+  const cleanUrl = typeof dataUrl === "string" ? dataUrl.trim() : "";
+  if (!cleanUrl) {
+    return Promise.reject(new Error("Image URL is empty"));
+  }
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
+    img.onload = () => {
+      if (!isJsdomEnv() && (img.naturalWidth <= 0 || img.naturalHeight <= 0)) {
+        reject(new Error("Decoded image has zero dimensions"));
+        return;
+      }
+      resolve(img);
+    };
     img.onerror = (err) => reject(err);
-    img.src = dataUrl;
+    img.src = cleanUrl;
   });
 }
 
@@ -153,6 +163,46 @@ export async function loadCachedPreviewImage(
   const entry: CachedDecodedImage = { img, sourceHistogram };
   cache.set(dataUrl, entry);
   return entry;
+}
+
+/**
+ * Rasterizes an HTMLImageElement, HTMLCanvasElement, or ImageBitmap into RGBA ImageData.
+ */
+export function rasterizeImageToData(
+  img: HTMLImageElement | HTMLCanvasElement | ImageBitmap,
+  width: number,
+  height: number
+): ImageData | null {
+  if (typeof document === "undefined" || isJsdomEnv() || width <= 0 || height <= 0) return null;
+  try {
+    const off = document.createElement("canvas");
+    off.width = width;
+    off.height = height;
+    const ctx = off.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, width, height);
+    return ctx.getImageData(0, 0, width, height);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mounts a sibling 2D fallback canvas overlaid on a WebGL2 canvas whose context was lost
+ * (HTML5 Canvas forbids calling getContext("2d") on a canvas bound to "webgl2").
+ */
+export function mountSiblingFallbackCanvas2d(
+  primaryCanvas: HTMLCanvasElement
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === "undefined" || isJsdomEnv() || !primaryCanvas.parentElement) return null;
+  const fb = document.createElement("canvas");
+  fb.setAttribute("data-testid", "develop-canvas-2d-fallback");
+  fb.setAttribute("aria-hidden", "true");
+  fb.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;";
+  const ctx = fb.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  primaryCanvas.insertAdjacentElement("afterend", fb);
+  return { canvas: fb, ctx };
 }
 
 /**

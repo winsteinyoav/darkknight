@@ -6,7 +6,7 @@ import {
 import { resolveLut3dData } from "./lut3dEngine";
 import { computeHiDpiBackingSize, getEffectiveDpr } from "./hidpi";
 import { computePass1Signature } from "./pass1Signature";
-import { computeSourceHistogramFromImage, isJsdomEnv } from "./previewImageCache";
+import { computeSourceHistogramFromImage, mountSiblingFallbackCanvas2d, rasterizeImageToData } from "./previewImageCache";
 import { applySoftProofOverlay2d } from "./shaders/spatialDisplayPass.frag";
 import { bindPass1Uniforms, bindPass2Uniforms, createUniformScratch } from "./webglUniformBinders";
 import { HISTOGRAM_FBO_HEIGHT, HISTOGRAM_FBO_WIDTH, WebglFboManager } from "./webglFboManager";
@@ -34,25 +34,12 @@ export interface DevelopRenderOptions {
 
 type ImageInput = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
 
-function rasterizeImageToData(img: ImageInput, width: number, height: number): ImageData | null {
-  if (typeof document === "undefined" || isJsdomEnv() || width <= 0 || height <= 0) return null;
-  try {
-    const off = document.createElement("canvas");
-    off.width = width;
-    off.height = height;
-    const ctx = off.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0, width, height);
-    return ctx.getImageData(0, 0, width, height);
-  } catch {
-    return null;
-  }
-}
-
 export class DevelopRenderer {
   private canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext | null = null;
   private ctx2d: CanvasRenderingContext2D | null = null;
+  private fallbackCanvas: HTMLCanvasElement | null = null;
+  private fallbackCtx2d: CanvasRenderingContext2D | null = null;
   private readonly fboManager = new WebglFboManager();
   private readonly programCache = new WebglProgramCache();
   private readonly uniformScratch = createUniformScratch();
@@ -96,14 +83,20 @@ export class DevelopRenderer {
     this.contextLost = true;
     this.clearGlHandleRefs(true);
     this.mode = "canvas2d";
+    this.mountFallbackCanvas2d();
     this.prepareCpuFallbackFromLastImage();
     this.onModeChange?.("canvas2d");
+    if (this.lastRenderState) {
+      const { edits, showBefore, splitPosition, options } = this.lastRenderState;
+      this.render(edits, showBefore, splitPosition, options);
+    }
   };
 
   private readonly handleContextRestored = (): void => {
     this.contextLost = false;
     this.initWebGL2();
     if (this.gl && this.mode === "webgl2") {
+      this.unmountFallbackCanvas2d();
       this.onModeChange?.("webgl2");
       if (this.lastImageSource) {
         this.setImage(this.lastImageSource, this.lastMaxDimension, this.sourceHistogram ?? undefined);
@@ -206,12 +199,29 @@ export class DevelopRenderer {
     }
   }
 
+  private mountFallbackCanvas2d(): void {
+    if (this.ctx2d || this.fallbackCtx2d) return;
+    const mounted = mountSiblingFallbackCanvas2d(this.canvas);
+    if (!mounted) return;
+    this.fallbackCanvas = mounted.canvas;
+    this.fallbackCtx2d = mounted.ctx;
+  }
+
+  private unmountFallbackCanvas2d(): void {
+    if (this.fallbackCanvas) {
+      this.fallbackCanvas.remove();
+      this.fallbackCanvas.width = this.fallbackCanvas.height = 0;
+    }
+    this.fallbackCanvas = this.fallbackCtx2d = null;
+  }
+
   private prepareCpuFallbackFromLastImage(): void {
     if (!this.lastImageSource || this.imageWidth <= 0 || this.imageHeight <= 0) return;
     const data = rasterizeImageToData(this.lastImageSource, this.imageWidth, this.imageHeight);
     if (!data) return;
     this.sourceImageData = data;
-    if (this.ctx2d) this.destImageData = this.ctx2d.createImageData(this.imageWidth, this.imageHeight);
+    const active2d = this.ctx2d ?? this.fallbackCtx2d;
+    if (active2d) this.destImageData = active2d.createImageData(this.imageWidth, this.imageHeight);
     this.unclipped2dBuffer = new Uint8ClampedArray(this.imageWidth * this.imageHeight * 4);
   }
 
@@ -487,16 +497,21 @@ export class DevelopRenderer {
       this.unclipped2dBuffer = new Uint8ClampedArray(needed);
     }
 
-    if (!this.ctx2d) {
+    const active2d = this.ctx2d ?? this.fallbackCtx2d;
+    if (!active2d) {
       applyFullPipelineToRgba(
         this.sourceImageData.data, this.imageWidth, this.imageHeight, this.unclipped2dBuffer, outW, outH, edits,
         { showBefore, splitX: activeSplit, splitOrientation, applyCrop, showShadowClipping: false, showHighlightClipping: false, clippingThresholdMode: "off", showMaskOverlay: false, activeMaskId: null }
       );
       return;
     }
-
+    const targetCanvas = this.ctx2d ? this.canvas : this.fallbackCanvas!;
+    if (targetCanvas.width !== backingW || targetCanvas.height !== backingH) {
+      targetCanvas.width = backingW;
+      targetCanvas.height = backingH;
+    }
     if (!this.destImageData || this.destImageData.width !== outW || this.destImageData.height !== outH) {
-      this.destImageData = this.ctx2d.createImageData(outW, outH);
+      this.destImageData = active2d.createImageData(outW, outH);
     }
     applyFullPipelineToRgba(
       this.sourceImageData.data, this.imageWidth, this.imageHeight, this.destImageData.data, outW, outH, edits,
@@ -511,12 +526,12 @@ export class DevelopRenderer {
       const ctx = this.ensureResizeCtx(outW, outH);
       if (ctx && this.resizeCanvas) {
         ctx.putImageData(this.destImageData, 0, 0);
-        this.ctx2d.imageSmoothingEnabled = true;
-        this.ctx2d.drawImage(this.resizeCanvas, 0, 0, backingW, backingH);
+        active2d.imageSmoothingEnabled = true;
+        active2d.drawImage(this.resizeCanvas, 0, 0, backingW, backingH);
         return;
       }
     }
-    this.ctx2d.putImageData(this.destImageData, 0, 0);
+    active2d.putImageData(this.destImageData, 0, 0);
   }
 
   public computeHistogram(): HistogramData | null {
@@ -607,6 +622,7 @@ export class DevelopRenderer {
     if (gl && glAlive && releaseContext) gl.getExtension("WEBGL_lose_context")?.loseContext();
 
     this.clearGlHandleRefs(false);
+    this.unmountFallbackCanvas2d();
     this.ctx2d = null;
     this.sourceImageData = this.sourceSampleImageData = this.destImageData = null;
     this.sourceAnalysisCache = this.unclipped2dBuffer = this.sourceHistogram = null;

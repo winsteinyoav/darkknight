@@ -192,7 +192,7 @@ export const ReferencePane: React.FC<ReferencePaneProps> = React.memo(
                   loadedUrlRef.current = null;
                   setDecodeError(null);
                   setRefReady(false);
-                  cache.clearPreviewError(photo.id);
+                  cache.evictPreview(photo.id);
                   setRetryCounter((c) => c + 1);
                   ensurePreview(photo.id);
                 }}

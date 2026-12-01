@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, LayoutGrid, Star, X } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
-import { type MediaCache, usePhotoThumbnail } from "../services/mediaCache";
+import { type MediaCache, usePhotoPreview, usePhotoThumbnail } from "../services/mediaCache";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { SafeImage } from "./SafeImage";
@@ -104,6 +104,7 @@ interface ContactSheetCellImageProps {
 const ContactSheetCellImage: React.FC<ContactSheetCellImageProps> = React.memo(
   ({ photo, cache, ensureThumbnail }) => {
     const thumb = usePhotoThumbnail(photo.id, cache);
+    const preview = usePhotoPreview(photo.id, cache);
 
     useEffect(() => {
       ensureThumbnail(photo.id);
@@ -112,6 +113,7 @@ const ContactSheetCellImage: React.FC<ContactSheetCellImageProps> = React.memo(
     return (
       <SafeImage
         src={thumb?.dataUrl}
+        fallbackSrc={preview?.dataUrl}
         alt={photo.fileName}
         className="cs-preview-cell-img"
         draggable={false}
