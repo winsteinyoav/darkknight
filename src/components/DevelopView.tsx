@@ -1,14 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { DevelopRenderOptions, DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
-import { getOutputDimensions } from "../engine/colorPipeline";
-import {
-  computeHiDpiUploadMaxDim, computeTrue1to1CssSize, getEffectiveDpr, scheduleCancellableIdle,
-} from "../engine/hidpi";
-import { ClippingThresholdMode, CropAspectPreset, EditSettings, HdrFboMode } from "../types/darkknight";
+import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
+import { computeHiDpiUploadMaxDim, getEffectiveDpr } from "../engine/hidpi";
+import { ClippingThresholdMode, CropAspectPreset, HdrFboMode } from "../types/darkknight";
 import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
 import { clearSourceAnalysisProvider, registerSourceAnalysisProvider } from "../services/sourceAnalysisChannel";
-import { computeCieLStar, publishCursorRgb } from "../store/histogramChannel";
-import { SplitOrientation } from "../store/storeTypes";
+import { publishCursorRgb } from "../store/histogramChannel";
 import { useCatalog, useDevelop, useMediaCache, useUi, useViewport } from "../store/useDarkKnightStore";
 import { CropToolbar } from "./CropOverlay";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -18,41 +14,15 @@ import { applyPanelBypasses } from "./PanelBypassSwitch";
 import { DevelopRenderScheduler, createDevelopRenderScheduler } from "./developRenderScheduler";
 import {
   DevelopCanvasOverlays, DevelopStageHudBadges, TatDragHudState, WbLoupeSample,
-  attachWindowDrag, sampleColorRangePatchAtUv, sampleRgbPatchAtUv, startTatDragSession,
+  startTatDragSession,
 } from "./DevelopStageOverlays";
+import {
+  RenderSnapshot, computeDevelopFrameLayout, renderFromSnapshot, sampleColorRangeAtClientPoint,
+  sampleCursorRgbAtClientPoint, sampleTatRgbAtClientPoint, sampleWbLoupeAtClientPoint,
+  scheduleAdjacentPhotoPrefetch, startViewportPanDrag,
+} from "./developStageHelpers";
 
 const MASK_PICK_FLASH_MS = 700;
-
-type ExtendedRenderOptions = DevelopRenderOptions & { splitOrientation?: SplitOrientation };
-
-interface RenderSnapshot {
-  edits: EditSettings | undefined;
-  showBefore: boolean;
-  isSplit: boolean;
-  splitPosition: number;
-  splitOrientation: SplitOrientation;
-  cropMode: boolean;
-  showShadowClipping: boolean;
-  showHighlightClipping: boolean;
-  clippingThresholdMode: ClippingThresholdMode;
-  showMaskOverlay: boolean;
-  activeMaskId: string | null;
-  softProofMode: boolean;
-}
-
-function renderFromSnapshot(renderer: DevelopRenderer, edits: EditSettings, s: RenderSnapshot): void {
-  const options: ExtendedRenderOptions = {
-    applyCrop: !s.cropMode,
-    showShadowClipping: s.showShadowClipping,
-    showHighlightClipping: s.showHighlightClipping,
-    clippingThresholdMode: s.cropMode ? "off" : s.clippingThresholdMode,
-    showMaskOverlay: s.showMaskOverlay,
-    activeMaskId: s.activeMaskId,
-    softProofMode: s.softProofMode,
-    splitOrientation: s.splitOrientation,
-  };
-  renderer.render(edits, s.showBefore && !s.cropMode, s.isSplit ? s.splitPosition : -1, options);
-}
 
 const DevelopStageInner: React.FC = () => {
   const { selectedPhoto, previewEdits, applyWbEyedropperSample, updateMask, updateEditPatch } = useDevelop();
@@ -258,37 +228,13 @@ const DevelopStageInner: React.FC = () => {
   // Cancellable +/-1 adjacent-photo idle prefetch (strictly bounded by 8-slot MediaCache LRU)
   useEffect(() => {
     if (!imageReady || !selectedPhoto) return;
-    const idx = photos.findIndex((p) => p.id === selectedPhoto.id);
-    if (idx < 0) return;
-    const neighborIds = [photos[idx + 1]?.id, photos[idx - 1]?.id].filter((id): id is string => Boolean(id));
-    if (neighborIds.length === 0) return;
-
-    let cancelled = false;
-    const warmed = new Set<string>();
-    const unsubscribers: Array<() => void> = [];
-    const warmDecoded = (id: string, dataUrl: string) => {
-      void loadCachedPreviewImage(dataUrl).then(() => {
-        if (!cancelled && !warmed.has(id)) { warmed.add(id); setPrefetchCount(warmed.size); }
-      }).catch(() => {});
-    };
-
-    const cancelIdle = scheduleCancellableIdle(() => {
-      if (cancelled) return;
-      for (const neighborId of neighborIds) {
-        const cached = cache.getPreview(neighborId);
-        const cachedUrl = cached?.dataUrl?.trim();
-        if (cachedUrl) { warmDecoded(neighborId, cachedUrl); continue; }
-        let unsub: (() => void) | null = null;
-        unsub = cache.subscribePreview(neighborId, () => {
-          if (cancelled) return;
-          const arrivedUrl = cache.getPreview(neighborId)?.dataUrl?.trim();
-          if (arrivedUrl) { unsub?.(); unsub = null; warmDecoded(neighborId, arrivedUrl); }
-        });
-        unsubscribers.push(() => { unsub?.(); unsub = null; });
-        ensurePreview(neighborId);
-      }
-    }, 80);
-    return () => { cancelled = true; cancelIdle(); for (const fn of unsubscribers) fn(); };
+    return scheduleAdjacentPhotoPrefetch({
+      photoId: selectedPhoto.id,
+      photos,
+      cache,
+      ensurePreview,
+      onWarmedCountChange: setPrefetchCount,
+    });
   }, [imageReady, selectedPhoto?.id, photos, cache, ensurePreview]);
 
   // rAF-coalesced 2-pass WebGL2 update + 64ms scrub-throttled 160x120 Histogram FBO update
@@ -316,19 +262,6 @@ const DevelopStageInner: React.FC = () => {
     effectiveMaskOverlay, activeMask?.id, effectiveSoftProof, imageReady, setHistogram,
   ]);
 
-  const sampleCanvasAtClientPoint = useCallback((clientX: number, clientY: number): WbLoupeSample | null => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-    const normX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const normY = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-    const rgb = rendererRef.current?.sampleSourcePixelRgb(normX, normY) ?? { r: 0.5, g: 0.5, b: 0.5 };
-    return {
-      x: Math.max(8, Math.min(rect.width - 8, clientX - rect.left)),
-      y: Math.max(8, Math.min(rect.height - 8, clientY - rect.top)),
-      ...rgb,
-    };
-  }, []);
-
   const canSampleWb = vp.wbPickerMode && Boolean(selectedPhoto) && imageReady && !vp.cropMode;
   const canSampleMaskColor =
     vp.maskColorPickerActive &&
@@ -339,26 +272,15 @@ const DevelopStageInner: React.FC = () => {
 
   const handleCanvasPointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      const rect = canvasRef.current?.getBoundingClientRect();
-      if (rect && rect.width > 0 && rect.height > 0 && imageReady && selectedPhoto && rendererRef.current) {
-        const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-        const v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-        const rgb = rendererRef.current.sampleRenderedPixelAtUv(u, v);
-        if (rgb) {
-          const [r01, g01, b01] = [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
-          publishCursorRgb({
-            rPct: Math.round(r01 * 1000) / 10, gPct: Math.round(g01 * 1000) / 10,
-            bPct: Math.round(b01 * 1000) / 10, lStar: Math.round(computeCieLStar(r01, g01, b01) * 10) / 10,
-          });
-        } else {
-          publishCursorRgb(null);
-        }
+      if (imageReady && selectedPhoto && rendererRef.current) {
+        const res = sampleCursorRgbAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
+        if (res.hit) publishCursorRgb(res.sample);
       }
       if (!canSampleWb) return;
-      const sample = sampleCanvasAtClientPoint(e.clientX, e.clientY);
+      const sample = sampleWbLoupeAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
       if (sample) setWbLoupe(sample);
     },
-    [canSampleWb, imageReady, sampleCanvasAtClientPoint, selectedPhoto]
+    [canSampleWb, imageReady, selectedPhoto]
   );
 
   const handleCanvasPointerLeave = useCallback(() => {
@@ -371,31 +293,20 @@ const DevelopStageInner: React.FC = () => {
       if (canSampleMaskColor && activeMask) {
         e.preventDefault();
         e.stopPropagation();
-        const rect = canvasRef.current?.getBoundingClientRect();
-        const renderer = rendererRef.current;
-        if (rect && rect.width > 0 && rect.height > 0 && renderer) {
-          const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-          const v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-          const sampled = sampleColorRangePatchAtUv(
-            u,
-            v,
-            (su, sv) => renderer.sampleRenderedPixelAtUv(su, sv),
-            (su, sv) => renderer.sampleSourcePixelRgb(su, sv)
+        const sampled = sampleColorRangeAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
+        if (sampled) {
+          updateMask(
+            activeMask.id,
+            { colorHue: sampled.colorHue, colorSatMin: sampled.colorSatMin },
+            true,
+            `Pick Color Range Hue ${sampled.colorHue}°`
           );
-          if (sampled) {
-            updateMask(
-              activeMask.id,
-              { colorHue: sampled.colorHue, colorSatMin: sampled.colorSatMin },
-              true,
-              `Pick Color Range Hue ${sampled.colorHue}°`
-            );
-            clearMaskFlashTimer();
-            setIsMaskDragging(true);
-            maskFlashTimerRef.current = window.setTimeout(() => {
-              maskFlashTimerRef.current = null;
-              setIsMaskDragging(false);
-            }, MASK_PICK_FLASH_MS);
-          }
+          clearMaskFlashTimer();
+          setIsMaskDragging(true);
+          maskFlashTimerRef.current = window.setTimeout(() => {
+            maskFlashTimerRef.current = null;
+            setIsMaskDragging(false);
+          }, MASK_PICK_FLASH_MS);
         }
         exitMaskColorPicker();
         return;
@@ -403,32 +314,25 @@ const DevelopStageInner: React.FC = () => {
       if (!canSampleWb) return;
       e.preventDefault();
       e.stopPropagation();
-      const rgb = sampleCanvasAtClientPoint(e.clientX, e.clientY) ?? wbLoupe ?? { r: 0.5, g: 0.5, b: 0.5 };
+      const rgb =
+        sampleWbLoupeAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY) ??
+        wbLoupe ?? { r: 0.5, g: 0.5, b: 0.5 };
       applyWbEyedropperSample(rgb.r, rgb.g, rgb.b);
       setWbLoupe(null);
     },
     [
       canSampleMaskColor, activeMask, updateMask, clearMaskFlashTimer, setIsMaskDragging,
-      exitMaskColorPicker, canSampleWb, sampleCanvasAtClientPoint, wbLoupe, applyWbEyedropperSample,
+      exitMaskColorPicker, canSampleWb, wbLoupe, applyWbEyedropperSample,
     ]
   );
 
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (e.button !== 0 || vp.tatMode === "off" || !selectedPhoto || !imageReady || vp.cropMode) return;
-      const rect = canvasRef.current?.getBoundingClientRect();
-      const renderer = rendererRef.current;
-      if (!rect || rect.width <= 0 || rect.height <= 0 || !renderer) return;
+      const hit = sampleTatRgbAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
+      if (!hit) return;
       e.preventDefault();
       e.stopPropagation();
-      const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      const sampledRgb =
-        sampleRgbPatchAtUv(
-          u, v,
-          (su, sv) => renderer.sampleRenderedPixelAtUv(su, sv),
-          (su, sv) => renderer.sampleSourcePixelRgb(su, sv)
-        ) ?? { r: 0.5, g: 0.5, b: 0.5 };
       tatDragCleanupRef.current?.();
       tatDragCleanupRef.current = startTatDragSession({
         mode: vp.tatMode,
@@ -436,8 +340,8 @@ const DevelopStageInner: React.FC = () => {
         startClientX: e.clientX,
         startClientY: e.clientY,
         initialShiftKey: e.shiftKey,
-        canvasRect: rect,
-        sampledRgb,
+        canvasRect: hit.rect,
+        sampledRgb: hit.sampledRgb,
         baseEdits: selectedPhoto.edits,
         updateEditPatch,
         setTatHud,
@@ -460,25 +364,11 @@ const DevelopStageInner: React.FC = () => {
         return;
       }
       e.preventDefault();
-      const [startX, startY, startPanX, startPanY] = [e.clientX, e.clientY, vp.panOffset.x, vp.panOffset.y];
-      const pan1to1 = computeTrue1to1CssSize(sourceDims.width, sourceDims.height, dpr);
-      const maxPanX = Math.max(400, pan1to1.cssWidth * Number(vp.zoomLevel));
-      const maxPanY = Math.max(400, pan1to1.cssHeight * Number(vp.zoomLevel));
-      let didDrag = false;
-      setIsPanning(true);
-      attachWindowDrag(
-        (ev) => {
-          const [dx, dy] = [ev.clientX - startX, ev.clientY - startY];
-          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) didDrag = true;
-          if (didDrag) {
-            setPanOffset({
-              x: Math.max(-maxPanX, Math.min(maxPanX, startPanX + dx)),
-              y: Math.max(-maxPanY, Math.min(maxPanY, startPanY + dy)),
-            });
-          }
-        },
-        () => { setIsPanning(false); if (!didDrag) toggleZoomFit100(); }
-      );
+      startViewportPanDrag({
+        startX: e.clientX, startY: e.clientY, startPanX: vp.panOffset.x, startPanY: vp.panOffset.y,
+        sourceWidth: sourceDims.width, sourceHeight: sourceDims.height, dpr, zoomLevel: vp.zoomLevel,
+        setIsPanning, setPanOffset, onClickWithoutDrag: toggleZoomFit100,
+      });
     },
     [
       vp.cropMode, vp.maskMode, vp.maskColorPickerActive, vp.spotMode, vp.wbPickerMode, vp.tatMode, vp.zoomLevel,
@@ -497,27 +387,12 @@ const DevelopStageInner: React.FC = () => {
     void ensurePreview(selectedPhoto.id);
   }, [cache, ensurePreview, selectedPhoto]);
 
-  const dims = effectiveEdits
-    ? getOutputDimensions(sourceDims.width, sourceDims.height, effectiveEdits, !vp.cropMode)
-    : { ...sourceDims, rotWidth: sourceDims.width, rotHeight: sourceDims.height };
-  const true1to1 = computeTrue1to1CssSize(dims.width, dims.height, dpr);
-  const frameStyle: React.CSSProperties = !selectedPhoto
-    ? { display: "none" }
-    : isZoomed
-      ? {
-          display: "inline-flex",
-          width: `${Math.round(true1to1.cssWidth * Number(vp.zoomLevel))}px`,
-          height: `${Math.round(true1to1.cssHeight * Number(vp.zoomLevel))}px`,
-          transform: `translate(${vp.panOffset.x}px, ${vp.panOffset.y}px)`,
-        }
-      : { display: "inline-flex" };
-  const viewportCursorClass =
-    selectedPhoto && !vp.cropMode
-      ? isZoomed ? `is-zoomed ${isPanning ? "is-panning" : ""}`
-        : vp.maskMode || vp.spotMode || vp.wbPickerMode || vp.maskColorPickerActive || vp.tatMode !== "off"
-          ? ""
-          : "can-zoom-in"
-      : "";
+  const { dims, frameStyle, viewportCursorClass } = computeDevelopFrameLayout({
+    hasSelectedPhoto: Boolean(selectedPhoto), effectiveEdits, sourceDims, dpr,
+    cropMode: vp.cropMode, zoomLevel: vp.zoomLevel, panOffset: vp.panOffset, isZoomed, isPanning,
+    maskMode: vp.maskMode, spotMode: vp.spotMode, wbPickerMode: vp.wbPickerMode,
+    maskColorPickerActive: vp.maskColorPickerActive, tatMode: vp.tatMode,
+  });
 
   return (
     <div className="develop-stage">
