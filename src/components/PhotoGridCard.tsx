@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import {
   ArrowUpToLine,
   Flag as FlagIcon,
@@ -18,6 +18,7 @@ import {
   useMediaCache,
 } from "../store/useDarkKnightStore";
 import { usePhotoThumbnail } from "../services/mediaCache";
+import { SafeImage } from "./SafeImage";
 
 export interface PhotoGridCardProps {
   photo: PhotoRecord;
@@ -55,12 +56,6 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
   }) => {
     const cache = useMediaCache();
     const thumb = usePhotoThumbnail(photo.id, cache);
-    const thumbSrc = thumb?.dataUrl || "";
-    const [imgFailed, setImgFailed] = useState(false);
-
-    useEffect(() => {
-      setImgFailed(false);
-    }, [thumbSrc]);
 
     useEffect(() => {
       ensureThumbnail(photo.id);
@@ -116,17 +111,13 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
         }}
       >
         <div className="photo-card-frame">
-          {thumbSrc && !imgFailed ? (
-            <img
-              src={thumbSrc}
-              alt={photo.fileName}
-              className="photo-card-img"
-              draggable={false}
-              onError={() => setImgFailed(true)}
-            />
-          ) : (
-            <div className="photo-card-placeholder" />
-          )}
+          <SafeImage
+            src={thumb?.dataUrl}
+            alt={photo.fileName}
+            className="photo-card-img"
+            draggable={false}
+            renderFallback={() => <div className="photo-card-placeholder" />}
+          />
 
           {photo.flag !== "none" && (
             <span

@@ -9,6 +9,7 @@ import {
 } from "../store/useDarkKnightStore";
 import type { ExportFormat } from "../types/darkknight";
 import { getFormatExtension } from "../types/studioExport";
+import { SafeImage } from "./SafeImage";
 
 function swapPathExtension(path: string, format: ExportFormat): string {
   const ext = getFormatExtension(format);
@@ -24,18 +25,12 @@ export const ExportModal: React.FC = () => {
   const { selectedPhoto, exportSelectedPhoto } = useDevelop();
   const cache = useMediaCache();
   const thumb = usePhotoThumbnail(selectedPhoto?.id, cache);
-  const thumbSrc = thumb?.dataUrl || "";
-  const [thumbFailed, setThumbFailed] = useState<boolean>(false);
 
   const [format, setFormat] = useState<ExportFormat>("jpeg");
   const [quality, setQuality] = useState<number>(90);
   const [includeExif, setIncludeExif] = useState<boolean>(true);
   const [outputPath, setOutputPath] = useState<string>("");
   const [isExporting, setIsExporting] = useState<boolean>(false);
-
-  useEffect(() => {
-    setThumbFailed(false);
-  }, [thumbSrc]);
 
   useEffect(() => {
     if (exportModalOpen && selectedPhoto) {
@@ -120,19 +115,17 @@ export const ExportModal: React.FC = () => {
         <form onSubmit={(e) => void handleConfirm(e)}>
           <div className="modal-body">
             <div className="export-target-summary">
-              {thumbSrc && !thumbFailed ? (
-                <img
-                  src={thumbSrc}
-                  alt={selectedPhoto.fileName}
-                  className="export-target-thumb"
-                  onError={() => setThumbFailed(true)}
-                />
-              ) : (
-                <div
-                  className="export-target-thumb photo-card-placeholder"
-                  aria-hidden="true"
-                />
-              )}
+              <SafeImage
+                src={thumb?.dataUrl}
+                alt={selectedPhoto.fileName}
+                className="export-target-thumb"
+                renderFallback={() => (
+                  <div
+                    className="export-target-thumb photo-card-placeholder"
+                    aria-hidden="true"
+                  />
+                )}
+              />
               <div className="export-target-info">
                 <div className="export-target-name">
                   {selectedPhoto.fileName}

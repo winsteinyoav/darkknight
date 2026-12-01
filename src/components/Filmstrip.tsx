@@ -14,6 +14,7 @@ import {
   useViewport,
 } from "../store/useDarkKnightStore";
 import { usePhotoThumbnail } from "../services/mediaCache";
+import { SafeImage } from "./SafeImage";
 
 export const FILMSTRIP_VIRTUAL_THRESHOLD = 60;
 const FILMSTRIP_ITEM_STRIDE = 106; // 98px item width + 8px gap
@@ -102,13 +103,7 @@ const FilmstripItem: React.FC<FilmstripItemProps> = React.memo(
   }) => {
     const cache = useMediaCache();
     const thumb = usePhotoThumbnail(photo.id, cache);
-    const thumbSrc = thumb?.dataUrl || "";
-    const [imgFailed, setImgFailed] = useState(false);
     const itemRef = useRef<HTMLDivElement | null>(null);
-
-    useEffect(() => {
-      setImgFailed(false);
-    }, [thumbSrc]);
 
     useEffect(() => {
       ensureThumbnail(photo.id);
@@ -169,17 +164,13 @@ const FilmstripItem: React.FC<FilmstripItemProps> = React.memo(
         }
       >
         <div className="filmstrip-thumb-box">
-          {thumbSrc && !imgFailed ? (
-            <img
-              src={thumbSrc}
-              alt={photo.fileName}
-              className="filmstrip-img"
-              draggable={false}
-              onError={() => setImgFailed(true)}
-            />
-          ) : (
-            <div className="filmstrip-placeholder" />
-          )}
+          <SafeImage
+            src={thumb?.dataUrl}
+            alt={photo.fileName}
+            className="filmstrip-img"
+            draggable={false}
+            renderFallback={() => <div className="filmstrip-placeholder" />}
+          />
 
           {photo.flag !== "none" && (
             <span className={`filmstrip-flag flag-${photo.flag}`}>

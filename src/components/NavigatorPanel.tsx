@@ -4,6 +4,7 @@ import { ZoomLevel } from "../types/darkknight";
 import { computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
 import { usePhotoPreview, usePhotoThumbnail } from "../services/mediaCache";
 import { useDevelop, useMediaCache, useViewport } from "../store/useDarkKnightStore";
+import { SafeImage } from "./SafeImage";
 
 export interface NavigatorViewportRect {
   visible: boolean;
@@ -103,14 +104,11 @@ export const NavigatorPanel: React.FC = React.memo(() => {
 
   const [isOpen, setIsOpen] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => () => { dragCleanupRef.current?.(); dragCleanupRef.current = null; }, []);
 
-  const imgSrc = thumb?.dataUrl || preview?.dataUrl || null;
-  useEffect(() => { setImgFailed(false); }, [imgSrc]);
   const photoW = selectedPhoto?.width ?? 1200;
   const photoH = selectedPhoto?.height ?? 800;
   const stageDims = readStageSize();
@@ -205,17 +203,23 @@ export const NavigatorPanel: React.FC = React.memo(() => {
               onPointerDown={handleStagePointerDown}
               title={navRect.visible ? "Click or drag to pan zoomed photo" : "Select 1:1 or 2:1 to pan with Navigator"}
             >
-              {imgSrc && !imgFailed ? (
-                <img
-                  src={imgSrc} alt={selectedPhoto.fileName} data-testid="navigator-preview-img"
-                  className="navigator-preview-img" draggable={false}
-                  onError={() => setImgFailed(true)}
-                />
-              ) : (
-                <div data-testid="navigator-preview-img" className="navigator-preview-placeholder" aria-label={selectedPhoto.fileName}>
-                  <span className="truncate">{selectedPhoto.fileName}</span>
-                </div>
-              )}
+              <SafeImage
+                src={thumb?.dataUrl}
+                fallbackSrc={preview?.dataUrl}
+                alt={selectedPhoto.fileName}
+                data-testid="navigator-preview-img"
+                className="navigator-preview-img"
+                draggable={false}
+                renderFallback={() => (
+                  <div
+                    data-testid="navigator-preview-img"
+                    className="navigator-preview-placeholder"
+                    aria-label={selectedPhoto.fileName}
+                  >
+                    <span className="truncate">{selectedPhoto.fileName}</span>
+                  </div>
+                )}
+              />
               {navRect.visible && (
                 <div
                   data-testid="navigator-viewport-rect"

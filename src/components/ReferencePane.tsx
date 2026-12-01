@@ -1,11 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Lock } from "lucide-react";
+import { AlertTriangle, Lock, RotateCcw } from "lucide-react";
 import {
   DevelopRenderer,
   loadCachedPreviewImage,
 } from "../engine/webglRenderer";
-import { usePhotoPreview } from "../services/mediaCache";
+import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
 import { useCatalog, useMediaCache } from "../store/useDarkKnightStore";
+
+const REFERENCE_ERROR_OVERLAY_STYLE: React.CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 20,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "10px",
+  backgroundColor: "rgba(20, 20, 20, 0.92)",
+  color: "#e5e5e5",
+  padding: "20px",
+};
 
 export interface ReferencePaneProps {
   referencePhotoId: string | null;
@@ -26,6 +40,7 @@ export const ReferencePane: React.FC<ReferencePaneProps> = React.memo(
     }, [allPhotos, photos, referencePhotoId]);
 
     const preview = usePhotoPreview(photo?.id, cache);
+    const previewFetchError = usePhotoPreviewError(photo?.id, cache);
     const previewDataUrl = preview?.dataUrl;
 
     const refCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -33,6 +48,12 @@ export const ReferencePane: React.FC<ReferencePaneProps> = React.memo(
     const loadedIdRef = useRef<string | null>(null);
     const loadedUrlRef = useRef<string | null>(null);
     const [refReady, setRefReady] = useState(false);
+    const [decodeError, setDecodeError] = useState<string | null>(null);
+    const [retryCounter, setRetryCounter] = useState(0);
+
+    useEffect(() => {
+      setDecodeError(null);
+    }, [photo?.id, previewDataUrl]);
 
     useEffect(() => {
       if (photo) {
@@ -57,22 +78,32 @@ export const ReferencePane: React.FC<ReferencePaneProps> = React.memo(
     }, []);
 
     useEffect(() => {
-      if (!photo || !previewDataUrl || !refRendererRef.current) return;
+      if (!photo || !preview || !refRendererRef.current) return;
+      const trimmedUrl = previewDataUrl?.trim() || "";
+      if (!trimmedUrl) {
+        loadedIdRef.current = null;
+        loadedUrlRef.current = null;
+        setRefReady(false);
+        setDecodeError("Source File Offline / Missing");
+        return;
+      }
       if (
         loadedIdRef.current === photo.id &&
-        loadedUrlRef.current === previewDataUrl
+        loadedUrlRef.current === trimmedUrl &&
+        retryCounter === 0
       ) {
         return;
       }
 
       let cancelled = false;
       setRefReady(false);
-      loadCachedPreviewImage(previewDataUrl)
+      setDecodeError(null);
+      loadCachedPreviewImage(trimmedUrl)
         .then(({ img }) => {
           if (cancelled || !refRendererRef.current) return;
           refRendererRef.current.setImage(img, 1200, null);
           loadedIdRef.current = photo.id;
-          loadedUrlRef.current = previewDataUrl;
+          loadedUrlRef.current = trimmedUrl;
           refRendererRef.current.render(photo.edits, false, -1, {
             applyCrop: true,
             showShadowClipping: false,
@@ -83,14 +114,19 @@ export const ReferencePane: React.FC<ReferencePaneProps> = React.memo(
           setRefReady(true);
         })
         .catch(() => {
-          if (!cancelled) setRefReady(false);
+          if (!cancelled) {
+            loadedIdRef.current = null;
+            loadedUrlRef.current = null;
+            setRefReady(false);
+            setDecodeError("Source File Offline / Missing");
+          }
         });
 
       return () => {
         cancelled = true;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [photo?.id, previewDataUrl]);
+    }, [photo?.id, previewDataUrl, retryCounter]);
 
     useEffect(() => {
       const renderer = refRendererRef.current;
@@ -104,6 +140,8 @@ export const ReferencePane: React.FC<ReferencePaneProps> = React.memo(
         activeMaskId: null,
       });
     }, [photo, refReady]);
+
+    const activeError = decodeError ?? previewFetchError;
 
     return (
       <div
@@ -125,13 +163,45 @@ export const ReferencePane: React.FC<ReferencePaneProps> = React.memo(
             </span>
           )}
         </div>
-        <div className="reference-canvas-stage">
+        <div className="reference-canvas-stage" style={{ position: "relative" }}>
           <canvas
             ref={refCanvasRef}
             data-testid="reference-canvas"
             data-photo-id={photo?.id ?? ""}
             className="stage-canvas reference-canvas"
           />
+          {photo && activeError && (
+            <div
+              data-testid="reference-error-overlay"
+              role="alert"
+              style={REFERENCE_ERROR_OVERLAY_STYLE}
+            >
+              <AlertTriangle size={22} color="#f59e0b" />
+              <div style={{ fontSize: "13px", fontWeight: 600 }}>
+                {activeError}
+              </div>
+              <div style={{ fontSize: "12px", color: "#9ca3af" }}>
+                {photo.fileName} could not be decoded.
+              </div>
+              <button
+                type="button"
+                data-testid="btn-reference-retry-preview"
+                className="dk-btn dk-btn-sm dk-btn-secondary"
+                onClick={() => {
+                  loadedIdRef.current = null;
+                  loadedUrlRef.current = null;
+                  setDecodeError(null);
+                  setRefReady(false);
+                  cache.clearPreviewError(photo.id);
+                  setRetryCounter((c) => c + 1);
+                  ensurePreview(photo.id);
+                }}
+              >
+                <RotateCcw size={13} />
+                <span>Retry Preview</span>
+              </button>
+            </div>
+          )}
           {!photo && (
             <div className="workspace-empty">
               <p className="empty-subtitle">

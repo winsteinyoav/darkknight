@@ -1,17 +1,19 @@
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Flag as FlagIcon,
   Grid,
+  RotateCcw,
   Star,
   X as XIcon,
 } from "lucide-react";
 import { PhotoRecord, hasEdits, isRawFormat } from "../types/darkknight";
 import { DevelopRenderer, loadImageFromDataUrl } from "../engine/webglRenderer";
-import { usePhotoPreview } from "../services/mediaCache";
+import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
 import {
   useCatalog,
   useMediaCache,
@@ -37,6 +39,20 @@ function formatExifSummary(photo: PhotoRecord): string {
   return parts.join(" · ");
 }
 
+const COMPARE_ERROR_OVERLAY_STYLE: React.CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 20,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "10px",
+  backgroundColor: "rgba(20, 20, 20, 0.92)",
+  color: "#e5e5e5",
+  padding: "20px",
+};
+
 const ComparePane: React.FC<ComparePaneProps> = ({
   photo,
   role,
@@ -48,14 +64,54 @@ const ComparePane: React.FC<ComparePaneProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<DevelopRenderer | null>(null);
   const loadedPhotoIdRef = useRef<string | null>(null);
+  const loadedDataUrlRef = useRef<string | null>(null);
+  const [decodeError, setDecodeError] = useState<string | null>(null);
+  const [retryCounter, setRetryCounter] = useState(0);
+
+  const preview = usePhotoPreview(photo?.id, cache);
+  const previewFetchError = usePhotoPreviewError(photo?.id, cache);
+
+  const clearCanvasPixels = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    try {
+      const ctx2d = canvas.getContext("2d");
+      if (ctx2d) {
+        ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+      const gl = canvas.getContext("webgl2");
+      if (gl) {
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+    } catch {
+      // Ignore context readback/clear restrictions in headless environments
+    }
+  }, []);
+
+  useEffect(() => {
+    setDecodeError(null);
+    if (loadedPhotoIdRef.current !== (photo?.id ?? null)) {
+      loadedPhotoIdRef.current = null;
+      loadedDataUrlRef.current = null;
+      clearCanvasPixels();
+    }
+  }, [photo?.id, preview?.dataUrl, clearCanvasPixels]);
+
+  useEffect(() => {
+    if (previewFetchError) {
+      loadedPhotoIdRef.current = null;
+      loadedDataUrlRef.current = null;
+      clearCanvasPixels();
+    }
+  }, [previewFetchError, clearCanvasPixels]);
 
   useEffect(() => {
     if (photo) {
       ensurePreview(photo.id);
     }
   }, [ensurePreview, photo]);
-
-  const preview = usePhotoPreview(photo?.id, cache);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -66,23 +122,43 @@ const ComparePane: React.FC<ComparePaneProps> = ({
       renderer.dispose();
       rendererRef.current = null;
       loadedPhotoIdRef.current = null;
+      loadedDataUrlRef.current = null;
     };
   }, [Boolean(photo)]);
 
   useEffect(() => {
     if (!photo || !preview || !rendererRef.current) return;
+    const previewUrl = preview.dataUrl?.trim() || "";
+    if (!previewUrl) {
+      loadedPhotoIdRef.current = null;
+      loadedDataUrlRef.current = null;
+      clearCanvasPixels();
+      setDecodeError("Source File Offline / Missing");
+      return;
+    }
     let cancelled = false;
 
     const renderFrame = async () => {
       const renderer = rendererRef.current;
-      if (!renderer || !preview.dataUrl) return;
-      if (loadedPhotoIdRef.current !== photo.id) {
+      if (!renderer) return;
+      const needsUpload =
+        loadedPhotoIdRef.current !== photo.id ||
+        loadedDataUrlRef.current !== previewUrl ||
+        retryCounter > 0;
+      if (needsUpload) {
         try {
-          const img = await loadImageFromDataUrl(preview.dataUrl);
+          setDecodeError(null);
+          const img = await loadImageFromDataUrl(previewUrl);
           if (cancelled || !rendererRef.current) return;
           renderer.setImage(img, 1400);
           loadedPhotoIdRef.current = photo.id;
+          loadedDataUrlRef.current = previewUrl;
         } catch {
+          if (cancelled) return;
+          loadedPhotoIdRef.current = null;
+          loadedDataUrlRef.current = null;
+          clearCanvasPixels();
+          setDecodeError("Source File Offline / Missing");
           return;
         }
       }
@@ -93,9 +169,10 @@ const ComparePane: React.FC<ComparePaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [photo, preview]);
+  }, [photo, preview, retryCounter, clearCanvasPixels]);
 
   const edited = photo ? hasEdits(photo.edits) : false;
+  const activeError = decodeError ?? previewFetchError;
 
   return (
     <section
@@ -148,13 +225,46 @@ const ComparePane: React.FC<ComparePaneProps> = ({
         )}
       </div>
 
-      <div className="compare-canvas-stage">
+      <div className="compare-canvas-stage" style={{ position: "relative" }}>
         {photo ? (
-          <canvas
-            ref={canvasRef}
-            className="compare-canvas"
-            aria-label={`${role === "select" ? "Select" : "Candidate"}: ${photo.fileName}`}
-          />
+          <>
+            <canvas
+              ref={canvasRef}
+              className="compare-canvas"
+              aria-label={`${role === "select" ? "Select" : "Candidate"}: ${photo.fileName}`}
+            />
+            {activeError && (
+              <div
+                data-testid={`compare-error-overlay-${role}`}
+                role="alert"
+                style={COMPARE_ERROR_OVERLAY_STYLE}
+              >
+                <AlertTriangle size={22} color="#f59e0b" />
+                <div style={{ fontSize: "13px", fontWeight: 600 }}>
+                  {activeError}
+                </div>
+                <div style={{ fontSize: "12px", color: "#9ca3af" }}>
+                  {photo.fileName} could not be decoded.
+                </div>
+                <button
+                  type="button"
+                  data-testid={`btn-compare-retry-${role}`}
+                  className="dk-btn dk-btn-sm dk-btn-secondary"
+                  onClick={() => {
+                    loadedPhotoIdRef.current = null;
+                    loadedDataUrlRef.current = null;
+                    setDecodeError(null);
+                    cache.clearPreviewError(photo.id);
+                    setRetryCounter((c) => c + 1);
+                    ensurePreview(photo.id);
+                  }}
+                >
+                  <RotateCcw size={13} />
+                  <span>Retry Preview</span>
+                </button>
+              </div>
+            )}
+          </>
         ) : (
           <div className="compare-pane-empty">{emptyMessage}</div>
         )}
