@@ -17,10 +17,10 @@ use darkknight_lib::models::{
     SuperResolutionOptions,
 };
 use darkknight_lib::sdk::{
-    lensfun_profile_count, parse_lensfun_xml, total_builtin_lens_profile_count,
-    AutoStraightenResult, BatchExportConfig, BracketConfig, Catalog, CullSummary, ExportConfig,
-    ExposureBracketGroup, ExposureVerdict, FocusVerdict, RankedPhoto, SimilarGroupKind,
-    SimilarityConfig,
+    fuse_exposure_bracket, lensfun_profile_count, parse_lensfun_xml,
+    total_builtin_lens_profile_count, AutoStraightenResult, BatchExportConfig, BracketConfig,
+    Catalog, CullSummary, ExportConfig, ExposureBracketGroup, ExposureFusionConfig,
+    ExposureVerdict, FocusVerdict, RankedPhoto, SimilarGroupKind, SimilarityConfig,
 };
 use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use tempfile::TempDir;
@@ -2218,4 +2218,259 @@ fn sdk_v41_detect_exposure_brackets_respects_timestamps_reject_flag_and_min_fram
         })
         .expect("require_timestamps true")
         .is_empty());
+}
+
+fn make_hdr_bracket_frame(w: u32, h: u32, exposure_scale: f32) -> RgbImage {
+    let split_y = h / 2;
+    ImageBuffer::from_fn(w, h, |x, y| {
+        let pattern = ((x / 6) + (y / 4)) % 2 == 0;
+        let (r, g, b) = if y < split_y {
+            // Bright sky with alternating cloud bands: well-exposed at -2 EV, clipped at +2 EV.
+            if pattern {
+                (1.60f32, 1.80f32, 2.20f32)
+            } else {
+                (0.90f32, 1.00f32, 1.20f32)
+            }
+        } else {
+            // Dark foreground with alternating foliage/stone texture: crushed at -2 EV, well-exposed at +2 EV.
+            if pattern {
+                (0.15f32, 0.135f32, 0.11f32)
+            } else {
+                (0.07f32, 0.08f32, 0.05f32)
+            }
+        };
+        let quant = |c: f32| -> u8 {
+            let v = (c * exposure_scale - 0.04).clamp(0.0, 1.0);
+            (v * 255.0).round() as u8
+        };
+        Rgb([quant(r), quant(g), quant(b)])
+    })
+}
+
+fn region_luma_stats(img: &DynamicImage, y_start: u32, y_end: u32) -> (f64, f64) {
+    let rgb16 = img.to_rgb16();
+    let w = rgb16.width();
+    let mut lumas = Vec::with_capacity((w * (y_end - y_start)) as usize);
+    for y in y_start..y_end {
+        for x in 0..w {
+            let p = rgb16.get_pixel(x, y);
+            let r = f64::from(p[0]) / 65535.0;
+            let g = f64::from(p[1]) / 65535.0;
+            let b = f64::from(p[2]) / 65535.0;
+            lumas.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
+        }
+    }
+    let n = lumas.len().max(1) as f64;
+    let mean = lumas.iter().sum::<f64>() / n;
+    let var = lumas.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n;
+    (mean, var.sqrt())
+}
+
+#[test]
+fn sdk_v42_mertens_exposure_fusion_recovers_clipped_sky_and_crushed_shadows() {
+    let dir = TempDir::new().expect("tempdir");
+
+    // 3-shot synthetic HDR bracket (96x64): -2 EV (0.25x), 0 EV (1.0x), +2 EV (4.0x).
+    let dark_rgb = make_hdr_bracket_frame(96, 64, 0.25);
+    let mid_rgb = make_hdr_bracket_frame(96, 64, 1.0);
+    let bright_rgb = make_hdr_bracket_frame(96, 64, 4.0);
+
+    let dark_dyn = DynamicImage::ImageRgb8(dark_rgb.clone());
+    let mid_dyn = DynamicImage::ImageRgb8(mid_rgb.clone());
+    let bright_dyn = DynamicImage::ImageRgb8(bright_rgb.clone());
+
+    // Sanity-check input extremes: -2 EV crushes foreground, +2 EV clips sky to pure white.
+    let (dark_sky_mean, dark_sky_std) = region_luma_stats(&dark_dyn, 0, 32);
+    let (dark_fg_mean, dark_fg_std) = region_luma_stats(&dark_dyn, 32, 64);
+    let (mid_sky_mean, mid_sky_std) = region_luma_stats(&mid_dyn, 0, 32);
+    let (mid_fg_mean, mid_fg_std) = region_luma_stats(&mid_dyn, 32, 64);
+    let (bright_sky_mean, bright_sky_std) = region_luma_stats(&bright_dyn, 0, 32);
+    let (bright_fg_mean, bright_fg_std) = region_luma_stats(&bright_dyn, 32, 64);
+
+    assert!(dark_sky_std > 0.08 && dark_sky_mean < 0.70);
+    assert!(dark_fg_mean < 0.01 && dark_fg_std < 0.005);
+    assert!(bright_sky_mean > 0.99 && bright_sky_std < 0.005);
+    assert!(bright_fg_std > 0.08 && bright_fg_mean > 0.20);
+    assert!(mid_sky_mean > 0.90 && mid_fg_mean < 0.12);
+
+    // 1. Run standalone pure-Rust Mertens Laplacian pyramid exposure fusion.
+    let fused = fuse_exposure_bracket(
+        &[&dark_dyn, &mid_dyn, &bright_dyn],
+        ExposureFusionConfig::default(),
+    )
+    .expect("fuse_exposure_bracket");
+
+    assert!(
+        matches!(fused, DynamicImage::ImageRgb16(_)),
+        "exposure fusion must return lossless 16-bit RGB (ImageRgb16)"
+    );
+    assert_eq!((fused.width(), fused.height()), (96, 64));
+
+    let (fused_sky_mean, fused_sky_std) = region_luma_stats(&fused, 0, 32);
+    let (fused_fg_mean, fused_fg_std) = region_luma_stats(&fused, 32, 64);
+
+    // Sky retains cloud contrast (NOT clipped white) AND foreground retains shadow detail (NOT crushed black).
+    assert!(
+        fused_sky_mean > 0.15 && fused_sky_mean < 0.80 && fused_sky_std > 0.06,
+        "fused sky must retain midtone cloud detail (mean={fused_sky_mean:.3}, std={fused_sky_std:.3})"
+    );
+    assert!(
+        fused_fg_mean > 0.15 && fused_fg_mean < 0.80 && fused_fg_std > 0.06,
+        "fused foreground must retain shadow detail (mean={fused_fg_mean:.3}, std={fused_fg_std:.3})"
+    );
+
+    let fused_combined = fused_sky_std + fused_fg_std;
+    let fused_worst_half = fused_sky_std.min(fused_fg_std);
+    for (label, sky_s, fg_s) in [
+        ("-2 EV", dark_sky_std, dark_fg_std),
+        ("0 EV", mid_sky_std, mid_fg_std),
+        ("+2 EV", bright_sky_std, bright_fg_std),
+    ] {
+        assert!(
+            fused_combined > sky_s + fg_s + 0.04,
+            "fused combined detail ({fused_combined:.3}) must strictly beat {label} ({:.3})",
+            sky_s + fg_s
+        );
+        assert!(
+            fused_worst_half > sky_s.min(fg_s) + 0.03,
+            "fused worst-half detail ({fused_worst_half:.3}) must strictly beat {label} ({:.3})",
+            sky_s.min(fg_s)
+        );
+    }
+
+    // 2. End-to-end Catalog::merge_hdr_bracket -> .png and .tif + SQLite persistence across reopen.
+    write_png(&dir.path().join("hdr_01_dark.png"), &dark_rgb);
+    write_png(&dir.path().join("hdr_02_mid.png"), &mid_rgb);
+    write_png(&dir.path().join("hdr_03_bright.png"), &bright_rgb);
+
+    let mut catalog = Catalog::from_folder(dir.path()).expect("from_folder");
+    assert_eq!(catalog.len(), 3);
+    let ids: Vec<String> = catalog
+        .photos()
+        .iter()
+        .map(|p| p.id().to_string())
+        .collect();
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+
+    let out_png = dir.path().join("merged_hdr.png");
+    let merged_png = catalog
+        .merge_hdr_bracket(&id_refs, &out_png, ExposureFusionConfig::default())
+        .expect("merge_hdr_bracket png");
+    assert!(out_png.exists(), "merged .png must exist on disk");
+    assert_eq!((merged_png.width(), merged_png.height()), (96, 64));
+    assert_eq!(merged_png.format(), "png");
+    assert!(catalog.by_id(merged_png.id()).is_some());
+    assert_eq!(catalog.len(), 4);
+    let decoded_png = image::open(&out_png).expect("decode merged 16-bit PNG");
+    assert!(matches!(decoded_png, DynamicImage::ImageRgb16(_)));
+    assert_eq!((decoded_png.width(), decoded_png.height()), (96, 64));
+
+    let out_tif = dir.path().join("merged_hdr.tif");
+    let merged_tif = catalog
+        .merge_hdr_bracket(&id_refs, &out_tif, ExposureFusionConfig::default())
+        .expect("merge_hdr_bracket tif");
+    assert!(out_tif.exists(), "merged .tif must exist on disk");
+    assert_eq!((merged_tif.width(), merged_tif.height()), (96, 64));
+    assert_eq!(merged_tif.format(), "tiff");
+    assert!(catalog.by_id(merged_tif.id()).is_some());
+    assert_eq!(catalog.len(), 5);
+    let decoded_tif = image::open(&out_tif).expect("decode merged 16-bit TIFF");
+    assert!(matches!(decoded_tif, DynamicImage::ImageRgb16(_)));
+    assert_eq!((decoded_tif.width(), decoded_tif.height()), (96, 64));
+
+    let dk_dir = dir.path().join(".darkknight");
+    let reopened = Catalog::open(dk_dir.join("catalog.db"), dk_dir.join("cache"))
+        .expect("reopen catalog after HDR merge");
+    assert_eq!(reopened.len(), 5);
+    assert_eq!(
+        reopened
+            .by_id(merged_png.id())
+            .expect("merged PNG persisted")
+            .file_name(),
+        "merged_hdr.png"
+    );
+    assert_eq!(
+        reopened
+            .by_id(merged_tif.id())
+            .expect("merged TIFF persisted")
+            .file_name(),
+        "merged_hdr.tif"
+    );
+}
+
+#[test]
+fn sdk_v42_exposure_fusion_handles_odd_dimensions_identical_frames_and_errors() {
+    let dir = TempDir::new().expect("tempdir");
+
+    // Odd dimensions (65x47): identical-frame fusion must reconstruct input accurately.
+    let odd_rgb = ImageBuffer::from_fn(65, 47, |x, y| {
+        let r = ((x * 3 + y * 2) % 220 + 18) as u8;
+        let g = ((x * 2 + y * 4) % 200 + 25) as u8;
+        let b = ((x + y * 5) % 210 + 20) as u8;
+        Rgb([r, g, b])
+    });
+    let odd_dyn = DynamicImage::ImageRgb8(odd_rgb.clone());
+    let fused_odd = fuse_exposure_bracket(&[&odd_dyn, &odd_dyn], ExposureFusionConfig::default())
+        .expect("odd-dimension identical fusion");
+    let DynamicImage::ImageRgb16(fused_buf) = fused_odd else {
+        panic!("expected ImageRgb16");
+    };
+    assert_eq!(fused_buf.dimensions(), (65, 47));
+    let mut max_err = 0.0f32;
+    for y in 0..47 {
+        for x in 0..65 {
+            let src = odd_rgb.get_pixel(x, y);
+            let dst = fused_buf.get_pixel(x, y);
+            for ch in 0..3 {
+                let err = (f32::from(src[ch]) / 255.0 - f32::from(dst[ch]) / 65535.0).abs();
+                max_err = max_err.max(err);
+            }
+        }
+    }
+    assert!(
+        max_err < 1e-3,
+        "identical-frame odd-size pyramid fusion must preserve pixels (max_err={max_err:.6})"
+    );
+
+    // Validation errors: < 2 frames & mismatched dimensions.
+    assert!(fuse_exposure_bracket(&[&odd_dyn], ExposureFusionConfig::default()).is_err());
+    let wrong_dim = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(64, 47, Rgb([128, 128, 128])));
+    assert!(
+        fuse_exposure_bracket(&[&odd_dyn, &wrong_dim], ExposureFusionConfig::default()).is_err()
+    );
+
+    // JPEG output path + catalog validation errors.
+    write_png(&dir.path().join("odd_a.png"), &odd_rgb);
+    write_png(&dir.path().join("odd_b.png"), &odd_rgb);
+    let mut catalog = Catalog::from_folder(dir.path()).expect("from_folder");
+    let ids: Vec<String> = catalog
+        .photos()
+        .iter()
+        .map(|p| p.id().to_string())
+        .collect();
+    let out_jpg = dir.path().join("merged_hdr.jpg");
+    assert!(catalog
+        .merge_hdr_bracket(
+            &[ids[0].as_str()],
+            &out_jpg,
+            ExposureFusionConfig::default()
+        )
+        .is_err());
+    assert!(catalog
+        .merge_hdr_bracket(
+            &[ids[0].as_str(), "nonexistent-id"],
+            &out_jpg,
+            ExposureFusionConfig::default()
+        )
+        .is_err());
+    let merged_jpg = catalog
+        .merge_hdr_bracket(
+            &[ids[0].as_str(), ids[1].as_str()],
+            &out_jpg,
+            ExposureFusionConfig::default(),
+        )
+        .expect("merge_hdr_bracket jpg");
+    assert!(out_jpg.exists());
+    assert_eq!(merged_jpg.format(), "jpeg");
+    assert_eq!((merged_jpg.width(), merged_jpg.height()), (65, 47));
 }

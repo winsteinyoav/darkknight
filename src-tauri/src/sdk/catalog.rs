@@ -11,6 +11,7 @@ use rayon::prelude::*;
 
 use crate::commands::CatalogService;
 use crate::db::parse_timestamp_epoch_seconds;
+use crate::imaging::exposure_fusion::ExposureFusionConfig;
 use crate::imaging::perceptual_hash::compute_fingerprint_image;
 use crate::imaging::{
     export_batch_files, is_cache_entry_fresh, open_analysis_image, open_dynamic_image,
@@ -21,7 +22,8 @@ use crate::models::{
     PhotoRecord,
 };
 use crate::sdk::brackets::{
-    detect_brackets_from_entries, BracketConfig, BracketEntry, ExposureBracketGroup,
+    detect_brackets_from_entries, merge_hdr_bracket_to_db, BracketConfig, BracketEntry,
+    ExposureBracketGroup,
 };
 use crate::sdk::photo::Photo;
 pub use crate::sdk::reports::{
@@ -57,6 +59,7 @@ fn default_app_data_dir() -> Result<PathBuf, String> {
 
 /// Non-destructive photo catalog session backed by DarkKnight's SQLite database.
 pub struct Catalog {
+    db_path: PathBuf,
     service: CatalogService,
     photos: Vec<Photo>,
     pending_stacks: Vec<Vec<String>>,
@@ -73,7 +76,7 @@ impl Catalog {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create catalog dir '{}': {e}", parent.display()))?;
         }
-        let service = CatalogService::new(db_path, cache_dir)?;
+        let service = CatalogService::new(db_path.clone(), cache_dir)?;
         let cache = service.cache_dir().to_path_buf();
         let photos = service
             .list_photos(None)?
@@ -81,6 +84,7 @@ impl Catalog {
             .map(|r| Photo::from_record(r, cache.clone()))
             .collect();
         Ok(Self {
+            db_path,
             service,
             photos,
             pending_stacks: Vec::new(),
@@ -575,5 +579,30 @@ impl Catalog {
             });
         }
         Ok(detect_brackets_from_entries(&entries, config))
+    }
+
+    /// Merges 2+ bracketed catalog photos into a 16-bit exposure-fused HDR composite using
+    /// Mertens' multi-scale Laplacian pyramid algorithm, saves `output_path`, imports the merged
+    /// file into the SQLite catalog, and returns the cataloged [`Photo`].
+    pub fn merge_hdr_bracket(
+        &mut self,
+        photo_ids: &[&str],
+        output_path: &Path,
+        config: ExposureFusionConfig,
+    ) -> Result<Photo, String> {
+        let merged = merge_hdr_bracket_to_db(
+            &self.db_path,
+            self.service.cache_dir(),
+            &self.photos,
+            photo_ids,
+            output_path,
+            config,
+        )?;
+        if let Some(pos) = self.photos.iter().position(|p| p.id() == merged.id()) {
+            self.photos[pos] = merged.clone();
+        } else {
+            self.photos.push(merged.clone());
+        }
+        Ok(merged)
     }
 }

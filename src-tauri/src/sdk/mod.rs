@@ -57,6 +57,7 @@ pub use similarity::{SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig};
 
 pub use crate::imaging::auto_adjust::AutoStyle;
 pub use crate::imaging::exposure_analysis::{ExposureAnalysis, ExposureVerdict};
+pub use crate::imaging::exposure_fusion::{fuse_exposure_bracket, ExposureFusionConfig};
 pub use crate::imaging::focus_analysis::{FocusAnalysis, FocusVerdict};
 pub use crate::imaging::lens_profiles::{
     total_builtin_lens_profile_count, LensProfileEntry, ResolvedLensCorrection,

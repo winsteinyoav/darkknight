@@ -7,10 +7,24 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
+use chrono::Utc;
+use image::DynamicImage;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::db::CatalogDb;
+use crate::imaging::exposure_fusion::{fuse_exposure_bracket, ExposureFusionConfig};
 use crate::imaging::perceptual_hash::{fingerprint_hamming_distance, PerceptualFingerprint};
+use crate::imaging::{
+    encode_jpeg_bytes, encode_png_bytes, encode_tiff16_bytes, encode_webp_bytes, extract_exif,
+    normalize_path, open_dynamic_image, write_bytes_atomically,
+};
+use crate::models::{ColorLabel, EditSettings, Flag, PhotoRecord};
+use crate::sdk::photo::Photo;
 
 const DEFAULT_BRACKET_MAX_HAMMING: u32 = 14;
 const DEFAULT_BRACKET_MAX_GAP_SECS: i64 = 15;
@@ -266,4 +280,165 @@ pub(crate) fn detect_brackets_from_entries(
 
     groups.sort_by(|a, b| a.base_photo_id.cmp(&b.base_photo_id));
     groups
+}
+
+fn save_fused_hdr_image(
+    fused: &DynamicImage,
+    output_path: &Path,
+) -> Result<(&'static str, u64), String> {
+    if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create HDR output directory '{}': {}",
+                parent.display(),
+                e
+            )
+        })?;
+    }
+
+    let ext = output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "tif" | "tiff" => {
+            let bytes = if let DynamicImage::ImageRgb16(rgb16) = fused {
+                let (w, h) = rgb16.dimensions();
+                encode_tiff16_bytes(rgb16.as_raw(), w, h, None, None, false)?
+            } else {
+                let rgb16 = fused.to_rgb16();
+                let (w, h) = rgb16.dimensions();
+                encode_tiff16_bytes(rgb16.as_raw(), w, h, None, None, false)?
+            };
+            write_bytes_atomically(output_path, &bytes)?;
+            Ok(("tiff", bytes.len() as u64))
+        }
+        "png" => {
+            let bytes = encode_png_bytes(fused)?;
+            write_bytes_atomically(output_path, &bytes)?;
+            Ok(("png", bytes.len() as u64))
+        }
+        "jpg" | "jpeg" => {
+            let bytes = encode_jpeg_bytes(fused, 95)?;
+            write_bytes_atomically(output_path, &bytes)?;
+            Ok(("jpeg", bytes.len() as u64))
+        }
+        "webp" => {
+            let bytes = encode_webp_bytes(fused)?;
+            write_bytes_atomically(output_path, &bytes)?;
+            Ok(("webp", bytes.len() as u64))
+        }
+        "bmp" => {
+            fused
+                .to_rgb8()
+                .save(output_path)
+                .map_err(|e| format!("Failed to save BMP '{}': {}", output_path.display(), e))?;
+            let len = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+            Ok(("bmp", len))
+        }
+        _ => Err(format!(
+            "Unsupported HDR output format for '{}' (use .tif, .tiff, .png, .jpg, .jpeg, .webp, or .bmp)",
+            output_path.display()
+        )),
+    }
+}
+
+/// Loads full-quality bracketed source frames, fuses them with Mertens' Laplacian pyramid
+/// exposure fusion, writes `output_path`, and imports the merged photo into SQLite.
+pub(crate) fn merge_hdr_bracket_to_db(
+    db_path: &Path,
+    cache_dir: &Path,
+    photos: &[Photo],
+    photo_ids: &[&str],
+    output_path: &Path,
+    config: ExposureFusionConfig,
+) -> Result<Photo, String> {
+    if photo_ids.len() < 2 {
+        return Err(format!(
+            "HDR bracket merge requires at least 2 photos, got {}",
+            photo_ids.len()
+        ));
+    }
+
+    let mut source_paths: Vec<PathBuf> = Vec::with_capacity(photo_ids.len());
+    let mut first_record: Option<&PhotoRecord> = None;
+    for &id in photo_ids {
+        let photo = photos
+            .iter()
+            .find(|p| p.id() == id && !p.is_removed())
+            .ok_or_else(|| format!("Photo '{}' not found in catalog", id))?;
+        if first_record.is_none() {
+            first_record = Some(photo.record());
+        }
+        source_paths.push(PathBuf::from(photo.file_path()));
+    }
+
+    let decoded: Vec<DynamicImage> = source_paths
+        .par_iter()
+        .map(|path| open_dynamic_image(path))
+        .collect::<Result<Vec<_>, String>>()?;
+    let frame_refs: Vec<&DynamicImage> = decoded.iter().collect();
+    let fused = fuse_exposure_bracket(&frame_refs, config)?;
+
+    let (format_str, written_len) = save_fused_hdr_image(&fused, output_path)?;
+    let (width, height) = (fused.width(), fused.height());
+    let canonical_path = normalize_path(output_path);
+    let file_size = fs::metadata(output_path)
+        .map(|m| m.len())
+        .unwrap_or(written_len);
+    let file_name = output_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| canonical_path.clone());
+    let folder_path = Path::new(&canonical_path)
+        .parent()
+        .map(normalize_path)
+        .unwrap_or_default();
+    let (exif, disk_captured_at) = extract_exif(output_path);
+    let captured_at = disk_captured_at.or_else(|| first_record.and_then(|r| r.captured_at.clone()));
+
+    let record = PhotoRecord {
+        id: Uuid::new_v4().to_string(),
+        file_path: canonical_path.clone(),
+        file_name,
+        folder_path,
+        width,
+        height,
+        file_size,
+        format: format_str.to_string(),
+        captured_at,
+        imported_at: Utc::now().to_rfc3339(),
+        rating: 0,
+        flag: Flag::None,
+        color_label: ColorLabel::None,
+        exif,
+        edits: EditSettings::default(),
+        is_virtual_copy: false,
+        parent_photo_id: None,
+        copy_name: None,
+        keywords: Vec::new(),
+        iptc: None,
+        stack_id: None,
+        stack_order: 0,
+    };
+
+    let db = CatalogDb::open(db_path)?;
+    let inserted = db.insert_photo_if_new(&record)?;
+    let persisted = if inserted {
+        record
+    } else {
+        db.list_photos(None)?
+            .into_iter()
+            .find(|p| !p.is_virtual_copy && p.file_path == canonical_path)
+            .ok_or_else(|| {
+                format!(
+                    "Merged HDR photo '{}' already exists in catalog but could not be reloaded",
+                    canonical_path
+                )
+            })?
+    };
+
+    Ok(Photo::from_record(persisted, cache_dir.to_path_buf()))
 }

@@ -2441,3 +2441,308 @@ fn test_d18_halation_parity_uniform_spatial_and_hdr16() {
     let (br, bg, bb) = apply_halation_blend(0.1, 0.1, 0.1, 0.0, 0.0, 0.85);
     assert_eq!((br, bg, bb), (0.1, 0.1, 0.1));
 }
+
+#[test]
+fn test_v042_worldwide_lensfun_15brand_golden_parity() {
+    use std::collections::HashSet;
+
+    use darkknight_lib::imaging::{
+        builtin_lens_profiles, match_lens_profile_with_options, normalize_lens_name,
+        resolve_builtin_lens_profile_with_options, total_builtin_lens_profile_count,
+        warp_lens_uv_optical,
+    };
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LensfunParitySpec {
+        version: String,
+        vectors: Vec<LensfunParityVector>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LensfunParityVector {
+        id: String,
+        exif_lens: String,
+        focal_mm: f64,
+        aperture: f64,
+        expect_match: bool,
+        #[serde(default)]
+        expected_maker: Option<String>,
+        #[serde(default)]
+        forbid_makers: Vec<String>,
+        #[serde(default)]
+        expected_profile_id: Option<String>,
+        #[serde(default)]
+        expected_distortion: Option<f64>,
+        #[serde(default)]
+        expected_distortion_k2: Option<f64>,
+        #[serde(default)]
+        expected_vignette: Option<f64>,
+        #[serde(default)]
+        expected_chromatic_aberration: Option<f64>,
+    }
+
+    const LENSFUN_PARITY_VECTORS_JSON: &str =
+        include_str!("../../shared/lensfun_parity_vectors.json");
+
+    let forbidden = ["light", "room"].concat();
+    assert!(
+        !LENSFUN_PARITY_VECTORS_JSON
+            .to_ascii_lowercase()
+            .contains(&forbidden),
+        "shared/lensfun_parity_vectors.json must not contain forbidden competitor brand strings"
+    );
+
+    let spec: LensfunParitySpec = serde_json::from_str(LENSFUN_PARITY_VECTORS_JSON)
+        .expect("shared/lensfun_parity_vectors.json must parse cleanly");
+    assert!(
+        !spec.version.trim().is_empty(),
+        "lensfun parity spec version must be non-empty"
+    );
+    assert!(
+        spec.vectors.len() >= 24,
+        "Expected at least 24 Lensfun parity vectors, found {}",
+        spec.vectors.len()
+    );
+    assert!(
+        total_builtin_lens_profile_count() >= 1400,
+        "Expected >= 1,400 total built-in + worldwide Lensfun profiles"
+    );
+
+    let curated = builtin_lens_profiles();
+    let curated_ids: HashSet<&str> = curated.iter().map(|p| p.id.as_str()).collect();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    let mut makers_covered: HashSet<String> = HashSet::new();
+    let mut positive_count = 0usize;
+    let mut negative_count = 0usize;
+
+    for v in &spec.vectors {
+        assert!(
+            seen_ids.insert(v.id.as_str()),
+            "Duplicate Lensfun parity vector id '{}'",
+            v.id
+        );
+
+        let resolved_opt = resolve_builtin_lens_profile_with_options(
+            &v.exif_lens,
+            Some(v.focal_mm),
+            Some(v.aperture),
+            Some(1.5),
+        );
+
+        if !v.expect_match {
+            negative_count += 1;
+            assert!(
+                !v.forbid_makers.is_empty(),
+                "Negative vector '{}' must declare forbidMakers",
+                v.id
+            );
+            assert!(
+                resolved_opt.is_none(),
+                "Anti-collision vector '{}' ('{}') must NOT match any profile, got {:?}",
+                v.id,
+                v.exif_lens,
+                resolved_opt.map(|r| r.profile_id)
+            );
+            assert!(
+                match_lens_profile_with_options(
+                    &curated,
+                    &v.exif_lens,
+                    Some(v.focal_mm),
+                    Some(v.aperture),
+                    Some(1.5),
+                )
+                .is_none(),
+                "Anti-collision vector '{}' must also not match curated profiles",
+                v.id
+            );
+            continue;
+        }
+
+        positive_count += 1;
+        let resolved = resolved_opt.unwrap_or_else(|| {
+            panic!(
+                "Expected Lensfun parity vector '{}' ('{}') to resolve",
+                v.id, v.exif_lens
+            )
+        });
+
+        if let Some(expected_id) = &v.expected_profile_id {
+            assert_eq!(
+                &resolved.profile_id, expected_id,
+                "Vector '{}' ('{}') profile ID mismatch",
+                v.id, v.exif_lens
+            );
+        }
+
+        if curated_ids.contains(resolved.profile_id.as_str()) {
+            let curated_resolved = match_lens_profile_with_options(
+                &curated,
+                &v.exif_lens,
+                Some(v.focal_mm),
+                Some(v.aperture),
+                Some(1.5),
+            )
+            .unwrap_or_else(|| {
+                panic!(
+                    "Curated vector '{}' ('{}') must also resolve via match_lens_profile_with_options",
+                    v.id, v.exif_lens
+                )
+            });
+            assert_eq!(
+                curated_resolved, resolved,
+                "Curated vs builtin resolution mismatch for '{}'",
+                v.id
+            );
+        }
+
+        let display_norm = normalize_lens_name(&resolved.display_name);
+        if let Some(maker) = &v.expected_maker {
+            let maker_norm = normalize_lens_name(maker);
+            assert!(
+                display_norm.contains(&maker_norm),
+                "Vector '{}' expected maker '{}' in resolved display name '{}'",
+                v.id,
+                maker,
+                resolved.display_name
+            );
+            makers_covered.insert(maker_norm);
+        }
+
+        for forbid in &v.forbid_makers {
+            let forbid_norm = normalize_lens_name(forbid);
+            assert!(
+                !display_norm.contains(&forbid_norm),
+                "Vector '{}' cross-brand collision: resolved '{}' matched forbidden maker '{}'",
+                v.id,
+                resolved.display_name,
+                forbid
+            );
+        }
+
+        assert!(
+            (resolved.focal_mm - v.focal_mm).abs() <= 1e-6,
+            "Vector '{}' focal_mm mismatch: expected {}, got {}",
+            v.id,
+            v.focal_mm,
+            resolved.focal_mm
+        );
+
+        // Finite bounded optical parameters & exact cross-engine golden parity
+        assert!(
+            resolved.lens_distortion.is_finite()
+                && (-100.0..=100.0).contains(&resolved.lens_distortion),
+            "Vector '{}' distortion out of bounds: {}",
+            v.id,
+            resolved.lens_distortion
+        );
+        assert!(
+            resolved.lens_distortion_k2.is_finite()
+                && (-100.0..=100.0).contains(&resolved.lens_distortion_k2),
+            "Vector '{}' distortion_k2 out of bounds: {}",
+            v.id,
+            resolved.lens_distortion_k2
+        );
+        assert!(
+            resolved.lens_vignette.is_finite()
+                && (-100.0..=100.0).contains(&resolved.lens_vignette),
+            "Vector '{}' vignette out of bounds: {}",
+            v.id,
+            resolved.lens_vignette
+        );
+        assert!(
+            resolved.lens_chromatic_aberration.is_finite()
+                && (-100.0..=100.0).contains(&resolved.lens_chromatic_aberration),
+            "Vector '{}' chromatic aberration out of bounds: {}",
+            v.id,
+            resolved.lens_chromatic_aberration
+        );
+        assert!(
+            resolved.framing_scale.is_finite() && (0.5..=2.0).contains(&resolved.framing_scale),
+            "Vector '{}' framing_scale out of bounds: {}",
+            v.id,
+            resolved.framing_scale
+        );
+
+        if let Some(exp_d) = v.expected_distortion {
+            assert!(
+                (resolved.lens_distortion - exp_d).abs() <= 1e-6,
+                "Vector '{}' expectedDistortion mismatch: expected {}, got {}",
+                v.id,
+                exp_d,
+                resolved.lens_distortion
+            );
+        }
+        if let Some(exp_k2) = v.expected_distortion_k2 {
+            assert!(
+                (resolved.lens_distortion_k2 - exp_k2).abs() <= 1e-6,
+                "Vector '{}' expectedDistortionK2 mismatch: expected {}, got {}",
+                v.id,
+                exp_k2,
+                resolved.lens_distortion_k2
+            );
+        }
+        if let Some(exp_v) = v.expected_vignette {
+            assert!(
+                (resolved.lens_vignette - exp_v).abs() <= 1e-6,
+                "Vector '{}' expectedVignette mismatch: expected {}, got {}",
+                v.id,
+                exp_v,
+                resolved.lens_vignette
+            );
+        }
+        if let Some(exp_ca) = v.expected_chromatic_aberration {
+            assert!(
+                (resolved.lens_chromatic_aberration - exp_ca).abs() <= 1e-6,
+                "Vector '{}' expectedChromaticAberration mismatch: expected {}, got {}",
+                v.id,
+                exp_ca,
+                resolved.lens_chromatic_aberration
+            );
+        }
+
+        // Verify strictly monotonic radial optical distortion mapping across r in [0, 1]
+        let mut prev_u = -1.0_f32;
+        for step in 0..=10 {
+            let u = 0.5 + step as f32 * 0.05;
+            let (uw, vw) = warp_lens_uv_optical(
+                u,
+                0.5,
+                1.5,
+                resolved.lens_distortion as f32,
+                resolved.lens_distortion_k2 as f32,
+                true,
+            );
+            assert!(
+                uw.is_finite() && vw.is_finite(),
+                "Vector '{}' produced non-finite warped UV at u={}",
+                v.id,
+                u
+            );
+            assert!(
+                uw > prev_u,
+                "Vector '{}' radial distortion warp non-monotonic at u={}: {} <= {}",
+                v.id,
+                u,
+                uw,
+                prev_u
+            );
+            prev_u = uw;
+        }
+    }
+
+    assert!(
+        makers_covered.len() >= 15,
+        "Expected >= 15 brands covered, found {}",
+        makers_covered.len()
+    );
+    assert!(
+        positive_count >= 20,
+        "Expected >= 20 positive parity vectors"
+    );
+    assert!(
+        negative_count >= 4,
+        "Expected >= 4 negative anti-collision vectors"
+    );
+}

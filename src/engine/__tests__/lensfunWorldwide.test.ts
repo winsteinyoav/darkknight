@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import rawLensfunParityVectors from "../../../shared/lensfun_parity_vectors.json";
 import {
   BUILTIN_LENS_PROFILES,
   boundaryPatternMatches,
@@ -390,5 +391,139 @@ describe("Track A v0.37.0: 1:1 Rust Anti-Collision Parity & Worldwide EXIF Verif
     }
     const avgMs = (performance.now() - t0) / iterations;
     expect(avgMs).toBeLessThan(1.0);
+  });
+});
+
+interface LensfunParityVector {
+  id: string;
+  exifLens: string;
+  focalMm: number;
+  aperture: number;
+  expectMatch: boolean;
+  expectedMaker?: string;
+  forbidMakers?: string[];
+  expectedProfileId?: string;
+  expectedDistortion?: number;
+  expectedDistortionK2?: number;
+  expectedVignette?: number;
+  expectedChromaticAberration?: number;
+}
+
+interface LensfunParitySpec {
+  version: string;
+  description: string;
+  vectors: LensfunParityVector[];
+}
+
+describe("Track B v0.42.0: Shared 15-Brand / 32-Vector Rust <-> TypeScript Lensfun Cross-Parity Golden Gate", () => {
+  it("matches every shared golden vector with 100% identical profile.id, maker, anti-collision, and optical parameters as Rust", async () => {
+    await ensureLensfunDbLoaded();
+
+    const spec = rawLensfunParityVectors as LensfunParitySpec;
+    expect(spec.version.trim().length).toBeGreaterThan(0);
+    expect(spec.description.trim().length).toBeGreaterThan(0);
+    expect(FORBIDDEN_BRAND_RE.test(JSON.stringify(spec))).toBe(false);
+    expect(spec.vectors.length).toBeGreaterThanOrEqual(24);
+
+    const seenIds = new Set<string>();
+    const makersCovered = new Set<string>();
+    let positiveCount = 0;
+    let negativeCount = 0;
+
+    for (const v of spec.vectors) {
+      expect(seenIds.has(v.id), `duplicate vector id '${v.id}'`).toBe(false);
+      seenIds.add(v.id);
+
+      const resolved = matchLensProfile(v.exifLens, v.focalMm, {
+        aperture: v.aperture,
+        aspectRatio: 1.5,
+      });
+
+      if (!v.expectMatch) {
+        negativeCount++;
+        expect(v.forbidMakers?.length ?? 0, `negative vector '${v.id}' must specify forbidMakers`).toBeGreaterThan(0);
+        expect(resolved, `anti-collision vector '${v.id}' ('${v.exifLens}') must return null`).toBeNull();
+        continue;
+      }
+
+      positiveCount++;
+      expect(resolved, `expected match for vector '${v.id}' ('${v.exifLens}')`).not.toBeNull();
+      const matched = resolved!;
+
+      if (v.expectedProfileId !== undefined) {
+        expect(matched.profile.id, `exact profile.id for '${v.id}'`).toBe(v.expectedProfileId);
+      }
+      expect(matched.focalMm, `exact focalMm for '${v.id}'`).toBe(v.focalMm);
+
+      const displayNorm = normalizeLensName(matched.profile.displayName);
+      const resolvedBrandMask = extractLensBrandMask(displayNorm);
+
+      if (v.expectedMaker !== undefined) {
+        const makerNorm = normalizeLensName(v.expectedMaker);
+        expect(
+          displayNorm.includes(makerNorm),
+          `expected maker '${v.expectedMaker}' in '${matched.profile.displayName}'`
+        ).toBe(true);
+        const expectedMakerMask = extractLensBrandMask(makerNorm);
+        expect(expectedMakerMask).not.toBe(0n);
+        expect(brandsCompatible(expectedMakerMask, resolvedBrandMask)).toBe(true);
+        makersCovered.add(makerNorm);
+      }
+
+      for (const forbid of v.forbidMakers ?? []) {
+        const forbidNorm = normalizeLensName(forbid);
+        expect(
+          displayNorm.includes(forbidNorm),
+          `forbidden maker '${forbid}' collided on '${v.id}' -> '${matched.profile.displayName}'`
+        ).toBe(false);
+        const forbidMask = extractLensBrandMask(forbidNorm);
+        if (forbidMask !== 0n && resolvedBrandMask !== 0n) {
+          expect(
+            brandsCompatible(forbidMask, resolvedBrandMask),
+            `brand bitmask collision '${forbid}' on '${v.id}'`
+          ).toBe(false);
+        }
+      }
+
+      // Finite bounded optical parameters + exact Rust <-> TS golden parity
+      expect(Number.isFinite(matched.distortion)).toBe(true);
+      expect(matched.distortion).toBeGreaterThanOrEqual(-100);
+      expect(matched.distortion).toBeLessThanOrEqual(100);
+
+      expect(Number.isFinite(matched.distortionK2)).toBe(true);
+      expect(matched.distortionK2).toBeGreaterThanOrEqual(-100);
+      expect(matched.distortionK2).toBeLessThanOrEqual(100);
+
+      expect(Number.isFinite(matched.vignette)).toBe(true);
+      expect(matched.vignette).toBeGreaterThanOrEqual(-100);
+      expect(matched.vignette).toBeLessThanOrEqual(100);
+
+      expect(Number.isFinite(matched.chromaticAberration)).toBe(true);
+      expect(matched.chromaticAberration).toBeGreaterThanOrEqual(-100);
+      expect(matched.chromaticAberration).toBeLessThanOrEqual(100);
+
+      expect(Number.isFinite(matched.framingScale)).toBe(true);
+      expect(matched.framingScale).toBeGreaterThanOrEqual(0.5);
+      expect(matched.framingScale).toBeLessThanOrEqual(2.0);
+
+      if (v.expectedDistortion !== undefined) {
+        expect(matched.distortion, `distortion parity for '${v.id}'`).toBe(v.expectedDistortion);
+      }
+      if (v.expectedDistortionK2 !== undefined) {
+        expect(matched.distortionK2, `distortionK2 parity for '${v.id}'`).toBe(v.expectedDistortionK2);
+      }
+      if (v.expectedVignette !== undefined) {
+        expect(matched.vignette, `vignette parity for '${v.id}'`).toBe(v.expectedVignette);
+      }
+      if (v.expectedChromaticAberration !== undefined) {
+        expect(matched.chromaticAberration, `chromaticAberration parity for '${v.id}'`).toBe(
+          v.expectedChromaticAberration
+        );
+      }
+    }
+
+    expect(makersCovered.size).toBeGreaterThanOrEqual(15);
+    expect(positiveCount).toBeGreaterThanOrEqual(20);
+    expect(negativeCount).toBeGreaterThanOrEqual(4);
   });
 });

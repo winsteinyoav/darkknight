@@ -53,17 +53,18 @@ Catalog::open_default() / open(db, cache) / from_folder(dir)
 
 ---
 
-## 3. Complete API Reference (`v0.31.0`–`v0.41.0`)
+## 3. Complete API Reference (`v0.31.0`–`v0.42.0`)
 
 All primary SDK types and Lensfun helpers are re-exported from `darkknight_lib::sdk`:
 
 ```rust
 use darkknight_lib::sdk::{
-    detect_auto_straighten_angle, lensfun_profile_count, parse_lensfun_xml,
+    detect_auto_straighten_angle, fuse_exposure_bracket, lensfun_profile_count, parse_lensfun_xml,
     total_builtin_lens_profile_count, AutoStraightenResult, AutoStyle, BatchExportConfig,
     BracketConfig, BracketFrame, Catalog, ColorLabel, CullSummary, ExportConfig, ExportFormat,
-    ExposureBracketGroup, ExposureVerdict, FocusVerdict, PerceptualFingerprint, Photo, RankedPhoto,
-    ResolvedLensCorrection, SceneClass, SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
+    ExposureBracketGroup, ExposureFusionConfig, ExposureVerdict, FocusVerdict,
+    PerceptualFingerprint, Photo, RankedPhoto, ResolvedLensCorrection, SceneClass,
+    SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig,
 };
 ```
 
@@ -89,6 +90,7 @@ use darkknight_lib::sdk::{
 | `similar_photo_iteration` | `similar_photo_iteration(&mut self, cfg: SimilarityConfig) -> Result<Vec<SimilarPhotoGroup<'_>>, String>` | Reuses cached `PerceptualFingerprint`s with zero re-decode (or computes & caches them via `rayon`) and clusters duplicates/bursts via Bounded-Diameter Complete-Linkage Clustering (`64-bit dHash` + spatial `4×4` `(Cb, Cr)` chroma veto + time bounds). |
 | `best_photos` | `best_photos(&mut self, limit: usize) -> Result<Vec<RankedPhoto>, String>` | Single-decode composite keeper ranking (`0..=100` `quality_score` blending noise-compensated sharpness, `FocusVerdict`, verdict-aware `ExposureVerdict` health, and low noise). Excludes `Flag::Reject` frames, deduplicates burst clusters (keeping the highest-ranked keeper per group plus all singletons), sorts descending with deterministic `photo_id` tie-breaking, and truncates to `limit`. |
 | `detect_exposure_brackets` | `detect_exposure_brackets(&mut self, config: BracketConfig) -> Result<Vec<ExposureBracketGroup>, String>` | Detects Auto-Exposure-Bracketing (AEB) sequences (`2`-, `3`-, `5`-, `7`-shot) via exposure-invariant `dHash` clustering (without chroma veto) + temporal adjacency + linear-light `min_ev_spread` gating (`>= 1.2` stops by default) so identical-exposure bursts are cleanly excluded. Reuses the single-decode metrics/fingerprint cache and excludes removed & `Flag::Reject` photos. |
+| `merge_hdr_bracket` | `merge_hdr_bracket(&mut self, photo_ids: &[&str], output_path: &Path, config: ExposureFusionConfig) -> Result<Photo, String>` | Loads 2+ bracketed frames at full quality, fuses them into a lossless 16-bit RGB HDR composite using Mertens' multi-scale Laplacian pyramid exposure fusion, writes `output_path` (16-bit `.tif`/`.tiff` or `.png`, high-quality 8-bit `.jpg`/`.jpeg`, lossless `.webp`, or `.bmp`), imports the merged file into SQLite, and returns the cataloged `Photo`. |
 | `stack_group` | `stack_group(&mut self, photo_ids: &[&str])` | Stage a collapsible DarkKnight Desktop photo stack (first ID becomes the stack cover on `commit()`). |
 | `dry_run_summary` | `dry_run_summary(&self) -> DryRunReport` | Compute a complete read-only diff report of staged picks, rejects, ratings, edits, stacks, and removals without touching SQLite. |
 | `commit` | `commit(&mut self) -> Result<CommitSummary, String>` | Atomically persist all staged metadata, culling flags, stacks, removals, and non-destructive edits to SQLite. |
@@ -283,6 +285,36 @@ for group in &groups {
 }
 
 catalog.commit()?;
+```
+
+### 3.8 Pure-Rust HDR Exposure Fusion (`v0.42.0`)
+
+`Catalog::merge_hdr_bracket(&mut self, photo_ids, output_path, ExposureFusionConfig)` and the standalone `fuse_exposure_bracket(frames, config)` implement the Mertens–Kautz–Van Reeth (2007) multi-scale Laplacian pyramid exposure fusion algorithm in pure Rust (`rayon`-parallel, zero tone-mapping halos, lossless 16-bit `DynamicImage::ImageRgb16` output):
+
+- **`ExposureFusionConfig`**: tunes per-pixel weight exponents `contrast_weight` (`1.0`), `saturation_weight` (`1.0`), `well_exposedness_weight` (`1.0`), Gaussian mid-tone width `exposure_sigma` (`0.2`), and `pyramid_levels` (`0` = automatic `floor(log2(min(w, h))) - 2`, clamped to `1..=8`).
+- **Output formats**: `.tif`/`.tiff` saves uncompressed 16-bit RGB TIFF with embedded sRGB ICC profile; `.png` saves lossless 16-bit RGB PNG; `.jpg`/`.jpeg` saves 8-bit quality-95 JPEG.
+- **Catalog integration**: `merge_hdr_bracket` automatically imports the merged image into DarkKnight's SQLite catalog and returns the ready-to-edit `Photo` handle.
+
+```rust
+use std::path::Path;
+use darkknight_lib::sdk::{BracketConfig, Catalog, ExposureFusionConfig};
+
+let mut catalog = Catalog::from_folder("./sunset_hdr_shoot")?;
+let groups = catalog.detect_exposure_brackets(BracketConfig::default())?;
+
+for (idx, group) in groups.iter().enumerate() {
+    let ids: Vec<&str> = group.frames.iter().map(|f| f.photo_id.as_str()).collect();
+    let out_path = Path::new("./sunset_hdr_shoot").join(format!("hdr_merge_{idx:02}.tif"));
+    let merged = catalog.merge_hdr_bracket(&ids, &out_path, ExposureFusionConfig::default())?;
+    println!(
+        "Merged {} frames -> {} ({}x{}, {})",
+        ids.len(),
+        merged.file_name(),
+        merged.width(),
+        merged.height(),
+        merged.format(),
+    );
+}
 ```
 
 ---
