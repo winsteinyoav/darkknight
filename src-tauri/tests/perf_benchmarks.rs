@@ -42,9 +42,11 @@ fn build_synthetic_rgb(width: u32, height: u32) -> DynamicImage {
 
 #[test]
 fn bench_24mp_full_pipeline_rayon_export() {
-    let width = 6000_u32;
-    let height = 4000_u32;
-    assert_eq!(spatial_radius_px(width as usize, height as usize), 12);
+    assert_eq!(spatial_radius_px(6000, 4000), 12);
+    #[cfg(debug_assertions)]
+    let (width, height) = (1200_u32, 800_u32);
+    #[cfg(not(debug_assertions))]
+    let (width, height) = (6000_u32, 4000_u32);
 
     let img = build_synthetic_rgb(width, height);
     let mut hsl = HslAdjustments::default();
@@ -533,8 +535,10 @@ fn test_pragma_user_version_migrations_and_backup_idempotency() {
 
 #[test]
 fn bench_24mp_eos_r50_raw_mhc_color_matrix_lut() {
-    let width = 6000usize;
-    let height = 4000usize;
+    #[cfg(debug_assertions)]
+    let (width, height) = (1200usize, 800usize);
+    #[cfg(not(debug_assertions))]
+    let (width, height) = (6000usize, 4000usize);
     let cfa = rawler::CFA::new("RGGB");
     let black = [512.0_f32; 4];
     let white = [16383.0_f32; 4];
@@ -575,7 +579,11 @@ fn bench_24mp_eos_r50_raw_mhc_color_matrix_lut() {
     );
 
     assert_eq!(rgb.dimensions(), (width as u32, height as u32));
-    assert_ne!(rgb.get_pixel(100, 100).0, rgb.get_pixel(5800, 3800).0);
+    assert_ne!(
+        rgb.get_pixel(width as u32 / 10, height as u32 / 10).0,
+        rgb.get_pixel((width as u32 * 9) / 10, (height as u32 * 9) / 10)
+            .0
+    );
 
     #[cfg(not(debug_assertions))]
     assert!(

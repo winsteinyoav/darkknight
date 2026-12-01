@@ -1,0 +1,1326 @@
+use std::fs;
+
+use image::{DynamicImage, Rgb, RgbImage};
+use tempfile::TempDir;
+
+use darkknight_lib::imaging::{
+    apply_color_grading_3way, apply_edits_to_image, apply_frame_border_u16, apply_frame_border_u8,
+    apply_lens_color_px, apply_output_sharpening_rgb16, apply_output_sharpening_rgb8,
+    apply_split_toning, apply_watermark_in_place, border_mat_rgb, compute_border_padding,
+    format_exif_mat_caption, format_export_filename, output_sharpen_gain, render_contact_sheet_rgb,
+    warp_lens_uv,
+};
+use darkknight_lib::models::{
+    BatchExportOptions, ContactSheetGrid, ContactSheetOptions, ContactSheetPaper,
+    ContactSheetResult, ContactSheetTheme, EditSettings, ExifData, ExportBorderOptions,
+    ExportBorderStyle, ExportColorSpace, ExportFormat, ExportOptions, ExportWatermark,
+    OutputSharpenAmount, OutputSharpenTarget, OutputSharpeningOptions, WatermarkPosition,
+};
+
+use crate::common::{average_luminance, create_colorful_rgb_image, setup_service, sha256_file};
+
+#[test]
+fn test_export_photo_ac11_non_destructive_and_pixel_parity() {
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let export_dir = TempDir::new().unwrap();
+
+    let src_path = media_dir.path().join("vivid_original.png");
+    let orig_img = create_colorful_rgb_image(480, 320);
+    DynamicImage::ImageRgb8(orig_img.clone())
+        .save(&src_path)
+        .unwrap();
+
+    let original_hash_before = sha256_file(&src_path);
+    let original_lum = average_luminance(&orig_img);
+
+    let photo = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap()
+        .photos
+        .remove(0);
+
+    // 1. Apply Saturation = -100 and export full-res PNG -> verify pure grayscale (R == G == B)
+    service
+        .update_photo_edits(
+            &photo.id,
+            EditSettings {
+                saturation: -100.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let png_out = export_dir.path().join("exported_bw.png");
+    let png_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 90,
+                output_path: png_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("PNG export should succeed");
+
+    assert_eq!(png_res.photo_id, photo.id);
+    assert_eq!(png_res.width, 480);
+    assert_eq!(png_res.height, 320);
+    assert_eq!(png_res.format, ExportFormat::Png);
+    assert!(png_res.file_size > 0);
+    assert!(png_out.is_file());
+
+    let decoded_png = image::open(&png_out)
+        .expect("decode exported PNG")
+        .to_rgb8();
+    assert_eq!(decoded_png.width(), 480);
+    assert_eq!(decoded_png.height(), 320);
+    for p in decoded_png.pixels() {
+        assert_eq!(p[0], p[1], "Exported grayscale PNG must have R == G");
+        assert_eq!(p[1], p[2], "Exported grayscale PNG must have G == B");
+    }
+
+    // 2. Apply Exposure = +2.0 and export full-res JPEG -> verify brighter luminance
+    service
+        .update_photo_edits(
+            &photo.id,
+            EditSettings {
+                exposure: 2.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let jpg_out = export_dir.path().join("exported_bright.jpg");
+    let jpg_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 92,
+                output_path: jpg_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("JPEG export should succeed");
+
+    assert_eq!(jpg_res.width, 480);
+    assert_eq!(jpg_res.height, 320);
+    assert_eq!(jpg_res.format, ExportFormat::Jpeg);
+    assert!(jpg_res.file_size > 0);
+
+    let decoded_jpg = image::open(&jpg_out)
+        .expect("decode exported JPEG")
+        .to_rgb8();
+    assert_eq!(decoded_jpg.width(), 480);
+    assert_eq!(decoded_jpg.height(), 320);
+    let bright_lum = average_luminance(&decoded_jpg);
+    assert!(
+        bright_lum > original_lum + 0.15,
+        "Expected exposure +2.0 export luminance ({:.3}) to be significantly higher than original ({:.3})",
+        bright_lum,
+        original_lum
+    );
+
+    // 3. Attempting to export over the original source file must be rejected
+    let overwrite_attempt = service.export_photo(
+        &photo.id,
+        ExportOptions {
+            format: ExportFormat::Png,
+            quality: 90,
+            output_path: photo.file_path.clone(),
+            max_edge: None,
+            watermark: None,
+            include_exif: true,
+            output_sharpening: None,
+            color_space: ExportColorSpace::Srgb,
+            border: None,
+        },
+    );
+    assert!(overwrite_attempt.is_err());
+
+    // 4. Verify original source file SHA-256 hash is 100% untouched!
+    let original_hash_after = sha256_file(&src_path);
+    assert_eq!(
+        original_hash_before, original_hash_after,
+        "Original source photo bytes must NEVER be modified"
+    );
+}
+
+#[test]
+fn test_sprint3_ac32_export_geometry_crop_rotate_flip_straighten() {
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let export_dir = TempDir::new().unwrap();
+
+    // Create a 480x320 quadrant test image:
+    // Top-left: Red, Top-right: Blue, Bottom-left: Green, Bottom-right: Yellow
+    let mut quad = RgbImage::new(480, 320);
+    for y in 0..320 {
+        for x in 0..480 {
+            let color = match (x < 240, y < 160) {
+                (true, true) => Rgb([220, 30, 30]),    // Top-left: Red
+                (false, true) => Rgb([30, 60, 220]),   // Top-right: Blue
+                (true, false) => Rgb([30, 200, 50]),   // Bottom-left: Green
+                (false, false) => Rgb([220, 200, 30]), // Bottom-right: Yellow
+            };
+            quad.put_pixel(x, y, color);
+        }
+    }
+    let src_path = media_dir.path().join("quadrants.png");
+    DynamicImage::ImageRgb8(quad).save(&src_path).unwrap();
+    let src_hash_before = sha256_file(&src_path);
+
+    let photo = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap()
+        .photos
+        .remove(0);
+
+    // (a) Crop 0.5 x 0.5 -> half width (240) and half height (160)
+    service
+        .update_photo_edits(
+            &photo.id,
+            EditSettings {
+                crop_x: 0.0,
+                crop_y: 0.0,
+                crop_w: 0.5,
+                crop_h: 0.5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let cropped_out = export_dir.path().join("cropped.png");
+    let crop_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 90,
+                output_path: cropped_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(crop_res.width, 240);
+    assert_eq!(crop_res.height, 160);
+    let decoded_crop = image::open(&cropped_out).unwrap().to_rgb8();
+    assert_eq!(decoded_crop.width(), 240);
+    assert_eq!(decoded_crop.height(), 160);
+    // Top-left quadrant is pure Red
+    let center_px = decoded_crop.get_pixel(120, 80).0;
+    assert!(center_px[0] > 200 && center_px[1] < 50 && center_px[2] < 50);
+
+    // (b) Rotation 90° CW swaps exported width & height (480x320 -> 320x480)
+    service
+        .update_photo_edits(
+            &photo.id,
+            EditSettings {
+                rotation: 90,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let rot_out = export_dir.path().join("rotated90.png");
+    let rot_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 90,
+                output_path: rot_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(rot_res.width, 320);
+    assert_eq!(rot_res.height, 480);
+    let decoded_rot = image::open(&rot_out).unwrap().to_rgb8();
+    assert_eq!(decoded_rot.width(), 320);
+    assert_eq!(decoded_rot.height(), 480);
+    // After 90° CW rotation, original top-left (Red) moves to top-right
+    let rot_top_right = decoded_rot.get_pixel(240, 120).0;
+    assert!(
+        rot_top_right[0] > 200 && rot_top_right[1] < 50 && rot_top_right[2] < 50,
+        "Expected Red at top-right after 90° CW rotation, got {:?}",
+        rot_top_right
+    );
+
+    // Rotation 90° + Crop 0.5x0.5 -> 160x240
+    service
+        .update_photo_edits(
+            &photo.id,
+            EditSettings {
+                rotation: 90,
+                crop_x: 0.5,
+                crop_y: 0.0,
+                crop_w: 0.5,
+                crop_h: 0.5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let rot_crop_out = export_dir.path().join("rot_crop.png");
+    let rot_crop_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 90,
+                output_path: rot_crop_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(rot_crop_res.width, 160);
+    assert_eq!(rot_crop_res.height, 240);
+
+    // Flip H swaps left (Red) and right (Blue)
+    service
+        .update_photo_edits(
+            &photo.id,
+            EditSettings {
+                flip_h: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let flip_out = export_dir.path().join("flip_h.png");
+    service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 90,
+                output_path: flip_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let decoded_flip = image::open(&flip_out).unwrap().to_rgb8();
+    let left_px = decoded_flip.get_pixel(60, 40).0;
+    let right_px = decoded_flip.get_pixel(420, 40).0;
+    assert!(
+        left_px[2] > 200 && left_px[0] < 50,
+        "Expected Blue on left after Flip H"
+    );
+    assert!(
+        right_px[0] > 200 && right_px[2] < 50,
+        "Expected Red on right after Flip H"
+    );
+
+    // Straighten +15° on a bright uniform image produces zero black corners (inscribed auto-zoom)
+    let bright_solid = RgbImage::from_pixel(240, 160, Rgb([190, 180, 170]));
+    let straightened = apply_edits_to_image(
+        &DynamicImage::ImageRgb8(bright_solid),
+        &EditSettings {
+            straighten: 15.0,
+            ..Default::default()
+        },
+    )
+    .to_rgb8();
+    assert_eq!(straightened.width(), 240);
+    assert_eq!(straightened.height(), 160);
+    for (cx, cy) in [(0, 0), (239, 0), (0, 159), (239, 159)] {
+        let px = straightened.get_pixel(cx, cy).0;
+        assert!(
+            px[0] >= 185 && px[1] >= 175 && px[2] >= 165,
+            "Straighten corner ({}, {}) must not have black wedge, got {:?}",
+            cx,
+            cy,
+            px
+        );
+    }
+
+    // Source file bytes remain 100% immutable
+    assert_eq!(sha256_file(&src_path), src_hash_before);
+}
+
+#[test]
+fn test_sprint4_ac43_batch_export_templates_resize_webp_and_color_grading() {
+    // 1. Legacy EditSettings & PhotoRecord JSON backward compatibility + Sprint 4 clamping
+    let legacy_edits: EditSettings = serde_json::from_str(r#"{"exposure": 1.0}"#).unwrap();
+    assert_eq!(legacy_edits.split_highlight_hue, 0.0);
+    assert_eq!(legacy_edits.split_highlight_sat, 0.0);
+    assert_eq!(legacy_edits.split_shadow_hue, 0.0);
+    assert_eq!(legacy_edits.split_shadow_sat, 0.0);
+    assert_eq!(legacy_edits.split_balance, 0.0);
+    assert_eq!(legacy_edits.sharpness, 0.0);
+    assert_eq!(legacy_edits.grain_amount, 0.0);
+
+    let wild_s4 = EditSettings {
+        split_highlight_hue: 500.0,
+        split_highlight_sat: 150.0,
+        split_shadow_hue: -20.0,
+        split_shadow_sat: f64::NAN,
+        split_balance: -250.0,
+        sharpness: 180.0,
+        grain_amount: -10.0,
+        ..Default::default()
+    }
+    .clamped();
+    assert_eq!(wild_s4.split_highlight_hue, 360.0);
+    assert_eq!(wild_s4.split_highlight_sat, 100.0);
+    assert_eq!(wild_s4.split_shadow_hue, 0.0);
+    assert_eq!(wild_s4.split_shadow_sat, 0.0);
+    assert_eq!(wild_s4.split_balance, -100.0);
+    assert_eq!(wild_s4.sharpness, 100.0);
+    assert_eq!(wild_s4.grain_amount, 0.0);
+
+    // 2. Split Toning math verification (warm highlights @ 40°, cool shadows @ 220°)
+    let grading = EditSettings {
+        split_highlight_hue: 40.0,
+        split_highlight_sat: 85.0,
+        split_shadow_hue: 220.0,
+        split_shadow_sat: 85.0,
+        split_balance: 0.0,
+        ..Default::default()
+    };
+    let (hi_r, _hi_g, hi_b) = apply_split_toning(0.85, 0.85, 0.85, &grading);
+    assert!(
+        hi_r > hi_b + 0.05,
+        "Warm highlight split toning must shift bright neutral warmer: r={:.3}, b={:.3}",
+        hi_r,
+        hi_b
+    );
+    let (sh_r, _sh_g, sh_b) = apply_split_toning(0.18, 0.18, 0.18, &grading);
+    assert!(
+        sh_b > sh_r + 0.02,
+        "Cool shadow split toning must shift dark neutral cooler: r={:.3}, b={:.3}",
+        sh_r,
+        sh_b
+    );
+
+    // 3. Sharpness (unsharp mask) increases contrast across a step edge
+    let mut edge_img = RgbImage::new(24, 24);
+    for y in 0..24 {
+        for x in 0..24 {
+            let v = if x < 12 { 100 } else { 150 };
+            edge_img.put_pixel(x, y, Rgb([v, v, v]));
+        }
+    }
+    let sharpened = apply_edits_to_image(
+        &DynamicImage::ImageRgb8(edge_img),
+        &EditSettings {
+            sharpness: 80.0,
+            ..Default::default()
+        },
+    )
+    .to_rgb8();
+    let left_edge = sharpened.get_pixel(11, 12).0[0];
+    let right_edge = sharpened.get_pixel(12, 12).0[0];
+    assert!(
+        (right_edge as i32 - left_edge as i32) > (150 - 100),
+        "Sharpness +80 must increase local edge contrast: left={} right={}",
+        left_edge,
+        right_edge
+    );
+
+    // 4. Deterministic Film Grain alters uniform midtone gray reproducibly
+    let uniform_gray = DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, Rgb([128, 128, 128])));
+    let grain_edits = EditSettings {
+        grain_amount: 90.0,
+        ..Default::default()
+    };
+    let grained_1 = apply_edits_to_image(&uniform_gray, &grain_edits).to_rgb8();
+    let grained_2 = apply_edits_to_image(&uniform_gray, &grain_edits).to_rgb8();
+    assert_eq!(
+        grained_1.as_raw(),
+        grained_2.as_raw(),
+        "Film grain must be 100% deterministic"
+    );
+    let altered_pixels = grained_1
+        .pixels()
+        .filter(|p| (p[0] as i32 - 128).abs() >= 3)
+        .count();
+    assert!(
+        altered_pixels > 400,
+        "Film grain 90 must visibly alter midtone pixels (altered={})",
+        altered_pixels
+    );
+
+    // 5. Filename template formatting
+    assert_eq!(
+        format_export_filename(
+            "{date}_{seq}_{original}",
+            "golden_hour.jpg",
+            Some("2026-11-30T17:45:00Z"),
+            "2026-12-01T00:00:00Z",
+            1,
+            ExportFormat::Webp,
+        ),
+        "20261130_001_golden_hour.webp"
+    );
+    assert_eq!(
+        format_export_filename(
+            "{original}_edited",
+            "DSC04210.dng",
+            None,
+            "2026-11-30T10:00:00Z",
+            7,
+            ExportFormat::Jpeg,
+        ),
+        "DSC04210_edited.jpg"
+    );
+    assert_eq!(
+        format_export_filename(
+            "DarkKnight_{seq}",
+            "any.png",
+            None,
+            "2026-11-30T10:00:00Z",
+            12,
+            ExportFormat::Png,
+        ),
+        "DarkKnight_012.png"
+    );
+
+    // 6. Full Batch Export integration test (WebP + maxEdge resize + no upscaling + templates + Virtual Copy + SHA-256)
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let export_webp_dir = TempDir::new().unwrap();
+    let export_jpeg_dir = TempDir::new().unwrap();
+
+    let large_path = media_dir.path().join("golden_hour.png");
+    DynamicImage::ImageRgb8(create_colorful_rgb_image(480, 320))
+        .save(&large_path)
+        .unwrap();
+    let small_path = media_dir.path().join("tiny_card.png");
+    DynamicImage::ImageRgb8(create_colorful_rgb_image(120, 80))
+        .save(&small_path)
+        .unwrap();
+
+    let large_hash = sha256_file(&large_path);
+    let small_hash = sha256_file(&small_path);
+
+    let imported = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap();
+    let large = imported
+        .photos
+        .iter()
+        .find(|p| p.file_name == "golden_hour.png")
+        .unwrap()
+        .clone();
+    let small = imported
+        .photos
+        .iter()
+        .find(|p| p.file_name == "tiny_card.png")
+        .unwrap()
+        .clone();
+
+    // Create a virtual copy of large with Split Toning + Grain edits
+    let vc = service
+        .create_virtual_copy(&large.id, Some("Warm Grain".to_string()))
+        .unwrap();
+    service
+        .update_photo_edits(
+            &vc.id,
+            EditSettings {
+                split_highlight_hue: 40.0,
+                split_highlight_sat: 85.0,
+                split_shadow_hue: 220.0,
+                split_shadow_sat: 85.0,
+                grain_amount: 60.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Batch export 3 photos to WebP with maxEdge = 200 and template "{date}_{seq}_{original}"
+    let batch_res = service
+        .export_batch(BatchExportOptions {
+            photo_ids: vec![large.id.clone(), vc.id.clone(), small.id.clone()],
+            output_dir: export_webp_dir.path().to_string_lossy().to_string(),
+            format: ExportFormat::Webp,
+            quality: 90,
+            max_edge: Some(200),
+            naming_template: "{date}_{seq}_{original}".to_string(),
+            watermark: None,
+            include_exif: true,
+            output_sharpening: None,
+            color_space: ExportColorSpace::Srgb,
+            border: None,
+        })
+        .expect("WebP batch export should succeed");
+
+    assert_eq!(batch_res.total_count, 3);
+    assert_eq!(batch_res.succeeded_count, 3);
+    assert_eq!(batch_res.failed_count, 0);
+    assert_eq!(batch_res.items.len(), 3);
+
+    // Verify camelCase serialization of BatchExportResult
+    let batch_json = serde_json::to_value(&batch_res).unwrap();
+    for key in [
+        "totalCount",
+        "succeededCount",
+        "failedCount",
+        "outputDir",
+        "items",
+    ] {
+        assert!(batch_json.as_object().unwrap().contains_key(key));
+    }
+
+    // Large photo resized to longest edge 200 (200x133)
+    let item0 = &batch_res.items[0];
+    assert!(item0.success);
+    assert!(item0.file_name.ends_with("_001_golden_hour.webp"));
+    assert_eq!(item0.width.max(item0.height), 200);
+    assert!(item0.file_size > 0);
+    let dec0 = image::open(&item0.output_path).expect("decode exported WebP 0");
+    assert_eq!(dec0.width(), item0.width);
+    assert_eq!(dec0.height(), item0.height);
+
+    // Virtual copy exported with distinct sequence number and visibly different pixels from unedited master
+    let item1 = &batch_res.items[1];
+    assert!(item1.success);
+    assert!(item1.file_name.ends_with("_002_golden_hour.webp"));
+    let dec1 = image::open(&item1.output_path).expect("decode exported WebP 1");
+    assert_ne!(
+        dec0.to_rgb8().as_raw(),
+        dec1.to_rgb8().as_raw(),
+        "Virtual copy with Split Toning + Grain must export different pixels than unedited master"
+    );
+
+    // Small 120x80 photo must NOT be upscaled to 200
+    let item2 = &batch_res.items[2];
+    assert!(item2.success);
+    assert!(item2.file_name.ends_with("_003_tiny_card.webp"));
+    assert_eq!(item2.width, 120);
+    assert_eq!(item2.height, 80);
+
+    // Batch export master + virtual copy using "{original}_edited" (collision deduplication) + missing ID
+    let jpeg_batch = service
+        .export_batch(BatchExportOptions {
+            photo_ids: vec![large.id.clone(), vc.id.clone(), "missing-id".to_string()],
+            output_dir: export_jpeg_dir.path().to_string_lossy().to_string(),
+            format: ExportFormat::Jpeg,
+            quality: 88,
+            max_edge: None,
+            naming_template: "{original}_edited".to_string(),
+            watermark: None,
+            include_exif: true,
+            output_sharpening: None,
+            color_space: ExportColorSpace::Srgb,
+            border: None,
+        })
+        .expect("JPEG batch export should return partial summary");
+    assert_eq!(jpeg_batch.total_count, 3);
+    assert_eq!(jpeg_batch.succeeded_count, 2);
+    assert_eq!(jpeg_batch.failed_count, 1);
+    assert_eq!(jpeg_batch.items[0].file_name, "golden_hour_edited.jpg");
+    assert_eq!(jpeg_batch.items[1].file_name, "golden_hour_edited_2.jpg");
+    assert!(!jpeg_batch.items[2].success);
+    assert!(jpeg_batch.items[2].error.is_some());
+
+    // Original source files remain 100% immutable (SHA-256 verified)
+    assert_eq!(sha256_file(&large_path), large_hash);
+    assert_eq!(sha256_file(&small_path), small_hash);
+}
+
+#[test]
+fn test_sprint6_ac6_3_lens_corrections_and_watermark_export() {
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let export_dir = TempDir::new().unwrap();
+
+    // Fixture 1: uniform mid-gray (120, 120, 120) for optical lens vignette
+    let gray_path = media_dir.path().join("lens_gray.png");
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(300, 200, Rgb([120, 120, 120])))
+        .save(&gray_path)
+        .unwrap();
+    let gray_hash = sha256_file(&gray_path);
+
+    // Fixture 2: magenta fringe (220, 40, 220) left half, clean green (60, 180, 60) right half
+    let mut fringe_img = RgbImage::new(160, 160);
+    for y in 0..160 {
+        for x in 0..160 {
+            let px = if x < 80 {
+                Rgb([220, 40, 220])
+            } else {
+                Rgb([60, 180, 60])
+            };
+            fringe_img.put_pixel(x, y, px);
+        }
+    }
+    let fringe_path = media_dir.path().join("lens_fringe.png");
+    DynamicImage::ImageRgb8(fringe_img)
+        .save(&fringe_path)
+        .unwrap();
+    let fringe_hash = sha256_file(&fringe_path);
+
+    // Fixture 3: dark canvas (40, 40, 40) 400x300 for watermark placement check
+    let dark_path = media_dir.path().join("wm_dark.png");
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(400, 300, Rgb([40, 40, 40])))
+        .save(&dark_path)
+        .unwrap();
+    let dark_hash = sha256_file(&dark_path);
+
+    let imported = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap();
+    assert_eq!(imported.imported_count, 3);
+    let gray_photo = imported
+        .photos
+        .iter()
+        .find(|p| p.file_name == "lens_gray.png")
+        .unwrap()
+        .clone();
+    let fringe_photo = imported
+        .photos
+        .iter()
+        .find(|p| p.file_name == "lens_fringe.png")
+        .unwrap()
+        .clone();
+    let dark_photo = imported
+        .photos
+        .iter()
+        .find(|p| p.file_name == "wm_dark.png")
+        .unwrap()
+        .clone();
+
+    // --- (a) Optical Lens Vignette (+100) brightens corner pixels relative to center & baseline ---
+    service
+        .update_photo_edits(
+            &gray_photo.id,
+            EditSettings {
+                lens_vignette: 100.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let out_vig = export_dir.path().join("lens_vignette.png");
+    service
+        .export_photo(
+            &gray_photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 95,
+                output_path: out_vig.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let dec_vig = image::open(&out_vig).unwrap().to_rgb8();
+    let corner_val = dec_vig.get_pixel(2, 2).0[0];
+    let center_val = dec_vig.get_pixel(150, 100).0[0];
+    assert!(
+        corner_val > center_val + 50,
+        "lensVignette = +100 must brighten corner ({}) substantially above center ({})",
+        corner_val,
+        center_val
+    );
+    assert!(
+        (center_val as i32 - 120).abs() <= 2,
+        "Center pixel should stay ~120, got {}",
+        center_val
+    );
+
+    // --- (b) Purple/Magenta Defringe (100) suppresses magenta (220, 40, 220) saturation ---
+    service
+        .update_photo_edits(
+            &fringe_photo.id,
+            EditSettings {
+                lens_defringe: 100.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let out_defringe = export_dir.path().join("lens_defringe.png");
+    service
+        .export_photo(
+            &fringe_photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 95,
+                output_path: out_defringe.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let dec_defringe = image::open(&out_defringe).unwrap().to_rgb8();
+    // Edge-gated defringe (ARCH-048) suppresses high-contrast purple/magenta boundary fringe
+    // at x=79 (adjacent to green/bright transition) while preserving flat interior magenta (40,80).
+    let edge_mag_px = dec_defringe.get_pixel(79, 80).0;
+    let edge_mag_chroma = *edge_mag_px.iter().max().unwrap() - *edge_mag_px.iter().min().unwrap();
+    assert!(
+        edge_mag_chroma < 80,
+        "lensDefringe = 100 must suppress high-contrast edge magenta fringe, got {:?} (chroma {})",
+        edge_mag_px,
+        edge_mag_chroma
+    );
+    let flat_mag_px = dec_defringe.get_pixel(40, 80).0;
+    let flat_mag_chroma = *flat_mag_px.iter().max().unwrap() - *flat_mag_px.iter().min().unwrap();
+    assert!(
+        flat_mag_chroma > 150,
+        "edge-gated defringe must preserve flat interior magenta subject, got {:?}",
+        flat_mag_px
+    );
+    let grn_px = dec_defringe.get_pixel(120, 80).0;
+    assert_eq!(
+        grn_px,
+        [60, 180, 60],
+        "lensDefringe must leave clean green pixels untouched"
+    );
+
+    // Unit-check optical warp & CA math
+    let (uw_pos, _) = warp_lens_uv(0.9, 0.5, 80.0);
+    assert!(uw_pos > 0.9, "Positive distortion should warp outward");
+    let (uw_neg, _) = warp_lens_uv(0.9, 0.5, -80.0);
+    assert!(
+        (0.0..=1.0).contains(&uw_neg),
+        "Negative distortion auto-scale must stay inside [0, 1]"
+    );
+    let (dr, dg, db) = apply_lens_color_px(0.86, 0.16, 0.86, 0.5, 0.5, 0.0, 100.0);
+    assert!((dr - dg).abs() < 1e-4 && (dg - db).abs() < 1e-4);
+
+    // --- (c) Export Watermark Stamping: TopLeft vs BottomRight corner isolation ---
+    let out_wm_tl = export_dir.path().join("wm_top_left.png");
+    service
+        .export_photo(
+            &dark_photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 95,
+                output_path: out_wm_tl.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: Some(ExportWatermark {
+                    enabled: true,
+                    text: "© Studio Test".to_string(),
+                    opacity: 90.0,
+                    position: WatermarkPosition::TopLeft,
+                    font_size: 48.0,
+                }),
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let dec_tl = image::open(&out_wm_tl).unwrap().to_rgb8();
+    let tl_max = (0..180)
+        .flat_map(|x| (0..80).map(move |y| (x, y)))
+        .map(|(x, y)| dec_tl.get_pixel(x, y).0[0])
+        .max()
+        .unwrap();
+    assert!(
+        tl_max > 160,
+        "Top-left watermark must stamp bright visible pixels in top-left quadrant (max {})",
+        tl_max
+    );
+    for y in 220..300 {
+        for x in 220..400 {
+            assert_eq!(
+                dec_tl.get_pixel(x, y).0,
+                [40, 40, 40],
+                "Top-left watermark must leave bottom-right corner completely untouched"
+            );
+        }
+    }
+
+    let out_wm_br = export_dir.path().join("wm_bottom_right.png");
+    service
+        .export_photo(
+            &dark_photo.id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 95,
+                output_path: out_wm_br.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: Some(ExportWatermark {
+                    enabled: true,
+                    text: "© Studio Test".to_string(),
+                    opacity: 90.0,
+                    position: WatermarkPosition::BottomRight,
+                    font_size: 48.0,
+                }),
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let dec_br = image::open(&out_wm_br).unwrap().to_rgb8();
+    let br_max = (220..400)
+        .flat_map(|x| (220..300).map(move |y| (x, y)))
+        .map(|(x, y)| dec_br.get_pixel(x, y).0[0])
+        .max()
+        .unwrap();
+    assert!(
+        br_max > 160,
+        "Bottom-right watermark must stamp bright visible pixels in bottom-right quadrant (max {})",
+        br_max
+    );
+    for y in 0..80 {
+        for x in 0..180 {
+            assert_eq!(
+                dec_br.get_pixel(x, y).0,
+                [40, 40, 40],
+                "Bottom-right watermark must leave top-left corner completely untouched"
+            );
+        }
+    }
+
+    // Disabled watermark is an exact no-op
+    let mut noop_img = DynamicImage::ImageRgb8(RgbImage::from_pixel(120, 80, Rgb([40, 40, 40])));
+    apply_watermark_in_place(
+        &mut noop_img,
+        &ExportWatermark {
+            enabled: false,
+            text: "Should Not Render".to_string(),
+            opacity: 100.0,
+            position: WatermarkPosition::Center,
+            font_size: 40.0,
+        },
+    );
+    assert!(noop_img.to_rgb8().pixels().all(|p| p.0 == [40, 40, 40]));
+
+    // --- (d) Original source files remain 100% immutable (SHA-256 verified) ---
+    assert_eq!(sha256_file(&gray_path), gray_hash);
+    assert_eq!(sha256_file(&fringe_path), fringe_hash);
+    assert_eq!(sha256_file(&dark_path), dark_hash);
+}
+
+#[test]
+fn test_d12_ac2_smart_post_resize_output_sharpening_acutance_zero_halos_and_watermark() {
+    // 1. Canonical gains & camelCase JSON serde roundtrip
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Screen, OutputSharpenAmount::Low) - 0.45).abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Screen, OutputSharpenAmount::Standard) - 0.75)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Screen, OutputSharpenAmount::High) - 1.10).abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Glossy, OutputSharpenAmount::Low) - 0.65).abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Glossy, OutputSharpenAmount::Standard) - 1.05)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Glossy, OutputSharpenAmount::High) - 1.45).abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Matte, OutputSharpenAmount::Low) - 0.80).abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Matte, OutputSharpenAmount::Standard) - 1.25)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Matte, OutputSharpenAmount::High) - 1.70).abs()
+            < 1e-6
+    );
+
+    let opts = OutputSharpeningOptions {
+        enabled: true,
+        target: OutputSharpenTarget::Screen,
+        amount: OutputSharpenAmount::Standard,
+    };
+    let json = serde_json::to_string(&opts).unwrap();
+    assert!(json.contains("\"enabled\":true"));
+    assert!(json.contains("\"target\":\"screen\""));
+    assert!(json.contains("\"amount\":\"standard\""));
+    let parsed: OutputSharpeningOptions = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, opts);
+
+    // 2. 2x Lanczos-3 downscaled step edge (128x64 -> 64x32): >= 12% acutance recovery & <= 2/255 overshoot
+    let mut step_hi = RgbImage::new(128, 64);
+    for y in 0..64 {
+        for x in 0..128 {
+            let v = if x < 64 { 60u8 } else { 200u8 };
+            step_hi.put_pixel(x, y, Rgb([v, v, v]));
+        }
+    }
+    let down = DynamicImage::ImageRgb8(step_hi)
+        .resize_exact(64, 32, image::imageops::FilterType::Lanczos3)
+        .into_rgb8();
+    let down_raw = down.as_raw().clone();
+    let mut sharp_raw = down_raw.clone();
+    apply_output_sharpening_rgb8(&mut sharp_raw, 64, 32, &opts);
+
+    let row = 16usize;
+    let max_grad = |buf: &[u8]| -> f32 {
+        (1..64usize)
+            .map(|x| {
+                let a = buf[(row * 64 + x - 1) * 3] as f32 / 255.0;
+                let b = buf[(row * 64 + x) * 3] as f32 / 255.0;
+                (b - a).abs()
+            })
+            .fold(0.0_f32, f32::max)
+    };
+    let grad_before = max_grad(&down_raw);
+    let grad_after = max_grad(&sharp_raw);
+    let acutance_gain = (grad_after - grad_before) / grad_before;
+    assert!(
+        acutance_gain >= 0.12,
+        "Screen/Standard output sharpening must recover >= 12% edge acutance, got {:.2}%",
+        acutance_gain * 100.0
+    );
+
+    // Halo bound: every sharpened pixel stays within [local 3x3 min - 2/255, local 3x3 max + 2/255]
+    for y in 0..32usize {
+        for x in 0..64usize {
+            let mut lo = 255u8;
+            let mut hi = 0u8;
+            for ny in y.saturating_sub(1)..=(y + 1).min(31) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(63) {
+                    let v = down_raw[(ny * 64 + nx) * 3];
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+            let out_v = sharp_raw[(y * 64 + x) * 3];
+            assert!(
+                out_v >= lo.saturating_sub(2) && out_v <= hi.saturating_add(2),
+                "Overshoot at ({},{}) exceeded 2/255: got {}, neighborhood [{}, {}]",
+                x,
+                y,
+                out_v,
+                lo,
+                hi
+            );
+        }
+    }
+
+    // 3. 16-bit RGB16 output sharpening parity on the same downscaled edge (plus Matte 2-pass)
+    let mut sharp16: Vec<u16> = down_raw.iter().map(|&b| (b as u16) * 257).collect();
+    apply_output_sharpening_rgb16(&mut sharp16, 64, 32, &opts);
+    for i in 0..sharp_raw.len() {
+        let v8 = sharp_raw[i] as f32 / 255.0;
+        let v16 = sharp16[i] as f32 / 65_535.0;
+        assert!(
+            (v8 - v16).abs() <= 2.0 / 255.0,
+            "8-bit vs 16-bit output sharpening mismatch at {}: {:.4} vs {:.4}",
+            i,
+            v8,
+            v16
+        );
+    }
+
+    // 4. End-to-end batch export: Lanczos-3 downscale -> Output Sharpening -> Watermark (in order)
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let export_dir = TempDir::new().unwrap();
+    let src_path = media_dir.path().join("step_edge.png");
+    let mut hi_img = RgbImage::new(256, 128);
+    for y in 0..128 {
+        for x in 0..256 {
+            let v = if x < 128 { 60u8 } else { 200u8 };
+            hi_img.put_pixel(x, y, Rgb([v, v, v]));
+        }
+    }
+    hi_img.save(&src_path).unwrap();
+    let imported = service
+        .import_folder(&media_dir.path().to_string_lossy())
+        .unwrap();
+    let photo_id = imported.photos[0].id.clone();
+
+    let wm = ExportWatermark {
+        enabled: true,
+        text: "DK".to_string(),
+        opacity: 90.0,
+        position: WatermarkPosition::TopLeft,
+        font_size: 24.0,
+    };
+    let res_sharp = service
+        .export_batch(BatchExportOptions {
+            photo_ids: vec![photo_id.clone()],
+            output_dir: export_dir
+                .path()
+                .join("sharp")
+                .to_string_lossy()
+                .to_string(),
+            format: ExportFormat::Png,
+            quality: 95,
+            max_edge: Some(128),
+            naming_template: "{original}_sharp".to_string(),
+            watermark: Some(wm.clone()),
+            include_exif: true,
+            output_sharpening: Some(opts),
+            color_space: ExportColorSpace::Srgb,
+            border: None,
+        })
+        .unwrap();
+    let res_plain = service
+        .export_batch(BatchExportOptions {
+            photo_ids: vec![photo_id],
+            output_dir: export_dir
+                .path()
+                .join("plain")
+                .to_string_lossy()
+                .to_string(),
+            format: ExportFormat::Png,
+            quality: 95,
+            max_edge: Some(128),
+            naming_template: "{original}_plain".to_string(),
+            watermark: Some(wm),
+            include_exif: true,
+            output_sharpening: None,
+            color_space: ExportColorSpace::Srgb,
+            border: None,
+        })
+        .unwrap();
+    let img_sharp = image::open(&res_sharp.items[0].output_path)
+        .unwrap()
+        .into_rgb8();
+    let img_plain = image::open(&res_plain.items[0].output_path)
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(img_sharp.dimensions(), (128, 64));
+    assert_eq!(img_plain.dimensions(), (128, 64));
+    // Watermark corner (uniform dark region) must remain crisp and identical between sharp & plain
+    assert_eq!(
+        img_sharp.get_pixel(8, 8).0,
+        img_plain.get_pixel(8, 8).0,
+        "Watermark stamped AFTER output sharpening must stay identical on flat background"
+    );
+}
+
+#[test]
+fn test_d16_ac3_frame_border_8bit_16bit_and_exif_mat_export() {
+    // 1. Direct 8-bit and 16-bit border math: exact +2*pad expansion, corner mat colors, weighted ExifMat bottom.
+    let (w, h) = (100u32, 80u32);
+    let src8: Vec<u8> = vec![40, 80, 120]
+        .into_iter()
+        .cycle()
+        .take((w * h * 3) as usize)
+        .collect();
+    let src16: Vec<u16> = vec![10_000, 20_000, 30_000]
+        .into_iter()
+        .cycle()
+        .take((w * h * 3) as usize)
+        .collect();
+    let exif = ExifData {
+        camera_make: Some("Canon".to_string()),
+        camera_model: Some("Canon EOS R50".to_string()),
+        lens: Some("RF 50mm".to_string()),
+        iso: Some(200),
+        shutter_speed: Some("1/500".to_string()),
+        aperture: Some(1.8),
+        focal_length: Some(50.0),
+        as_shot_kelvin: None,
+    };
+    assert!(format_exif_mat_caption(Some(&exif), None)
+        .unwrap()
+        .contains("Canon EOS R50"));
+
+    for style in [
+        ExportBorderStyle::GalleryWhite,
+        ExportBorderStyle::DarkroomBlack,
+        ExportBorderStyle::WarmRag,
+        ExportBorderStyle::ExifMat,
+    ] {
+        let opts = ExportBorderOptions {
+            style,
+            width_pct: 10.0,
+        };
+        let (pad, bottom_pad) = compute_border_padding(w, h, &opts);
+        assert_eq!(pad, 8);
+        if style == ExportBorderStyle::ExifMat {
+            assert_eq!(bottom_pad, 44);
+        } else {
+            assert_eq!(bottom_pad, 8);
+        }
+
+        let (out8, ow8, oh8) = apply_frame_border_u8(&src8, w, h, &opts, Some(&exif), None);
+        assert_eq!((ow8, oh8), (w + 2 * pad, h + pad + bottom_pad));
+        assert_eq!(&out8[0..3], &border_mat_rgb(style));
+        let center_off = (((pad + h / 2) * ow8 + (pad + w / 2)) * 3) as usize;
+        assert_eq!(&out8[center_off..center_off + 3], &[40, 80, 120]);
+
+        let (out16, ow16, oh16) = apply_frame_border_u16(&src16, w, h, &opts, Some(&exif), None);
+        assert_eq!((ow16, oh16), (ow8, oh8));
+        let mat16 = border_mat_rgb(style).map(|c| (c as u16) * 257);
+        assert_eq!(&out16[0..3], &mat16);
+        assert_eq!(
+            &out16[center_off..center_off + 3],
+            &[10_000, 20_000, 30_000]
+        );
+    }
+
+    // 2. End-to-end export_photo with ExifMat border expands exported PNG & keeps source immutable.
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+    let src_path = media_dir.path().join("framed_src.png");
+    RgbImage::from_pixel(100, 80, Rgb([60, 90, 140]))
+        .save(&src_path)
+        .unwrap();
+    let src_hash = sha256_file(&src_path);
+    let imported = service
+        .import_folder(&media_dir.path().to_string_lossy())
+        .unwrap();
+    let out_png = out_dir.path().join("framed_exif_mat.png");
+    let res = service
+        .export_photo(
+            &imported.photos[0].id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 100,
+                output_path: out_png.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: Some(ExportBorderOptions {
+                    style: ExportBorderStyle::ExifMat,
+                    width_pct: 10.0,
+                }),
+            },
+        )
+        .unwrap();
+    assert_eq!((res.width, res.height), (116, 132));
+    assert_eq!(sha256_file(&src_path), src_hash);
+}
+
+#[test]
+fn sprint27_contact_sheet_render_export_and_icc() {
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+
+    let colors = [
+        Rgb([210, 60, 50]),
+        Rgb([50, 175, 90]),
+        Rgb([60, 110, 220]),
+        Rgb([220, 170, 50]),
+    ];
+    let mut src_hashes = Vec::new();
+    for (idx, col) in colors.iter().enumerate() {
+        let path = media_dir.path().join(format!("frame_{idx}.png"));
+        RgbImage::from_pixel(160, 120, *col).save(&path).unwrap();
+        src_hashes.push((path.clone(), sha256_file(&path)));
+    }
+    let imported = service
+        .import_folder(&media_dir.path().to_string_lossy())
+        .unwrap();
+    let photo_ids: Vec<String> = imported.photos.iter().map(|p| p.id.clone()).collect();
+
+    // 1. Direct 2x2 Square Light render check (exact 2400x2400 + corner #f6f5f2 mat).
+    let light_opts = ContactSheetOptions {
+        photo_ids: photo_ids.clone(),
+        output_path: out_dir
+            .path()
+            .join("proof_light.jpg")
+            .to_string_lossy()
+            .to_string(),
+        grid: ContactSheetGrid::G2x2,
+        paper: ContactSheetPaper::Square,
+        theme: ContactSheetTheme::Light,
+        title: Some("Client Proof Sheet".to_string()),
+        show_filenames: true,
+        show_ratings: true,
+        format: ExportFormat::Jpeg,
+        quality: 90,
+    };
+    let rendered_light = render_contact_sheet_rgb(&imported.photos, &light_opts).unwrap();
+    assert_eq!(rendered_light.dimensions(), (2400, 2400));
+    assert_eq!(rendered_light.get_pixel(0, 0).0, [0xF6, 0xF5, 0xF2]);
+    assert_eq!(rendered_light.get_pixel(2399, 2399).0, [0xF6, 0xF5, 0xF2]);
+
+    // 2. End-to-end JPEG export verifies file exists & embeds sRGB ICC_PROFILE APP2 marker.
+    let jpeg_res: ContactSheetResult = service.export_contact_sheet(light_opts.clone()).unwrap();
+    assert_eq!((jpeg_res.width, jpeg_res.height), (2400, 2400));
+    assert_eq!(jpeg_res.photo_count, 4);
+    assert!(jpeg_res.file_size > 1024);
+    let jpeg_bytes = fs::read(&jpeg_res.output_path).unwrap();
+    assert!(jpeg_bytes.windows(12).any(|w| w == b"ICC_PROFILE\0"));
+
+    // 3. End-to-end 3x3 Letter Dark PNG export verifies 2550x3300, #181818 mat, & PNG iCCP chunk.
+    let dark_png_path = out_dir.path().join("proof_dark.png");
+    let dark_opts = ContactSheetOptions {
+        photo_ids,
+        output_path: dark_png_path.to_string_lossy().to_string(),
+        grid: ContactSheetGrid::G3x3,
+        paper: ContactSheetPaper::Letter,
+        theme: ContactSheetTheme::Dark,
+        title: Some("Studio Proofs 2026".to_string()),
+        show_filenames: true,
+        show_ratings: false,
+        format: ExportFormat::Png,
+        quality: 100,
+    };
+    let png_res = service.export_contact_sheet(dark_opts).unwrap();
+    assert_eq!((png_res.width, png_res.height), (2550, 3300));
+    let png_bytes = fs::read(&dark_png_path).unwrap();
+    assert!(png_bytes.windows(4).any(|w| w == b"iCCP"));
+    let decoded_png = image::load_from_memory(&png_bytes).unwrap().into_rgb8();
+    assert_eq!(decoded_png.get_pixel(0, 0).0, [0x18, 0x18, 0x18]);
+
+    // 4. All source originals remain 100% immutable.
+    for (path, expected_hash) in src_hashes {
+        assert_eq!(sha256_file(&path), expected_hash);
+    }
+
+    // 5. Verify ARCH-073 split re-exports stay intact and identical.
+    let e = EditSettings {
+        split_shadow_hue: 210.0,
+        split_shadow_sat: 40.0,
+        ..Default::default()
+    };
+    assert_eq!(
+        apply_color_grading_3way(0.3, 0.3, 0.3, &e),
+        apply_split_toning(0.3, 0.3, 0.3, &e)
+    );
+    assert!(
+        (output_sharpen_gain(OutputSharpenTarget::Screen, OutputSharpenAmount::Standard) - 0.75)
+            .abs()
+            < 1e-6
+    );
+}

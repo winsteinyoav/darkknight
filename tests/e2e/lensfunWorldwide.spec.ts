@@ -1,16 +1,13 @@
 import { test, expect, Page } from "@playwright/test";
-
-function toPlaywrightBuffer(bytes: Uint8Array): never {
-  return (
-    globalThis as unknown as {
-      Buffer: { from(input: Uint8Array): never };
-    }
-  ).Buffer.from(bytes);
-}
-
-function utf8Bytes(str: string): Uint8Array {
-  return new TextEncoder().encode(str);
-}
+import {
+  assertZeroBrokenImagesInDom,
+  attachPageHealthGuards,
+  bootFreshDarkroom,
+  PageHealthGuard,
+  toPlaywrightBuffer,
+  utf8Bytes,
+  waitFrames,
+} from "./helpers/darkroomFixture";
 
 const VALID_CUSTOM_XCD_XML = `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE lensdatabase SYSTEM "lensfun-database.dtd">
@@ -41,57 +38,6 @@ const UNCALIBRATED_LENS_XML = `<?xml version="1.0" encoding="utf-8"?>
   </lens>
 </lensdatabase>
 `;
-
-async function clearBrowserPersistence(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    window.localStorage.clear();
-    if (typeof indexedDB !== "undefined") {
-      await new Promise<void>((resolve) => {
-        try {
-          const req = indexedDB.deleteDatabase("darkknight_browser_media_v1");
-          req.onsuccess = () => resolve();
-          req.onerror = () => resolve();
-          req.onblocked = () => resolve();
-        } catch {
-          resolve();
-        }
-      });
-    }
-  });
-}
-
-async function waitFrames(page: Page, count = 4): Promise<void> {
-  await page.evaluate(async (n) => {
-    for (let i = 0; i < n; i++) {
-      await new Promise((r) => requestAnimationFrame(r));
-    }
-  }, count);
-}
-
-async function assertZeroBrokenImagesInDom(page: Page, timeout = 12_000): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        return page.evaluate(() => {
-          const imgs = Array.from(document.querySelectorAll("img"));
-          const broken: string[] = [];
-          for (const img of imgs) {
-            if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
-              broken.push(
-                `${img.getAttribute("data-testid") ?? img.alt ?? "img"} (complete=${img.complete}, ${img.naturalWidth}x${img.naturalHeight})`
-              );
-            }
-          }
-          return broken.length === 0 ? "OK" : broken.join("; ");
-        });
-      },
-      {
-        timeout,
-        message: "Expected ZERO broken <img> elements (complete && naturalWidth > 0) in DOM",
-      }
-    )
-    .toBe("OK");
-}
 
 function parseCatalogBadgeCount(text: string | null): number | null {
   if (!text) return null;
@@ -198,50 +144,15 @@ async function openDevelopAndExpandLensCorrections(page: Page, fileName?: string
 }
 
 test.describe("DarkKnight v0.36.0 — Worldwide Lensfun Catalog & Custom XML Import (Real Chrome)", () => {
-  let consoleErrors: string[] = [];
-  let pageErrors: string[] = [];
-  let failedRequests: string[] = [];
+  let healthGuard: PageHealthGuard;
 
   test.beforeEach(async ({ page }) => {
-    consoleErrors = [];
-    pageErrors = [];
-    failedRequests = [];
-
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        const loc = msg.location()?.url;
-        consoleErrors.push(loc ? `${msg.text()} (${loc})` : msg.text());
-      }
-    });
-    page.on("pageerror", (err) => {
-      pageErrors.push(err.message || String(err));
-    });
-    page.on("response", (res) => {
-      if (res.status() >= 400) {
-        failedRequests.push(`${res.status()} ${res.url()}`);
-      }
-    });
-
-    await page.goto("/");
-    await clearBrowserPersistence(page);
-    await page.reload();
-    await expect(page.getByTestId("library-grid")).toBeVisible();
-    await expect(page.locator('[data-testid^="photo-card-"]').first()).toBeVisible();
+    healthGuard = attachPageHealthGuards(page);
+    await bootFreshDarkroom(page);
   });
 
   test.afterEach(() => {
-    expect(
-      consoleErrors,
-      `Unexpected console errors: ${consoleErrors.join(" | ")}`
-    ).toEqual([]);
-    expect(
-      pageErrors,
-      `Unexpected page errors: ${pageErrors.join(" | ")}`
-    ).toEqual([]);
-    expect(
-      failedRequests,
-      `Unexpected 4xx/5xx responses: ${failedRequests.join(" | ")}`
-    ).toEqual([]);
+    healthGuard.assertClean();
   });
 
   test("1. Lazily loads worldwide Lensfun catalog (>= 1,400 lenses) in Develop -> Lens Corrections with zero broken images", async ({

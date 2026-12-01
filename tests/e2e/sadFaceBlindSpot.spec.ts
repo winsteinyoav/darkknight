@@ -1,4 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
+import { bootFreshDarkroom } from "./helpers/darkroomFixture";
 
 // ============================================================================
 // Pure-TS Binary Fixture Builders (Zero @types/node Dependency)
@@ -420,11 +421,7 @@ test.describe("DarkKnight v0.35.0 Adversarial Sad-Face Blind-Spot Shield (Real C
       }
     });
 
-    await page.goto("/");
-    await clearBrowserPersistence(page);
-    await page.reload();
-    await expect(page.getByTestId("library-grid")).toBeVisible();
-    await expect(page.locator('[data-testid^="photo-card-"]').first()).toBeVisible();
+    await bootFreshDarkroom(page);
   });
 
   test.afterEach(() => {

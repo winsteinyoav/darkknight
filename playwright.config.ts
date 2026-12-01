@@ -4,7 +4,7 @@ const PARSED_PW_WORKERS = Number(process.env.DK_PW_WORKERS);
 const PW_WORKERS =
   Number.isFinite(PARSED_PW_WORKERS) && PARSED_PW_WORKERS > 0
     ? Math.floor(PARSED_PW_WORKERS)
-    : 1;
+    : 2;
 const USE_NATIVE_GPU = process.env.DK_PW_GPU === "1";
 
 const CHROME_ARGS = [
