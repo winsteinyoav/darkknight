@@ -10,7 +10,13 @@
 
 import rawLensProfiles from "../../shared/lens_profiles.json";
 import { computeLensAutoScale } from "./lensWatermarkMath";
-import { loadLensfunDatabase, parseLensfunXml } from "./lensfunLoader";
+import {
+  hasIdentifyingLensToken,
+  loadLensfunDatabase,
+  parseLensfunXml,
+} from "./lensfunLoader";
+
+export { hasIdentifyingLensToken };
 
 export interface LensFocalPoint {
   focalMm: number;
@@ -54,6 +60,7 @@ export interface MatchedLensProfile {
 
 interface IndexedLensEntry {
   entry: LensProfileEntry;
+  brandMask: bigint;
   normPatterns: ReadonlyArray<readonly [string, string]>;
 }
 
@@ -67,21 +74,177 @@ export function normalizeLensName(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-const stripSpaces = (value: string): string => value.replace(/\s+/g, "");
+const isAsciiDigit = (c: number): boolean => c >= 48 && c <= 57;
+const isAsciiAlnum = (c: number): boolean =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isWhitespaceCode = (c: number, ch: string): boolean =>
+  c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(ch));
+
+/**
+ * Canonicalizes a normalized lowercase lens string for space- and `f/`-tolerant matching
+ * (`f/2.8` == `f2.8`), returning `{ compact, indexMap }` where `indexMap[i]` is the exact
+ * UTF-16 offset in `norm` corresponding to `compact[i]`. Mirrors Rust 1:1.
+ */
+export function canonicalizeLensCompactWithMap(norm: string): {
+  compact: string;
+  indexMap: number[];
+} {
+  let compact = "";
+  const indexMap: number[] = [];
+  const len = norm.length;
+  for (let i = 0; i < len; i++) {
+    const ch = norm[i];
+    const code = norm.charCodeAt(i);
+    if (isWhitespaceCode(code, ch)) {
+      continue;
+    }
+    if (
+      code === 47 &&
+      compact.length > 0 &&
+      compact.charCodeAt(compact.length - 1) === 102 &&
+      i + 1 < len &&
+      isAsciiDigit(norm.charCodeAt(i + 1))
+    ) {
+      continue;
+    }
+    compact += ch;
+    indexMap.push(i);
+  }
+  return { compact, indexMap };
+}
+
+/** Canonical compact representation of a normalized lens pattern for pre-indexed matching. */
+export function canonicalizeLensCompact(norm: string): string {
+  return canonicalizeLensCompactWithMap(norm).compact;
+}
+
+/**
+ * Matches `patCompact` inside `(hayNorm, hayCompact, hayMap)` while enforcing token and
+ * numeric boundaries in `hayNorm` so `"35mm f/2"` never matches `"12-35mm f/2.8"` and
+ * `"e 85mm f1.8"` never matches `"fe 85mm f1.8"`. Mirrors Rust 1:1.
+ */
+export function boundaryPatternMatches(
+  hayNorm: string,
+  hayCompact: string,
+  hayMap: readonly number[],
+  patCompact: string
+): boolean {
+  const patLen = patCompact.length;
+  if (patLen === 0) return false;
+  let idx = hayCompact.indexOf(patCompact, 0);
+  if (idx === -1) return false;
+
+  const firstCode = patCompact.charCodeAt(0);
+  const lastCode = patCompact.charCodeAt(patLen - 1);
+  const firstIsDigit = isAsciiDigit(firstCode);
+  const firstIsAlnum = isAsciiAlnum(firstCode);
+  const lastIsDigit = isAsciiDigit(lastCode);
+  const normLen = hayNorm.length;
+  const compactLen = hayCompact.length;
+
+  while (idx !== -1) {
+    const origStart = hayMap[idx];
+    const origEnd = hayMap[idx + patLen - 1] + 1;
+    const prev = origStart > 0 ? hayNorm.charCodeAt(origStart - 1) : -1;
+    const next = origEnd < normLen ? hayNorm.charCodeAt(origEnd) : -1;
+
+    const leftOk = firstIsDigit
+      ? prev === -1 || (!isAsciiAlnum(prev) && prev !== 46 && prev !== 45)
+      : firstIsAlnum
+        ? prev === -1 || !isAsciiAlnum(prev)
+        : true;
+
+    let rightOk = true;
+    if (lastIsDigit) {
+      const blockedRange =
+        next === 45 && origEnd + 1 < normLen && isAsciiDigit(hayNorm.charCodeAt(origEnd + 1));
+      rightOk = (next === -1 || (!isAsciiDigit(next) && next !== 46)) && !blockedRange;
+    }
+
+    if (leftOk && rightOk) return true;
+    const nextFrom = idx + 1;
+    if (nextFrom >= compactLen) break;
+    idx = hayCompact.indexOf(patCompact, nextFrom);
+  }
+  return false;
+}
+
+const BRAND_TABLE =
+  "canon|rf-s|ef-s|ef-m;nikon|nikkor;sony|oss;fujifilm|fujinon;sigma;tamron;" +
+  "olympus|zuiko|om digital|om system;panasonic|lumix;" +
+  "leica|summilux|summicron|elmarit|noctilux|vario-elmarit;pentax;" +
+  "zeiss|batis|loxia|touit|otus|milvus|distagon|planar|sonnar|biogon|vario-tessar;" +
+  "samyang|rokinon|walimex;tokina;viltrox;" +
+  "voigtlander|voigtländer|nokton|ultron|color-skopar|heliar|apo-lanthar;" +
+  "mamiya;minolta;konica;ricoh;hasselblad;samsung;fujian;meike;ttartisan;7artisans;" +
+  "laowa|venus optics;irix;sirui;yongnuo;schneider;vivitar;cosina;contax;yashica;" +
+  "mitakon|zhongyi;zenitar;kodak;gopro;dji;apple|iphone;google|pixel";
+
+const BRAND_GROUPS: ReadonlyArray<{ bit: bigint; tokens: readonly string[] }> = BRAND_TABLE.split(
+  ";"
+).map((group, idx) => ({
+  bit: 1n << BigInt(idx),
+  tokens: group.split("|"),
+}));
+
+function containsBrandToken(norm: string, tok: string): boolean {
+  let from = 0;
+  const normLen = norm.length;
+  const tokLen = tok.length;
+  while (from < normLen) {
+    const idx = norm.indexOf(tok, from);
+    if (idx === -1) return false;
+    const end = idx + tokLen;
+    const prev = idx > 0 ? norm.charCodeAt(idx - 1) : -1;
+    const next = end < normLen ? norm.charCodeAt(end) : -1;
+    const leftOk = prev === -1 || !isAsciiAlnum(prev);
+    const rightOk =
+      next === -1 || !isAsciiAlnum(next) || (tok === "rf-s" && isAsciiDigit(next));
+    if (leftOk && rightOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+/**
+ * Extracts a canonical maker/brand bitmask from a normalized lens string for
+ * fast cross-brand anti-collision checks. Mirrors Rust `extract_lens_brand_mask()` 1:1.
+ */
+export function extractLensBrandMask(norm: string): bigint {
+  let mask = 0n;
+  for (let i = 0; i < BRAND_GROUPS.length; i++) {
+    const group = BRAND_GROUPS[i];
+    const tokens = group.tokens;
+    for (let j = 0; j < tokens.length; j++) {
+      if (containsBrandToken(norm, tokens[j])) {
+        mask |= group.bit;
+        break;
+      }
+    }
+  }
+  return mask;
+}
+
+/** Returns `true` when neither side identifies a brand or both share at least one brand bit. */
+export function brandsCompatible(inputMask: bigint, profileMask: bigint): boolean {
+  return inputMask === 0n || profileMask === 0n || (inputMask & profileMask) !== 0n;
+}
+
 const cleanInt = (value: number): number => {
   const rounded = Math.round(value);
   return rounded === 0 ? 0 : rounded;
 };
 
 function indexEntry(entry: LensProfileEntry): IndexedLensEntry {
+  const brandMask = extractLensBrandMask(normalizeLensName(entry.displayName));
   const normPatterns: Array<readonly [string, string]> = [];
   for (const raw of entry.matchPatterns) {
     const norm = normalizeLensName(raw);
     if (norm) {
-      normPatterns.push([norm, stripSpaces(norm)]);
+      normPatterns.push([norm, canonicalizeLensCompact(norm)]);
     }
   }
-  return { entry, normPatterns };
+  return { entry, brandMask, normPatterns };
 }
 
 const CURATED_INDEXED: readonly IndexedLensEntry[] = BUILTIN_LENS_PROFILES.map(indexEntry);
@@ -232,21 +395,25 @@ function attenuateVignetteForAperture(
 function findBestIndexedMatch(
   indexed: readonly IndexedLensEntry[],
   normalized: string,
-  compact: string
+  compact: string,
+  indexMap: readonly number[],
+  inputBrands: bigint
 ): LensProfileEntry | null {
   let bestEntry: LensProfileEntry | null = null;
   let bestLen = -1;
   for (let i = 0; i < indexed.length; i++) {
     const item = indexed[i];
+    if (!brandsCompatible(inputBrands, item.brandMask)) continue;
     const pats = item.normPatterns;
     for (let j = 0; j < pats.length; j++) {
       const pat = pats[j][0];
       const patCompact = pats[j][1];
-      if (normalized.includes(pat) || compact.includes(patCompact)) {
-        if (pat.length > bestLen) {
-          bestLen = pat.length;
-          bestEntry = item.entry;
-        }
+      if (
+        pat.length > bestLen &&
+        boundaryPatternMatches(normalized, compact, indexMap, patCompact)
+      ) {
+        bestLen = pat.length;
+        bestEntry = item.entry;
       }
     }
   }
@@ -256,13 +423,16 @@ function findBestIndexedMatch(
 function findFirstIndexedMatch(
   indexed: readonly IndexedLensEntry[],
   normalized: string,
-  compact: string
+  compact: string,
+  indexMap: readonly number[],
+  inputBrands: bigint
 ): LensProfileEntry | null {
   for (let i = 0; i < indexed.length; i++) {
     const item = indexed[i];
+    if (!brandsCompatible(inputBrands, item.brandMask)) continue;
     const pats = item.normPatterns;
     for (let j = 0; j < pats.length; j++) {
-      if (normalized.includes(pats[j][0]) || compact.includes(pats[j][1])) {
+      if (boundaryPatternMatches(normalized, compact, indexMap, pats[j][1])) {
         return item.entry;
       }
     }
@@ -283,15 +453,16 @@ export function matchLensProfile(
   if (!lensModel) return null;
   const normalized = normalizeLensName(lensModel);
   if (!normalized) return null;
-  const compact = stripSpaces(normalized);
+  const { compact, indexMap } = canonicalizeLensCompactWithMap(normalized);
+  const inputBrands = extractLensBrandMask(normalized);
 
   const matched =
     (customIndexed.length > 0
-      ? findBestIndexedMatch(customIndexed, normalized, compact)
+      ? findBestIndexedMatch(customIndexed, normalized, compact, indexMap, inputBrands)
       : null) ??
-    findFirstIndexedMatch(CURATED_INDEXED, normalized, compact) ??
+    findFirstIndexedMatch(CURATED_INDEXED, normalized, compact, indexMap, inputBrands) ??
     (lensfunIndexed.length > 0
-      ? findBestIndexedMatch(lensfunIndexed, normalized, compact)
+      ? findBestIndexedMatch(lensfunIndexed, normalized, compact, indexMap, inputBrands)
       : null);
 
   if (!matched || matched.focalPoints.length === 0) return null;
