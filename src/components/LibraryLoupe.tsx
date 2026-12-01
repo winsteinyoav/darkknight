@@ -19,7 +19,7 @@ import {
   getEffectiveDpr,
   scheduleCancellableIdle,
 } from "../engine/hidpi";
-import { usePhotoPreview } from "../services/mediaCache";
+import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
 import {
   useCatalog,
   useMediaCache,
@@ -39,6 +39,7 @@ export const LibraryLoupe: React.FC = () => {
   const { setActiveModule } = useUi();
   const cache = useMediaCache();
   const preview = usePhotoPreview(selectedPhoto?.id, cache);
+  const previewFetchError = usePhotoPreviewError(selectedPhoto?.id, cache);
   const dpr = getEffectiveDpr();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -80,6 +81,14 @@ export const LibraryLoupe: React.FC = () => {
   // Upload preview via LRU-cached decode with full error boundary handling
   useEffect(() => {
     if (!selectedPhoto || !preview || !rendererRef.current) return;
+    const previewUrl = preview.dataUrl?.trim() || "";
+    if (!previewUrl) {
+      loadedPhotoIdRef.current = null;
+      loadedDataUrlRef.current = null;
+      setLoupeReady(false);
+      setPreviewError("Source File Offline / Missing");
+      return;
+    }
     let cancelled = false;
 
     const renderPhoto = async () => {
@@ -88,17 +97,17 @@ export const LibraryLoupe: React.FC = () => {
       try {
         const needsUpload =
           loadedPhotoIdRef.current !== selectedPhoto.id ||
-          loadedDataUrlRef.current !== preview.dataUrl ||
+          loadedDataUrlRef.current !== previewUrl ||
           retryCounter > 0;
         if (needsUpload) {
           setPreviewError(null);
           const { img, sourceHistogram } = await loadCachedPreviewImage(
-            preview.dataUrl
+            previewUrl
           );
           if (cancelled || !rendererRef.current) return;
           renderer.setImage(img, computeHiDpiUploadMaxDim(dpr), sourceHistogram);
           loadedPhotoIdRef.current = selectedPhoto.id;
-          loadedDataUrlRef.current = preview.dataUrl;
+          loadedDataUrlRef.current = previewUrl;
         }
         renderer.render(selectedPhoto.edits, false);
         setLoupeReady(true);
@@ -153,19 +162,19 @@ export const LibraryLoupe: React.FC = () => {
     const cancelIdle = scheduleCancellableIdle(() => {
       if (cancelled) return;
       for (const neighborId of neighborIds) {
-        const cached = cache.getPreview(neighborId);
-        if (cached) {
-          warmDecoded(cached.dataUrl);
+        const cachedUrl = cache.getPreview(neighborId)?.dataUrl?.trim();
+        if (cachedUrl) {
+          warmDecoded(cachedUrl);
           continue;
         }
         let unsub: (() => void) | null = null;
         unsub = cache.subscribePreview(neighborId, () => {
           if (cancelled) return;
-          const arrived = cache.getPreview(neighborId);
-          if (arrived) {
+          const arrivedUrl = cache.getPreview(neighborId)?.dataUrl?.trim();
+          if (arrivedUrl) {
             unsub?.();
             unsub = null;
-            warmDecoded(arrived.dataUrl);
+            warmDecoded(arrivedUrl);
           }
         });
         unsubscribers.push(() => {
@@ -192,6 +201,7 @@ export const LibraryLoupe: React.FC = () => {
   }
 
   const currentIdx = photos.findIndex((p) => p.id === selectedPhoto.id);
+  const activePreviewError = previewError ?? previewFetchError;
 
   return (
     <div className="loupe-stage" data-testid="library-loupe">
@@ -213,7 +223,7 @@ export const LibraryLoupe: React.FC = () => {
           aria-label={selectedPhoto.fileName}
         />
 
-        {previewError && (
+        {activePreviewError && (
           <div
             data-testid="loupe-error-overlay"
             role="alert"
@@ -233,7 +243,7 @@ export const LibraryLoupe: React.FC = () => {
           >
             <AlertTriangle size={22} color="#f59e0b" />
             <div style={{ fontSize: "13px", fontWeight: 600 }}>
-              {previewError}
+              {activePreviewError}
             </div>
             <div style={{ fontSize: "12px", color: "#9ca3af" }}>
               {selectedPhoto.fileName} could not be decoded.
@@ -246,6 +256,7 @@ export const LibraryLoupe: React.FC = () => {
                 loadedPhotoIdRef.current = null;
                 loadedDataUrlRef.current = null;
                 setPreviewError(null);
+                cache.clearPreviewError(selectedPhoto.id);
                 setRetryCounter((c) => c + 1);
                 ensurePreview(selectedPhoto.id);
               }}

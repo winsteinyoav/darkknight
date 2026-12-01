@@ -18,12 +18,17 @@ import {
   getOutputDimensions,
 } from "../engine/colorPipeline";
 import { loadImageFromDataUrl } from "../engine/webglRenderer";
-import { usePhotoPreview, usePhotoThumbnail } from "../services/mediaCache";
+import {
+  usePhotoPreview,
+  usePhotoPreviewError,
+  usePhotoThumbnail,
+} from "../services/mediaCache";
 import {
   useCatalog,
   useMediaCache,
   useUi,
 } from "../store/useDarkKnightStore";
+import { SafeImage } from "./SafeImage";
 
 interface SurveyCardProps {
   photo: PhotoRecord;
@@ -46,6 +51,7 @@ const SurveyCard: React.FC<SurveyCardProps> = ({
   const { ensureThumbnail, ensurePreview, setFlag, setRating } = useCatalog();
   const thumb = usePhotoThumbnail(photo.id, cache);
   const preview = usePhotoPreview(photo.id, cache);
+  const previewError = usePhotoPreviewError(photo.id, cache);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const edited = hasEdits(photo.edits);
@@ -55,7 +61,7 @@ const SurveyCard: React.FC<SurveyCardProps> = ({
     ensurePreview(photo.id);
   }, [ensurePreview, ensureThumbnail, photo.id]);
 
-  const previewUrl = preview?.dataUrl ?? thumb?.dataUrl ?? null;
+  const previewUrl = preview?.dataUrl?.trim() || thumb?.dataUrl?.trim() || "";
 
   // Render edited Survey cards via Canvas2D so up to 12 finalists use ZERO WebGL2 contexts
   useEffect(() => {
@@ -164,15 +170,21 @@ const SurveyCard: React.FC<SurveyCardProps> = ({
               aria-label={photo.fileName}
             />
           ) : (
-            <img
-              src={previewUrl}
+            <SafeImage
+              src={preview?.dataUrl}
+              fallbackSrc={thumb?.dataUrl}
               alt={photo.fileName}
               className="survey-media-img"
               draggable={false}
+              renderFallback={() => (
+                <div className="survey-media-placeholder">Preview unavailable</div>
+              )}
             />
           )
         ) : (
-          <div className="survey-media-placeholder">Loading preview...</div>
+          <div className="survey-media-placeholder">
+            {previewError ? "Preview unavailable" : "Loading preview..."}
+          </div>
         )}
       </div>
 

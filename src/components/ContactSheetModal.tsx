@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, LayoutGrid, Star, X } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
+import { type MediaCache, usePhotoThumbnail } from "../services/mediaCache";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
+import { SafeImage } from "./SafeImage";
 
 export type ContactSheetGridLocal = "2x2" | "3x3" | "4x4" | "5x5";
 export type ContactSheetPaperLocal = "letter" | "a4" | "square" | "uhd4k";
@@ -92,6 +94,33 @@ async function runFallbackContactSheetExport(
   }
   return { outputPath: fileName, width, height, photoCount: photos.length, fileSize, format: "jpeg" };
 }
+
+interface ContactSheetCellImageProps {
+  photo: PhotoRecord;
+  cache: MediaCache;
+  ensureThumbnail: (photoId: string) => void;
+}
+
+const ContactSheetCellImage: React.FC<ContactSheetCellImageProps> = React.memo(
+  ({ photo, cache, ensureThumbnail }) => {
+    const thumb = usePhotoThumbnail(photo.id, cache);
+
+    useEffect(() => {
+      ensureThumbnail(photo.id);
+    }, [ensureThumbnail, photo.id]);
+
+    return (
+      <SafeImage
+        src={thumb?.dataUrl}
+        alt={photo.fileName}
+        className="cs-preview-cell-img"
+        draggable={false}
+        renderFallback={() => <span className="cs-preview-empty-slot" />}
+      />
+    );
+  }
+);
+ContactSheetCellImage.displayName = "ContactSheetCellImage";
 
 export const ContactSheetModal: React.FC = () => {
   const { contactSheetModalOpen, closeContactSheetModal, showToast } = useUi();
@@ -231,26 +260,31 @@ export const ContactSheetModal: React.FC = () => {
             <div className={`cs-sheet-preview is-${theme}`} style={{ aspectRatio: paperSpec.ratio }} data-theme={theme}>
               <div className="cs-sheet-header truncate">{title.trim() || "Client Proof Sheet"}</div>
               <div className="cs-sheet-cells" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
-                {slots.map((photo, idx) => {
-                  const thumb = photo ? cache.getThumbnail(photo.id)?.dataUrl : null;
-                  return (
-                    <div key={photo ? photo.id : `empty-${idx}`} className="cs-preview-cell">
-                      <div className="cs-preview-cell-img-box">
-                        {thumb ? <img src={thumb} alt={photo?.fileName ?? ""} className="cs-preview-cell-img" /> : <span className="cs-preview-empty-slot" />}
-                      </div>
-                      {photo && (showFilenames || showRatings) && (
-                        <div className="cs-preview-cell-meta">
-                          {showFilenames && <span className="cs-preview-fname truncate">{photo.fileName}</span>}
-                          {showRatings && photo.rating > 0 && (
-                            <span className="cs-preview-stars" aria-label={`${photo.rating} stars`}>
-                              <Star size={7} fill="currentColor" />{photo.rating}
-                            </span>
-                          )}
-                        </div>
+                {slots.map((photo, idx) => (
+                  <div key={photo ? photo.id : `empty-${idx}`} className="cs-preview-cell">
+                    <div className="cs-preview-cell-img-box">
+                      {photo ? (
+                        <ContactSheetCellImage
+                          photo={photo}
+                          cache={cache}
+                          ensureThumbnail={ensureThumbnail}
+                        />
+                      ) : (
+                        <span className="cs-preview-empty-slot" />
                       )}
                     </div>
-                  );
-                })}
+                    {photo && (showFilenames || showRatings) && (
+                      <div className="cs-preview-cell-meta">
+                        {showFilenames && <span className="cs-preview-fname truncate">{photo.fileName}</span>}
+                        {showRatings && photo.rating > 0 && (
+                          <span className="cs-preview-stars" aria-label={`${photo.rating} stars`}>
+                            <Star size={7} fill="currentColor" />{photo.rating}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             </div>
           </div>

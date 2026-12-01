@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, CopyCheck, RefreshCw, ShieldAlert, Sparkles, X } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
+import { type MediaCache, usePhotoThumbnail } from "../services/mediaCache";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
+import { SafeImage } from "./SafeImage";
 
 export type DuplicateGroupKindLocal = "duplicate" | "burst";
 
@@ -77,6 +79,34 @@ function buildFallbackScanReport(allPhotos: PhotoRecord[]): CatalogScanReportLoc
     durationMs: Math.max(1, Math.round(elapsed)),
   };
 }
+
+interface DuplicateTileThumbProps {
+  photoId: string;
+  alt: string;
+  cache: MediaCache;
+  ensureThumbnail: (photoId: string) => void;
+}
+
+const DuplicateTileThumb: React.FC<DuplicateTileThumbProps> = React.memo(
+  ({ photoId, alt, cache, ensureThumbnail }) => {
+    const thumb = usePhotoThumbnail(photoId, cache);
+
+    useEffect(() => {
+      ensureThumbnail(photoId);
+    }, [ensureThumbnail, photoId]);
+
+    return (
+      <SafeImage
+        src={thumb?.dataUrl}
+        alt={alt}
+        className="dup-tile-img"
+        draggable={false}
+        renderFallback={() => <div className="dup-tile-placeholder" />}
+      />
+    );
+  }
+);
+DuplicateTileThumb.displayName = "DuplicateTileThumb";
 
 export const DuplicateReviewModal: React.FC = () => {
   const { duplicateModalOpen, closeDuplicateModal, showToast } = useUi();
@@ -215,13 +245,17 @@ export const DuplicateReviewModal: React.FC = () => {
                     <div className="dup-thumb-strip">
                       {group.photoIds.map((pid) => {
                         const photo = photoById.get(pid);
-                        const thumb = cache.getThumbnail(pid)?.dataUrl;
                         const isBest = pid === group.bestPhotoId;
                         const isRejected = photo?.flag === "reject";
                         return (
                           <div key={pid} className={`dup-photo-tile ${isBest ? "is-best" : ""} ${isRejected ? "is-rejected" : ""}`}>
                             <div className="dup-tile-thumb-wrap">
-                              {thumb ? <img src={thumb} alt={photo?.fileName ?? pid} className="dup-tile-img" /> : <div className="dup-tile-placeholder" />}
+                              <DuplicateTileThumb
+                                photoId={pid}
+                                alt={photo?.fileName ?? pid}
+                                cache={cache}
+                                ensureThumbnail={ensureThumbnail}
+                              />
                               {isBest && <span className="dup-badge-best">Best</span>}
                               {isRejected && <span className="dup-badge-reject">Rejected</span>}
                             </div>

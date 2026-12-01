@@ -203,7 +203,16 @@ const DevelopStageInner: React.FC = () => {
   // Upload source preview texture when selected photo or preview changes (LRU cached)
   useEffect(() => {
     if (!selectedPhoto || !preview || !rendererRef.current) return;
-    if (loadedPhotoIdRef.current === selectedPhoto.id && loadedDataUrlRef.current === preview.dataUrl && retryCounter === 0) {
+    const previewUrl = preview.dataUrl?.trim() || "";
+    if (!previewUrl) {
+      cancelPendingRenderWork();
+      loadedPhotoIdRef.current = null;
+      loadedDataUrlRef.current = null;
+      setImageReady(false);
+      setPreviewError("Source File Offline / Missing");
+      return;
+    }
+    if (loadedPhotoIdRef.current === selectedPhoto.id && loadedDataUrlRef.current === previewUrl && retryCounter === 0) {
       return;
     }
     let cancelled = false;
@@ -211,7 +220,7 @@ const DevelopStageInner: React.FC = () => {
     setPreviewError(null);
     cancelPendingRenderWork();
 
-    loadCachedPreviewImage(preview.dataUrl)
+    loadCachedPreviewImage(previewUrl)
       .then(({ img, sourceHistogram }) => {
         if (cancelled || !rendererRef.current) return;
         const renderer = rendererRef.current;
@@ -219,7 +228,7 @@ const DevelopStageInner: React.FC = () => {
         registerSourceAnalysisProvider(selectedPhoto.id, () => renderer.getSourceAnalysisBuffer(160, 120));
         setSourceDims({ width: renderer.imageWidth, height: renderer.imageHeight });
         loadedPhotoIdRef.current = selectedPhoto.id;
-        loadedDataUrlRef.current = preview.dataUrl;
+        loadedDataUrlRef.current = previewUrl;
         setSourceHistogram(renderer.getSourceHistogram());
         const latest = latestRenderParamsRef.current;
         schedulerRef.current?.renderImmediate(
@@ -267,12 +276,13 @@ const DevelopStageInner: React.FC = () => {
       if (cancelled) return;
       for (const neighborId of neighborIds) {
         const cached = cache.getPreview(neighborId);
-        if (cached) { warmDecoded(neighborId, cached.dataUrl); continue; }
+        const cachedUrl = cached?.dataUrl?.trim();
+        if (cachedUrl) { warmDecoded(neighborId, cachedUrl); continue; }
         let unsub: (() => void) | null = null;
         unsub = cache.subscribePreview(neighborId, () => {
           if (cancelled) return;
-          const arrived = cache.getPreview(neighborId);
-          if (arrived) { unsub?.(); unsub = null; warmDecoded(neighborId, arrived.dataUrl); }
+          const arrivedUrl = cache.getPreview(neighborId)?.dataUrl?.trim();
+          if (arrivedUrl) { unsub?.(); unsub = null; warmDecoded(neighborId, arrivedUrl); }
         });
         unsubscribers.push(() => { unsub?.(); unsub = null; });
         ensurePreview(neighborId);

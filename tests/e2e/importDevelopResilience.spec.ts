@@ -830,4 +830,123 @@ test.describe("DarkKnight v0.28.1 QA Escapee Gate — Real Binary Import, Zero-B
       ).toEqual([]);
     }
   });
+
+  test("Escapee-4: All Display Areas Zero-Broken-Images Sweep", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    const initialCount = await page
+      .locator('[data-testid^="photo-card-"]')
+      .count();
+
+    const tealJpeg = await createRealColorImageBytes(page, {
+      width: 400,
+      height: 300,
+      mimeType: "image/jpeg",
+      fillHex: "#1498a8",
+      borderHex: "#08444c",
+    });
+    const goldPng = await createRealColorImageBytes(page, {
+      width: 400,
+      height: 300,
+      mimeType: "image/png",
+      fillHex: "#d49b18",
+      borderHex: "#5c4206",
+    });
+
+    await page.getByTestId("browser-file-input").setInputFiles([
+      {
+        name: "qa_sweep_teal.jpg",
+        mimeType: "image/jpeg",
+        buffer: toPlaywrightBuffer(tealJpeg),
+      },
+      {
+        name: "qa_sweep_teal_dup.jpg",
+        mimeType: "image/jpeg",
+        buffer: toPlaywrightBuffer(tealJpeg),
+      },
+      {
+        name: "qa_sweep_gold.png",
+        mimeType: "image/png",
+        buffer: toPlaywrightBuffer(goldPng),
+      },
+    ]);
+
+    // 1. Library Grid + Filmstrip
+    await expect(page.locator('[data-testid^="photo-card-"]')).toHaveCount(
+      initialCount + 3,
+      { timeout: 15_000 }
+    );
+    const tealCard = photoCardByFileName(page, "qa_sweep_teal.jpg");
+    await tealCard.scrollIntoViewIfNeeded();
+    await expect(tealCard).toBeVisible();
+    await assertAllVisibleImagesDecoded(page, initialCount + 3);
+    await expect(page.getByTestId("filmstrip")).toBeVisible();
+
+    // Select imported photo before cycling Library views
+    await tealCard.click();
+
+    // 2. Library Loupe
+    await page.getByTestId("btn-view-loupe").click();
+    await expect(page.getByTestId("library-loupe")).toBeVisible({ timeout: 10_000 });
+    await waitFrames(page, 3);
+    await expect(page.getByTestId("loupe-error-overlay")).toHaveCount(0);
+    await assertAllVisibleImagesDecoded(page, 1);
+
+    // 3. Compare View
+    await page.getByTestId("btn-view-compare").click();
+    await expect(page.getByTestId("library-compare")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("compare-select-pane")).toBeVisible();
+    await expect(page.getByTestId("compare-candidate-pane")).toBeVisible();
+    await waitFrames(page, 3);
+    await expect(page.getByTestId("compare-error-overlay-select")).toHaveCount(0);
+    await expect(page.getByTestId("compare-error-overlay-candidate")).toHaveCount(0);
+    await assertAllVisibleImagesDecoded(page, 1);
+
+    // 4. Survey View
+    await page.getByTestId("btn-view-survey").click();
+    await expect(page.getByTestId("library-survey")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('[data-testid^="survey-card-"]').first()).toBeVisible();
+    await waitFrames(page, 3);
+    await assertAllVisibleImagesDecoded(page, 2);
+
+    // 5. Develop View + Navigator + Filmstrip
+    await page.getByTestId("nav-develop").click();
+    await expect(page.getByTestId("develop-canvas")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("navigator-panel")).toBeVisible();
+    await expect(page.getByTestId("navigator-preview-img")).toBeVisible();
+    await expect(page.getByTestId("filmstrip")).toBeVisible();
+    await waitFrames(page, 3);
+    await expect(page.getByTestId("preview-error-overlay")).toHaveCount(0);
+    await assertAllVisibleImagesDecoded(page, 2);
+
+    // 6. Export Modal
+    await page.getByTestId("btn-open-export").click();
+    await expect(page.getByTestId("export-modal")).toBeVisible({ timeout: 10_000 });
+    await waitFrames(page, 2);
+    await assertAllVisibleImagesDecoded(page, 2);
+    await page.getByLabel("Close export modal").click();
+    await expect(page.getByTestId("export-modal")).toHaveCount(0);
+
+    // 7. Contact Sheet Modal
+    await page.getByTestId("btn-open-contact-sheet").click();
+    await expect(page.getByTestId("contact-sheet-modal")).toBeVisible({ timeout: 10_000 });
+    await waitFrames(page, 3);
+    await assertAllVisibleImagesDecoded(page, 2);
+    await page.getByTestId("btn-close-contact-sheet").click();
+    await expect(page.getByTestId("contact-sheet-modal")).toHaveCount(0);
+
+    // 8. Duplicate Review Modal
+    await page.getByTestId("btn-open-duplicate-review").click();
+    await expect(page.getByTestId("duplicate-review-modal")).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId("btn-run-duplicate-scan").click();
+    await expect(page.getByTestId("duplicate-scan-summary")).toContainText("Scanned", {
+      timeout: 15_000,
+    });
+    await waitFrames(page, 3);
+    await assertAllVisibleImagesDecoded(page, 1);
+    await page.getByTestId("btn-close-duplicate-review").click();
+    await expect(page.getByTestId("duplicate-review-modal")).toHaveCount(0);
+  });
 });

@@ -7,6 +7,7 @@ import type {
   OutputSharpeningOptions,
 } from "../types/ipc";
 import { D14ExportColorSpace, sanitizeExportColorSpace } from "./ExportPresetsBar";
+import { SafeImage } from "./SafeImage";
 
 export interface ExportPreviewThumb {
   id: string;
@@ -68,6 +69,7 @@ export const ExportFormatSection: React.FC<ExportFormatSectionProps> = ({
 }) => {
   const isLossy = format === "jpeg" || format === "webp";
   const singleDims = computeResizedDims(primaryWidth, primaryHeight, effectiveMaxEdge);
+  const validBatchThumbs = previewThumbs.filter((t) => Boolean(t.url?.trim()));
   const qualityLabel =
     format === "webp" ? "WebP Quality"
     : format === "jpeg" ? "JPEG Quality"
@@ -78,18 +80,38 @@ export const ExportFormatSection: React.FC<ExportFormatSectionProps> = ({
       <div className="export-target-summary">
         {isBatch ? (
           <div className="export-batch-thumbs" aria-hidden="true">
-            {previewThumbs.length > 0 ? (
-              previewThumbs.map((t, idx) => (
-                <img key={t.id} src={t.url ?? undefined} alt="" className={`export-batch-thumb-card stack-${idx}`} />
+            {validBatchThumbs.length > 0 ? (
+              validBatchThumbs.map((t, idx) => (
+                <SafeImage
+                  key={t.id}
+                  src={t.url}
+                  alt=""
+                  className={`export-batch-thumb-card stack-${idx}`}
+                  draggable={false}
+                  renderFallback={() => (
+                    <div className="export-batch-thumb-placeholder">
+                      <Layers size={18} />
+                    </div>
+                  )}
+                />
               ))
             ) : (
               <div className="export-batch-thumb-placeholder"><Layers size={18} /></div>
             )}
           </div>
         ) : (
-          previewThumbs[0]?.url && (
-            <img src={previewThumbs[0].url} alt={primaryFileName} className="export-target-thumb" />
-          )
+          <SafeImage
+            src={previewThumbs[0]?.url}
+            alt={primaryFileName}
+            className="export-target-thumb"
+            draggable={false}
+            renderFallback={() => (
+              <div
+                className="export-target-thumb photo-card-placeholder"
+                aria-hidden="true"
+              />
+            )}
+          />
         )}
         <div className="export-target-info">
           <div className="export-target-name">
