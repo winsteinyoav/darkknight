@@ -1,0 +1,175 @@
+name: DarkKnight Continuous Stabilization CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend-and-gates:
+    name: Frontend, Hygiene Gates & Headless E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run Vitest unit & regression suite
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Gate — Zero forbidden competitor brand references
+        shell: bash
+        run: |
+          FORBIDDEN_BRAND="light""room"
+          if git grep -i "$FORBIDDEN_BRAND"; then
+            echo "ERROR: Forbidden competitor brand reference detected."
+            exit 1
+          fi
+
+      - name: Gate — Non-fixture production files strictly < 595 non-blank SLOC
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const MAX_SLOC = 595;
+          const EXCLUDE_RE = /(?:^|\/)(?:__tests__|fixtures)\/|\.(?:test|spec)\.[a-z]+$|demoGallery\.ts$|Fixture\.[a-z]+$/i;
+          const violations = [];
+
+          function walk(dir, exts) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (["node_modules", "target", "dist", ".git"].includes(entry.name)) continue;
+                walk(full, exts);
+              } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+                const rel = path.relative(process.cwd(), full).replace(/\\/g, "/");
+                if (EXCLUDE_RE.test(rel)) continue;
+                const sloc = fs
+                  .readFileSync(full, "utf8")
+                  .split(/\r?\n/)
+                  .filter((line) => line.trim().length > 0).length;
+                if (sloc >= MAX_SLOC) {
+                  violations.push(`${sloc}\t${rel}`);
+                }
+              }
+            }
+          }
+
+          walk(path.resolve("src"), [".ts", ".tsx"]);
+          walk(path.resolve("src-tauri/src"), [".rs"]);
+
+          if (violations.length > 0) {
+            console.error(`ERROR: Production files >= ${MAX_SLOC} non-blank SLOC:\n${violations.join("\n")}`);
+            process.exit(1);
+          }
+          console.log(`SLOC gate passed: 0 non-fixture production files >= ${MAX_SLOC} non-blank SLOC.`);
+          EOF
+
+      - name: Gate — Zero monolithic useDarkKnight() callers in src/components/
+        shell: bash
+        run: |
+          if git grep -n "useDarkKnight(" -- src/components/; then
+            echo "ERROR: Monolithic useDarkKnight() usage found in src/components/."
+            exit 1
+          fi
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright headless Chromium E2E (Import/Develop Resilience & WebGL2 Parity)
+        shell: bash
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/playwright.ci.config.mjs"
+          import path from "node:path";
+
+          export default {
+            testDir: path.resolve(process.cwd(), "tests/e2e"),
+            timeout: 45_000,
+            expect: {
+              timeout: 10_000,
+            },
+            fullyParallel: false,
+            workers: 1,
+            retries: 0,
+            reporter: [["list"]],
+            use: {
+              baseURL: "http://127.0.0.1:1420",
+              viewport: { width: 1440, height: 900 },
+              headless: true,
+              launchOptions: {
+                args: [
+                  "--no-sandbox",
+                  "--disable-gpu-sandbox",
+                  "--use-gl=angle",
+                  "--use-angle=swiftshader",
+                  "--enable-webgl",
+                  "--ignore-gpu-blocklist",
+                ],
+              },
+              trace: "retain-on-failure",
+            },
+            webServer: {
+              command: "npm run preview -- --host 127.0.0.1 --port 1420 --strictPort",
+              url: "http://127.0.0.1:1420",
+              reuseExistingServer: false,
+              timeout: 30_000,
+              stdout: "pipe",
+              stderr: "pipe",
+            },
+          };
+          EOF
+          npx playwright test \
+            --config "$RUNNER_TEMP/playwright.ci.config.mjs" \
+            tests/e2e/importDevelopResilience.spec.ts \
+            tests/e2e/webglParity.spec.ts
+
+  rust-headless-sdk:
+    name: Rust Headless SDK (fmt, clippy, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Run Clippy on headless SDK (zero warnings)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --all-targets -- -D warnings
+
+      - name: Run headless Rust SDK & imaging tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
