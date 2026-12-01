@@ -243,12 +243,25 @@ ${LUT3D_APPLY_GLSL}
 
 ${SPATIAL_PASS_DENOISE_STAGE_GLSL}
 
-  // Stage F.3 — Sharpness (4-tap resolution-normalized unsharp mask on Pass 1 FBO)
+  // Stage F.3 — Sharpness (4-tap resolution-normalized unsharp mask; denoise-safe when NR is active)
   float sharpRadius = max(1.0, floor(0.001 * max(u_outputSize.x, u_outputSize.y) + 0.5));
   if (u_sharpness > 0.0001) {
     blur1px = sampleCrossBlur(v_fboUv, sharpRadius * u_fboTexelSize, minTapX);
     hasBlur1px = true;
-    rgb = clamp(rgb + (pass1Rgb - blur1px) * (u_sharpness / 100.0) * 1.2, 0.0, 1.0);
+    vec3 detailRgb = pass1Rgb - blur1px;
+    float sharpGain = (u_sharpness / 100.0) * 1.2;
+    if (u_nrLuminance <= 0.001 && u_nrColor <= 0.001) {
+      rgb = clamp(rgb + detailRgb * sharpGain, 0.0, 1.0);
+    } else {
+      float detailLum = dot(detailRgb, vec3(0.2126, 0.7152, 0.0722));
+      float edgeGate = 1.0;
+      if (u_nrLuminance > 0.001) {
+        float detailMag = length(detailRgb);
+        float nrFloor = (u_nrLuminance / 100.0) * 0.085;
+        edgeGate = smoothstep(nrFloor * 0.6, nrFloor * 2.2, detailMag);
+      }
+      rgb = clamp(rgb + vec3(detailLum * sharpGain * edgeGate), 0.0, 1.0);
+    }
   }
 
   // Stage F.4 — Deterministic Film Grain (resolution-normalized cellSize aligned with TS & Rust)
