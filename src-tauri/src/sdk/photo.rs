@@ -8,7 +8,8 @@ use image::DynamicImage;
 use crate::imaging::auto_adjust::{
     compute_auto_adjust_styled_dynamic, compute_auto_tone, AutoStyle,
 };
-use crate::imaging::focus_analysis::{ExposureAnalysis, FocusAnalysis};
+use crate::imaging::exposure_analysis::{ExposureAnalysis, ExposureVerdict};
+use crate::imaging::focus_analysis::{FocusAnalysis, FocusVerdict};
 use crate::imaging::lens_profiles::ResolvedLensCorrection;
 use crate::imaging::photo_metrics::{
     analyze_dynamic_image_metrics, PhotoHistogram, PhotoMetrics, SceneClass,
@@ -114,6 +115,7 @@ macro_rules! impl_photo_accessors {
         opt_str: $([$on:ident, $of:ident]),*;
         copy: $([$cn:ident, $cf:ident, $ct:ty]),*;
         metric: $([$mn:ident, $mf:ident]),*;
+        sub_metric: $([$smn:ident, $sg1:ident, $sg2:ident, $smt:ty]),*;
         slider: $([$sg:ident, $ss:ident, $sf:ident, $lo:expr, $hi:expr]),*;
         flag_fn: $([$fn_name:ident, $flag_val:expr]),*;
         rec_set: $([$rsn:ident, $rsf:ident, $rst:ty]),*
@@ -122,6 +124,7 @@ macro_rules! impl_photo_accessors {
         $(pub fn $on(&self) -> Option<&str> { self.record.$of.as_deref() })*
         $(pub fn $cn(&self) -> $ct { self.record.$cf })*
         $(pub fn $mn(&mut self) -> Result<f64, String> { Ok(self.metrics()?.$mf) })*
+        $(pub fn $smn(&mut self) -> Result<$smt, String> { Ok(self.metrics()?.$sg1.$sg2) })*
         $(
             pub fn $sg(&self) -> f64 { self.record.edits.$sf }
             pub fn $ss(&mut self, value: f64) -> &mut Self {
@@ -156,6 +159,19 @@ impl Photo {
         metric: [sharpness, sharpness], [blurriness, blurriness], [overexposed, overexposed_pct],
                 [underexposed, underexposed_pct], [brightness, brightness],
                 [contrast_score, contrast_score], [noise_level, noise_level];
+        sub_metric: [subject_sharpness, focus, subject_sharpness, f64],
+                    [native_patch_sharpness, focus, native_patch_sharpness, f64],
+                    [focus_confidence, focus, focus_confidence, f64],
+                    [focus_verdict, focus, verdict, FocusVerdict],
+                    [back_focus_suspect, focus, back_focus_suspect, bool],
+                    [motion_blur, focus, motion_blur_score, f64],
+                    [blown_highlights, exposure, blown_highlights_pct, f64],
+                    [subject_blown_highlights, exposure, subject_blown_pct, f64],
+                    [saturated_channel_clip, exposure, saturated_channel_clip_pct, f64],
+                    [subject_exposure_ev, exposure, subject_exposure_ev, f64],
+                    [exposure_verdict, exposure, verdict, ExposureVerdict],
+                    [crushed_shadows, exposure, crushed_shadows_pct, f64],
+                    [dynamic_range_stops, exposure, dynamic_range_stops, f64];
         slider: [exposure, set_exposure, exposure, -5.0, 5.0], [contrast, set_contrast, contrast, -100.0, 100.0],
                 [highlights, set_highlights, highlights, -100.0, 100.0], [shadows, set_shadows, shadows, -100.0, 100.0],
                 [whites, set_whites, whites, -100.0, 100.0], [blacks, set_blacks, blacks, -100.0, 100.0],
@@ -256,33 +272,25 @@ impl Photo {
     pub fn exposure_analysis(&mut self) -> Result<ExposureAnalysis, String> {
         Ok(self.metrics()?.exposure.clone())
     }
-    pub fn subject_sharpness(&mut self) -> Result<f64, String> {
-        Ok(self.metrics()?.focus.subject_sharpness)
-    }
-    pub fn motion_blur(&mut self) -> Result<f64, String> {
-        Ok(self.metrics()?.focus.motion_blur_score)
-    }
     pub fn is_blurry(&mut self, threshold: f64) -> Result<bool, String> {
-        Ok(self.blurriness()? >= threshold)
+        let focus = &self.metrics()?.focus;
+        Ok(focus.focus_confidence >= 0.30 && focus.blurriness >= threshold)
     }
     pub fn has_shallow_dof(&mut self) -> Result<bool, String> {
         let focus = &self.metrics()?.focus;
         Ok(focus.bokeh_fraction >= 0.35 && focus.subject_sharpness >= 55.0)
     }
-    pub fn blown_highlights(&mut self) -> Result<f64, String> {
-        Ok(self.metrics()?.exposure.blown_highlights_pct)
-    }
-    pub fn crushed_shadows(&mut self) -> Result<f64, String> {
-        Ok(self.metrics()?.exposure.crushed_shadows_pct)
-    }
-    pub fn dynamic_range_stops(&mut self) -> Result<f64, String> {
-        Ok(self.metrics()?.exposure.dynamic_range_stops)
-    }
     pub fn is_overexposed(&mut self, threshold_pct: f64) -> Result<bool, String> {
         Ok(self.overexposed()? >= threshold_pct)
     }
     pub fn is_underexposed(&mut self, threshold_pct: f64) -> Result<bool, String> {
-        Ok(self.underexposed()? >= threshold_pct)
+        let m = self.metrics()?;
+        let verdict = m.exposure.verdict;
+        Ok(verdict == ExposureVerdict::Underexposed
+            || (!matches!(
+                verdict,
+                ExposureVerdict::IntentionalLowKey | ExposureVerdict::Silhouette
+            ) && m.underexposed_pct >= threshold_pct))
     }
     pub fn scene_class(&mut self) -> Result<SceneClass, String> {
         Ok(self.metrics()?.scene)

@@ -11,7 +11,9 @@ pub mod denoise;
 pub mod exif;
 pub mod export;
 pub mod export_sharpen;
+pub mod exposure_analysis;
 pub mod focus_analysis;
+pub(crate) mod focus_probes;
 pub mod frame_border;
 pub mod geometry;
 pub mod halation;
@@ -85,9 +87,8 @@ pub use export::{
     apply_output_sharpening_rgb16, apply_output_sharpening_rgb8, export_batch_files,
     export_photo_file, format_export_filename, output_sharpen_gain,
 };
-pub use focus_analysis::{
-    compute_exposure_analysis, compute_focus_analysis, ExposureAnalysis, FocusAnalysis,
-};
+pub use exposure_analysis::{compute_exposure_analysis, ExposureAnalysis, ExposureVerdict};
+pub use focus_analysis::{compute_focus_analysis, FocusAnalysis, FocusVerdict};
 pub use frame_border::{
     apply_frame_border_dynamic, apply_frame_border_u16, apply_frame_border_u8, border_mat_rgb,
     compute_border_padding, format_exif_mat_caption,
