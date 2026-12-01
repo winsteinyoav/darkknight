@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { Aperture, ChevronDown, ChevronRight, RotateCcw, Sparkles, Wand2 } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Aperture, ChevronDown, ChevronRight, RotateCcw, Sparkles, Upload, Wand2 } from "lucide-react";
 import {
   DEFAULT_LENS_CORRECTIONS,
   LENS_SLIDER_SPECS,
@@ -15,7 +15,13 @@ import {
 import { useCatalog } from "../store/CatalogContext";
 import { useOptionalViewport } from "../store/ViewportContext";
 import { detectVerticalKeystone } from "../engine/autoStraighten";
-import { matchLensProfile } from "../engine/lensProfiles";
+import {
+  ensureLensfunDbLoaded,
+  getAllLensProfiles,
+  importLensfunXml,
+  isLensfunDbLoaded,
+  matchLensProfile,
+} from "../engine/lensProfiles";
 import { computeLensAutoScale } from "../engine/lensWatermarkMath";
 import { getSourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
 import { PrecisionSlider } from "./PrecisionSlider";
@@ -68,9 +74,32 @@ const OpticalProfileHeader: React.FC<OpticalProfileHeaderProps> = ({
   onApplyProfile,
   onResetAll,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [catalogVersion, setCatalogVersion] = useState<number>(0);
+  const [catalogCount, setCatalogCount] = useState<number>(() => getAllLensProfiles().length);
+  const [dbLoaded, setDbLoaded] = useState<boolean>(() => isLensfunDbLoaded());
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void ensureLensfunDbLoaded()
+      .then((total) => {
+        if (!active) return;
+        setCatalogCount(total);
+        setDbLoaded(true);
+        setCatalogVersion((v) => v + 1);
+      })
+      .catch(() => {
+        /* Fallback cleanly to the 18 curated synchronous flagship profiles */
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const matchedProfile = useMemo(
     () => matchLensProfile(lensModel, focalLength),
-    [lensModel, focalLength]
+    [lensModel, focalLength, catalogVersion]
   );
 
   const handleAutoProfile = () => {
@@ -87,11 +116,77 @@ const OpticalProfileHeader: React.FC<OpticalProfileHeaderProps> = ({
     );
   };
 
+  const handleXmlFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text =
+        typeof file.text === "function"
+          ? await file.text()
+          : await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result ?? ""));
+              reader.onerror = () => reject(reader.error);
+              reader.readAsText(file);
+            });
+      const imported = importLensfunXml(text);
+      setCatalogCount(getAllLensProfiles().length);
+      setCatalogVersion((v) => v + 1);
+      setImportStatus(
+        imported.length > 0
+          ? `Imported ${imported.length} Lensfun ${imported.length === 1 ? "profile" : "profiles"}`
+          : "No calibrated lenses found in XML"
+      );
+    } catch {
+      setImportStatus("Failed to read Lensfun XML");
+    }
+  };
+
   return (
     <>
       <div className="color-panel-toolbar">
-        <span className="color-panel-subtitle">Optical Profile</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span className="color-panel-subtitle">Optical Profile</span>
+          <span
+            data-testid="lens-catalog-count-badge"
+            className="tabular-nums"
+            title={
+              dbLoaded
+                ? `${catalogCount.toLocaleString()} calibrated optical profiles active (Curated + Worldwide Lensfun CC BY-SA 3.0)`
+                : "Loading worldwide Lensfun optical database..."
+            }
+            style={{
+              padding: "1px 5px", borderRadius: 3, background: "#1a2230",
+              border: "1px solid #2e3d56", color: "#93b4e8", fontSize: 9.5, fontWeight: 600,
+            }}
+          >
+            {dbLoaded ? `${catalogCount.toLocaleString()} lenses` : `${catalogCount}+ lenses`}
+          </span>
+        </span>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xml,text/xml,application/xml"
+            data-testid="input-import-lensfun-xml"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              void handleXmlFileChange(e);
+            }}
+          />
+          <button
+            type="button"
+            data-testid="btn-import-lensfun-xml"
+            className="color-reset-btn"
+            disabled={disabled}
+            onClick={() => fileInputRef.current?.click()}
+            title="Import custom Lensfun .xml optical calibration profile"
+            aria-label="Import Lensfun XML"
+          >
+            <Upload size={11} />
+            <span>Import .xml</span>
+          </button>
           <button
             type="button"
             data-testid="btn-auto-lens-profile"
@@ -124,6 +219,18 @@ const OpticalProfileHeader: React.FC<OpticalProfileHeaderProps> = ({
           </button>
         </div>
       </div>
+
+      {importStatus && (
+        <div
+          data-testid="lens-xml-import-status"
+          style={{
+            padding: "3px 8px", borderRadius: 3, background: "#1b241f",
+            border: "1px solid #2e4b3c", color: "#9fd6b7", fontSize: 10,
+          }}
+        >
+          {importStatus}
+        </div>
+      )}
 
       {matchedProfile && (
         <div

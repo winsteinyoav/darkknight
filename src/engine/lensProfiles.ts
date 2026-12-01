@@ -1,14 +1,16 @@
 /**
- * Milestone Sprint D15 / v0.30 — Canonical Shared 18-Lens Optical Profile DB (ARCH-065)
+ * Canonical Curated 18-Lens + Worldwide Lensfun Optical Profile DB (v0.35.0 / ARCH-065)
  *
- * Consumes `shared/lens_profiles.json` directly (shared verbatim with Rust's
- * `lens_profiles.rs`) and provides normalized fuzzy lens matching plus clamped
- * piecewise-linear focal-length interpolation for Distortion (k1 & k2), Vignette,
- * CA, and exact inscribed-frame auto-scale.
+ * - Keeps the 18 curated flagship profiles synchronous (`shared/lens_profiles.json`)
+ *   with zero main-bundle bloat.
+ * - Lazily code-splits and indexes the worldwide Lensfun optical catalog
+ *   (`shared/lensfun_db.json`) via `ensureLensfunDbLoaded()`.
+ * - Supports user-imported custom Lensfun `.xml` calibrations via `importLensfunXml()`.
  */
 
 import rawLensProfiles from "../../shared/lens_profiles.json";
 import { computeLensAutoScale } from "./lensWatermarkMath";
+import { loadLensfunDatabase, parseLensfunXml } from "./lensfunLoader";
 
 export interface LensFocalPoint {
   focalMm: number;
@@ -50,6 +52,11 @@ export interface MatchedLensProfile {
   framingScale: number;
 }
 
+interface IndexedLensEntry {
+  entry: LensProfileEntry;
+  normPatterns: ReadonlyArray<readonly [string, string]>;
+}
+
 const DB = rawLensProfiles as LensProfilesDatabase;
 
 export const LENS_PROFILES_VERSION: string = DB.version;
@@ -65,6 +72,85 @@ const cleanInt = (value: number): number => {
   const rounded = Math.round(value);
   return rounded === 0 ? 0 : rounded;
 };
+
+function indexEntry(entry: LensProfileEntry): IndexedLensEntry {
+  const normPatterns: Array<readonly [string, string]> = [];
+  for (const raw of entry.matchPatterns) {
+    const norm = normalizeLensName(raw);
+    if (norm) {
+      normPatterns.push([norm, stripSpaces(norm)]);
+    }
+  }
+  return { entry, normPatterns };
+}
+
+const CURATED_INDEXED: readonly IndexedLensEntry[] = BUILTIN_LENS_PROFILES.map(indexEntry);
+
+let lensfunLoaded = false;
+let lensfunProfiles: LensProfileEntry[] = [];
+let lensfunIndexed: IndexedLensEntry[] = [];
+let customProfiles: LensProfileEntry[] = [];
+let customIndexed: IndexedLensEntry[] = [];
+
+/** Returns `true` once the lazy worldwide Lensfun database chunk has been loaded. */
+export function isLensfunDbLoaded(): boolean {
+  return lensfunLoaded;
+}
+
+/** Returns the number of loaded worldwide Lensfun profiles (0 until lazily loaded). */
+export function getLensfunProfileCount(): number {
+  return lensfunProfiles.length;
+}
+
+/**
+ * Lazily loads the code-split worldwide Lensfun optical catalog (`shared/lensfun_db.json`)
+ * and pre-indexes match patterns once for sub-millisecond lookups.
+ * Returns the total number of active optical profiles across all tiers.
+ */
+export async function ensureLensfunDbLoaded(): Promise<number> {
+  if (!lensfunLoaded) {
+    const loaded = await loadLensfunDatabase();
+    if (!lensfunLoaded) {
+      lensfunProfiles = loaded;
+      lensfunIndexed = loaded.map(indexEntry);
+      lensfunLoaded = true;
+    }
+  }
+  return customProfiles.length + BUILTIN_LENS_PROFILES.length + lensfunProfiles.length;
+}
+
+/**
+ * Returns all currently active optical profiles (custom XML + 18 curated flagship +
+ * loaded worldwide Lensfun catalog).
+ */
+export function getAllLensProfiles(): readonly LensProfileEntry[] {
+  return [...customProfiles, ...BUILTIN_LENS_PROFILES, ...lensfunProfiles];
+}
+
+/**
+ * Parses and registers user-supplied Lensfun `.xml` calibration profiles in memory.
+ * Imported custom profiles take priority over built-in profiles on match.
+ */
+export function importLensfunXml(xmlText: string): LensProfileEntry[] {
+  const parsed = parseLensfunXml(xmlText);
+  if (parsed.length === 0) return [];
+  const byId = new Map<string, LensProfileEntry>();
+  for (const existing of customProfiles) {
+    byId.set(existing.id, existing);
+  }
+  for (const entry of parsed) {
+    byId.set(entry.id, entry);
+  }
+  customProfiles = Array.from(byId.values());
+  customIndexed = customProfiles.map(indexEntry);
+  return parsed;
+}
+
+/** Clears all user-imported custom XML lens profiles (used for resets & tests). */
+export function clearCustomLensProfiles(): void {
+  customProfiles = [];
+  customIndexed = [];
+}
 
 /** Concise label for the Develop Lens Corrections badge (e.g. "Canon RF-S 18-45mm"). */
 export function formatShortLensName(displayName: string): string {
@@ -143,10 +229,51 @@ function attenuateVignetteForAperture(
   return cleanInt(vignette * factor);
 }
 
+function findBestIndexedMatch(
+  indexed: readonly IndexedLensEntry[],
+  normalized: string,
+  compact: string
+): LensProfileEntry | null {
+  let bestEntry: LensProfileEntry | null = null;
+  let bestLen = -1;
+  for (let i = 0; i < indexed.length; i++) {
+    const item = indexed[i];
+    const pats = item.normPatterns;
+    for (let j = 0; j < pats.length; j++) {
+      const pat = pats[j][0];
+      const patCompact = pats[j][1];
+      if (normalized.includes(pat) || compact.includes(patCompact)) {
+        if (pat.length > bestLen) {
+          bestLen = pat.length;
+          bestEntry = item.entry;
+        }
+      }
+    }
+  }
+  return bestEntry;
+}
+
+function findFirstIndexedMatch(
+  indexed: readonly IndexedLensEntry[],
+  normalized: string,
+  compact: string
+): LensProfileEntry | null {
+  for (let i = 0; i < indexed.length; i++) {
+    const item = indexed[i];
+    const pats = item.normPatterns;
+    for (let j = 0; j < pats.length; j++) {
+      if (normalized.includes(pats[j][0]) || compact.includes(pats[j][1])) {
+        return item.entry;
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Matches an EXIF lens model string against `BUILTIN_LENS_PROFILES` and
- * computes clamped piecewise-linear optical corrections at `focalLengthMm`
- * with optional aperture vignette attenuation and aspect-aware framing scale.
+ * Matches an EXIF lens model string across custom imported XML profiles,
+ * the 18 curated flagship profiles, and the lazily loaded worldwide Lensfun catalog,
+ * computing clamped piecewise-linear optical corrections at `focalLengthMm`.
  */
 export function matchLensProfile(
   lensModel: string | null | undefined,
@@ -158,12 +285,15 @@ export function matchLensProfile(
   if (!normalized) return null;
   const compact = stripSpaces(normalized);
 
-  const matched = BUILTIN_LENS_PROFILES.find((entry) =>
-    entry.matchPatterns.some((pattern) => {
-      const normPat = normalizeLensName(pattern);
-      return normalized.includes(normPat) || compact.includes(stripSpaces(normPat));
-    })
-  );
+  const matched =
+    (customIndexed.length > 0
+      ? findBestIndexedMatch(customIndexed, normalized, compact)
+      : null) ??
+    findFirstIndexedMatch(CURATED_INDEXED, normalized, compact) ??
+    (lensfunIndexed.length > 0
+      ? findBestIndexedMatch(lensfunIndexed, normalized, compact)
+      : null);
+
   if (!matched || matched.focalPoints.length === 0) return null;
 
   const resolvedFocal =

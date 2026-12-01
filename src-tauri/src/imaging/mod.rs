@@ -20,6 +20,7 @@ pub mod halation;
 pub mod lens;
 pub mod lens_hdr;
 pub mod lens_profiles;
+pub mod lensfun;
 pub mod lut3d;
 pub mod masks;
 pub mod mastery;
@@ -109,9 +110,10 @@ pub use lens_hdr::apply_lens_warp_f32;
 pub use lens_profiles::{
     builtin_lens_profiles, match_lens_profile, match_lens_profile_with_options,
     normalize_lens_name, parse_lens_profiles_json, resolve_builtin_lens_profile,
-    resolve_builtin_lens_profile_with_options, LensFocalPoint, LensProfileDb, LensProfileEntry,
-    ResolvedLensCorrection, BUILTIN_LENS_PROFILES_JSON,
+    resolve_builtin_lens_profile_with_options, total_builtin_lens_profile_count, LensFocalPoint,
+    LensProfileDb, LensProfileEntry, ResolvedLensCorrection, BUILTIN_LENS_PROFILES_JSON,
 };
+pub use lensfun::{lensfun_profile_count, parse_lensfun_xml, LENSFUN_DB_JSON};
 pub use lut3d::{
     apply_lut3d_pixel, build_builtin_lut3d, builtin_lut3d, parse_cube_lut, resolve_active_lut3d,
     sample_lut3d_trilinear, serialize_cube_lut, Lut3dCube, ResolvedLut3d, BUILTIN_LUT_IDS,
