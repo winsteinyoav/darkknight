@@ -448,7 +448,10 @@ pub fn apply_edits_to_dynamic_image_u16(
     edits: &EditSettings,
 ) -> (Vec<u16>, u32, u32) {
     let clamped = edits.clamped();
-    let lens_img = if clamped.lens_distortion != 0.0 || clamped.lens_chromatic_aberration != 0.0 {
+    let lens_img = if clamped.lens_distortion != 0.0
+        || clamped.lens_distortion_k2 != 0.0
+        || clamped.lens_chromatic_aberration != 0.0
+    {
         apply_lens_corrections_owned(img, &clamped)
     } else {
         img

@@ -319,6 +319,7 @@ const EXTRA_SLIDER_LABELS: Partial<Record<EditSettingKey, string>> = {
   sharpness: "Sharpness",
   grainAmount: "Film Grain",
   lensDistortion: "Distortion",
+  lensDistortionK2: "2nd-Order Distortion (k2)",
   lensChromaticAberration: "Chromatic Aberration",
   lensDefringe: "Defringe",
   lensVignette: "Lens Vignette",

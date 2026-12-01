@@ -43,7 +43,8 @@ use crate::models::ExportFormat;
 use crate::raw;
 
 pub use auto_adjust::{
-    compute_auto_adjust, compute_auto_adjust_dynamic, compute_auto_tone, AutoAdjustOutput,
+    compute_auto_adjust, compute_auto_adjust_dynamic, compute_auto_adjust_styled,
+    compute_auto_adjust_styled_dynamic, compute_auto_tone, AutoAdjustOutput, AutoStyle,
 };
 pub use bw_mix::apply_bw_mix;
 pub use cache::{
@@ -98,8 +99,8 @@ pub use halation::{
 };
 pub use lens::{
     apply_edge_gated_defringe_f32, apply_edge_gated_defringe_u8, apply_lens_color_px,
-    apply_lens_corrections, apply_lens_defringe_v2_px, apply_lens_vignette_px, defringe_radius_px,
-    warp_lens_uv,
+    apply_lens_corrections, apply_lens_defringe_v2_px, apply_lens_vignette_px,
+    compute_lens_auto_scale, defringe_radius_px, warp_lens_uv, warp_lens_uv_optical,
 };
 pub use lens_profiles::{
     builtin_lens_profiles, match_lens_profile, normalize_lens_name, parse_lens_profiles_json,

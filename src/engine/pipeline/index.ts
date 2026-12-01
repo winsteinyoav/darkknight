@@ -285,6 +285,7 @@ export function applyFullPipelineToRgba(
   const hasLensAny =
     !showBefore &&
     (Math.abs(edits.lensDistortion) > 1e-4 ||
+      Math.abs(edits.lensDistortionK2) > 1e-4 ||
       Math.abs(edits.lensChromaticAberration) > 1e-4 ||
       edits.lensDefringe > 1e-4 ||
       Math.abs(edits.lensVignette) > 1e-4);

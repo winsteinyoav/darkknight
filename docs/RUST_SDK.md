@@ -80,7 +80,9 @@ use darkknight_lib::sdk::{
 | `stack_group` | `stack_group(&mut self, photo_ids: &[&str]) -> Result<String, SdkError>` | Group photo IDs into a collapsible DarkKnight Desktop photo stack (first ID becomes the stack cover). |
 | `dry_run_summary` | `dry_run_summary(&self) -> DryRunSummary` | Compute a complete diff summary of staged picks, rejects, ratings, edits, stacks, and removals without touching SQLite. |
 | `commit` | `commit(&mut self) -> Result<CommitSummary, SdkError>` | Atomically persist all staged metadata, culling flags, stacks, removals, and non-destructive edits to SQLite. |
-| `export_xmp_sidecars` | `export_xmp_sidecars(&self) -> Result<usize, SdkError>` | Write `.xmp` sidecar files alongside source photos in parallel (`rayon`) for cross-tool archival portability. |
+| `export_xmp_sidecars` | `export_xmp_sidecars(&self) -> Result<usize, String>` | Write `.xmp` sidecar files alongside source photos in parallel (`rayon`) for cross-tool archival portability. |
+| `export_picked` | `export_picked(&self, output_dir, BatchExportConfig) -> Result<BatchExportResult, String>` | Export every `Pick`-flagged active photo to `output_dir` in parallel (`rayon`) using DarkKnight's full non-destructive pipeline + Lanczos3 `max_edge` resize. |
+| `export_photos` | `export_photos(&self, ids: &[&str], output_dir, BatchExportConfig) -> Result<BatchExportResult, String>` | Export an arbitrary list of photo IDs in parallel (`rayon`) with deduplicated filename templates. |
 
 ### 3.2 `Photo` — Inspection & Quality Metrics
 
@@ -88,12 +90,15 @@ Metrics are lazily computed on first access and cached on the `Photo` handle (or
 
 | Method | Return / Range | Description |
 | --- | --- | --- |
-| `sharpness()` | `f32` (`0.0..=100.0`) | High-frequency focus acuity score (Laplacian / gradient energy). Higher = crisper focus. |
-| `blurriness()` | `f32` (`0.0..=100.0`) | Inverse focus score (`100.0 - sharpness()`). Higher = stronger motion blur or missed focus. |
-| `overexposed()` | `f32` (`0.0..=100.0`) | Percentage (`%`) of pixels clipped at highlight ceiling. |
-| `is_overexposed(threshold_pct)` | `bool` | Returns `true` when `overexposed() >= threshold_pct`. |
-| `underexposed()` | `f32` (`0.0..=100.0`) | Percentage (`%`) of pixels crushed at shadow floor. |
-| `is_underexposed(threshold_pct)` | `bool` | Returns `true` when `underexposed() >= threshold_pct`. |
+| `sharpness()` / `subject_sharpness()` | `Result<f64, String>` (`0.0..=100.0`) | Bokeh-aware, noise-compensated focus acuity score (8×8 tiled Sobel + Laplacian). `subject_sharpness()` isolates the sharpest salient subject tiles. |
+| `blurriness()` / `is_blurry(thresh)` | `Result<f64, String>` / `Result<bool, String>` | Inverse focus score (`100.0 - sharpness()`) and threshold helper. |
+| `motion_blur()` / `has_shallow_dof()` | `Result<f64, String>` / `Result<bool, String>` | Directional gradient anisotropy score and shallow depth-of-field (bokeh) detector. |
+| `focus_analysis()` / `exposure_analysis()` | `Result<FocusAnalysis, String>` / `Result<ExposureAnalysis, String>` | Complete structured focus diagnostics (peak tile, bokeh fraction, motion blur) and exposure diagnostics (contiguous blown highlights vs specular glints, crushed shadows, DR stops). |
+| `overexposed()` / `blown_highlights()` | `Result<f64, String>` (`0.0..=100.0`) | Highlight clipping percentage and contiguous blown-highlight percentage (excluding isolated specular glints). |
+| `is_overexposed(threshold_pct)` | `Result<bool, String>` | Returns `true` when `overexposed() >= threshold_pct`. |
+| `underexposed()` / `crushed_shadows()` | `Result<f64, String>` (`0.0..=100.0`) | Deep crushed-shadow percentage (`luma <= 5 && max <= 8`). |
+| `is_underexposed(threshold_pct)` | `Result<bool, String>` | Returns `true` when `underexposed() >= threshold_pct`. |
+| `dynamic_range_stops()` | `Result<f64, String>` | Estimated usable dynamic range span in photographic stops. |
 | `brightness()` | `f32` | Mean Rec.709 perceived luminance of the frame. |
 | `contrast_score()` | `f32` | Tonal spread / dynamic contrast metric across the frame. |
 | `noise_level()` | `f32` | High-frequency flat-patch sensor noise estimate (useful alongside EXIF ISO). |
@@ -113,7 +118,8 @@ All mutating methods stage changes cleanly in memory and support method chaining
 | --- | --- | --- |
 | **Flags & Ratings** | `pick()`, `reject()`, `unflag()`, `rate(0..=5)` | Set DarkKnight culling flags (`Pick` / `Reject` / `None`) and 0–5 star ratings. |
 | **Organization** | `set_color_label(ColorLabel)`, `tag(&str)`, `untag(&str)`, `remove_from_catalog()` | Assign color labels (`None`/`Red`/`Yellow`/`Green`/`Blue`/`Purple`), manage keywords, or stage catalog removal (never deletes files on disk). |
-| **Auto Develop** | `auto_adjust(strength)`, `auto_tone()`, `auto_lens_profile()` | Run DarkKnight's 2D scene-aware auto enhance (`strength` `0.0..=1.5`), auto tonal balance, or automatic camera/lens optical profile matching from the shared 12-lens DB. |
+| **Auto Develop** | `auto_adjust(strength)`, `auto_adjust_with_style(strength, AutoStyle)`, `auto_tone()`, `auto_lens_profile()` | Run DarkKnight's scene-aware auto enhance (`Balanced`/`Natural`/`Vivid`/`Filmic`/`Portrait`, `strength` `0.0..=1.5`), auto tonal balance, or manufacturer optical profile matching (`k1`/`k2` + Constrain Crop) from the shared 18-lens DB. |
+| **Optical Lens** | `lens_distortion` / `set_lens_distortion`, `lens_distortion_k2` / `set_lens_distortion_k2`, `lens_constrain_crop` / `set_lens_constrain_crop` | Aspect-normalized Brown-Conrady `k1`/`k2` radial distortion correction and automatic Constrain Crop framing scale. |
 | **Tone & Presence** | `exposure` / `set_exposure`, `contrast` / `set_contrast`, `highlights` / `set_highlights`, `shadows` / `set_shadows`, `whites` / `set_whites`, `blacks` / `set_blacks`, `texture` / `set_texture`, `clarity` / `set_clarity`, `dehaze` / `set_dehaze` | Direct typed getters & clamped setters matching the exact Develop slider ranges. |
 | **Color & Film** | `temperature` / `set_temperature`, `tint` / `set_tint`, `vibrance` / `set_vibrance`, `saturation` / `set_saturation`, `halation_amount` / `set_halation_amount`, `apply_lut(id, intensity)` | White balance, color intensity, 35mm physical film halation bloom, and built-in or `.cube` 3D LUT application (`0..=100` intensity). |
 | **Noise Reduction** | `noise_reduction` / `set_noise_reduction`, `night_denoise` / `set_night_denoise` | Standard luminance/color denoise and star-preserving Patch-NLM Night Denoise. |

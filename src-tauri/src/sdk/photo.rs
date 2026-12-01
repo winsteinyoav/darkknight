@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use image::imageops::FilterType;
 use image::DynamicImage;
 
-use crate::imaging::auto_adjust::{compute_auto_adjust_dynamic, compute_auto_tone};
+use crate::imaging::auto_adjust::{
+    compute_auto_adjust_styled_dynamic, compute_auto_tone, AutoStyle,
+};
 use crate::imaging::focus_analysis::{ExposureAnalysis, FocusAnalysis};
 use crate::imaging::lens_profiles::ResolvedLensCorrection;
 use crate::imaging::photo_metrics::{
@@ -334,12 +336,21 @@ impl Photo {
         self
     }
 
-    /// Runs scene-aware auto-adjust (`strength` `0.0..=1.5`) and returns the detected [`SceneClass`].
+    /// Runs scene-aware auto-adjust (`strength` `0.0..=1.5`, [`AutoStyle::Balanced`]) and returns the detected [`SceneClass`].
     pub fn auto_adjust(&mut self, strength: f64) -> Result<SceneClass, String> {
+        self.auto_adjust_with_style(strength, AutoStyle::Balanced)
+    }
+
+    /// Runs scene-aware auto-adjust with a photographic [`AutoStyle`] (`Balanced`, `Natural`, `Vivid`, `Filmic`, `Portrait`).
+    pub fn auto_adjust_with_style(
+        &mut self,
+        strength: f64,
+        style: AutoStyle,
+    ) -> Result<SceneClass, String> {
         let img = self.load_analysis_image()?;
         self.cached_dhash
             .get_or_insert_with(|| compute_dhash_image(&img));
-        let output = compute_auto_adjust_dynamic(&img, &self.record.edits, strength);
+        let output = compute_auto_adjust_styled_dynamic(&img, &self.record.edits, strength, style);
         self.record.edits = output.edits.clamped();
         self.cached_metrics = Some(output.metrics);
         Ok(output.scene)
@@ -359,9 +370,33 @@ impl Photo {
             self.record.exif.focal_length,
         )?;
         self.record.edits.lens_distortion = resolved.lens_distortion;
+        self.record.edits.lens_distortion_k2 = resolved.lens_distortion_k2;
         self.record.edits.lens_vignette = resolved.lens_vignette;
         self.record.edits.lens_chromatic_aberration = resolved.lens_chromatic_aberration;
+        self.record.edits.lens_constrain_crop = true;
         Some(resolved)
+    }
+
+    pub fn lens_distortion(&self) -> f64 {
+        self.record.edits.lens_distortion
+    }
+    pub fn set_lens_distortion(&mut self, value: f64) -> &mut Self {
+        self.record.edits.lens_distortion = clamp_slider(value, -100.0, 100.0);
+        self
+    }
+    pub fn lens_distortion_k2(&self) -> f64 {
+        self.record.edits.lens_distortion_k2
+    }
+    pub fn set_lens_distortion_k2(&mut self, value: f64) -> &mut Self {
+        self.record.edits.lens_distortion_k2 = clamp_slider(value, -100.0, 100.0);
+        self
+    }
+    pub fn lens_constrain_crop(&self) -> bool {
+        self.record.edits.lens_constrain_crop
+    }
+    pub fn set_lens_constrain_crop(&mut self, enabled: bool) -> &mut Self {
+        self.record.edits.lens_constrain_crop = enabled;
+        self
     }
 
     pub fn apply_lut(&mut self, lut_id: &str, intensity: f64) -> &mut Self {
