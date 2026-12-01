@@ -27,7 +27,7 @@
       "id": "canon-rfs-10-18",
       "mount": "Canon RF-S",
       "displayName": "Canon RF-S 10-18mm F4.5-6.3 IS STM",
-      "matchPatterns": ["rf-s10-18", "rf-s 10-18", "10-18mm"],
+      "matchPatterns": ["rf-s10-18", "rf-s 10-18", "rf-s 10-18mm"],
       "focalPoints": [
         { "focalMm": 10, "distortion": -44, "distortionK2": 16, "vignette": 44, "chromaticAberration": 18 },
         { "focalMm": 14, "distortion": -22, "distortionK2": 8, "vignette": 30, "chromaticAberration": 12 },
@@ -38,7 +38,7 @@
       "id": "canon-rfs-18-150",
       "mount": "Canon RF-S",
       "displayName": "Canon RF-S 18-150mm F3.5-6.3 IS STM",
-      "matchPatterns": ["rf-s18-150", "rf-s 18-150", "18-150mm"],
+      "matchPatterns": ["rf-s18-150", "rf-s 18-150", "rf-s 18-150mm"],
       "focalPoints": [
         { "focalMm": 18, "distortion": -34, "distortionK2": 10, "vignette": 36, "chromaticAberration": 16 },
         { "focalMm": 50, "distortion": 6, "distortionK2": -2, "vignette": 20, "chromaticAberration": 8 },
@@ -147,7 +147,7 @@
       "id": "canon-rf-24-105-stm",
       "mount": "Canon RF",
       "displayName": "Canon RF 24-105mm F4-7.1 IS STM",
-      "matchPatterns": ["rf24-105mm f4-7.1", "rf 24-105mm f4-7.1", "rf24-105", "rf 24-105"],
+      "matchPatterns": ["rf24-105mm f4-7.1", "rf 24-105mm f4-7.1", "rf 24-105mm f/4-7.1"],
       "focalPoints": [
         { "focalMm": 24, "distortion": -34, "distortionK2": 12, "vignette": 38, "chromaticAberration": 14 },
         { "focalMm": 50, "distortion": 6, "distortionK2": -2, "vignette": 20, "chromaticAberration": 8 },
@@ -169,7 +169,7 @@
       "id": "sigma-rfs-18-50-28",
       "mount": "Sigma RF-S / E",
       "displayName": "SIGMA 18-50mm F2.8 DC DN | C",
-      "matchPatterns": ["18-50mm f2.8 dc dn", "sigma 18-50", "18-50mm f/2.8"],
+      "matchPatterns": ["18-50mm f2.8 dc dn", "18-50mm f/2.8 dc dn", "sigma 18-50"],
       "focalPoints": [
         { "focalMm": 18, "distortion": -30, "distortionK2": 10, "vignette": 34, "chromaticAberration": 12 },
         { "focalMm": 30, "distortion": -6, "distortionK2": 2, "vignette": 22, "chromaticAberration": 6 },

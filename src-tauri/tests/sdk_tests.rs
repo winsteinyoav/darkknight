@@ -2,9 +2,24 @@ use std::path::Path;
 
 use chrono::Utc;
 use darkknight_lib::db::CatalogDb;
-use darkknight_lib::models::{ColorLabel, EditSettings, ExifData, Flag, PhotoRecord};
-use darkknight_lib::sdk::{BatchExportConfig, Catalog, ExportConfig, SimilarityConfig};
-use image::{ImageBuffer, Rgb, RgbImage};
+use darkknight_lib::imaging::cr3::build_synthetic_cr3_fixture;
+use darkknight_lib::imaging::lens::warp_lens_uv_optical;
+use darkknight_lib::imaging::lens_profiles::resolve_builtin_lens_profile;
+use darkknight_lib::imaging::perceptual_hash::{
+    compute_fingerprint_image, fingerprint_chroma_distance, fingerprint_hamming_distance,
+};
+use darkknight_lib::imaging::{
+    apply_edits_to_dynamic_image_u16, apply_edits_to_image_owned, encode_image_for_format,
+    upscale_image_super_res,
+};
+use darkknight_lib::models::{
+    ColorLabel, EditSettings, ExifData, ExportFormat, Flag, PhotoRecord, SuperResScale,
+    SuperResolutionOptions,
+};
+use darkknight_lib::sdk::{
+    BatchExportConfig, Catalog, ExportConfig, SimilarGroupKind, SimilarityConfig,
+};
+use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use tempfile::TempDir;
 
 fn write_png(path: &Path, img: &RgbImage) {
@@ -588,4 +603,524 @@ fn sdk_export_config_with_max_edge_and_catalog_export_picked() {
         .expect("export_photos duplicate ids");
     assert_eq!(dup_res.succeeded_count, 2);
     assert_ne!(dup_res.items[0].file_name, dup_res.items[1].file_name);
+}
+
+fn seed_photo_record(
+    db: &CatalogDb,
+    id: &str,
+    path: &Path,
+    width: u32,
+    height: u32,
+    format: &str,
+    captured_at: Option<&str>,
+) {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("photo.png")
+        .to_string();
+    let folder_path = path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let rec = PhotoRecord {
+        id: id.to_string(),
+        file_path: path.to_string_lossy().to_string(),
+        file_name,
+        folder_path,
+        width,
+        height,
+        file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        format: format.to_string(),
+        captured_at: captured_at.map(str::to_string),
+        imported_at: Utc::now().to_rfc3339(),
+        rating: 0,
+        flag: Flag::None,
+        color_label: ColorLabel::None,
+        exif: ExifData::default(),
+        edits: EditSettings::default(),
+        is_virtual_copy: false,
+        parent_photo_id: None,
+        copy_name: None,
+        keywords: Vec::new(),
+        iptc: None,
+        stack_id: None,
+        stack_order: 0,
+    };
+    assert!(db.insert_photo_if_new(&rec).expect("insert seeded photo"));
+}
+
+#[test]
+fn sdk_v31_low_entropy_night_and_sky_frames_do_not_collide() {
+    let dir = TempDir::new().expect("tempdir");
+
+    // Two unrelated dark night frames with tiny noise + stars in completely different spots.
+    let mut night_a = ImageBuffer::from_pixel(96, 96, Rgb([10, 12, 18]));
+    night_a.put_pixel(15, 20, Rgb([220, 220, 230]));
+    night_a.put_pixel(70, 60, Rgb([200, 200, 210]));
+
+    let mut night_b = ImageBuffer::from_pixel(96, 96, Rgb([11, 13, 19]));
+    night_b.put_pixel(80, 12, Rgb([230, 225, 220]));
+    night_b.put_pixel(22, 82, Rgb([210, 210, 220]));
+
+    // Two unrelated clear blue sky frames.
+    let sky_a = ImageBuffer::from_fn(96, 96, |_x, y| {
+        let g = (155 + (y / 16)) as u8;
+        Rgb([112, g, 220])
+    });
+    let sky_b = ImageBuffer::from_fn(96, 96, |x, _y| {
+        let g = (158 + (x / 16)) as u8;
+        Rgb([115, g, 222])
+    });
+
+    assert!(compute_fingerprint_image(&DynamicImage::ImageRgb8(night_a.clone())).is_low_entropy());
+    assert!(compute_fingerprint_image(&DynamicImage::ImageRgb8(night_b.clone())).is_low_entropy());
+    assert!(compute_fingerprint_image(&DynamicImage::ImageRgb8(sky_a.clone())).is_low_entropy());
+    assert!(compute_fingerprint_image(&DynamicImage::ImageRgb8(sky_b.clone())).is_low_entropy());
+
+    write_png(&dir.path().join("night_a.png"), &night_a);
+    write_png(&dir.path().join("night_b.png"), &night_b);
+    write_png(&dir.path().join("sky_a.png"), &sky_a);
+    write_png(&dir.path().join("sky_b.png"), &sky_b);
+
+    let mut catalog = Catalog::from_folder(dir.path()).expect("from_folder");
+    let groups = catalog
+        .similar_photo_iteration(SimilarityConfig::default())
+        .expect("similar_photo_iteration");
+    assert!(
+        groups.is_empty(),
+        "low-entropy dark night & clear sky frames must never collide (got {} groups)",
+        groups.len()
+    );
+}
+
+#[test]
+fn sdk_v31_timelapse_complete_linkage_prevents_chaining() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+
+    // 8 timelapse frames taken 2s apart: a bright sun drifts diagonally from top-left to bottom-right.
+    // Every consecutive pair is within Hamming <= 4 (chaining under naive Union-Find),
+    // while endpoints tl-0 and tl-7 are Hamming 59 >> max_diameter_hamming (12).
+    let make_timelapse_frame = |step: usize| -> RgbImage {
+        let cx = 12.0 + (step as f32) * 10.0;
+        let cy = 10.0 + (step as f32) * 6.5;
+        ImageBuffer::from_fn(96, 64, |x, y| {
+            let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            let sun = (1.0 - (d / 80.0).min(1.0)) * 230.0;
+            let v = (15.0 + sun).clamp(0.0, 255.0);
+            Rgb([v as u8, (v * 0.92) as u8, (v * 0.80) as u8])
+        })
+    };
+
+    let mut fps = Vec::new();
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        for step in 0..8usize {
+            let img = make_timelapse_frame(step);
+            fps.push(compute_fingerprint_image(&DynamicImage::ImageRgb8(
+                img.clone(),
+            )));
+            let p = dir.path().join(format!("tl_{step:02}.png"));
+            write_png(&p, &img);
+            let ts = format!("2026-05-01T12:00:{:02}Z", step * 2);
+            seed_photo_record(&db, &format!("tl-{step}"), &p, 96, 64, "png", Some(&ts));
+        }
+    }
+
+    // Confirm first and last frames are far apart while consecutive frames are close enough to chain under naive Union-Find.
+    assert!(
+        fingerprint_hamming_distance(&fps[0], &fps[7]) > 12,
+        "first and last timelapse frames must exceed diameter"
+    );
+
+    let cfg = SimilarityConfig {
+        max_hamming: 12,
+        max_diameter_hamming: 12,
+        ..SimilarityConfig::default()
+    };
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    let groups = catalog
+        .similar_photo_iteration(cfg)
+        .expect("similar_photo_iteration");
+
+    for group in &groups {
+        assert!(
+            group.max_hamming() <= cfg.max_diameter_hamming,
+            "complete-linkage violated: group {} has max_hamming {} > {}",
+            group.id(),
+            group.max_hamming(),
+            cfg.max_diameter_hamming
+        );
+        let ids = group.photo_ids();
+        assert!(
+            !(ids.contains(&"tl-0".to_string()) && ids.contains(&"tl-7".to_string())),
+            "timelapse endpoints tl-0 and tl-7 must never chain into the same cluster: {:?}",
+            ids
+        );
+    }
+}
+
+#[test]
+fn sdk_v31_golden_hour_vs_blue_hour_chroma_veto() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+
+    // Identical luminance geometry (bright top-right fading to dark bottom-left) in warm orange vs cool blue.
+    let make_colored = |warm: bool| -> RgbImage {
+        ImageBuffer::from_fn(96, 64, |x, y| {
+            let l = ((x as f32 / 95.0) * 0.55 + ((63 - y) as f32 / 63.0) * 0.45).clamp(0.1, 0.9);
+            let (r, g, b) = if warm {
+                // Warm Golden Hour orange with matched luminance
+                (l * 1.45, l * 0.95, l * 0.35)
+            } else {
+                // Cool Blue Hour twilight with matched luminance
+                (l * 0.40, l * 0.92, l * 1.60)
+            };
+            Rgb([
+                (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ])
+        })
+    };
+
+    let golden = make_colored(true);
+    let blue = make_colored(false);
+    let fp_gold = compute_fingerprint_image(&DynamicImage::ImageRgb8(golden.clone()));
+    let fp_blue = compute_fingerprint_image(&DynamicImage::ImageRgb8(blue.clone()));
+    assert!(
+        fingerprint_chroma_distance(&fp_gold, &fp_blue) > 0.14,
+        "golden vs blue hour chroma distance must exceed 0.14"
+    );
+
+    let p_gold = dir.path().join("golden.png");
+    let p_blue = dir.path().join("blue.png");
+    write_png(&p_gold, &golden);
+    write_png(&p_blue, &blue);
+
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        seed_photo_record(
+            &db,
+            "gold",
+            &p_gold,
+            96,
+            64,
+            "png",
+            Some("2026-05-01T19:00:00Z"),
+        );
+        seed_photo_record(
+            &db,
+            "blue",
+            &p_blue,
+            96,
+            64,
+            "png",
+            Some("2026-05-01T19:00:05Z"),
+        );
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    let groups_color_on = catalog
+        .similar_photo_iteration(SimilarityConfig::default())
+        .expect("color-sensitive clustering");
+    assert!(
+        groups_color_on.is_empty(),
+        "Golden Hour and Blue Hour must be vetoed when color_sensitive=true"
+    );
+
+    let groups_color_off = catalog
+        .similar_photo_iteration(SimilarityConfig {
+            color_sensitive: false,
+            ..SimilarityConfig::default()
+        })
+        .expect("color-insensitive clustering");
+    assert_eq!(
+        groups_color_off.len(),
+        1,
+        "disabling color_sensitive should allow identical-luma frames to match"
+    );
+}
+
+#[test]
+fn sdk_v31_cross_year_burst_safety_vs_exact_duplicate_detection() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("catalog.db");
+    let cache_dir = dir.path().join("cache");
+
+    // 1. Exact duplicates captured 1 year apart (must STILL cluster under default config!).
+    let dup_scene = make_gradient_frame(96, 64, 10);
+    let p_dup_25 = dir.path().join("dup_2025.png");
+    let p_dup_26 = dir.path().join("dup_2026.png");
+    write_png(&p_dup_25, &dup_scene);
+    write_png(&p_dup_26, &dup_scene);
+
+    // 2. Moderately similar burst pair (Hamming == 8) captured 1 year apart (must NOT cluster!).
+    let make_shifted = |cx: f32| -> RgbImage {
+        ImageBuffer::from_fn(96, 64, |x, y| {
+            let base = 35.0 + (y as f32 / 63.0) * 110.0 + (x as f32 / 95.0) * 40.0;
+            let d = ((x as f32 - cx).powi(2) + (y as f32 - 30.0).powi(2)).sqrt();
+            let blob = (1.0 - (d / 24.0).min(1.0)) * 150.0;
+            let v = (base + blob).clamp(0.0, 255.0) as u8;
+            Rgb([v, v.saturating_sub(10), v.saturating_sub(20)])
+        })
+    };
+    let burst_a = make_shifted(36.0);
+    let burst_b = make_shifted(48.0);
+    let dist = fingerprint_hamming_distance(
+        &compute_fingerprint_image(&DynamicImage::ImageRgb8(burst_a.clone())),
+        &compute_fingerprint_image(&DynamicImage::ImageRgb8(burst_b.clone())),
+    );
+    assert!(
+        (4..=10).contains(&dist),
+        "expected burst pair Hamming in 4..=10, got {dist}"
+    );
+    let p_b25 = dir.path().join("burst_2025.png");
+    let p_b26 = dir.path().join("burst_2026.png");
+    write_png(&p_b25, &burst_a);
+    write_png(&p_b26, &burst_b);
+
+    {
+        let db = CatalogDb::open(&db_path).expect("open db");
+        seed_photo_record(
+            &db,
+            "dup-25",
+            &p_dup_25,
+            96,
+            64,
+            "png",
+            Some("2025-05-01T10:00:00Z"),
+        );
+        seed_photo_record(
+            &db,
+            "dup-26",
+            &p_dup_26,
+            96,
+            64,
+            "png",
+            Some("2026-05-01T10:00:00Z"),
+        );
+        seed_photo_record(
+            &db,
+            "burst-25",
+            &p_b25,
+            96,
+            64,
+            "png",
+            Some("2025-06-01T10:00:00Z"),
+        );
+        seed_photo_record(
+            &db,
+            "burst-26",
+            &p_b26,
+            96,
+            64,
+            "png",
+            Some("2026-06-01T10:00:00Z"),
+        );
+    }
+
+    let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
+    let groups = catalog
+        .similar_photo_iteration(SimilarityConfig::default())
+        .expect("default similarity");
+    assert_eq!(
+        groups.len(),
+        1,
+        "only cross-year exact duplicate should group; cross-year burst must be blocked"
+    );
+    assert_eq!(groups[0].kind(), SimilarGroupKind::Duplicate);
+    let mut ids = groups[0].photo_ids();
+    ids.sort();
+    assert_eq!(ids, vec!["dup-25".to_string(), "dup-26".to_string()]);
+    drop(groups);
+
+    let dup_only = catalog
+        .similar_photo_iteration(SimilarityConfig::duplicates_only())
+        .expect("duplicates_only");
+    assert_eq!(dup_only.len(), 1);
+    assert_eq!(dup_only[0].kind(), SimilarGroupKind::Duplicate);
+}
+
+#[test]
+fn sdk_v31_best_overall_prefers_cr3_raw_and_keep_only_safe_preserves_5_star() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut scene = make_gradient_frame(96, 96, 0);
+    for y in (12..84).step_by(6) {
+        for x in (12..84).step_by(6) {
+            let p = scene.get_pixel(x, y);
+            scene.put_pixel(
+                x,
+                y,
+                Rgb([
+                    p[0].saturating_add(45),
+                    p[1].saturating_add(45),
+                    p[2].saturating_add(45),
+                ]),
+            );
+        }
+    }
+    let dyn_scene = DynamicImage::ImageRgb8(scene.clone());
+    let jpeg_bytes = encode_image_for_format(&dyn_scene, ExportFormat::Jpeg, 95).expect("jpeg");
+    let cr3_bytes = build_synthetic_cr3_fixture(false, &jpeg_bytes, &jpeg_bytes, 96, 96);
+
+    std::fs::write(dir.path().join("IMG_0001.CR3"), &cr3_bytes).expect("write cr3");
+    std::fs::write(dir.path().join("IMG_0001.JPG"), &jpeg_bytes).expect("write jpg");
+    write_png(&dir.path().join("IMG_0001_5star.png"), &scene);
+    write_png(
+        &dir.path().join("IMG_0001_soft.png"),
+        &box_blur_rgb(&scene, 3),
+    );
+
+    let mut catalog = Catalog::from_folder(dir.path()).expect("from_folder");
+    assert_eq!(catalog.len(), 4);
+
+    // Rate one copy 5 stars before culling.
+    catalog
+        .photos_mut()
+        .iter_mut()
+        .find(|p| p.file_name() == "IMG_0001_5star.png")
+        .expect("5star photo")
+        .rate(5);
+
+    let mut groups = catalog
+        .similar_photo_iteration(SimilarityConfig::default())
+        .expect("similar_photo_iteration");
+    assert_eq!(groups.len(), 1, "all 4 copies of the scene should cluster");
+    assert_eq!(groups[0].len(), 4);
+
+    let winner_id = groups[0]
+        .best_overall()
+        .expect("best_overall")
+        .id()
+        .to_string();
+    let winner_name = groups[0]
+        .photos()
+        .iter()
+        .find(|p| p.id() == winner_id)
+        .expect("winner")
+        .file_name()
+        .to_string();
+    assert_eq!(
+        winner_name, "IMG_0001.CR3",
+        "best_overall() must prefer Canon CR3 RAW over JPEG/PNG of equal scene quality"
+    );
+
+    assert!(groups[0].keep_only_safe(&winner_id, 4));
+    drop(groups);
+
+    for photo in catalog.photos() {
+        match photo.file_name() {
+            "IMG_0001.CR3" => assert_eq!(photo.flag(), Flag::Pick),
+            "IMG_0001_5star.png" => assert_ne!(
+                photo.flag(),
+                Flag::Reject,
+                "keep_only_safe must NEVER reject 5-star photos"
+            ),
+            "IMG_0001.JPG" | "IMG_0001_soft.png" => assert_eq!(photo.flag(), Flag::Reject),
+            other => panic!("unexpected photo {other}"),
+        }
+    }
+}
+
+#[test]
+fn sdk_v31_optics_monotonicity_patterns_hdr16_and_super_res() {
+    // 1. Lens monotonicity at extreme (-100, -100): warped radius must strictly increase from center to corner.
+    let mut prev_u = 0.5_f32;
+    for step in 1..=20 {
+        let u = 0.5 + 0.5 * (step as f32 / 20.0);
+        let (uw, _) = warp_lens_uv_optical(u, u, 1.5, -100.0, -100.0, false);
+        assert!(
+            uw > prev_u,
+            "corner folding detected at step {step}: uw={uw} <= prev_u={prev_u}"
+        );
+        prev_u = uw;
+    }
+
+    // 2. Tightened lens profile patterns prevent cross-lens collisions.
+    assert!(resolve_builtin_lens_profile("RF 24-105mm F4 L IS USM", Some(50.0)).is_none());
+    assert!(resolve_builtin_lens_profile("EF-S 10-18mm f/4.5-5.6 IS STM", Some(10.0)).is_none());
+    assert!(resolve_builtin_lens_profile("EF-M 18-150mm f/3.5-6.3 IS STM", Some(18.0)).is_none());
+    assert!(resolve_builtin_lens_profile("XF 18-50mm f/2.8", Some(24.0)).is_none());
+    assert_eq!(
+        resolve_builtin_lens_profile("RF24-105mm F4-7.1 IS STM", Some(50.0))
+            .expect("RF 24-105 STM")
+            .profile_id,
+        "canon-rf-24-105-stm"
+    );
+    assert_eq!(
+        resolve_builtin_lens_profile("RF-S 10-18mm F4.5-6.3 IS STM", Some(10.0))
+            .expect("RF-S 10-18")
+            .profile_id,
+        "canon-rfs-10-18"
+    );
+
+    // 3. HDR16 must NOT double-apply lens_vignette when lens_distortion is also active, and MUST run denoise.
+    let flat = RgbImage::from_pixel(48, 48, Rgb([128, 128, 128]));
+    let lens_edits = EditSettings {
+        lens_distortion: -24.0,
+        lens_vignette: 60.0,
+        ..Default::default()
+    };
+    let out8 =
+        apply_edits_to_image_owned(DynamicImage::ImageRgb8(flat.clone()), &lens_edits).into_rgb8();
+    let (out16, w16, h16) =
+        apply_edits_to_dynamic_image_u16(DynamicImage::ImageRgb8(flat), &lens_edits);
+    assert_eq!((w16, h16), (48, 48));
+    let corner8 = out8.get_pixel(1, 1)[0] as f32 / 255.0;
+    let corner16 = out16[(48 + 1) * 3] as f32 / 65_535.0;
+    assert!(
+        (corner8 - corner16).abs() <= 2.0 / 255.0,
+        "HDR16 double-vignette regression: 8-bit corner={corner8:.4}, 16-bit corner={corner16:.4}"
+    );
+
+    // Verify HDR16 denoise actively smooths high-frequency noise.
+    let noisy = ImageBuffer::from_fn(32, 32, |x, y| {
+        let n = if (x + y) % 2 == 0 { 142u8 } else { 114u8 };
+        Rgb([n, 128, 255 - n])
+    });
+    let nr_edits = EditSettings {
+        nr_luminance: 75.0,
+        nr_color: 80.0,
+        ..Default::default()
+    };
+    let (denoised16, _, _) =
+        apply_edits_to_dynamic_image_u16(DynamicImage::ImageRgb8(noisy), &nr_edits);
+    let c0 = denoised16[(16 * 32 + 16) * 3] as f32 / 65_535.0;
+    let c1 = denoised16[(16 * 32 + 17) * 3] as f32 / 65_535.0;
+    assert!(
+        (c0 - c1).abs() < (28.0 / 255.0) * 0.6,
+        "HDR16 denoise must attenuate checkerboard noise (delta={:.4})",
+        (c0 - c1).abs()
+    );
+
+    // 4. Super-Res monotonic Catmull-Rom + IBP clamp: zero overshoot on hard step edge.
+    let step = ImageBuffer::from_fn(32, 32, |x, _y| {
+        let v = if x < 16 { 51u8 } else { 204u8 };
+        Rgb([v, v, v])
+    });
+    let sr = upscale_image_super_res(
+        &DynamicImage::ImageRgb8(step),
+        &SuperResolutionOptions {
+            scale: SuperResScale::X2,
+            denoise_strength: 0.0,
+            sharpen_strength: 60.0,
+            onnx_model_path: None,
+        },
+    )
+    .expect("super_res")
+    .to_rgb8();
+    let (mut mn, mut mx) = (255u8, 0u8);
+    for x in 0..64 {
+        let v = sr.get_pixel(x, 32)[0];
+        mn = mn.min(v);
+        mx = mx.max(v);
+    }
+    assert!(
+        mn >= 50 && mx <= 205,
+        "Super-Res step edge must stay halo-free in [50, 205], got [{mn}, {mx}]"
+    );
 }

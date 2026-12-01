@@ -77,8 +77,8 @@ function computeStarEdgeProtectMap(
       const tl = ySmooth[yU + xL], tm = ySmooth[yU + x], tr = ySmooth[yU + xR];
       const ml = ySmooth[rC + xL], mr = ySmooth[rC + xR];
       const bl = ySmooth[yD + xL], bm = ySmooth[yD + x], br = ySmooth[yD + xR];
-      const gx = 0.5 * ((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl));
-      const gy = 0.5 * ((bl + 2.0 * bm + br) - (tl + 2.0 * tm + tr));
+      const gx = 0.25 * ((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl));
+      const gy = 0.25 * ((bl + 2.0 * bm + br) - (tl + 2.0 * tm + tr));
       const edgeMask = smoothstep(edgeLo, edgeHi, Math.sqrt(gx * gx + gy * gy));
       const p = Math.max(starMask, edgeMask * edgeWeight);
       protect[idx] = p > 1 ? 1 : p;

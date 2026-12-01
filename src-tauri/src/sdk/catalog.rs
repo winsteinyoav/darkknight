@@ -11,14 +11,20 @@ use rayon::prelude::*;
 
 use crate::commands::CatalogService;
 use crate::db::parse_timestamp_epoch_seconds;
-use crate::imaging::export_batch_files;
+use crate::imaging::perceptual_hash::compute_fingerprint_image;
+use crate::imaging::{
+    export_batch_files, is_cache_entry_fresh, open_dynamic_image, preview_cache_paths,
+    thumbnail_cache_path,
+};
 use crate::models::{
     BatchEditUpdateItem, BatchExportOptions, BatchExportResult, ExportBorderOptions,
     ExportColorSpace, ExportFormat, ExportWatermark, Flag, ImportFolderResult,
     OutputSharpeningOptions, PhotoRecord,
 };
 use crate::sdk::photo::Photo;
-use crate::sdk::similarity::{build_similar_groups, SimilarPhotoGroup, SimilarityConfig};
+use crate::sdk::similarity::{
+    build_similar_groups, SimilarPhotoGroup, SimilarityConfig, SimilarityEntry,
+};
 
 /// Configuration for [`Catalog::export_photos`] and [`Catalog::export_picked`].
 #[derive(Debug, Clone, PartialEq)]
@@ -286,27 +292,36 @@ impl Catalog {
         self.photos.iter_mut().find(|p| p.id() == id)
     }
 
-    /// Computes missing 64-bit dHashes via `rayon`, clusters duplicates & bursts via Union-Find,
-    /// and returns disjoint mutable [`SimilarPhotoGroup`] handles.
+    /// Computes perceptual fingerprints via `rayon`, clusters duplicates & bursts via
+    /// Bounded-Diameter Complete-Linkage Clustering, and returns disjoint mutable
+    /// [`SimilarPhotoGroup`] handles.
     pub fn similar_photo_iteration(
         &mut self,
         config: SimilarityConfig,
     ) -> Result<Vec<SimilarPhotoGroup<'_>>, String> {
         let include_rejected = config.include_rejected;
-        let entries: Vec<(usize, u64, Option<i64>)> = self
+        let cache_dir = self.service.cache_dir().to_path_buf();
+        let entries: Vec<SimilarityEntry> = self
             .photos
-            .par_iter_mut()
+            .par_iter()
             .enumerate()
             .filter_map(|(idx, photo)| {
                 if photo.is_removed() || (!include_rejected && photo.flag() == Flag::Reject) {
                     return None;
                 }
-                let hash = photo.ensure_dhash().ok()?;
-                Some((
-                    idx,
-                    hash,
-                    photo.captured_at().and_then(parse_timestamp_epoch_seconds),
-                ))
+                let src = Path::new(photo.file_path());
+                let thumb = thumbnail_cache_path(&cache_dir, photo.id());
+                let (jpg_prev, png_prev) = preview_cache_paths(&cache_dir, photo.id());
+                let img = [thumb, jpg_prev, png_prev]
+                    .iter()
+                    .find(|p| is_cache_entry_fresh(p, src))
+                    .and_then(|p| open_dynamic_image(p).ok())
+                    .or_else(|| open_dynamic_image(src).ok())?;
+                Some(SimilarityEntry {
+                    photo_index: idx,
+                    fingerprint: compute_fingerprint_image(&img),
+                    capture_epoch_secs: photo.captured_at().and_then(parse_timestamp_epoch_seconds),
+                })
             })
             .collect();
         Ok(build_similar_groups(&mut self.photos, &entries, config))

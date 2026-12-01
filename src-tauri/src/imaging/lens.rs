@@ -29,6 +29,15 @@ pub fn warp_lens_uv(u: f32, v: f32, lens_distortion: f32) -> (f32, f32) {
     (uw, vw)
 }
 
+/// Clamps `k2` so the radial derivative `f'(r) = 1 + 3*k1*r^2 + 5*k2*r^4 >= 0.15`
+/// across `r ∈ [0, 1]`, guaranteeing strictly monotonic optical mapping with zero
+/// corner folding even at extreme `(-100, -100)` slider settings.
+#[inline]
+fn clamp_monotonic_k2(k1: f32, k2: f32) -> f32 {
+    let min_k2 = (0.15 - 1.0 - 3.0 * k1) / 5.0;
+    k2.max(min_k2)
+}
+
 /// Computes the exact closed-form inscribed-rectangle auto-scale factor for
 /// aspect-normalized Brown-Conrady `1 + k1*r^2 + k2*r^4` optical distortion so
 /// zero out-of-bounds borders occur for barrel, pincushion, or mustache profiles.
@@ -58,7 +67,7 @@ pub fn compute_lens_auto_scale(aspect: f32, lens_distortion: f32, lens_distortio
     let r2_min = ax2.min(ay2);
 
     let k1 = (d1 / 100.0) * 0.30;
-    let k2 = (d2 / 100.0) * 0.14;
+    let k2 = clamp_monotonic_k2(k1, (d2 / 100.0) * 0.14);
     let poly = |r2: f32| 1.0 + k1 * r2 + k2 * r2 * r2;
 
     let mut max_poly = poly(r2_min).max(poly(1.0)).max(poly(ax2.max(ay2)));
@@ -111,7 +120,7 @@ pub fn warp_lens_uv_optical(
     let py = (sv - 0.5) * 2.0 * ay;
     let r2 = px * px + py * py;
     let k1 = (d1 / 100.0) * 0.30;
-    let k2 = (d2 / 100.0) * 0.14;
+    let k2 = clamp_monotonic_k2(k1, (d2 / 100.0) * 0.14);
     let scale = if constrain_crop {
         compute_lens_auto_scale(a, d1, d2)
     } else {
@@ -436,7 +445,7 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
     let ax = aspect * inv_diag;
     let ay = inv_diag;
     let k1 = (dist.clamp(-100.0, 100.0) / 100.0) * 0.30;
-    let k2 = (dist_k2.clamp(-100.0, 100.0) / 100.0) * 0.14;
+    let k2 = clamp_monotonic_k2(k1, (dist_k2.clamp(-100.0, 100.0) / 100.0) * 0.14);
     let auto_scale = if has_dist && constrain_crop {
         compute_lens_auto_scale(aspect, dist, dist_k2)
     } else {
@@ -484,7 +493,7 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
                     sample_bilinear_rgb(src, w, h, ch, stride, uw, vw)
                 };
 
-                let (r, g, b) = apply_lens_color_px(r, g, b, u, v, vig, inline_defringe);
+                let (r, g, b) = apply_lens_color_px(r, g, b, uw, vw, vig, inline_defringe);
                 let out_i = x * ch;
                 dst_row[out_i] = to_u8(r);
                 dst_row[out_i + 1] = to_u8(g);

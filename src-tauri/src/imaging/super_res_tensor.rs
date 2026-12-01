@@ -58,10 +58,16 @@ pub(crate) fn catmull_rom_resample(
             for (x, &(idxs, w)) in x_taps.iter().enumerate() {
                 let out_i = x * ch;
                 for c in 0..ch {
-                    out_row[out_i + c] = in_row[idxs[0] * ch + c] * w[0]
-                        + in_row[idxs[1] * ch + c] * w[1]
-                        + in_row[idxs[2] * ch + c] * w[2]
-                        + in_row[idxs[3] * ch + c] * w[3];
+                    let p0 = in_row[idxs[0] * ch + c];
+                    let p1 = in_row[idxs[1] * ch + c];
+                    let p2 = in_row[idxs[2] * ch + c];
+                    let p3 = in_row[idxs[3] * ch + c];
+                    let v = p0 * w[0] + p1 * w[1] + p2 * w[2] + p3 * w[3];
+                    out_row[out_i + c] = if clamp_unit {
+                        v.clamp(p1.min(p2), p1.max(p2))
+                    } else {
+                        v
+                    };
                 }
             }
         });
@@ -72,9 +78,13 @@ pub(crate) fn catmull_rom_resample(
             let (idxs, w) = y_taps[y];
             let rows = idxs.map(|r| &horiz[r * dst_stride..(r + 1) * dst_stride]);
             for (i, dst_slot) in out_row.iter_mut().enumerate().take(dst_stride) {
-                let v =
-                    rows[0][i] * w[0] + rows[1][i] * w[1] + rows[2][i] * w[2] + rows[3][i] * w[3];
-                *dst_slot = if clamp_unit { v.clamp(0.0, 1.0) } else { v };
+                let (r1, r2) = (rows[1][i], rows[2][i]);
+                let v = rows[0][i] * w[0] + r1 * w[1] + r2 * w[2] + rows[3][i] * w[3];
+                *dst_slot = if clamp_unit {
+                    v.clamp(r1.min(r2), r1.max(r2)).clamp(0.0, 1.0)
+                } else {
+                    v
+                };
             }
         });
     dst
@@ -205,6 +215,39 @@ fn compute_local_3x3_extrema(buf: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<
     (lo, hi)
 }
 
+/// Fast Immerkaer 3×3 Laplacian-MAD luminance noise estimator (`sigma_hat` in `[0, 1]`).
+fn estimate_luma_noise_sigma(rgb: &[f32], w: usize, h: usize) -> f32 {
+    if w < 3 || h < 3 {
+        return 0.0;
+    }
+    let lum = |x: usize, y: usize| -> f32 {
+        let i = (y * w + x) * 3;
+        0.2126 * rgb[i] + 0.7152 * rgb[i + 1] + 0.0722 * rgb[i + 2]
+    };
+    let interior = (w - 2) * (h - 2);
+    let step = ((interior / 4096) as f32).sqrt().floor().max(1.0) as usize;
+    let mut responses = Vec::with_capacity((interior / (step * step)).min(8192) + 16);
+    for y in (1..(h - 1)).step_by(step) {
+        for x in (1..(w - 1)).step_by(step) {
+            let lap = lum(x - 1, y - 1) - 2.0 * lum(x, y - 1) + lum(x + 1, y - 1)
+                - 2.0 * lum(x - 1, y)
+                + 4.0 * lum(x, y)
+                - 2.0 * lum(x + 1, y)
+                + lum(x - 1, y + 1)
+                - 2.0 * lum(x, y + 1)
+                + lum(x + 1, y + 1);
+            responses.push(lap.abs());
+        }
+    }
+    if responses.is_empty() {
+        return 0.0;
+    }
+    let mid = responses.len() / 2;
+    let (_, median, _) = responses.select_nth_unstable_by(mid, f32::total_cmp);
+    // Immerkaer 3x3 kernel L2 norm = 6.0; MAD-to-sigma factor = 1 / (6 * 0.67449) = 1 / 4.04694
+    (*median / 4.046_94).clamp(0.0, 0.5)
+}
+
 /// Structure-Tensor Anisotropic Edge-Directed `scale×` upscaler + 2-iter IBP + halo-clamped sharpening.
 pub(crate) fn upscale_tile_structure_tensor(
     orig: &[f32],
@@ -215,9 +258,16 @@ pub(crate) fn upscale_tile_structure_tensor(
 ) -> Vec<f32> {
     let (out_w, out_h) = (in_w * scale, in_h * scale);
     let (orig_lo, orig_hi) = compute_local_3x3_extrema(orig, in_w, in_h);
+    let sigma_hat = estimate_luma_noise_sigma(orig, in_w, in_h);
+    let noise_gate = 2.5 * sigma_hat * sigma_hat;
+    let aa_lo = 0.0008_f32.max(noise_gate);
+    let aa_hi = (aa_lo * 12.0).max(0.012);
+    let l1_lo = 0.001_f32.max(noise_gate);
+    let l1_hi = (l1_lo * 18.0).max(0.018);
+
     let mut hr = catmull_rom_resample(orig, (in_w, in_h), (out_w, out_h), 3, true);
 
-    // 1. Coherence-weighted along-edge anti-aliasing (eliminates diagonal jaggies)
+    // 1. Coherence-weighted along-edge anti-aliasing (noise-gated to prevent high-ISO worms)
     let t1 = compute_structure_tensor(&hr, out_w, out_h);
     let mut aa = vec![0.0f32; hr.len()];
     aa.par_chunks_mut(out_w * 3)
@@ -226,7 +276,7 @@ pub(crate) fn upscale_tile_structure_tensor(
             for x in 0..out_w {
                 let [l1, coh, nx, ny] = t1[y * out_w + x];
                 let (tx, ty) = (-ny, nx);
-                let w_aa = 0.32 * coh * smoothstep(0.0008, 0.012, l1);
+                let w_aa = 0.32 * coh * smoothstep(aa_lo, aa_hi, l1);
                 let p1 = sample_bilinear_rgb(&hr, out_w, out_h, x as f32 + tx, y as f32 + ty);
                 let p2 = sample_bilinear_rgb(&hr, out_w, out_h, x as f32 - tx, y as f32 - ty);
                 let src_i = (y * out_w + x) * 3;
@@ -237,7 +287,7 @@ pub(crate) fn upscale_tile_structure_tensor(
         });
     hr = aa;
 
-    // 2. 2-iteration Iterative Back-Projection (IBP)
+    // 2. 2-iteration Iterative Back-Projection (IBP) with per-iteration [orig_lo, orig_hi] clamping
     for _ in 0..IBP_ITERATIONS {
         let down = box_downsample_rgb(&hr, in_w, in_h, scale);
         let residual: Vec<f32> = orig
@@ -246,12 +296,25 @@ pub(crate) fn upscale_tile_structure_tensor(
             .map(|(&o, &d)| o - d)
             .collect();
         let up_res = catmull_rom_resample(&residual, (in_w, in_h), (out_w, out_h), 3, false);
-        hr.par_iter_mut()
-            .zip(up_res.par_iter())
-            .for_each(|(h_px, &r_px)| *h_px = (*h_px + IBP_GAIN * r_px).clamp(0.0, 1.0));
+        hr.par_chunks_mut(out_w * 3)
+            .zip(up_res.par_chunks(out_w * 3))
+            .enumerate()
+            .for_each(|(y, (hr_row, res_row))| {
+                let sy = (y / scale).min(in_h - 1);
+                for x in 0..out_w {
+                    let sx = (x / scale).min(in_w - 1);
+                    let (xi, oi) = (x * 3, (sy * in_w + sx) * 3);
+                    for c in 0..3 {
+                        let lo = orig_lo[oi + c].clamp(0.0, 1.0);
+                        let hi = orig_hi[oi + c].clamp(lo, 1.0);
+                        hr_row[xi + c] =
+                            (hr_row[xi + c] + IBP_GAIN * res_row[xi + c]).clamp(lo, hi);
+                    }
+                }
+            });
     }
 
-    // 3. Across-edge halo-clamped sharpening (zero ringing overshoot)
+    // 3. Across-edge halo-clamped sharpening (noise-gated, safe fallback on inverted bounds)
     let gain_base = (sharpen_strength / 100.0) * 1.45;
     let t2 = compute_structure_tensor(&hr, out_w, out_h);
     let (hr_lo, hr_hi) = compute_local_3x3_extrema(&hr, out_w, out_h);
@@ -263,7 +326,7 @@ pub(crate) fn upscale_tile_structure_tensor(
             for x in 0..out_w {
                 let sx = (x / scale).min(in_w - 1);
                 let [l1, coh, nx, ny] = t2[y * out_w + x];
-                let mask = smoothstep(0.001, 0.018, l1) * (0.4 + 0.6 * coh);
+                let mask = smoothstep(l1_lo, l1_hi, l1) * (0.4 + 0.6 * coh);
                 let p1 = sample_bilinear_rgb(&hr, out_w, out_h, x as f32 + nx, y as f32 + ny);
                 let p2 = sample_bilinear_rgb(&hr, out_w, out_h, x as f32 - nx, y as f32 - ny);
                 let (i, oi) = ((y * out_w + x) * 3, (sy * in_w + sx) * 3);
@@ -274,9 +337,17 @@ pub(crate) fn upscale_tile_structure_tensor(
                     } else {
                         hr[i + c]
                     };
-                    let lo = hr_lo[i + c].max(orig_lo[oi + c]) - HALO_EPS;
-                    let hi = hr_hi[i + c].min(orig_hi[oi + c]) + HALO_EPS;
-                    dst_row[x * 3 + c] = v.clamp(lo.max(0.0), hi.max(lo).min(1.0));
+                    let raw_lo = hr_lo[i + c].max(orig_lo[oi + c]) - HALO_EPS;
+                    let raw_hi = hr_hi[i + c].min(orig_hi[oi + c]) + HALO_EPS;
+                    let (lo, hi) = if raw_lo > raw_hi {
+                        (
+                            (orig_lo[oi + c] - HALO_EPS).max(0.0),
+                            (orig_hi[oi + c] + HALO_EPS).min(1.0),
+                        )
+                    } else {
+                        (raw_lo.max(0.0), raw_hi.min(1.0))
+                    };
+                    dst_row[x * 3 + c] = v.clamp(lo, hi.max(lo));
                 }
             }
         });
