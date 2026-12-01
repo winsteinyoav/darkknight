@@ -10,7 +10,8 @@ use crate::imaging::auto_adjust::{
 };
 use crate::imaging::exposure_analysis::{ExposureAnalysis, ExposureVerdict};
 use crate::imaging::focus_analysis::{FocusAnalysis, FocusVerdict};
-use crate::imaging::lens_profiles::ResolvedLensCorrection;
+use crate::imaging::lens_profiles::{match_lens_profile_with_options, ResolvedLensCorrection};
+use crate::imaging::lensfun::parse_lensfun_xml;
 use crate::imaging::photo_metrics::{
     analyze_dynamic_image_metrics, PhotoHistogram, PhotoMetrics, SceneClass,
 };
@@ -400,22 +401,52 @@ impl Photo {
         Ok(self)
     }
 
-    /// Matches EXIF lens + focal length + aperture + aspect ratio against DarkKnight's optical lens DB and applies corrections.
-    pub fn auto_lens_profile(&mut self) -> Option<ResolvedLensCorrection> {
-        let aspect = (self.record.width > 0 && self.record.height > 0)
-            .then(|| self.record.width as f64 / self.record.height as f64);
-        let resolved = resolve_builtin_lens_profile_with_options(
-            self.record.exif.lens.as_deref()?,
-            self.record.exif.focal_length,
-            self.record.exif.aperture,
-            aspect,
-        )?;
+    fn aspect_ratio(&self) -> Option<f64> {
+        (self.record.width > 0 && self.record.height > 0)
+            .then(|| self.record.width as f64 / self.record.height as f64)
+    }
+
+    fn apply_resolved_lens(&mut self, resolved: ResolvedLensCorrection) -> ResolvedLensCorrection {
         self.record.edits.lens_distortion = resolved.lens_distortion;
         self.record.edits.lens_distortion_k2 = resolved.lens_distortion_k2;
         self.record.edits.lens_vignette = resolved.lens_vignette;
         self.record.edits.lens_chromatic_aberration = resolved.lens_chromatic_aberration;
         self.record.edits.lens_constrain_crop = true;
-        Some(resolved)
+        resolved
+    }
+
+    /// Matches EXIF lens + focal length + aperture + aspect ratio against DarkKnight's curated + worldwide Lensfun DB and applies corrections.
+    pub fn auto_lens_profile(&mut self) -> Option<ResolvedLensCorrection> {
+        let resolved = resolve_builtin_lens_profile_with_options(
+            self.record.exif.lens.as_deref()?,
+            self.record.exif.focal_length,
+            self.record.exif.aperture,
+            self.aspect_ratio(),
+        )?;
+        Some(self.apply_resolved_lens(resolved))
+    }
+
+    /// Parses a custom Lensfun `.xml` calibration payload, matches this photo's EXIF lens,
+    /// and applies the resolved optical corrections (`k1`, `k2`, vignette, CA, constrain crop).
+    pub fn apply_lensfun_xml(
+        &mut self,
+        xml: &str,
+    ) -> Result<Option<ResolvedLensCorrection>, String> {
+        let profiles = parse_lensfun_xml(xml)?;
+        if profiles.is_empty() {
+            return Err("Lensfun XML contains zero valid calibrated lens profiles".to_string());
+        }
+        let Some(lens_name) = self.record.exif.lens.as_deref() else {
+            return Ok(None);
+        };
+        let resolved = match_lens_profile_with_options(
+            &profiles,
+            lens_name,
+            self.record.exif.focal_length,
+            self.record.exif.aperture,
+            self.aspect_ratio(),
+        );
+        Ok(resolved.map(|r| self.apply_resolved_lens(r)))
     }
 
     pub fn lens_distortion(&self) -> f64 {
