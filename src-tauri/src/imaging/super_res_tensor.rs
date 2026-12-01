@@ -215,8 +215,8 @@ fn compute_local_3x3_extrema(buf: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<
     (lo, hi)
 }
 
-/// Fast Immerkaer 3×3 Laplacian-MAD luminance noise estimator (`sigma_hat` in `[0, 1]`).
-fn estimate_luma_noise_sigma(rgb: &[f32], w: usize, h: usize) -> f32 {
+/// Fast edge-rejected Immerkaer 3×3 Laplacian-MAD luminance noise estimator (`sigma_hat` in `[0, 0.5]`).
+pub(crate) fn estimate_luma_noise_sigma(rgb: &[f32], w: usize, h: usize) -> f32 {
     if w < 3 || h < 3 {
         return 0.0;
     }
@@ -229,17 +229,35 @@ fn estimate_luma_noise_sigma(rgb: &[f32], w: usize, h: usize) -> f32 {
     let mut responses = Vec::with_capacity((interior / (step * step)).min(8192) + 16);
     for y in (1..(h - 1)).step_by(step) {
         for x in (1..(w - 1)).step_by(step) {
-            let lap = lum(x - 1, y - 1) - 2.0 * lum(x, y - 1) + lum(x + 1, y - 1)
-                - 2.0 * lum(x - 1, y)
-                + 4.0 * lum(x, y)
-                - 2.0 * lum(x + 1, y)
-                + lum(x - 1, y + 1)
-                - 2.0 * lum(x, y + 1)
-                + lum(x + 1, y + 1);
+            let (tl, tc, tr) = (lum(x - 1, y - 1), lum(x, y - 1), lum(x + 1, y - 1));
+            let (ml, mc, mr) = (lum(x - 1, y), lum(x, y), lum(x + 1, y));
+            let (bl, bc, br) = (lum(x - 1, y + 1), lum(x, y + 1), lum(x + 1, y + 1));
+            let mn = tl
+                .min(tc)
+                .min(tr)
+                .min(ml)
+                .min(mc)
+                .min(mr)
+                .min(bl)
+                .min(bc)
+                .min(br);
+            let mx = tl
+                .max(tc)
+                .max(tr)
+                .max(ml)
+                .max(mc)
+                .max(mr)
+                .max(bl)
+                .max(bc)
+                .max(br);
+            if mx - mn >= 0.45 {
+                continue;
+            }
+            let lap = tl - 2.0 * tc + tr - 2.0 * ml + 4.0 * mc - 2.0 * mr + bl - 2.0 * bc + br;
             responses.push(lap.abs());
         }
     }
-    if responses.is_empty() {
+    if responses.len() < 8 {
         return 0.0;
     }
     let mid = responses.len() / 2;
@@ -256,14 +274,33 @@ pub(crate) fn upscale_tile_structure_tensor(
     scale: usize,
     sharpen_strength: f32,
 ) -> Vec<f32> {
+    let sigma_hat = estimate_luma_noise_sigma(orig, in_w, in_h);
+    upscale_tile_structure_tensor_with_noise(orig, in_w, in_h, scale, sharpen_strength, sigma_hat)
+}
+
+#[inline]
+fn luma709(r: f32, g: f32, b: f32) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Structure-Tensor upscaler using a precomputed image-wide `sigma_hat` noise floor
+/// (ensures seamless tiled-vs-untiled parity across sky/texture boundaries).
+pub(crate) fn upscale_tile_structure_tensor_with_noise(
+    orig: &[f32],
+    in_w: usize,
+    in_h: usize,
+    scale: usize,
+    sharpen_strength: f32,
+    sigma_hat: f32,
+) -> Vec<f32> {
     let (out_w, out_h) = (in_w * scale, in_h * scale);
     let (orig_lo, orig_hi) = compute_local_3x3_extrema(orig, in_w, in_h);
-    let sigma_hat = estimate_luma_noise_sigma(orig, in_w, in_h);
-    let noise_gate = 2.5 * sigma_hat * sigma_hat;
-    let aa_lo = 0.0008_f32.max(noise_gate);
-    let aa_hi = (aa_lo * 12.0).max(0.012);
-    let l1_lo = 0.001_f32.max(noise_gate);
-    let l1_hi = (l1_lo * 18.0).max(0.018);
+    let sig2 = sigma_hat * sigma_hat;
+    let aa_lo = 0.0008_f32.max(2.5 * sig2);
+    let aa_hi = 0.012_f32.max(12.0 * sig2);
+    let l1_lo = 0.001_f32.max(2.5 * sig2);
+    let l1_hi = 0.018_f32.max(12.0 * sig2);
+    let ibp_gate = 1.4 * sigma_hat;
 
     let mut hr = catmull_rom_resample(orig, (in_w, in_h), (out_w, out_h), 3, true);
 
@@ -287,13 +324,20 @@ pub(crate) fn upscale_tile_structure_tensor(
         });
     hr = aa;
 
-    // 2. 2-iteration Iterative Back-Projection (IBP) with per-iteration [orig_lo, orig_hi] clamping
+    // 2. 2-iteration Iterative Back-Projection (IBP) with noise soft-gating & [orig_lo, orig_hi] clamping
     for _ in 0..IBP_ITERATIONS {
         let down = box_downsample_rgb(&hr, in_w, in_h, scale);
         let residual: Vec<f32> = orig
             .par_iter()
             .zip(down.par_iter())
-            .map(|(&o, &d)| o - d)
+            .map(|(&o, &d)| {
+                let r = o - d;
+                if ibp_gate > 1e-4 {
+                    r * smoothstep(0.0, ibp_gate, r.abs())
+                } else {
+                    r
+                }
+            })
             .collect();
         let up_res = catmull_rom_resample(&residual, (in_w, in_h), (out_w, out_h), 3, false);
         hr.par_chunks_mut(out_w * 3)
@@ -314,8 +358,11 @@ pub(crate) fn upscale_tile_structure_tensor(
             });
     }
 
-    // 3. Across-edge halo-clamped sharpening (noise-gated, safe fallback on inverted bounds)
+    // 3. Luminance-domain across-edge sharpening (zero diagonal RGB color fringing, 0/255 overshoot)
     let gain_base = (sharpen_strength / 100.0) * 1.45;
+    if gain_base <= 0.0 {
+        return hr;
+    }
     let t2 = compute_structure_tensor(&hr, out_w, out_h);
     let (hr_lo, hr_hi) = compute_local_3x3_extrema(&hr, out_w, out_h);
     let mut out = vec![0.0f32; hr.len()];
@@ -327,23 +374,23 @@ pub(crate) fn upscale_tile_structure_tensor(
                 let sx = (x / scale).min(in_w - 1);
                 let [l1, coh, nx, ny] = t2[y * out_w + x];
                 let mask = smoothstep(l1_lo, l1_hi, l1) * (0.4 + 0.6 * coh);
+                let (i, oi) = ((y * out_w + x) * 3, (sy * in_w + sx) * 3);
+                if mask <= 1e-5 {
+                    dst_row[x * 3..x * 3 + 3].copy_from_slice(&hr[i..i + 3]);
+                    continue;
+                }
                 let p1 = sample_bilinear_rgb(&hr, out_w, out_h, x as f32 + nx, y as f32 + ny);
                 let p2 = sample_bilinear_rgb(&hr, out_w, out_h, x as f32 - nx, y as f32 - ny);
-                let (i, oi) = ((y * out_w + x) * 3, (sy * in_w + sx) * 3);
+                let y_c = luma709(hr[i], hr[i + 1], hr[i + 2]);
+                let y_pos = luma709(p1[0], p1[1], p1[2]);
+                let y_neg = luma709(p2[0], p2[1], p2[2]);
+                let dy = (y_c - 0.5 * (y_pos + y_neg)) * gain_base * mask;
                 for c in 0..3 {
-                    let d = hr[i + c] - 0.5 * (p1[c] + p2[c]);
-                    let v = if gain_base > 0.0 {
-                        hr[i + c] + d * gain_base * mask
-                    } else {
-                        hr[i + c]
-                    };
-                    let raw_lo = hr_lo[i + c].max(orig_lo[oi + c]) - HALO_EPS;
-                    let raw_hi = hr_hi[i + c].min(orig_hi[oi + c]) + HALO_EPS;
+                    let v = hr[i + c] + dy;
+                    let raw_lo = orig_lo[oi + c].max(hr_lo[i + c] - HALO_EPS);
+                    let raw_hi = orig_hi[oi + c].min(hr_hi[i + c] + HALO_EPS);
                     let (lo, hi) = if raw_lo > raw_hi {
-                        (
-                            (orig_lo[oi + c] - HALO_EPS).max(0.0),
-                            (orig_hi[oi + c] + HALO_EPS).min(1.0),
-                        )
+                        (orig_lo[oi + c].max(0.0), orig_hi[oi + c].min(1.0))
                     } else {
                         (raw_lo.max(0.0), raw_hi.min(1.0))
                     };

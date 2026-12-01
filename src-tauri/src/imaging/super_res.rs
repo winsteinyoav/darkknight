@@ -7,7 +7,10 @@ use image::{DynamicImage, RgbImage, RgbaImage};
 use rayon::prelude::*;
 
 use crate::imaging::denoise;
-use crate::imaging::super_res_tensor::{catmull_rom_resample, upscale_tile_structure_tensor};
+use crate::imaging::super_res_tensor::{
+    catmull_rom_resample, estimate_luma_noise_sigma, upscale_tile_structure_tensor,
+    upscale_tile_structure_tensor_with_noise,
+};
 use crate::models::{OnnxModelInfo, SuperResolutionOptions};
 
 const INV_255: f32 = 1.0 / 255.0;
@@ -90,18 +93,25 @@ pub fn plan_tiles(
     tiles
 }
 
-/// 1D raised-cosine feather weight `0.5 * (1 - cos(PI * clamp(d / overlap, 0, 1)))`.
+#[inline]
+fn apron_raised_cosine(dist: f32, overlap: usize) -> f32 {
+    let apron = (overlap / 4) as f32;
+    let span = (overlap as f32 - 2.0 * apron).max(1.0);
+    let t = ((dist - apron) / span).clamp(0.0, 1.0);
+    0.5 * (1.0 - (PI * t).cos())
+}
+
+/// 1D raised-cosine feather weight with a zero-weight outer apron (`apron = overlap / 4`)
+/// shielding clamped tile borders while preserving exact partition of unity across overlaps.
 #[inline]
 pub fn raised_cosine_weight(local_idx: usize, size: usize, f_start: usize, f_end: usize) -> f32 {
     let mut w = 1.0_f32;
     if f_start > 0 && local_idx < f_start {
-        let t = ((local_idx as f32 + 0.5) / f_start as f32).clamp(0.0, 1.0);
-        w *= 0.5 * (1.0 - (PI * t).cos());
+        w *= apron_raised_cosine(local_idx as f32 + 0.5, f_start);
     }
     if f_end > 0 && local_idx >= size.saturating_sub(f_end) {
         let dist = (size - 1 - local_idx) as f32 + 0.5;
-        let t = (dist / f_end as f32).clamp(0.0, 1.0);
-        w *= 0.5 * (1.0 - (PI * t).cos());
+        w *= apron_raised_cosine(dist, f_end);
     }
     w
 }
@@ -119,6 +129,7 @@ fn upscale_rgb_tiled(
     if tiles.len() <= 1 {
         return upscale_tile_structure_tensor(orig, in_w, in_h, scale, sharpen_strength);
     }
+    let sigma_hat = estimate_luma_noise_sigma(orig, in_w, in_h);
     let (out_w, out_h) = (in_w * scale, in_h * scale);
     let (mut acc, mut w_acc) = (vec![0.0f32; out_w * out_h * 3], vec![0.0f32; out_w * out_h]);
     for t in tiles {
@@ -129,7 +140,14 @@ fn upscale_rgb_tiled(
                 .copy_from_slice(&orig[src_off..src_off + t.width * 3]);
         }
         // Optional native `ort` ONNX tile hook when compiled with `--features ai-superres`
-        let up = upscale_tile_structure_tensor(&sub, t.width, t.height, scale, sharpen_strength);
+        let up = upscale_tile_structure_tensor_with_noise(
+            &sub,
+            t.width,
+            t.height,
+            scale,
+            sharpen_strength,
+            sigma_hat,
+        );
         let (uw, uh) = (t.width * scale, t.height * scale);
         let (fl, fr, ft, fb) = (
             t.feather_left * scale,
@@ -139,9 +157,15 @@ fn upscale_rgb_tiled(
         );
         for ly in 0..uh {
             let wy = raised_cosine_weight(ly, uh, ft, fb);
+            if wy <= 0.0 {
+                continue;
+            }
             let gy = t.y * scale + ly;
             for lx in 0..uw {
                 let w = raised_cosine_weight(lx, uw, fl, fr) * wy;
+                if w <= 0.0 {
+                    continue;
+                }
                 let (gi, li) = (gy * out_w + t.x * scale + lx, (ly * uw + lx) * 3);
                 acc[gi * 3] += up[li] * w;
                 acc[gi * 3 + 1] += up[li + 1] * w;
