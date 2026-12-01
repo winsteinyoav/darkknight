@@ -79,21 +79,23 @@ float samplePass1Lum(vec2 uv, float minTapX) {
 }
 
 float computeStarEdgeProtect(vec2 uv, float lumC, vec2 step1, float detailN, float minTapX) {
-  vec2 step2 = 2.0 * step1;
-  // Outer r=2 ring (8 taps) for Point-Star protection (avoids self-contamination on 2x2 stars)
-  float r2L = samplePass1Lum(uv + vec2(-step2.x, 0.0), minTapX), r2R = samplePass1Lum(uv + vec2(step2.x, 0.0), minTapX);
-  float r2U = samplePass1Lum(uv + vec2(0.0, step2.y), minTapX), r2D = samplePass1Lum(uv + vec2(0.0, -step2.y), minTapX);
-  float r2TL = samplePass1Lum(uv + vec2(-step2.x, step2.y), minTapX), r2TR = samplePass1Lum(uv + vec2(step2.x, step2.y), minTapX);
-  float r2BL = samplePass1Lum(uv + vec2(-step2.x, -step2.y), minTapX), r2BR = samplePass1Lum(uv + vec2(step2.x, -step2.y), minTapX);
-  float ringMean = 0.125 * (r2L + r2R + r2U + r2D + r2TL + r2TR + r2BL + r2BR);
+  vec2 fboSize = vec2(1.0) / max(u_fboTexelSize, vec2(1e-6));
+  float starRingPx = clamp(floor(0.0008 * max(fboSize.x, fboSize.y) + 0.5), 2.0, 5.0);
+  vec2 starRing = starRingPx * u_fboTexelSize;
+  // Resolution-scaled outer ring (8 taps, r=2..5px) for Faint & Bright Point-Star protection
+  float rL = samplePass1Lum(uv + vec2(-starRing.x, 0.0), minTapX), rR = samplePass1Lum(uv + vec2(starRing.x, 0.0), minTapX);
+  float rU = samplePass1Lum(uv + vec2(0.0, starRing.y), minTapX), rD = samplePass1Lum(uv + vec2(0.0, -starRing.y), minTapX);
+  float rTL = samplePass1Lum(uv + vec2(-starRing.x, starRing.y), minTapX), rTR = samplePass1Lum(uv + vec2(starRing.x, starRing.y), minTapX);
+  float rBL = samplePass1Lum(uv + vec2(-starRing.x, -starRing.y), minTapX), rBR = samplePass1Lum(uv + vec2(starRing.x, -starRing.y), minTapX);
+  float ringMean = 0.125 * (rL + rR + rU + rD + rTL + rTR + rBL + rBR);
   float peakExcess = max(0.0, lumC - ringMean);
-  float starMask = (lumC > 0.30 && peakExcess > 0.15) ? smoothstep(0.15, 0.35, peakExcess) : 0.0;
+  float starMask = (lumC > 0.12 && peakExcess > 0.06) ? smoothstep(0.06, 0.18, peakExcess) : 0.0;
 
   // Pre-smoothed 3x3 Sobel luminance gradient
-  float sL = 0.5 * (samplePass1Lum(uv + vec2(-step1.x, 0.0), minTapX) + r2L), sR = 0.5 * (samplePass1Lum(uv + vec2(step1.x, 0.0), minTapX) + r2R);
-  float sU = 0.5 * (samplePass1Lum(uv + vec2(0.0, step1.y), minTapX) + r2U), sD = 0.5 * (samplePass1Lum(uv + vec2(0.0, -step1.y), minTapX) + r2D);
-  float sTL = 0.5 * (samplePass1Lum(uv + vec2(-step1.x, step1.y), minTapX) + r2TL), sTR = 0.5 * (samplePass1Lum(uv + vec2(step1.x, step1.y), minTapX) + r2TR);
-  float sBL = 0.5 * (samplePass1Lum(uv + vec2(-step1.x, -step1.y), minTapX) + r2BL), sBR = 0.5 * (samplePass1Lum(uv + vec2(step1.x, -step1.y), minTapX) + r2BR);
+  float sL = 0.5 * (samplePass1Lum(uv + vec2(-step1.x, 0.0), minTapX) + rL), sR = 0.5 * (samplePass1Lum(uv + vec2(step1.x, 0.0), minTapX) + rR);
+  float sU = 0.5 * (samplePass1Lum(uv + vec2(0.0, step1.y), minTapX) + rU), sD = 0.5 * (samplePass1Lum(uv + vec2(0.0, -step1.y), minTapX) + rD);
+  float sTL = 0.5 * (samplePass1Lum(uv + vec2(-step1.x, step1.y), minTapX) + rTL), sTR = 0.5 * (samplePass1Lum(uv + vec2(step1.x, step1.y), minTapX) + rTR);
+  float sBL = 0.5 * (samplePass1Lum(uv + vec2(-step1.x, -step1.y), minTapX) + rBL), sBR = 0.5 * (samplePass1Lum(uv + vec2(step1.x, -step1.y), minTapX) + rBR);
 
   float gx = (-sTL - 2.0 * sL - sBL) + (sTR + 2.0 * sR + sBR);
   float gy = (-sTL - 2.0 * sU - sTR) + (sBL + 2.0 * sD + sBR);
@@ -180,31 +182,51 @@ export const SPATIAL_PASS_DENOISE_STAGE_GLSL = `  // Stage F.25 — Noise Reduct
 
 #ifdef ENABLE_NIGHT_DENOISE
     if (u_nrNightMode == 1) {
-      // Deepening Sprint D1 — Star/Edge-Protected 2-Scale YCbCr Chroma + 8x5 Patch-NLM Luminance Night Denoise
+      // v0.34.0 Parity — Star/Edge-Protected 3-Scale Adaptive YCbCr Chroma + Shadow-Adaptive Patch-NLM Night Denoise
       vec2 step1 = vec2(nrStepX.x, nrStepY.y);
       float detailN = clamp(u_nrDetail / 100.0, 0.0, 1.0);
       float smoothN = clamp(u_nrSmoothness / 100.0, 0.0, 1.0);
 
       if (u_nrColor > 0.0001) {
         float r2 = max(3.0, floor(u_nrRadius * (2.2 + u_nrSmoothness / 28.0) + 0.5));
+        float r3 = clamp(floor(max(r2 + 4.0, 14.0 + 8.0 * smoothN) + 0.5), 14.0, 22.0);
         vec2 step2C = r2 * u_fboTexelSize;
+        vec2 step3C = r3 * u_fboTexelSize;
 
         float y0 = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
         vec2 ccCur = rgbToCbCr(rgb), cc0 = rgbToCbCr(pass1Rgb);
         float yP = 0.299 * pass1Rgb.r + 0.587 * pass1Rgb.g + 0.114 * pass1Rgb.b;
-        float invChromaLumSq = 1.0 / (0.11 * 0.11), sumCb = cc0.x, sumCr = cc0.y, sumW = 1.0;
+        float sigmaY = 0.03 + 0.085 * sqrt(max(yP, 0.0));
+        float invChromaLumSq = 1.0 / (sigmaY * sigmaY);
+        float wSp1Scale = 0.70 - 0.35 * smoothN;
+        float wSp2Scale = 0.60 + 0.30 * smoothN;
+        float wSp3Scale = 0.45 + 0.75 * smoothN;
+        float sumCb = cc0.x, sumCr = cc0.y, sumW = 1.0;
 
         const vec2 chromaDirs[8] = vec2[8](
           vec2(-1.0,  0.0), vec2( 1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
           vec2(-1.0,  1.0), vec2( 1.0,  1.0), vec2(-1.0, -1.0), vec2( 1.0, -1.0)
         );
         for (int k = 0; k < 8; k++) {
+          float dirDistSq = dot(chromaDirs[k], chromaDirs[k]);
+          float g1 = wSp1Scale * exp(-0.125 * dirDistSq);
+          float g2 = wSp2Scale * exp(-0.20 * dirDistSq);
+          float g3 = wSp3Scale * exp(-0.25 * dirDistSq);
+
           vec3 q1 = texture(u_pass1Tex, clampNrUv(v_fboUv + chromaDirs[k] * step1, minTapX)).rgb;
-          float dy1 = (0.299 * q1.r + 0.587 * q1.g + 0.114 * q1.b) - yP, w1 = exp(-(dy1 * dy1) * invChromaLumSq);
+          float dy1 = (0.299 * q1.r + 0.587 * q1.g + 0.114 * q1.b) - yP;
+          float w1 = g1 * exp(-(dy1 * dy1) * invChromaLumSq);
           vec2 cc1 = rgbToCbCr(q1); sumCb += w1 * cc1.x; sumCr += w1 * cc1.y; sumW += w1;
+
           vec3 q2 = texture(u_pass1Tex, clampNrUv(v_fboUv + chromaDirs[k] * step2C, minTapX)).rgb;
-          float dy2 = (0.299 * q2.r + 0.587 * q2.g + 0.114 * q2.b) - yP, w2 = exp(-(dy2 * dy2) * invChromaLumSq);
+          float dy2 = (0.299 * q2.r + 0.587 * q2.g + 0.114 * q2.b) - yP;
+          float w2 = g2 * exp(-(dy2 * dy2) * invChromaLumSq);
           vec2 cc2 = rgbToCbCr(q2); sumCb += w2 * cc2.x; sumCr += w2 * cc2.y; sumW += w2;
+
+          vec3 q3 = texture(u_pass1Tex, clampNrUv(v_fboUv + chromaDirs[k] * step3C, minTapX)).rgb;
+          float dy3 = (0.299 * q3.r + 0.587 * q3.g + 0.114 * q3.b) - yP;
+          float w3 = g3 * exp(-(dy3 * dy3) * invChromaLumSq);
+          vec2 cc3 = rgbToCbCr(q3); sumCb += w3 * cc3.x; sumCr += w3 * cc3.y; sumW += w3;
         }
         float blendC = clamp((u_nrColor / 100.0) * (0.88 + 0.11 * smoothN), 0.0, 0.99);
         vec2 nextCc = ccCur + (vec2(sumCb, sumCr) / sumW - cc0) * blendC;
@@ -222,6 +244,9 @@ export const SPATIAL_PASS_DENOISE_STAGE_GLSL = `  // Stage F.25 — Noise Reduct
         float cD = 0.2126 * nrD.r + 0.7152 * nrD.g + 0.0722 * nrD.b;
 
         float h = (0.03 + (u_nrLuminance / 100.0) * 0.16) * (1.30 - detailN * 0.70);
+        // Monotonic smoothstep (edge0 < edge1 per GLSL ES 3.00 spec) for deep-shadow bandwidth boost
+        float shadowBoost = 1.0 + 0.45 * (1.0 - smoothstep(0.05, 0.35, lumC));
+        h *= shadowBoost;
         float invH2 = 1.0 / max(h * h, 0.00001);
 
         // 8 radial candidate offsets x 5-tap cross-patch (40 taps) Patch-NLM
