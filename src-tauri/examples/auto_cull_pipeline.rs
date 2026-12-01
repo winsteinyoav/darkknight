@@ -91,7 +91,7 @@ fn main() -> Result<(), String> {
         photo.auto_lens_profile();
         let scene = photo.auto_adjust(0.85)?;
 
-        let iso = photo.exif().iso.unwrap_or(100);
+        let iso = photo.iso().unwrap_or(100);
         if scene == SceneClass::Night || iso >= 3200 {
             let current_exp = photo.exposure();
             photo
@@ -107,7 +107,8 @@ fn main() -> Result<(), String> {
         }
     }
 
-    // 4. Audit every staged mutation before touching SQLite.
+    // 4. Audit cull breakdown and every staged mutation before touching SQLite.
+    println!("\n{}", catalog.cull_summary());
     let report = catalog.dry_run_summary();
     println!("\n{report}");
 

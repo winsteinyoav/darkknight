@@ -149,6 +149,41 @@ pub struct CommitSummary {
     pub photos_removed: usize,
 }
 
+/// Snapshot of current culling flags, edits, removals, and 0–5 star ratings across a [`Catalog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CullSummary {
+    pub total: usize,
+    pub active: usize,
+    pub picked: usize,
+    pub rejected: usize,
+    pub unflagged: usize,
+    pub edited: usize,
+    pub removed: usize,
+    pub rated_counts: [usize; 6],
+}
+
+impl fmt::Display for CullSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Cull Summary ({} total, {} active, {} removed): {} picked, {} rejected, {} unflagged, {} edited | Ratings: 0★={} 1★={} 2★={} 3★={} 4★={} 5★={}",
+            self.total,
+            self.active,
+            self.removed,
+            self.picked,
+            self.rejected,
+            self.unflagged,
+            self.edited,
+            self.rated_counts[0],
+            self.rated_counts[1],
+            self.rated_counts[2],
+            self.rated_counts[3],
+            self.rated_counts[4],
+            self.rated_counts[5],
+        )
+    }
+}
+
 fn default_app_data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
@@ -245,12 +280,35 @@ impl Catalog {
         Ok(result)
     }
 
-    /// Precomputes quality metrics + 64-bit dHashes across all active photos in parallel (`rayon`).
+    /// Precomputes quality metrics + perceptual fingerprints across all active photos in parallel (`rayon`).
     pub fn precompute_metrics(&mut self) -> usize {
         self.photos
             .par_iter_mut()
             .map(|photo| usize::from(!photo.is_removed() && photo.precompute_analysis()))
             .sum()
+    }
+
+    /// Returns a snapshot of current culling flags, edits, removals, and 0–5 star rating counts.
+    pub fn cull_summary(&self) -> CullSummary {
+        let mut s = CullSummary {
+            total: self.photos.len(),
+            ..CullSummary::default()
+        };
+        for photo in &self.photos {
+            if photo.is_removed() {
+                s.removed += 1;
+                continue;
+            }
+            s.active += 1;
+            match photo.flag() {
+                Flag::Pick => s.picked += 1,
+                Flag::Reject => s.rejected += 1,
+                Flag::None => s.unflagged += 1,
+            }
+            s.edited += usize::from(photo.is_edited());
+            s.rated_counts[usize::from(photo.rating().min(5))] += 1;
+        }
+        s
     }
 
     pub fn len(&self) -> usize {
@@ -292,9 +350,9 @@ impl Catalog {
         self.photos.iter_mut().find(|p| p.id() == id)
     }
 
-    /// Computes perceptual fingerprints via `rayon`, clusters duplicates & bursts via
-    /// Bounded-Diameter Complete-Linkage Clustering, and returns disjoint mutable
-    /// [`SimilarPhotoGroup`] handles.
+    /// Reuses cached perceptual fingerprints (or computes & caches them via `rayon`), clusters
+    /// duplicates & bursts via Bounded-Diameter Complete-Linkage Clustering, and returns disjoint
+    /// mutable [`SimilarPhotoGroup`] handles.
     pub fn similar_photo_iteration(
         &mut self,
         config: SimilarityConfig,
@@ -303,23 +361,31 @@ impl Catalog {
         let cache_dir = self.service.cache_dir().to_path_buf();
         let entries: Vec<SimilarityEntry> = self
             .photos
-            .par_iter()
+            .par_iter_mut()
             .enumerate()
             .filter_map(|(idx, photo)| {
                 if photo.is_removed() || (!include_rejected && photo.flag() == Flag::Reject) {
                     return None;
                 }
-                let src = Path::new(photo.file_path());
-                let thumb = thumbnail_cache_path(&cache_dir, photo.id());
-                let (jpg_prev, png_prev) = preview_cache_paths(&cache_dir, photo.id());
-                let img = [thumb, jpg_prev, png_prev]
-                    .iter()
-                    .find(|p| is_cache_entry_fresh(p, src))
-                    .and_then(|p| open_dynamic_image(p).ok())
-                    .or_else(|| open_dynamic_image(src).ok())?;
+                let fingerprint = match photo.cached_fingerprint() {
+                    Some(fp) => fp,
+                    None => {
+                        let src = Path::new(photo.file_path());
+                        let thumb = thumbnail_cache_path(&cache_dir, photo.id());
+                        let (jpg_prev, png_prev) = preview_cache_paths(&cache_dir, photo.id());
+                        let img = [thumb, jpg_prev, png_prev]
+                            .iter()
+                            .find(|p| is_cache_entry_fresh(p, src))
+                            .and_then(|p| open_dynamic_image(p).ok())
+                            .or_else(|| open_dynamic_image(src).ok())?;
+                        let fp = compute_fingerprint_image(&img);
+                        photo.set_cached_fingerprint(fp);
+                        fp
+                    }
+                };
                 Some(SimilarityEntry {
                     photo_index: idx,
-                    fingerprint: compute_fingerprint_image(&img),
+                    fingerprint,
                     capture_epoch_secs: photo.captured_at().and_then(parse_timestamp_epoch_seconds),
                 })
             })
