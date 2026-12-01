@@ -23,10 +23,14 @@ import {
   extractEmbeddedJpeg,
   parseCr3BytesForBrowser,
   readFileAsUint8Array,
+  shouldApplyManualOrientation,
   sniffImageDimensions,
   uint8ArrayToDataUrl,
 } from "./browserCr3Import";
-import { downscaleImportedDataUrl } from "./browserMediaResize";
+import {
+  computeOrientedDimensions,
+  downscaleImportedDataUrl,
+} from "./browserMediaResize";
 export {
   MAX_IMPORTED_MEDIA_RAM_ENTRIES,
   getImportedMediaCacheStats,
@@ -218,6 +222,7 @@ export function createBrowserCatalogMethods(
           if (parsed.capturedAt) capturedAt = parsed.capturedAt;
           const prevBytes = parsed.previewJpeg ?? parsed.thumbnailJpeg;
           const thumbBytes = parsed.thumbnailJpeg ?? parsed.previewJpeg;
+          const cr3Orientation = parsed.orientation ?? 1;
           if (parsed.width > 0 && parsed.height > 0) {
             width = parsed.width;
             height = parsed.height;
@@ -225,6 +230,10 @@ export function createBrowserCatalogMethods(
             const dims = sniffImageDimensions(prevBytes);
             if (dims) { width = dims.width; height = dims.height; }
           }
+          const orientedDims = computeOrientedDimensions(width, height, cr3Orientation);
+          const manualOrientation = shouldApplyManualOrientation(prevBytes, cr3Orientation)
+            ? cr3Orientation
+            : 1;
           if (prevBytes && prevBytes.length > 0) {
             const rawPrevUrl = uint8ArrayToDataUrl(prevBytes, "image/jpeg");
             const rawThumbUrl =
@@ -232,12 +241,22 @@ export function createBrowserCatalogMethods(
                 ? uint8ArrayToDataUrl(thumbBytes, "image/jpeg")
                 : null;
             const resized = await downscaleImportedDataUrl(
-              rawPrevUrl, "image/jpeg", width, height, `${file.name} (CR3)`, rawThumbUrl
+              rawPrevUrl,
+              "image/jpeg",
+              width,
+              height,
+              `${file.name} (CR3)`,
+              rawThumbUrl,
+              manualOrientation
             );
             previewDataUrl = resized.previewDataUrl;
             thumbnailDataUrl = resized.thumbnailDataUrl;
             mimeType = resized.mimeType;
+            width = orientedDims.width;
+            height = orientedDims.height;
           } else {
+            width = orientedDims.width;
+            height = orientedDims.height;
             previewDataUrl = createNeutralRawPlaceholderDataUrl(
               `${file.name} (CR3)`, Math.min(width, 640), Math.min(height, 480)
             );

@@ -19,6 +19,7 @@ export interface BrowserCr3ParseResult {
   isCr3: boolean;
   width: number;
   height: number;
+  orientation?: number;
   exif: ExifData;
   capturedAt: string | null;
   previewJpeg: Uint8Array | null;
@@ -126,6 +127,7 @@ interface TiffParseTarget {
   capturedAt: string | null;
   width: number;
   height: number;
+  orientation: number;
 }
 
 function parseTiffIfd(
@@ -167,6 +169,7 @@ function parseTiffIfd(
     switch (tag) {
       case 0x010f: { const s = readAscii(); if (s) target.exif.cameraMake = s; break; }
       case 0x0110: { const s = readAscii(); if (s) target.exif.cameraModel = s; break; }
+      case 0x0112: { const v = readInt(); if (v >= 1 && v <= 8) target.orientation = v; break; }
       case 0x0132: { const iso = exifDateToIso(readAscii()); if (iso && !target.capturedAt) target.capturedAt = iso; break; }
       case 0x829a: { const ss = formatShutterSpeed(...readRat()); if (ss) target.exif.shutterSpeed = ss; break; }
       case 0x829d: { const [n, d] = readRat(); if (d > 0) target.exif.aperture = Math.round((n / d) * 10) / 10; break; }
@@ -336,6 +339,92 @@ export function sniffImageDimensions(
 }
 
 /**
+ * Reads EXIF IFD0 Orientation (`0x0112`, values `1..8`) from a JPEG APP1 (`Exif\0\0`) segment.
+ * Returns `null` when the JPEG carries no APP1 EXIF orientation tag.
+ */
+export function readJpegExifOrientation(bytes: Uint8Array): number | null {
+  if (bytes.length < 12 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 3 < bytes.length) {
+    if (bytes[i] !== 0xff) { i++; continue; }
+    while (i < bytes.length && bytes[i] === 0xff) i++;
+    if (i >= bytes.length) break;
+    const marker = bytes[i++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (i + 2 > bytes.length) break;
+    const segLen = readU16(bytes, i, false);
+    if (segLen < 2 || i + segLen > bytes.length) break;
+    if (marker === 0xe1 && segLen >= 16) {
+      const pStart = i + 2;
+      const pEnd = i + segLen;
+      if (
+        bytes[pStart] === 0x45 && bytes[pStart + 1] === 0x78 &&
+        bytes[pStart + 2] === 0x69 && bytes[pStart + 3] === 0x66 &&
+        bytes[pStart + 4] === 0x00 && bytes[pStart + 5] === 0x00
+      ) {
+        const tStart = pStart + 6;
+        if (pEnd - tStart >= 8) {
+          const b0 = bytes[tStart], b1 = bytes[tStart + 1];
+          const le = b0 === 0x49 && b1 === 0x49 ? true : b0 === 0x4d && b1 === 0x4d ? false : null;
+          if (le !== null && readU16(bytes, tStart + 2, le) === 42) {
+            const ifd0 = readU32(bytes, tStart + 4, le);
+            const ifdAbs = tStart + ifd0;
+            if (ifd0 >= 8 && ifdAbs + 2 <= pEnd) {
+              const count = readU16(bytes, ifdAbs, le);
+              for (let k = 0; k < count; k++) {
+                const off = ifdAbs + 2 + k * 12;
+                if (off + 12 > pEnd) break;
+                if (readU16(bytes, off, le) === 0x0112) {
+                  const type = readU16(bytes, off + 2, le);
+                  const num = readU32(bytes, off + 4, le);
+                  if (num >= 1) {
+                    const val = type === 3 ? readU16(bytes, off + 8, le) : type === 4 ? readU32(bytes, off + 8, le) : 0;
+                    if (val >= 1 && val <= 8) return val;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    i += segLen;
+  }
+  return null;
+}
+
+/**
+ * Returns `true` when the JPEG carries a non-identity EXIF APP1 orientation (`2..8`)
+ * that modern browsers automatically apply on decode.
+ */
+export function jpegHasExifOrientation(bytes: Uint8Array): boolean {
+  const orientation = readJpegExifOrientation(bytes);
+  return orientation !== null && orientation >= 2 && orientation <= 8;
+}
+
+/**
+ * Returns `true` when manual canvas orientation transform should be applied for an embedded
+ * CR3 JPEG preview (only when `cr3Orientation` is `2..8` and the JPEG does not already
+ * carry a non-1 EXIF APP1 orientation tag).
+ */
+export function shouldApplyManualOrientation(
+  jpegBytes: Uint8Array | null | undefined,
+  cr3Orientation?: number
+): boolean {
+  if (
+    typeof cr3Orientation !== "number" ||
+    !Number.isInteger(cr3Orientation) ||
+    cr3Orientation < 2 ||
+    cr3Orientation > 8
+  ) {
+    return false;
+  }
+  if (!jpegBytes || jpegBytes.length === 0) return true;
+  return !jpegHasExifOrientation(jpegBytes);
+}
+
+/**
  * Pure-TS CR3 ISOBMFF fallback parser. Extracts Canon `CMT1`/`CMT2` EXIF and
  * embedded `PRVW`/`THMB` JPEG previews cleanly without throwing on malformed input.
  */
@@ -351,6 +440,7 @@ export function fallbackParseCr3Buffer(
     capturedAt: null,
     width: 0,
     height: 0,
+    orientation: 1,
   };
 
   let isCr3 = false;
@@ -419,6 +509,7 @@ export function fallbackParseCr3Buffer(
     isCr3,
     width: target.width,
     height: target.height,
+    orientation: target.orientation,
     exif: target.exif,
     capturedAt: target.capturedAt,
     previewJpeg,
