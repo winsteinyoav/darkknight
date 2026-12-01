@@ -256,7 +256,7 @@ export const LibraryLoupe: React.FC = () => {
                 loadedPhotoIdRef.current = null;
                 loadedDataUrlRef.current = null;
                 setPreviewError(null);
-                cache.clearPreviewError(selectedPhoto.id);
+                cache.evictPreview(selectedPhoto.id);
                 setRetryCounter((c) => c + 1);
                 ensurePreview(selectedPhoto.id);
               }}

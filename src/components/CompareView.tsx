@@ -254,7 +254,7 @@ const ComparePane: React.FC<ComparePaneProps> = ({
                     loadedPhotoIdRef.current = null;
                     loadedDataUrlRef.current = null;
                     setDecodeError(null);
-                    cache.clearPreviewError(photo.id);
+                    cache.evictPreview(photo.id);
                     setRetryCounter((c) => c + 1);
                     ensurePreview(photo.id);
                   }}

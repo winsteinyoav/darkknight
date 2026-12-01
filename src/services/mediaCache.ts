@@ -317,20 +317,25 @@ export class MediaCache {
     return promise;
   }
 
-  public evict(photoId: string): void {
+  public evictThumbnail(photoId: string): void {
     this.cancelQueuedThumbnail(photoId);
-    this.clearPreviewError(photoId);
-    const removedThumb = this.thumbnails.delete(photoId);
-    const removedPreview = this.previews.delete(photoId);
-
-    if (removedThumb) {
+    if (this.thumbnails.delete(photoId)) {
       this.thumbRecordDirty = true;
       this.notifyThumbListeners(photoId, []);
     }
-    if (removedPreview) {
+  }
+
+  public evictPreview(photoId: string): void {
+    this.clearPreviewError(photoId);
+    if (this.previews.delete(photoId)) {
       this.previewRecordDirty = true;
       this.notifyPreviewListeners(photoId, []);
     }
+  }
+
+  public evict(photoId: string): void {
+    this.evictThumbnail(photoId);
+    this.evictPreview(photoId);
   }
 
   public clear(): void {

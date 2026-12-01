@@ -46,14 +46,17 @@ export async function resolveDesktopImageResponse(
       const converter =
         convertFn ?? (await import("@tauri-apps/api/core")).convertFileSrc;
       const assetUrl = converter(rawPath);
-      if (typeof assetUrl === "string" && assetUrl.length > 0) {
-        return { ...response, dataUrl: assetUrl };
+      const cleanAssetUrl = typeof assetUrl === "string" ? assetUrl.trim() : "";
+      if (cleanAssetUrl.length > 0) {
+        return { ...response, dataUrl: cleanAssetUrl };
       }
     } catch {
       // Gracefully fall back to response.dataUrl
     }
   }
-  return { ...response, dataUrl: response.dataUrl ?? "" };
+  const fallbackUrl =
+    typeof response.dataUrl === "string" ? response.dataUrl.trim() : "";
+  return { ...response, dataUrl: fallbackUrl };
 }
 
 /**

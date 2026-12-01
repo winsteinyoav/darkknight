@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+
+const isJsdom = (): boolean =>
+  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export interface SafeImageProps {
   src?: string | null;
@@ -7,6 +10,7 @@ export interface SafeImageProps {
   className?: string;
   draggable?: boolean;
   "data-testid"?: string;
+  onError?: (failedUrl: string) => void;
   renderFallback: () => React.ReactNode;
 }
 
@@ -17,6 +21,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   className,
   draggable,
   "data-testid": testId,
+  onError,
   renderFallback,
 }) => {
   const primary = src?.trim() || "";
@@ -31,6 +36,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     key: candidatesKey,
     idx: 0,
   });
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setAttempt((prev) =>
@@ -39,6 +45,27 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   }, [candidatesKey]);
 
   const attemptIdx = attempt.key === candidatesKey ? attempt.idx : 0;
+  const activeSrc = attemptIdx < candidates.length ? candidates[attemptIdx] : "";
+
+  const advanceOnFailure = useCallback(
+    (failedUrl: string) => {
+      onError?.(failedUrl);
+      setAttempt((prev) => {
+        const curIdx = prev.key === candidatesKey ? prev.idx : 0;
+        return { key: candidatesKey, idx: curIdx + 1 };
+      });
+    },
+    [candidatesKey, onError]
+  );
+
+  // Catch synchronously-failed or cached-404 images whose error fired before effect commit
+  useEffect(() => {
+    if (!activeSrc || isJsdom()) return;
+    const el = imgRef.current;
+    if (el && el.complete && (el.naturalWidth <= 0 || el.naturalHeight <= 0)) {
+      advanceOnFailure(activeSrc);
+    }
+  }, [activeSrc, attemptIdx, advanceOnFailure]);
 
   if (attemptIdx >= candidates.length) {
     return <>{renderFallback()}</>;
@@ -46,17 +73,18 @@ export const SafeImage: React.FC<SafeImageProps> = ({
 
   return (
     <img
-      src={candidates[attemptIdx]}
+      ref={imgRef}
+      src={activeSrc}
       alt={alt}
       className={className}
       draggable={draggable}
       data-testid={testId}
-      onError={() =>
-        setAttempt((prev) => ({
-          key: candidatesKey,
-          idx: (prev.key === candidatesKey ? prev.idx : 0) + 1,
-        }))
-      }
+      onLoad={(e) => {
+        if (!isJsdom() && (e.currentTarget.naturalWidth <= 0 || e.currentTarget.naturalHeight <= 0)) {
+          advanceOnFailure(activeSrc);
+        }
+      }}
+      onError={() => advanceOnFailure(activeSrc)}
     />
   );
 };
