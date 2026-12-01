@@ -5,6 +5,7 @@ use crate::imaging::color_math::{
     apply_color_stages_clamped, apply_tone_curve_channel, mix, SplitTonePrecomp, CURVE_LUT_LEN,
 };
 use crate::imaging::dehaze_dcp;
+use crate::imaging::denoise::{denoise_radius_px, rgb_to_ycbcr, ycbcr_to_rgb};
 use crate::imaging::geometry::{apply_geometry_owned, perspective_rgb16};
 use crate::imaging::halation;
 use crate::imaging::lens::{
@@ -90,8 +91,101 @@ fn has_rgb16_pixel_stages(e: &EditSettings) -> bool {
         || e.has_split_toning_edits()
         || e.has_lut3d_edits()
         || e.has_halation_edits()
+        || e.has_active_denoise()
         || e.has_detail_edits()
         || e.has_active_masks()
+}
+
+fn run_5tap_f32<F>(buf: &mut Vec<f32>, w: usize, h: usize, rad: usize, op: F)
+where
+    F: Fn([f32; 3], [[f32; 3]; 4]) -> (f32, f32, f32) + Sync,
+{
+    let (stride, w_max, h_max, src) = (w * 3, w - 1, h - 1, buf.as_slice());
+    let px = |o: usize| [src[o], src[o + 1], src[o + 2]];
+    let mut dst = vec![0.0_f32; buf.len()];
+    dst.par_chunks_mut(stride).enumerate().for_each(|(y, out)| {
+        let (row, r_u, r_d) = (
+            y * stride,
+            y.saturating_sub(rad) * stride,
+            (y + rad).min(h_max) * stride,
+        );
+        for x in 0..w {
+            let (i, il, ir) = (x * 3, x.saturating_sub(rad) * 3, (x + rad).min(w_max) * 3);
+            let nb = [px(row + il), px(row + ir), px(r_u + i), px(r_d + i)];
+            let (r, g, b) = op(px(row + i), nb);
+            (out[i], out[i + 1], out[i + 2]) = (r, g, b);
+        }
+    });
+    *buf = dst;
+}
+
+/// Full-precision `f32` Noise Reduction stage for 16-bit HDR exports (zero 8-bit truncation).
+fn apply_denoise_f32(buf: &mut Vec<f32>, w: usize, h: usize, e: &EditSettings) {
+    let (c_str, l_str) = (
+        (e.nr_color as f32).clamp(0.0, 100.0),
+        (e.nr_luminance as f32).clamp(0.0, 100.0),
+    );
+    if w == 0 || h == 0 || (c_str <= 0.0 && l_str <= 0.0) {
+        return;
+    }
+    let rad = denoise_radius_px(w, h);
+    if c_str > 0.0 {
+        let sm = (e.nr_smoothness as f32).clamp(0.0, 100.0) / 100.0;
+        let blend = if e.nr_night_mode {
+            ((c_str / 100.0) * (0.85 + 0.14 * sm)).clamp(0.0, 0.99)
+        } else {
+            (c_str / 100.0) * 0.85
+        };
+        let inv_sig2 = 1.0 / (0.11_f32 * 0.11_f32);
+        run_5tap_f32(buf, w, h, rad, |p0, nb| {
+            let (y0, cb0, cr0) = rgb_to_ycbcr(p0[0], p0[1], p0[2]);
+            let (mut sw, mut scb, mut scr) = (1.0_f32, cb0, cr0);
+            for q in nb {
+                let (yn, cb, cr) = rgb_to_ycbcr(q[0], q[1], q[2]);
+                let wq = if e.nr_night_mode {
+                    (-(yn - y0).powi(2) * inv_sig2).exp()
+                } else {
+                    1.0
+                };
+                sw += wq;
+                scb += wq * cb;
+                scr += wq * cr;
+            }
+            let inv_w = 1.0 / sw.max(1e-6);
+            ycbcr_to_rgb(
+                y0,
+                mix(cb0, scb * inv_w, blend),
+                mix(cr0, scr * inv_w, blend),
+            )
+        });
+    }
+    if l_str > 0.0 {
+        let det = (e.nr_detail as f32).clamp(0.0, 100.0) / 100.0;
+        let sigma = if e.nr_night_mode {
+            (0.03 + (l_str / 100.0) * 0.16) * (1.30 - det * 0.70)
+        } else {
+            0.03 + (l_str / 100.0) * 0.18
+        };
+        let blend = (l_str / 100.0) * if e.nr_night_mode { 0.94 } else { 0.85 };
+        let inv_sig2 = 1.0 / (sigma * sigma).max(1e-5);
+        let luma = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        run_5tap_f32(buf, w, h, rad, |p0, nb| {
+            let (lum0, mut sw, mut sr, mut sg, mut sb) = (luma(p0), 1.0_f32, p0[0], p0[1], p0[2]);
+            for q in nb {
+                let wq = (-(luma(q) - lum0).powi(2) * inv_sig2).exp();
+                sw += wq;
+                sr += wq * q[0];
+                sg += wq * q[1];
+                sb += wq * q[2];
+            }
+            let inv_w = 1.0 / sw.max(1e-6);
+            (
+                mix(p0[0], sr * inv_w, blend).clamp(0.0, 1.0),
+                mix(p0[1], sg * inv_w, blend).clamp(0.0, 1.0),
+                mix(p0[2], sb * inv_w, blend).clamp(0.0, 1.0),
+            )
+        });
+    }
 }
 
 /// True full-precision `f32 -> u16` non-destructive pipeline for 16-bit TIFF export (`ARCH-026`).
@@ -339,6 +433,11 @@ fn apply_edits_to_rgb16_inner(
         );
     }
 
+    // Pass 2a.5: Full-precision f32 Noise Reduction (immediately before Sharpness & Grain)
+    if e.has_active_denoise() {
+        apply_denoise_f32(&mut buf, w, h, e);
+    }
+
     // Pass 2b (Stage F): Resolution-Normalized Sharpness + Deterministic Film Grain
     let grain_strength = (e.grain_amount as f32 / 100.0) * 0.14;
     let grain_cell = grain_cell_size_px(w, h);
@@ -448,10 +547,10 @@ pub fn apply_edits_to_dynamic_image_u16(
     edits: &EditSettings,
 ) -> (Vec<u16>, u32, u32) {
     let clamped = edits.clamped();
-    let lens_img = if clamped.lens_distortion != 0.0
+    let ran_lens_pre = clamped.lens_distortion != 0.0
         || clamped.lens_distortion_k2 != 0.0
-        || clamped.lens_chromatic_aberration != 0.0
-    {
+        || clamped.lens_chromatic_aberration != 0.0;
+    let lens_img = if ran_lens_pre {
         apply_lens_corrections_owned(img, &clamped)
     } else {
         img
@@ -464,9 +563,14 @@ pub fn apply_edits_to_dynamic_image_u16(
     let rgb16_img = geom_img.into_rgb16();
     let (w, h) = rgb16_img.dimensions();
     let raw16 = rgb16_img.into_raw();
-    if clamped.is_identity() || !has_rgb16_pixel_stages(&clamped) {
+    let mut inner_edits = clamped;
+    if ran_lens_pre {
+        inner_edits.lens_vignette = 0.0;
+        inner_edits.lens_defringe = 0.0;
+    }
+    if inner_edits.is_identity() || !has_rgb16_pixel_stages(&inner_edits) {
         return (raw16, w, h);
     }
-    let edited = apply_edits_to_rgb16_inner(&raw16, w, h, &clamped, false);
+    let edited = apply_edits_to_rgb16_inner(&raw16, w, h, &inner_edits, false);
     (edited, w, h)
 }
