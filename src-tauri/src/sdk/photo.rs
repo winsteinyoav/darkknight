@@ -17,7 +17,7 @@ use crate::imaging::photo_metrics::{
 use crate::imaging::{
     compute_dhash_image, dhash_to_hex, encode_jpeg_bytes, export_photo_file, hamming_distance,
     is_cache_entry_fresh, open_dynamic_image, preview_cache_paths, resize_down_only_owned,
-    resolve_builtin_lens_profile, PREVIEW_MAX_EDGE,
+    resolve_builtin_lens_profile_with_options, PREVIEW_MAX_EDGE,
 };
 use crate::models::{
     ColorLabel, EditSettings, ExifData, ExportBorderOptions, ExportColorSpace, ExportFormat,
@@ -371,11 +371,15 @@ impl Photo {
         Ok(self)
     }
 
-    /// Matches EXIF lens + focal length against DarkKnight's optical lens DB and applies corrections.
+    /// Matches EXIF lens + focal length + aperture + aspect ratio against DarkKnight's optical lens DB and applies corrections.
     pub fn auto_lens_profile(&mut self) -> Option<ResolvedLensCorrection> {
-        let resolved = resolve_builtin_lens_profile(
+        let aspect = (self.record.width > 0 && self.record.height > 0)
+            .then(|| self.record.width as f64 / self.record.height as f64);
+        let resolved = resolve_builtin_lens_profile_with_options(
             self.record.exif.lens.as_deref()?,
             self.record.exif.focal_length,
+            self.record.exif.aperture,
+            aspect,
         )?;
         self.record.edits.lens_distortion = resolved.lens_distortion;
         self.record.edits.lens_distortion_k2 = resolved.lens_distortion_k2;

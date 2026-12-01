@@ -100,12 +100,14 @@ pub use halation::{
 };
 pub use lens::{
     apply_edge_gated_defringe_f32, apply_edge_gated_defringe_u8, apply_lens_color_px,
-    apply_lens_corrections, apply_lens_defringe_v2_px, apply_lens_vignette_px,
-    compute_lens_auto_scale, defringe_radius_px, warp_lens_uv, warp_lens_uv_optical,
+    apply_lens_corrections, apply_lens_defringe_v2_px, apply_lens_vignette_optical_px,
+    apply_lens_vignette_px, compute_lens_auto_scale, defringe_radius_px, warp_lens_uv,
+    warp_lens_uv_optical,
 };
 pub use lens_profiles::{
-    builtin_lens_profiles, match_lens_profile, normalize_lens_name, parse_lens_profiles_json,
-    resolve_builtin_lens_profile, LensFocalPoint, LensProfileDb, LensProfileEntry,
+    builtin_lens_profiles, match_lens_profile, match_lens_profile_with_options,
+    normalize_lens_name, parse_lens_profiles_json, resolve_builtin_lens_profile,
+    resolve_builtin_lens_profile_with_options, LensFocalPoint, LensProfileDb, LensProfileEntry,
     ResolvedLensCorrection, BUILTIN_LENS_PROFILES_JSON,
 };
 pub use lut3d::{
