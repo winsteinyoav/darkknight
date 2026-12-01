@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   LENS_CORRECTIONS_GLSL_SNIPPET,
   applyDefringePixel,
+  applyLensVignetteOpticalPixel,
   applyLensVignettePixel,
   computeChromaticAberrationUvs,
   computeLensAutoScale,
@@ -14,6 +15,8 @@ import {
   renderWatermarkToCanvas,
   warpLensUvOptical,
 } from "../lensWatermarkMath";
+import { applyFullPipelineToRgba } from "../colorPipeline";
+import { createDefaultEditSettings } from "../../types/darkknight";
 import {
   DEFAULT_LENS_CORRECTIONS,
   DEFAULT_WATERMARK_OPTIONS,
@@ -301,6 +304,102 @@ describe("computeLensVignetteGain & applyLensVignettePixel (Pre-Crop Optical Vig
 
     // Pixel clamping at bright corner
     expect(applyLensVignettePixel(0.9, 0.9, 0.9, 1, 1, 100)).toEqual([1, 1, 1]);
+  });
+});
+
+describe("applyLensVignetteOpticalPixel (v0.33 Circular Corner-Normalized Vignette + Highlight Rolloff)", () => {
+  it("preserves exact circular physical sensor symmetry on 3:2 frames and prevents top-edge sky over-brightening", () => {
+    const aspect = 1.5;
+    const d = 0.25; // physical vertical offset
+    // Equal physical sensor distance along horizontal vs vertical axes gets identical gain
+    const horiz = applyLensVignetteOpticalPixel(0.4, 0.4, 0.4, 0.5 + d / aspect, 0.5, aspect, 60);
+    const vert = applyLensVignetteOpticalPixel(0.4, 0.4, 0.4, 0.5, 0.5 + d, aspect, 60);
+    expect(horiz[0]).toBeCloseTo(vert[0], 6);
+    expect(horiz[1]).toBeCloseTo(vert[1], 6);
+    expect(horiz[2]).toBeCloseTo(vert[2], 6);
+
+    // Center is strictly invariant for any setting
+    expect(applyLensVignetteOpticalPixel(0.4, 0.5, 0.6, 0.5, 0.5, aspect, 80)).toEqual([0.4, 0.5, 0.6]);
+    expect(applyLensVignetteOpticalPixel(0.4, 0.5, 0.6, 0, 0, aspect, 0)).toEqual([0.4, 0.5, 0.6]);
+
+    // On 3:2, top mid-edge (r2 = 0.308) receives > 2.25x less lift than corner (r2 = 1.0)
+    const [topR] = applyLensVignetteOpticalPixel(0.4, 0.4, 0.4, 0.5, 0.0, aspect, 60);
+    const [cornerR] = applyLensVignetteOpticalPixel(0.4, 0.4, 0.4, 0.0, 0.0, aspect, 60);
+    const topBoost = topR - 0.4;
+    const cornerBoost = cornerR - 0.4;
+    expect(topBoost).toBeGreaterThan(0);
+    expect(cornerBoost / topBoost).toBeGreaterThan(2.25);
+
+    // Negative vignette darkens corners cleanly
+    const [darkR] = applyLensVignetteOpticalPixel(0.6, 0.6, 0.6, 0.0, 0.0, aspect, -80);
+    expect(darkR).toBeCloseTo(0.6 * (1.0 - 0.8 * 0.65), 5);
+  });
+
+  it("prevents bright blue sky (0.45, 0.68, 0.90) at RF 16mm corner (+46) from clipping into a cyan/white halo", () => {
+    const sky: [number, number, number] = [0.45, 0.68, 0.90];
+    // Legacy formula clips blue hard to 1.0 (0.90 * 1.299 = 1.169 -> 1.0)
+    const [, , legacyB] = applyLensVignettePixel(sky[0], sky[1], sky[2], 0, 0, 46);
+    expect(legacyB).toBe(1.0);
+
+    // Optical vignette with highlight rolloff lifts gently without clipping blue or shifting hue
+    const [outR, outG, outB] = applyLensVignetteOpticalPixel(sky[0], sky[1], sky[2], 0, 0, 1.5, 46);
+    expect(outB).toBeGreaterThan(sky[2]);
+    expect(outB).toBeLessThan(0.99);
+    // Exact hue ratio preserved (r/b and g/b unchanged)
+    expect(outR / outB).toBeCloseTo(sky[0] / sky[2], 5);
+    expect(outG / outB).toBeCloseTo(sky[1] / sky[2], 5);
+
+    // Even at extreme +100 on very bright sky, positive vignette never darkens and never clips
+    const [, , hiB] = applyLensVignetteOpticalPixel(0.5, 0.72, 0.96, 0, 0, 1.5, 100);
+    expect(hiB).toBeGreaterThanOrEqual(0.96);
+    expect(hiB).toBeLessThan(1.0);
+  });
+
+  it("matches full v2 CPU pipeline applyFullPipelineToRgba on a 3:2 frame within <= 2/255", () => {
+    const w = 31;
+    const h = 21; // ~3:2 aspect
+    const aspect = w / h;
+    const src = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      src[i * 4] = Math.round(0.45 * 255);
+      src[i * 4 + 1] = Math.round(0.68 * 255);
+      src[i * 4 + 2] = Math.round(0.90 * 255);
+      src[i * 4 + 3] = 255;
+    }
+    const dst = new Uint8ClampedArray(src.length);
+    applyFullPipelineToRgba(
+      src,
+      w,
+      h,
+      dst,
+      w,
+      h,
+      { ...createDefaultEditSettings(), processVersion: 2, lensVignette: 46 },
+      { applyCrop: false }
+    );
+    const pts: Array<[number, number]> = [
+      [0, 0],
+      [15, 0],
+      [0, 10],
+      [15, 10],
+    ];
+    for (const [px, py] of pts) {
+      const idx = (py * w + px) * 4;
+      const [er, eg, eb] = applyLensVignetteOpticalPixel(
+        src[idx] / 255,
+        src[idx + 1] / 255,
+        src[idx + 2] / 255,
+        px / (w - 1),
+        py / (h - 1),
+        aspect,
+        46
+      );
+      expect(Math.abs(dst[idx] / 255 - er)).toBeLessThanOrEqual(2 / 255);
+      expect(Math.abs(dst[idx + 1] / 255 - eg)).toBeLessThanOrEqual(2 / 255);
+      expect(Math.abs(dst[idx + 2] / 255 - eb)).toBeLessThanOrEqual(2 / 255);
+    }
+    // Corner blue pixel stays strictly unclipped (< 255)
+    expect(dst[2]).toBeLessThan(255);
   });
 });
 

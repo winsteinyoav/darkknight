@@ -181,12 +181,25 @@ fn interpolate_focal_points(
     ))
 }
 
+#[inline]
+fn attenuate_vignette_for_aperture(vignette: f64, aperture_f_stop: Option<f64>) -> f64 {
+    let Some(f_stop) = aperture_f_stop.filter(|v| v.is_finite() && *v > 2.8) else {
+        return round_clamped(vignette);
+    };
+    let stops_above = (f_stop / 2.8).log2().max(0.0);
+    let factor = 1.0 / (1.0 + 0.55 * stops_above);
+    round_clamped(vignette * factor)
+}
+
 /// Matches an EXIF lens model string against `profiles` and evaluates piecewise-linear
-/// optical corrections at `focal_length_mm` (defaulting to the profile's minimum focal length).
-pub fn match_lens_profile(
+/// optical corrections at `focal_length_mm` with optional aperture vignette attenuation
+/// and aspect-aware inscribed framing scale.
+pub fn match_lens_profile_with_options(
     profiles: &[LensProfileEntry],
     lens_model: &str,
     focal_length_mm: Option<f64>,
+    aperture_f_stop: Option<f64>,
+    aspect_ratio: Option<f64>,
 ) -> Option<ResolvedLensCorrection> {
     let normalized = normalize_lens_name(lens_model);
     if normalized.is_empty() {
@@ -205,10 +218,15 @@ pub fn match_lens_profile(
     let requested_focal = focal_length_mm
         .filter(|v| v.is_finite())
         .unwrap_or(first_focal);
-    let (focal_mm, lens_distortion, lens_distortion_k2, lens_vignette, lens_chromatic_aberration) =
+    let (focal_mm, lens_distortion, lens_distortion_k2, raw_vignette, lens_chromatic_aberration) =
         interpolate_focal_points(&profile.focal_points, requested_focal)?;
+    let lens_vignette = attenuate_vignette_for_aperture(raw_vignette, aperture_f_stop);
+    let aspect = aspect_ratio
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.5)
+        .clamp(0.25, 4.0) as f32;
     let framing_scale =
-        compute_lens_auto_scale(1.5, lens_distortion as f32, lens_distortion_k2 as f32) as f64;
+        compute_lens_auto_scale(aspect, lens_distortion as f32, lens_distortion_k2 as f32) as f64;
 
     Some(ResolvedLensCorrection {
         profile_id: profile.id.clone(),
@@ -221,6 +239,16 @@ pub fn match_lens_profile(
         lens_chromatic_aberration,
         framing_scale,
     })
+}
+
+/// Matches an EXIF lens model string against `profiles` and evaluates piecewise-linear
+/// optical corrections at `focal_length_mm` (defaulting to the profile's minimum focal length).
+pub fn match_lens_profile(
+    profiles: &[LensProfileEntry],
+    lens_model: &str,
+    focal_length_mm: Option<f64>,
+) -> Option<ResolvedLensCorrection> {
+    match_lens_profile_with_options(profiles, lens_model, focal_length_mm, None, Some(1.5))
 }
 
 fn builtin_profiles_cached() -> &'static [LensProfileEntry] {
@@ -236,10 +264,28 @@ pub fn builtin_lens_profiles() -> Vec<LensProfileEntry> {
     builtin_profiles_cached().to_vec()
 }
 
+/// Resolves optical lens corrections against the built-in 18-lens profile database
+/// with optional aperture vignette attenuation (`aperture_f_stop > 2.8`) and
+/// aspect-aware `framing_scale` (`aspect_ratio` clamped to `0.25..4.0`).
+pub fn resolve_builtin_lens_profile_with_options(
+    lens_model: &str,
+    focal_length_mm: Option<f64>,
+    aperture_f_stop: Option<f64>,
+    aspect_ratio: Option<f64>,
+) -> Option<ResolvedLensCorrection> {
+    match_lens_profile_with_options(
+        builtin_profiles_cached(),
+        lens_model,
+        focal_length_mm,
+        aperture_f_stop,
+        aspect_ratio,
+    )
+}
+
 /// Resolves optical lens corrections against the built-in 18-lens profile database.
 pub fn resolve_builtin_lens_profile(
     lens_model: &str,
     focal_length_mm: Option<f64>,
 ) -> Option<ResolvedLensCorrection> {
-    match_lens_profile(builtin_profiles_cached(), lens_model, focal_length_mm)
+    resolve_builtin_lens_profile_with_options(lens_model, focal_length_mm, None, Some(1.5))
 }

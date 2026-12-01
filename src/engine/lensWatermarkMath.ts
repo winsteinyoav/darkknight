@@ -47,6 +47,11 @@ function clamp01(v: number): number {
   return v >= 1 ? 1 : v;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3.0 - 2.0 * t);
+}
+
 // ============================================================================
 // 1. Radial Lens Distortion (Section 4.1.1)
 // ============================================================================
@@ -240,7 +245,7 @@ export function computeLensVignetteGain(
 }
 
 /**
- * Applies pre-crop optical lens vignette gain to an RGB pixel in [0, 1].
+ * Applies pre-crop optical lens vignette gain to an RGB pixel in [0, 1] (legacy v1).
  */
 export function applyLensVignettePixel(
   r: number,
@@ -256,6 +261,47 @@ export function applyLensVignettePixel(
   const gain = computeLensVignetteGain(u, v, lensVignette);
   if (Math.abs(gain - 1.0) <= 1e-6) {
     return [cr, cg, cb];
+  }
+  return [clamp01(cr * gain), clamp01(cg * gain), clamp01(cb * gain)];
+}
+
+/**
+ * Applies circular corner-normalized optical lens vignette with highlight-preserving rolloff.
+ * Normalizes physical sensor radius (`r^2 = 1.0` at corners, `0.308` at top/bottom mid-edge on 3:2)
+ * and softly rolls off positive corner gain on bright highlights to prevent cyan/white sky halos.
+ */
+export function applyLensVignetteOpticalPixel(
+  r: number,
+  g: number,
+  b: number,
+  uw: number,
+  vw: number,
+  aspect: number,
+  lensVignette: number
+): RgbTuple {
+  const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
+  const vig = clampLensSigned100(lensVignette);
+  if (Math.abs(vig) <= 1e-4) return [cr, cg, cb];
+  const su = Number.isFinite(uw) ? uw : 0.5;
+  const sv = Number.isFinite(vw) ? vw : 0.5;
+  const a = Number.isFinite(aspect) ? Math.max(aspect, 0.01) : 1.0;
+  const invDiag = 1.0 / Math.sqrt(a * a + 1.0);
+  const px = (su - 0.5) * 2.0 * a * invDiag;
+  const py = (sv - 0.5) * 2.0 * invDiag;
+  const r2 = clamp01(px * px + py * py);
+  const falloff = 0.35 * r2 + 0.65 * r2 * r2;
+  const peak = Math.max(cr, cg, cb);
+  const rolloff = vig > 0 ? 1.0 - 0.65 * smoothstep(0.75, 0.98, peak) : 1.0;
+  let gain = Math.max(0.1, 1.0 + (vig / 100.0) * 0.65 * falloff * rolloff);
+  if (vig > 0 && peak > 1e-6) {
+    const boosted = peak * gain;
+    if (boosted > 0.85) {
+      const start = Math.max(peak, 0.85);
+      const m = Math.max(0.0, 1.0 - start);
+      const u = boosted - start;
+      const safePeak = m > 1e-6 ? start + (m * u) / (m + u) : start;
+      gain = safePeak / peak;
+    }
   }
   return [clamp01(cr * gain), clamp01(cg * gain), clamp01(cb * gain)];
 }
@@ -520,13 +566,27 @@ vec3 sampleLensChromaticAberration(sampler2D img, vec2 uvWarped) {
 }
 
 vec3 applyLensVignetteStage(vec3 rgb, vec2 preCropUv) {
-  if (abs(u_lensVignette) <= 0.0001) {
-    return rgb;
+  vec3 c = clamp(rgb, 0.0, 1.0);
+  float vig = clamp(u_lensVignette, -100.0, 100.0);
+  if (abs(vig) <= 0.0001) return c;
+  float a = max(u_imageAspect, 0.01);
+  float invDiag = inversesqrt(a * a + 1.0);
+  vec2 p = (preCropUv - 0.5) * 2.0 * vec2(a * invDiag, invDiag);
+  float r2 = clamp(dot(p, p), 0.0, 1.0);
+  float falloff = 0.35 * r2 + 0.65 * r2 * r2;
+  float peak = max(c.r, max(c.g, c.b));
+  float rolloff = (vig > 0.0) ? (1.0 - 0.65 * smoothstep(0.75, 0.98, peak)) : 1.0;
+  float gain = max(0.1, 1.0 + (vig / 100.0) * 0.65 * falloff * rolloff);
+  if (vig > 0.0 && peak > 0.000001) {
+    float boosted = peak * gain;
+    if (boosted > 0.85) {
+      float start = max(peak, 0.85);
+      float m = max(0.0, 1.0 - start);
+      float u = boosted - start;
+      gain = ((m > 0.000001) ? (start + (m * u) / (m + u)) : start) / peak;
+    }
   }
-  vec2 p = (preCropUv - 0.5) * 2.0;
-  float r2 = dot(p, p);
-  float gain = max(0.1, 1.0 + (clamp(u_lensVignette, -100.0, 100.0) / 100.0) * 0.65 * clamp(r2 * 0.5, 0.0, 1.0));
-  return clamp(rgb * gain, 0.0, 1.0);
+  return clamp(c * gain, 0.0, 1.0);
 }
 
 vec3 applyLensDefringeStage(vec3 rgb) {
