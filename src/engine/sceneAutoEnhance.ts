@@ -2,6 +2,20 @@ import { EditSettings, clampEditSettings } from "../types/darkknight";
 
 export type SceneClass = "monochrome" | "night" | "sunset" | "backlit" | "flat" | "well-exposed" | "general";
 
+export type AutoStyle = "balanced" | "natural" | "vivid" | "filmic" | "portrait";
+
+export const AUTO_STYLES: readonly AutoStyle[] = Object.freeze([
+  "balanced", "natural", "vivid", "filmic", "portrait",
+]);
+
+export const AUTO_STYLE_LABELS: Readonly<Record<AutoStyle, string>> = Object.freeze({
+  balanced: "Balanced",
+  natural: "Natural",
+  vivid: "Vivid",
+  filmic: "Filmic",
+  portrait: "Portrait",
+});
+
 export interface SceneMetrics {
   p01: number; p05: number; p25: number; p50: number; p75: number; p95: number; p99: number;
   meanLum: number; meanSat: number; p90Sat: number;
@@ -15,7 +29,14 @@ export interface AutoEnhanceResult {
   edits: EditSettings;
   scene: SceneClass;
   sceneLabel: string;
+  style: AutoStyle;
   metrics: SceneMetrics;
+}
+
+interface ToneParams {
+  temp: number; tint: number; exp: number; con: number;
+  hi: number; sh: number; wh: number; bl: number;
+  vib: number; clarity: number; dh: number;
 }
 
 export const SCENE_LABELS: Readonly<Record<SceneClass, string>> = Object.freeze({
@@ -34,7 +55,9 @@ const IMMERKAER_SCALE = Math.sqrt(Math.PI / 2) / 6.0;
 const INV_255 = 1.0 / 255.0;
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
-const roundStep = (v: number, step = 0.05): number => Math.round(v / step) * step;
+const roundAway = (v: number): number => (v < 0 ? -Math.round(-v) : Math.round(v)) || 0;
+const roundStep = (v: number, step = 0.05): number => (roundAway(v / step) * step) || 0;
+const rc = (v: number, lo: number, hi: number): number => clamp(roundAway(v), lo, hi) || 0;
 
 function findBinPercentile(bins: Uint32Array, total: number, frac: number): number {
   const target = Math.max(1, Math.ceil(total * frac));
@@ -238,130 +261,208 @@ function evaluateProjectedClipHighRatio(
   return clipped / n;
 }
 
+function estimateBlueSkyRatio(a: InternalAnalysis): number {
+  const n = a.sampleCount;
+  if (n === 0) return 0;
+  const { sampleR, sampleG, sampleB } = a;
+  let sky = 0;
+  for (let i = 0; i < n; i++) {
+    const r = sampleR[i], g = sampleG[i], b = sampleB[i];
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (b > r * 1.18 && b > g * 1.04 && lum > 0.35) sky++;
+  }
+  return sky / n;
+}
+
+function applyStyleShaping(p: ToneParams, m: SceneMetrics, scene: SceneClass, style: AutoStyle): void {
+  const mono = scene === "monochrome";
+  const ns = m.estimatedNoise;
+  if (style === "natural") {
+    p.temp = rc(p.temp * 0.65, -45, 45);
+    p.tint = rc(p.tint * 0.65, -35, 35);
+    p.con = rc(p.con * 0.72, -15, 28);
+    p.vib = rc(p.vib * 0.65, 0, 26);
+    p.clarity = 0;
+    p.dh = 0;
+    p.sh = rc(p.sh * 0.85, -20, 52);
+  } else if (style === "vivid") {
+    p.con = rc(p.con + 6, -15, 34);
+    p.vib = mono ? 0 : rc(p.vib * 1.35 + 6, 0, 34);
+    if (m.skinFraction > 0.15) p.vib = Math.min(p.vib, 18);
+    if (scene !== "night" && ns <= 0.030) p.clarity = rc(p.clarity + 4, 0, 18);
+    if (scene !== "night" && ns < 0.028 && m.skinFraction <= 0.14) p.dh = rc(p.dh + 4, 0, 16);
+  } else if (style === "filmic") {
+    p.hi = rc(p.hi - 8, -75, 10);
+    p.bl = rc(p.bl - 6, -40, 12);
+    if (!mono) p.temp = rc(p.temp + 5, -40, 45);
+    p.con = rc(p.con + 4, -12, 26);
+    p.vib = mono ? 0 : rc(p.vib * 0.80, 0, 20);
+    p.clarity = rc(p.clarity * 0.5, 0, 6);
+    p.dh = 0;
+  } else if (style === "portrait") {
+    if (!mono) {
+      p.temp = clamp(p.temp, -6, 14) || 0;
+      p.tint = clamp(p.tint, -10, 12) || 0;
+    }
+    p.clarity = Math.min(p.clarity, 2);
+    p.dh = 0;
+    p.con = rc(p.con * 0.78, -12, 16);
+    p.sh = rc(p.sh + 6, 0, 42);
+    p.hi = rc(p.hi - 6, -65, 0);
+    p.vib = mono ? 0 : rc(p.vib * 0.65, 0, 16);
+  }
+}
+
+function applyOpticalGuards(p: ToneParams, m: SceneMetrics, skyRatio: number): void {
+  if (skyRatio > 0.16) {
+    p.dh = Math.min(p.dh, 8);
+    if (p.vib > 0) p.vib = roundAway(p.vib * 0.75);
+  }
+  if (m.skinFraction > 0.14) {
+    p.clarity = Math.min(p.clarity, 3);
+    p.dh = 0;
+  }
+  if (p.sh > 0) {
+    const damp = clamp((m.estimatedNoise - 0.015) * 14.0, 0, 0.72);
+    p.sh = roundAway(p.sh * (1.0 - damp));
+  }
+}
+
 export function computeDeepAutoEnhance(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
-  currentEdits?: EditSettings
+  currentEdits?: EditSettings,
+  style: AutoStyle = "balanced",
+  strength = 1.0
 ): AutoEnhanceResult {
   const baseEdits = clampEditSettings(currentEdits);
   const analysis = runInternalAnalysis(rgba, width, height);
   const m = analysis.metrics;
   const { illumR, illumG, illumB } = analysis;
   const scene = classifyScene(m, illumR, illumB);
+  const s = Number.isFinite(strength) ? clamp(strength, 0, 1.5) : 0;
+  if (s <= 0 || analysis.sampleCount === 0) {
+    return { edits: baseEdits, scene, sceneLabel: SCENE_LABELS[scene], style, metrics: m };
+  }
 
   // Step 2: Shades-of-Gray + Neutral-Weighted AWB with Monochrome, Sunset & Skin Guards
-  const rawTemp = clamp(Math.round(((illumB - illumR) / Math.max(illumR + illumB, 0.05)) * 125), -45, 45);
+  const rawTemp = rc(((illumB - illumR) / Math.max(illumR + illumB, 0.05)) * 125, -45, 45);
   const rbAvg = 0.5 * (illumR + illumB);
-  const rawTint = clamp(Math.round(((illumG - rbAvg) / Math.max(illumG + rbAvg, 0.05)) * 135), -35, 35);
+  const rawTint = rc(((illumG - rbAvg) / Math.max(illumG + rbAvg, 0.05)) * 135, -35, 35);
 
-  let temperature = rawTemp, tint = rawTint;
+  let temp = rawTemp, tint = rawTint;
   if (scene === "monochrome") {
-    temperature = 0; tint = 0;
+    temp = 0; tint = 0;
   } else {
     const isGolden = scene === "sunset" || (m.warmFraction > 0.22 && illumR > illumB * 1.15 && m.p50 >= 0.18);
     if (isGolden) {
-      if (temperature < 0) temperature = Math.max(-6, Math.round(temperature * 0.15));
+      if (temp < 0) temp = Math.max(-6, roundAway(temp * 0.15));
       tint = clamp(tint, -12, 12);
     }
     if (m.skinFraction > 0.12) {
-      temperature = Math.max(-12, temperature);
+      temp = Math.max(-12, temp);
       tint = rawTint > 18 ? clamp(rawTint, -14, 24) : clamp(tint, -14, 14);
     }
   }
-  temperature = temperature || 0; tint = tint || 0;
+  temp = temp || 0; tint = tint || 0;
 
   // Step 3: Scene-Adaptive Tone Solver
   const spread = m.p95 - m.p05;
-  let exposure = 0, contrast = 0, highlights = 0, shadows = 0, whites = 0, blacks = 0, dehaze = 0;
+  let exp = 0, con = 0, hi = 0, sh = 0, wh = 0, bl = 0, dh = 0;
 
   if (scene === "night") {
-    exposure = roundStep(clamp((0.25 - m.p50) * 1.6, -0.30, 0.65));
-    shadows = clamp(Math.round(26 * (1.0 - clamp(m.estimatedNoise * 12, 0, 0.75))), 5, 28);
-    highlights = m.p95 > 0.65 ? -20 : 0;
-    contrast = clamp(Math.round((0.50 - spread) * 20), -5, 10);
-    whites = m.p99 < 0.80 ? clamp(Math.round((0.80 - m.p99) * 30), 0, 10) : 0;
-    blacks = m.p01 > 0.05 ? clamp(-Math.round((m.p01 - 0.05) * 80), -12, 0) : 0;
+    exp = roundStep(clamp((0.25 - m.p50) * 1.6, -0.30, 0.65));
+    sh = rc(26 * (1.0 - clamp(m.estimatedNoise * 12, 0, 0.75)), 5, 28);
+    hi = m.p95 > 0.65 ? -20 : 0;
+    con = rc((0.50 - spread) * 20, -5, 10);
+    wh = rc(Math.max(0, 0.80 - m.p99) * 30, 0, 10);
+    bl = rc(-Math.max(0, m.p01 - 0.05) * 80, -12, 0);
   } else if (scene === "backlit") {
-    exposure = roundStep(clamp((0.40 - m.p50) * 1.1, -0.35, 0.45));
-    highlights = clamp(-Math.round(35 + Math.max(0, m.p95 - 0.82) * 170), -65, -35);
-    shadows = clamp(Math.round(28 + Math.max(0, 0.24 - m.p25) * 120), 28, 52);
-    contrast = clamp(Math.round((0.84 - spread) * 40), -10, 8);
-    whites = clamp(Math.round((0.92 - m.p99) * 90), -25, 10);
-    blacks = clamp(-Math.round((m.p01 - 0.03) * 120), -15, 12);
-    dehaze = m.estimatedNoise < 0.028 ? 4 : 0;
+    exp = roundStep(clamp((0.40 - m.p50) * 1.1, -0.35, 0.45));
+    hi = rc(-(35 + Math.max(0, m.p95 - 0.82) * 170), -65, -35);
+    sh = rc(28 + Math.max(0, 0.24 - m.p25) * 120, 28, 52);
+    con = rc((0.84 - spread) * 40, -10, 8);
+    wh = rc((0.92 - m.p99) * 90, -25, 10);
+    bl = rc(-((m.p01 - 0.03) * 120), -15, 12);
+    dh = m.estimatedNoise < 0.028 ? 4 : 0;
   } else if (scene === "flat") {
-    exposure = roundStep(clamp((0.46 - m.p50) * 1.8, -0.80, 0.90));
-    contrast = clamp(Math.round(16 + Math.max(0, 0.48 - spread) * 45), 16, 28);
-    highlights = m.p95 > 0.80 ? clamp(-Math.round((m.p95 - 0.80) * 150), -30, 0) : 0;
-    shadows = m.p05 < 0.18 ? clamp(Math.round((0.18 - m.p05) * 120), 0, 24) : 0;
-    whites = clamp(Math.round((0.92 - m.p99) * 90), -15, 32);
-    blacks = clamp(-Math.round((m.p01 - 0.04) * 150), -35, 15);
-    dehaze = m.estimatedNoise < 0.028 ? clamp(Math.round(8 + Math.max(0, 0.48 - spread) * 22), 8, 14) : 0;
+    exp = roundStep(clamp((0.46 - m.p50) * 1.8, -0.80, 0.90));
+    con = rc(16 + Math.max(0, 0.48 - spread) * 45, 16, 28);
+    hi = rc(-Math.max(0, m.p95 - 0.80) * 150, -30, 0);
+    sh = rc(Math.max(0, 0.18 - m.p05) * 120, 0, 24);
+    wh = rc((0.92 - m.p99) * 90, -15, 32);
+    bl = rc(-((m.p01 - 0.04) * 150), -35, 15);
+    dh = m.estimatedNoise < 0.028 ? rc(8 + Math.max(0, 0.48 - spread) * 22, 8, 14) : 0;
   } else if (scene === "well-exposed") {
-    exposure = roundStep(clamp((0.48 - m.p50) * 0.65, -0.15, 0.15));
-    contrast = clamp(Math.round((0.76 - spread) * 28), -8, 8);
-    highlights = m.p95 > 0.86 ? clamp(-Math.round((m.p95 - 0.86) * 100), -12, 0) : 0;
-    shadows = m.p05 < 0.10 ? clamp(Math.round((0.10 - m.p05) * 120), 0, 12) : 0;
-    whites = clamp(Math.round((0.94 - m.p99) * 50), -8, 10);
-    blacks = clamp(-Math.round((m.p01 - 0.03) * 80), -10, 8);
+    exp = roundStep(clamp((0.48 - m.p50) * 0.65, -0.15, 0.15));
+    con = rc((0.76 - spread) * 28, -8, 8);
+    hi = rc(-Math.max(0, m.p95 - 0.86) * 100, -12, 0);
+    sh = rc(Math.max(0, 0.10 - m.p05) * 120, 0, 12);
+    wh = rc((0.94 - m.p99) * 50, -8, 10);
+    bl = rc(-((m.p01 - 0.03) * 80), -10, 8);
   } else if (scene === "sunset") {
-    exposure = roundStep(clamp((0.44 - m.p50) * 1.4, -0.60, 0.65));
-    highlights = m.p95 > 0.78 ? clamp(-Math.round((m.p95 - 0.78) * 200), -55, 0) : 0;
-    shadows = m.p05 < 0.16 ? clamp(Math.round((0.16 - m.p05) * 190), 0, 38) : 0;
-    contrast = clamp(Math.round((0.72 - spread) * 45), -10, 22);
-    whites = clamp(Math.round((0.93 - m.p99) * 100), -20, 25);
-    blacks = clamp(-Math.round((m.p01 - 0.03) * 140), -25, 15);
-    dehaze = m.estimatedNoise < 0.028 && spread < 0.65 ? 4 : 0;
+    exp = roundStep(clamp((0.44 - m.p50) * 1.4, -0.60, 0.65));
+    hi = rc(-Math.max(0, m.p95 - 0.78) * 200, -55, 0);
+    sh = rc(Math.max(0, 0.16 - m.p05) * 190, 0, 38);
+    con = rc((0.72 - spread) * 45, -10, 22);
+    wh = rc((0.93 - m.p99) * 100, -20, 25);
+    bl = rc(-((m.p01 - 0.03) * 140), -25, 15);
+    dh = m.estimatedNoise < 0.028 && spread < 0.65 ? 4 : 0;
   } else {
-    exposure = roundStep(clamp((0.48 - m.p50) * 1.9, -1.35, 1.35));
-    highlights = m.p95 > 0.78 ? clamp(-Math.round((m.p95 - 0.78) * 220), -65, 0)
-      : m.p95 < 0.62 ? clamp(Math.round((0.62 - m.p95) * 65), 0, 20) : 0;
-    shadows = m.p05 < 0.16 ? clamp(Math.round((0.16 - m.p05) * 220), 0, 50)
-      : m.p05 > 0.32 ? clamp(-Math.round((m.p05 - 0.32) * 90), -20, 0) : 0;
-    contrast = clamp(Math.round((0.72 - spread) * 55), -15, 28);
-    whites = clamp(Math.round((0.93 - m.p99) * 110), -25, 35);
-    blacks = clamp(-Math.round((m.p01 - 0.04) * 160), -40, 20);
-    dehaze = m.estimatedNoise < 0.028 && spread < 0.65 ? 5 : 0;
+    exp = roundStep(clamp((0.48 - m.p50) * 1.9, -1.35, 1.35));
+    hi = m.p95 > 0.78 ? rc(-((m.p95 - 0.78) * 220), -65, 0) : rc(Math.max(0, 0.62 - m.p95) * 65, 0, 20);
+    sh = m.p05 < 0.16 ? rc((0.16 - m.p05) * 220, 0, 50) : rc(-Math.max(0, m.p05 - 0.32) * 90, -20, 0);
+    con = rc((0.72 - spread) * 55, -15, 28);
+    wh = rc((0.93 - m.p99) * 110, -25, 35);
+    bl = rc(-((m.p01 - 0.04) * 160), -40, 20);
+    dh = m.estimatedNoise < 0.028 && spread < 0.65 ? 5 : 0;
   }
 
   // Step 4: Inverse-Saturation Adaptive Vibrance & Noise-Gated Clarity/Dehaze
-  let vibrance = scene === "monochrome" ? 0 : clamp(Math.round((0.44 - m.meanSat) * 55), 0, 26);
-  if (m.skinFraction > 0.15) vibrance = Math.round(vibrance * 0.55);
+  let vib = scene === "monochrome" ? 0 : rc((0.44 - m.meanSat) * 55, 0, 26);
+  if (m.skinFraction > 0.15) vib = roundAway(vib * 0.55);
 
   let clarity = 0;
   if (scene === "night" || m.estimatedNoise > 0.030) {
-    clarity = 0; dehaze = 0;
+    clarity = 0; dh = 0;
   } else {
-    clarity = clamp(Math.round((1.0 - m.estimatedNoise * 28) * (scene === "flat" ? 14 : 8)), 0, 14);
+    clarity = rc((1.0 - m.estimatedNoise * 28) * (scene === "flat" ? 14 : 8), 0, 14);
   }
 
+  // Step 5: Style Shaping & Photographic Optical Guards (pre-clipping solver)
+  const p: ToneParams = { temp, tint, exp, con, hi, sh, wh, bl, vib, clarity, dh };
+  applyStyleShaping(p, m, scene, style);
+  applyOpticalGuards(p, m, estimateBlueSkyRatio(analysis));
+
   // Iterative Zero-Clipping Guard (projectedP99 <= 0.98 && projectedClipHighRatio <= 0.015)
-  const tN = temperature / 100.0, gN = tint / 100.0;
+  const tN = p.temp / 100.0, gN = p.tint / 100.0;
   const maxWbGain = Math.max(1.0 + tN * 0.25 + gN * 0.05, 1.0 - gN * 0.2, 1.0 - tN * 0.25 + gN * 0.05);
 
   for (let i = 0; i < 40; i++) {
-    const p99Out = projectStageBScalar(m.p99, maxWbGain, exposure, contrast, highlights, shadows, whites, blacks, dehaze);
+    const p99Out = projectStageBScalar(m.p99, maxWbGain, p.exp, p.con, p.hi, p.sh, p.wh, p.bl, p.dh);
     const clipOut = p99Out <= 0.98
-      ? evaluateProjectedClipHighRatio(analysis, temperature, tint, exposure, contrast, highlights, shadows, whites, blacks, vibrance, dehaze)
+      ? evaluateProjectedClipHighRatio(analysis, p.temp, p.tint, p.exp, p.con, p.hi, p.sh, p.wh, p.bl, p.vib, p.dh)
       : 1.0;
     if (p99Out <= 0.98 && clipOut <= 0.015) break;
-    if (whites > -60) whites = Math.max(-60, whites - 5);
-    else if (highlights > -90) highlights = Math.max(-90, highlights - 6);
-    else if (exposure > -2.0) exposure = roundStep(exposure - 0.05);
+    if (p.wh > -60) p.wh = Math.max(-60, p.wh - 5);
+    else if (p.hi > -90) p.hi = Math.max(-90, p.hi - 6);
+    else if (p.exp > -2.0) p.exp = roundStep(p.exp - 0.05);
     else break;
   }
 
+  const sc = (v: number): number => roundAway(v * s);
   return {
     edits: clampEditSettings({
       ...baseEdits,
-      temperature, tint,
-      exposure: exposure || 0, contrast: contrast || 0, highlights: highlights || 0,
-      shadows: shadows || 0, whites: whites || 0, blacks: blacks || 0,
-      vibrance: vibrance || 0, clarity: clarity || 0, dehaze: dehaze || 0,
+      temperature: sc(p.temp), tint: sc(p.tint), exposure: roundStep(p.exp * s, 0.05),
+      contrast: sc(p.con), highlights: sc(p.hi), shadows: sc(p.sh),
+      whites: sc(p.wh), blacks: sc(p.bl), vibrance: sc(p.vib),
+      clarity: sc(p.clarity), dehaze: sc(p.dh),
     }),
     scene,
     sceneLabel: SCENE_LABELS[scene],
+    style,
     metrics: m,
   };
 }

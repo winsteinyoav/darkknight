@@ -1,44 +1,22 @@
 import React, {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from "react";
 import {
-  EditClipboard,
-  EditSettings,
-  ExportPresetRecord,
-  PhotoRecord,
-  PresetRecord,
-  SnapshotRecord,
-  areEditsEqual,
-  createDefaultEditSettings,
-  normalizeEditSettings,
+  EditClipboard, EditSettings, ExportPresetRecord, PhotoRecord, PresetRecord, SnapshotRecord,
+  areEditsEqual, createDefaultEditSettings, normalizeEditSettings,
 } from "../types/darkknight";
+import { AutoStyle } from "../engine/sceneAutoEnhance";
 import {
-  PhotoHistory,
-  canRedoHistory,
-  canUndoHistory,
-  createInitialHistory,
-  pushHistory,
+  PhotoHistory, canRedoHistory, canUndoHistory, createInitialHistory, pushHistory,
 } from "../engine/historyStack";
 import {
-  AutoEnhanceSceneInfo,
-  AutoEnhanceSession,
-  DevelopContextValue,
-  PendingSliderCommit,
+  AutoEnhanceSceneInfo, AutoEnhanceSession, DevelopContextValue, PendingSliderCommit,
 } from "./storeTypes";
 import { useStoreInternals } from "./UiContext";
 import { useCatalog } from "./CatalogContext";
 import { createDevelopEditActions } from "./developEditActions";
 import { createDevelopMaskActions } from "./developMaskActions";
-import {
-  ActivePresetRecord,
-  createDevelopMasteryActions,
-} from "./developMasteryActions";
+import { ActivePresetRecord, createDevelopMasteryActions } from "./developMasteryActions";
 import { createDevelopWorkflowActions } from "./developWorkflowActions";
 import { createDevelopErgonomicsActions } from "./developErgonomicsActions";
 
@@ -49,39 +27,28 @@ interface ActiveEditsEntry {
   edits: EditSettings;
 }
 
-export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
-  children,
-}) => {
+export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
-    backend,
-    bridgeRef,
-    setExportModalOpenRaw,
-    setCopySettingsModalOpenRaw,
-    showToast,
+    backend, bridgeRef, setExportModalOpenRaw, setCopySettingsModalOpenRaw, showToast,
   } = useStoreInternals();
   const {
-    selectedPhotoId,
-    selectedPhoto: catalogSelectedPhoto,
-    selectedPhotoIds,
+    selectedPhotoId, selectedPhoto: catalogSelectedPhoto, selectedPhotoIds,
   } = useCatalog();
   const selectedPhotoIdsRef = useRef<string[]>(selectedPhotoIds);
   selectedPhotoIdsRef.current = selectedPhotoIds;
 
-  const [activeEditsState, setActiveEditsState] =
-    useState<ActiveEditsEntry | null>(null);
+  const [activeEditsState, setActiveEditsState] = useState<ActiveEditsEntry | null>(null);
   const [presets, setPresets] = useState<PresetRecord[]>([]);
   const [exportPresets, setExportPresets] = useState<ExportPresetRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
   const [previewEdits, setPreviewEdits] = useState<EditSettings | null>(null);
-  const [historyMap, setHistoryMap] = useState<Record<string, PhotoHistory>>(
-    {}
-  );
+  const [historyMap, setHistoryMap] = useState<Record<string, PhotoHistory>>({});
   const [clipboard, setClipboard] = useState<EditClipboard | null>(null);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [presetAmount, setPresetAmountState] = useState<number>(100);
-  const [lastAutoEnhanceScene, setLastAutoEnhanceScene] =
-    useState<AutoEnhanceSceneInfo | null>(null);
+  const [lastAutoEnhanceScene, setLastAutoEnhanceScene] = useState<AutoEnhanceSceneInfo | null>(null);
   const [autoEnhanceAmount, setAutoEnhanceAmountState] = useState<number>(100);
+  const [autoEnhanceStyle, setAutoEnhanceStyleState] = useState<AutoStyle>("balanced");
 
   const activeEditsRef = useRef<ActiveEditsEntry | null>(activeEditsState);
   activeEditsRef.current = activeEditsState;
@@ -89,6 +56,8 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
   presetsRef.current = presets;
   const activePresetRef = useRef<ActivePresetRecord | null>(null);
   const autoEnhanceSessionRef = useRef<AutoEnhanceSession | null>(null);
+  const autoEnhanceStyleRef = useRef<AutoStyle>(autoEnhanceStyle);
+  autoEnhanceStyleRef.current = autoEnhanceStyle;
   const historyMapRef = useRef<Record<string, PhotoHistory>>(historyMap);
   historyMapRef.current = historyMap;
   const clipboardRef = useRef<EditClipboard | null>(clipboard);
@@ -104,9 +73,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
       const base = bridgeRef.current.findPhotoById(id);
       if (!base) return null;
       const active = activeEditsRef.current;
-      return active && active.photoId === base.id
-        ? { ...base, edits: active.edits }
-        : base;
+      return active && active.photoId === base.id ? { ...base, edits: active.edits } : base;
     },
     [bridgeRef]
   );
@@ -126,13 +93,10 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
     [bridgeRef]
   );
 
-  const setPhotoHistorySync = useCallback(
-    (photoId: string, next: PhotoHistory) => {
-      historyMapRef.current = { ...historyMapRef.current, [photoId]: next };
-      setHistoryMap(historyMapRef.current);
-    },
-    []
-  );
+  const setPhotoHistorySync = useCallback((photoId: string, next: PhotoHistory) => {
+    historyMapRef.current = { ...historyMapRef.current, [photoId]: next };
+    setHistoryMap(historyMapRef.current);
+  }, []);
 
   const ensurePhotoHistorySync = useCallback(
     (photo: PhotoRecord): PhotoHistory => {
@@ -153,12 +117,9 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
 
     syncPhotoToCatalog(pending.photoId, pending.edits);
     const existing = historyMapRef.current[pending.photoId];
-    const base =
-      existing ?? createInitialHistory(createDefaultEditSettings());
+    const base = existing ?? createInitialHistory(createDefaultEditSettings());
     const next = pushHistory(base, pending.label, pending.edits);
-    if (next !== base || !existing) {
-      setPhotoHistorySync(pending.photoId, next);
-    }
+    if (next !== base || !existing) setPhotoHistorySync(pending.photoId, next);
   }, [setPhotoHistorySync, syncPhotoToCatalog]);
 
   const persistEditsNow = useCallback(
@@ -243,9 +204,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       try {
         const list = await backend.listSnapshots(photoId);
-        if (bridgeRef.current.getSelectedPhotoId() === photoId) {
-          setSnapshots(list);
-        }
+        if (bridgeRef.current.getSelectedPhotoId() === photoId) setSnapshots(list);
       } catch (err) {
         console.error("Failed to load snapshots:", err);
         setSnapshots([]);
@@ -269,9 +228,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     return () => {
       if (pendingSliderRef.current) clearTimeout(pendingSliderRef.current.timer);
-      for (const entry of pendingEditsRef.current.values()) {
-        clearTimeout(entry.timer);
-      }
+      for (const entry of pendingEditsRef.current.values()) clearTimeout(entry.timer);
     };
   }, []);
 
@@ -302,28 +259,17 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   useEffect(() => {
-    if (
-      activeEditsRef.current &&
-      activeEditsRef.current.photoId !== selectedPhotoId
-    ) {
+    if (activeEditsRef.current && activeEditsRef.current.photoId !== selectedPhotoId) {
       setActiveEditsSync(null);
     }
-    if (
-      activePresetRef.current &&
-      activePresetRef.current.photoId !== selectedPhotoId
-    ) {
+    if (activePresetRef.current && activePresetRef.current.photoId !== selectedPhotoId) {
       clearActivePreset();
     }
-    if (
-      autoEnhanceSessionRef.current &&
-      autoEnhanceSessionRef.current.photoId !== selectedPhotoId
-    ) {
+    if (autoEnhanceSessionRef.current && autoEnhanceSessionRef.current.photoId !== selectedPhotoId) {
       autoEnhanceSessionRef.current = null;
       setAutoEnhanceAmountState(100);
     }
-    setLastAutoEnhanceScene((prev) =>
-      prev && prev.photoId === selectedPhotoId ? prev : null
-    );
+    setLastAutoEnhanceScene((prev) => (prev && prev.photoId === selectedPhotoId ? prev : null));
     if (!selectedPhotoId) {
       setSnapshots([]);
       bridgeRef.current.syncActiveMaskForPhoto(null);
@@ -338,12 +284,8 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     void refreshSnapshots(selectedPhotoId);
   }, [
-    selectedPhotoId,
-    bridgeRef,
-    clearActivePreset,
-    ensurePhotoHistorySync,
-    refreshSnapshots,
-    setActiveEditsSync,
+    selectedPhotoId, bridgeRef, clearActivePreset,
+    ensurePhotoHistorySync, refreshSnapshots, setActiveEditsSync,
   ]);
 
   const applyDiscreteEdit = useCallback(
@@ -364,19 +306,12 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
       persistEditsNow(photoId, nextEdits);
 
       const nextHistory = pushHistory(baseHistory, label, nextEdits);
-      if (nextHistory !== baseHistory) {
-        setPhotoHistorySync(photoId, nextHistory);
-      }
+      if (nextHistory !== baseHistory) setPhotoHistorySync(photoId, nextHistory);
       return changed;
     },
     [
-      bridgeRef,
-      commitPendingSliderHistory,
-      ensurePhotoHistorySync,
-      getLivePhoto,
-      persistEditsNow,
-      setActiveEditsSync,
-      setPhotoHistorySync,
+      bridgeRef, commitPendingSliderHistory, ensurePhotoHistorySync,
+      getLivePhoto, persistEditsNow, setActiveEditsSync, setPhotoHistorySync,
     ]
   );
 
@@ -386,14 +321,12 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
         backend, bridgeRef, pendingEditsRef, pendingSliderRef, setPreviewEdits,
         setActiveEditsSync, setPhotoHistorySync, ensurePhotoHistorySync,
         getLivePhoto, commitPendingSliderHistory, persistEditsNow,
-        scheduleEditPersist, applyDiscreteEdit, clearActivePreset,
-        clearAutoEnhanceScene,
+        scheduleEditPersist, applyDiscreteEdit, clearActivePreset, clearAutoEnhanceScene,
       }),
     [
-      applyDiscreteEdit, backend, bridgeRef, clearActivePreset,
-      clearAutoEnhanceScene, commitPendingSliderHistory, ensurePhotoHistorySync,
-      getLivePhoto, persistEditsNow, scheduleEditPersist, setActiveEditsSync,
-      setPhotoHistorySync,
+      applyDiscreteEdit, backend, bridgeRef, clearActivePreset, clearAutoEnhanceScene,
+      commitPendingSliderHistory, ensurePhotoHistorySync, getLivePhoto, persistEditsNow,
+      scheduleEditPersist, setActiveEditsSync, setPhotoHistorySync,
     ]
   );
 
@@ -406,8 +339,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
       }),
     [
       applyDiscreteEdit, bridgeRef, commitPendingSliderHistory,
-      ensurePhotoHistorySync, getLivePhoto, scheduleEditPersist,
-      setActiveEditsSync, showToast,
+      ensurePhotoHistorySync, getLivePhoto, scheduleEditPersist, setActiveEditsSync, showToast,
     ]
   );
 
@@ -430,14 +362,14 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
   const workflowActions = useMemo(
     () =>
       createDevelopWorkflowActions({
-        backend, bridgeRef, clipboardRef, autoEnhanceSessionRef, pendingSliderRef,
-        setClipboard, setPreviewEdits,
+        backend, bridgeRef, clipboardRef, autoEnhanceSessionRef, autoEnhanceStyleRef,
+        pendingSliderRef, setClipboard, setPreviewEdits,
         setExportModalOpenRaw, setCopySettingsModalOpenRaw, setActiveEditsSync,
         setPhotoHistorySync, ensurePhotoHistorySync, getLivePhoto,
         commitPendingSliderHistory, flushPendingEdits, scheduleEditPersist,
         refreshPresets, refreshSnapshots, applyDiscreteEdit, showToast,
         onPresetApplied, onPresetDeleted, setLastAutoEnhanceScene,
-        setAutoEnhanceAmountState,
+        setAutoEnhanceAmountState, setAutoEnhanceStyleState,
       }),
     [
       applyDiscreteEdit, backend, bridgeRef, commitPendingSliderHistory,
@@ -451,21 +383,9 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
   const ergonomicsActions = useMemo(
     () =>
       createDevelopErgonomicsActions({
-        backend,
-        bridgeRef,
-        getLivePhoto,
-        applyDiscreteEdit,
-        refreshExportPresets,
-        showToast,
+        backend, bridgeRef, getLivePhoto, applyDiscreteEdit, refreshExportPresets, showToast,
       }),
-    [
-      applyDiscreteEdit,
-      backend,
-      bridgeRef,
-      getLivePhoto,
-      refreshExportPresets,
-      showToast,
-    ]
+    [applyDiscreteEdit, backend, bridgeRef, getLivePhoto, refreshExportPresets, showToast]
   );
 
   // Register develop bridge hooks synchronously
@@ -494,14 +414,8 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
       persistEditsNow(current.id, current.edits);
     }
   };
-  bridgeRef.current.getSelectedPhotoMasks = () => {
-    const current = getLivePhoto();
-    return current ? current.edits.masks : null;
-  };
-  bridgeRef.current.getSelectedPhotoSpots = () => {
-    const current = getLivePhoto();
-    return current ? current.edits.spots : null;
-  };
+  bridgeRef.current.getSelectedPhotoMasks = () => getLivePhoto()?.edits.masks ?? null;
+  bridgeRef.current.getSelectedPhotoSpots = () => getLivePhoto()?.edits.spots ?? null;
   bridgeRef.current.clearPendingEditsForPhoto = (photoId: string) => {
     if (pendingSliderRef.current?.photoId === photoId) {
       clearTimeout(pendingSliderRef.current.timer);
@@ -525,10 +439,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const selectedPhoto = useMemo<PhotoRecord | null>(() => {
     if (!catalogSelectedPhoto) return null;
-    if (
-      activeEditsState &&
-      activeEditsState.photoId === catalogSelectedPhoto.id
-    ) {
+    if (activeEditsState && activeEditsState.photoId === catalogSelectedPhoto.id) {
       return { ...catalogSelectedPhoto, edits: activeEditsState.edits };
     }
     return catalogSelectedPhoto;
@@ -546,30 +457,25 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({
     () => ({
       activeEdits, selectedPhoto, selectedPhotoCount, presets, exportPresets, snapshots, previewEdits,
       historyEntries, historyIndex, canUndo, canRedo, clipboard,
-      activePresetId, presetAmount, lastAutoEnhanceScene, autoEnhanceAmount,
+      activePresetId, presetAmount, lastAutoEnhanceScene, autoEnhanceAmount, autoEnhanceStyle,
       flushPendingEdits, setPreviewEdits, refreshExportPresets,
-      ...editActions, ...maskActions, ...masteryActions, ...workflowActions,
-      ...ergonomicsActions,
+      ...editActions, ...maskActions, ...masteryActions, ...workflowActions, ...ergonomicsActions,
     }),
     [
       activeEdits, selectedPhoto, selectedPhotoCount, presets, exportPresets, snapshots, previewEdits,
       historyEntries, historyIndex, canUndo, canRedo, clipboard,
-      activePresetId, presetAmount, lastAutoEnhanceScene, autoEnhanceAmount,
+      activePresetId, presetAmount, lastAutoEnhanceScene, autoEnhanceAmount, autoEnhanceStyle,
       flushPendingEdits, refreshExportPresets, editActions, maskActions, masteryActions,
       workflowActions, ergonomicsActions,
     ]
   );
 
-  return (
-    <DevelopContext.Provider value={value}>{children}</DevelopContext.Provider>
-  );
+  return <DevelopContext.Provider value={value}>{children}</DevelopContext.Provider>;
 };
 
 export function useDevelop(): DevelopContextValue {
   const ctx = useContext(DevelopContext);
-  if (!ctx) {
-    throw new Error("useDevelop must be used inside DarkKnightProvider");
-  }
+  if (!ctx) throw new Error("useDevelop must be used inside DarkKnightProvider");
   return ctx;
 }
 
