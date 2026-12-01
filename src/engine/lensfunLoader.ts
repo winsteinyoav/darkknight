@@ -26,6 +26,31 @@ export interface CompactLensfunDb {
 
 const MAX_FOCAL_POINTS = 12;
 const FORBIDDEN_BRAND_RE = new RegExp("light" + "room", "gi");
+const NON_ALNUM_SPLIT_RE = /[^\p{L}\p{N}]+/u;
+const HAS_LETTER_RE = /\p{L}/u;
+const DIGITS_ONLY_RE = /^[0-9]+$/;
+
+/**
+ * Returns `true` iff `norm` contains at least one identifying word beyond bare focal length
+ * (`35mm`) and aperture (`f/2`, `f1.7`) tokens, preventing brandless patterns like `"35mm f/2"`
+ * from hijacking unrelated lenses. Mirrors Rust `has_identifying_lens_token()` 1:1.
+ */
+export function hasIdentifyingLensToken(norm: string): boolean {
+  const tokens = norm.split(NON_ALNUM_SPLIT_RE);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok || tok === "mm" || tok === "f") continue;
+    if (!HAS_LETTER_RE.test(tok)) continue;
+    if (tok.endsWith("mm") && tok.length > 2 && DIGITS_ONLY_RE.test(tok.slice(0, -2))) {
+      continue;
+    }
+    if (tok.startsWith("f") && tok.length > 1 && DIGITS_ONLY_RE.test(tok.slice(1))) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 let cachedPromise: Promise<LensProfileEntry[]> | null = null;
 
@@ -213,7 +238,7 @@ function isDistinctiveStandaloneModel(normModel: string): boolean {
   }
   const hasFocal = /\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*mm/.test(normModel);
   const hasAperture = /(?:f\/|f\d|1:\d)/.test(normModel);
-  return hasFocal && hasAperture;
+  return hasFocal && hasAperture && hasIdentifyingLensToken(normModel);
 }
 
 function buildDisplayName(maker: string, model: string): string {
@@ -258,10 +283,14 @@ function extractFirstPlainTag(block: string, tagName: string): string {
 /** Expands compact `shared/lensfun_db.json` payload into `LensProfileEntry[]`. */
 export function expandCompactLensfunDb(db: CompactLensfunDb): LensProfileEntry[] {
   const out: LensProfileEntry[] = [];
+  const normPattern = (raw: string): string => raw.trim().toLowerCase().replace(/\s+/g, " ");
   for (const [id, mount, displayName, matchPatterns, rawPoints] of db.entries) {
     if (!id || !rawPoints || rawPoints.length === 0 || !matchPatterns || matchPatterns.length === 0) {
       continue;
     }
+    const filteredPatterns = matchPatterns.some((p) => hasIdentifyingLensToken(normPattern(p)))
+      ? matchPatterns.filter((p) => hasIdentifyingLensToken(normPattern(p)))
+      : matchPatterns;
     const focalPoints: LensFocalPoint[] = [];
     for (const pt of rawPoints) {
       if (pt.length >= 5 && Number.isFinite(pt[0]) && pt[0] > 0) {
@@ -275,7 +304,7 @@ export function expandCompactLensfunDb(db: CompactLensfunDb): LensProfileEntry[]
       }
     }
     if (focalPoints.length > 0) {
-      out.push({ id, mount, displayName, matchPatterns, focalPoints });
+      out.push({ id, mount, displayName, matchPatterns: filteredPatterns, focalPoints });
     }
   }
   return out;
