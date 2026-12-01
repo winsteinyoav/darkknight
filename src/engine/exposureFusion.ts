@@ -3,12 +3,16 @@
  * Exposure Fusion — 1:1 parity with `src-tauri/src/imaging/exposure_fusion.rs`.
  */
 
+import { alignBracketFramesRgba } from "./bracketAlign";
+
 export interface ExposureFusionOptions {
   contrastWeight?: number;
   saturationWeight?: number;
   wellExposednessWeight?: number;
   exposureSigma?: number;
   pyramidLevels?: number;
+  alignFrames?: boolean;
+  maxAlignShiftPx?: number;
 }
 
 interface Plane {
@@ -292,7 +296,17 @@ export function fuseExposureBracketRgba(
       ? Math.floor(options.pyramidLevels)
       : 0;
 
-  const planes = frames.map((f) => rgbaToRgbPlane(f, width, height));
+  const alignFrames = options?.alignFrames !== false;
+  const rawMaxShift = options?.maxAlignShiftPx;
+  const maxAlignShiftPx =
+    typeof rawMaxShift === "number" && Number.isFinite(rawMaxShift)
+      ? Math.floor(rawMaxShift)
+      : 32;
+  const workingFrames =
+    alignFrames && width >= 32 && height >= 32
+      ? alignBracketFramesRgba(frames, width, height, maxAlignShiftPx).aligned
+      : frames;
+  const planes = workingFrames.map((f) => rgbaToRgbPlane(f, width, height));
   const weights = planes.map((p) => computeWeightMap(p, wc, ws, we, inv2Sigma2));
   normalizeWeights(weights);
 

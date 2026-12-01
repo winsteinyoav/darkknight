@@ -409,8 +409,9 @@ export function createBrowserStudioHelperMethods(
 
     async mergeHdrBracket(
       photoIds: string[],
-      _align?: boolean
+      align?: boolean
     ): Promise<PhotoRecord> {
+      const alignFrames = align ?? true;
       await state.ensureInitialized();
       const ids = Array.isArray(photoIds) ? photoIds.filter(Boolean) : [];
       if (ids.length < 2) {
@@ -479,7 +480,9 @@ export function createBrowserStudioHelperMethods(
                 new Uint8ClampedArray(workCtx.getImageData(0, 0, rasterW, rasterH).data)
               );
             }
-            const fusedRgba = fuseExposureBracketRgba(rgbaFrames, rasterW, rasterH);
+            const fusedRgba = fuseExposureBracketRgba(rgbaFrames, rasterW, rasterH, {
+              alignFrames,
+            });
             const outData = workCtx.createImageData(rasterW, rasterH);
             outData.data.set(fusedRgba);
             workCtx.putImageData(outData, 0, 0);
@@ -518,7 +521,7 @@ export function createBrowserStudioHelperMethods(
         const syntheticFrames = sources.map((_, idx) =>
           buildSyntheticBracketFrame(16, 16, idx, sources.length)
         );
-        fuseExposureBracketRgba(syntheticFrames, 16, 16);
+        fuseExposureBracketRgba(syntheticFrames, 16, 16, { alignFrames });
       }
 
       const id = generateUuid();

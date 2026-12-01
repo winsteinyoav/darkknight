@@ -2670,3 +2670,194 @@ fn sdk_v43_ward_mtb_aligns_handheld_shifted_exposure_bracket_without_ghosting() 
         "Ward MTB aligned fusion must dramatically suppress ghosting (aligned={mse_aligned:.6}, unaligned={mse_unaligned:.6})"
     );
 }
+
+#[test]
+fn sdk_v44_ward_mtb_edge_cases_small_odd_and_two_shot_brackets() {
+    // 1. Small frames (16x16) with align_frames: true fuse cleanly without panic (shift == (0, 0)).
+    let small_dark = DynamicImage::ImageRgb8(make_hdr_bracket_frame(16, 16, 0.25));
+    let small_mid = DynamicImage::ImageRgb8(make_hdr_bracket_frame(16, 16, 1.0));
+    assert_eq!(
+        estimate_mtb_shift(&small_mid, &small_dark, 32),
+        (0, 0),
+        "unshifted 16x16 bracket must report (0, 0) shift"
+    );
+    let small_fused_aligned = fuse_exposure_bracket(
+        &[&small_dark, &small_mid],
+        ExposureFusionConfig {
+            align_frames: true,
+            max_align_shift_px: 32,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("16x16 bracket with align_frames: true must fuse without panic");
+    let small_fused_unaligned = fuse_exposure_bracket(
+        &[&small_dark, &small_mid],
+        ExposureFusionConfig {
+            align_frames: false,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("16x16 bracket with align_frames: false must fuse cleanly");
+    assert!(matches!(small_fused_aligned, DynamicImage::ImageRgb16(_)));
+    assert_eq!(
+        (small_fused_aligned.width(), small_fused_aligned.height()),
+        (16, 16)
+    );
+    assert_eq!(
+        small_fused_aligned.to_rgb16().as_raw(),
+        small_fused_unaligned.to_rgb16().as_raw(),
+        "16x16 frames skip alignment (shift == (0, 0)) and fuse identically"
+    );
+
+    // 2. Odd-dimension (97x73) 2-shot handheld bracket shifted by (+4, -3) px aligns within <= 1 px
+    //    and fuses cleanly to ImageRgb16 (97x73).
+    let render_scaled_hdr =
+        |w: u32, h: u32, exposure_scale: f32, shift_x: i32, shift_y: i32| -> DynamicImage {
+            let buf = ImageBuffer::from_fn(w, h, |x, y| {
+                let sx = ((x as i32 - shift_x) * 160).div_euclid(w as i32);
+                let sy = ((y as i32 - shift_y) * 120).div_euclid(h as i32);
+                let rad = handheld_hdr_radiance(sx, sy);
+                let q =
+                    |c: f32| -> u8 { ((c * exposure_scale).clamp(0.0, 1.0) * 255.0).round() as u8 };
+                Rgb([q(rad[0]), q(rad[1]), q(rad[2])])
+            });
+            DynamicImage::ImageRgb8(buf)
+        };
+
+    let (odd_w, odd_h) = (97u32, 73u32);
+    let mid_odd = render_scaled_hdr(odd_w, odd_h, 1.0, 0, 0);
+    let dark_odd_gt = render_scaled_hdr(odd_w, odd_h, 0.25, 0, 0);
+    let dark_odd_shifted = render_scaled_hdr(odd_w, odd_h, 0.25, 4, -3);
+
+    let (odd_dx, odd_dy) = estimate_mtb_shift(&mid_odd, &dark_odd_shifted, 32);
+    assert!(
+        (odd_dx - (-4)).abs() <= 1 && (odd_dy - 3).abs() <= 1,
+        "expected odd-dimension 97x73 alignment shift near (-4, +3), got ({odd_dx}, {odd_dy})"
+    );
+
+    let to_plane = |img: &DynamicImage| -> Vec<[f32; 3]> {
+        img.to_rgb8()
+            .as_raw()
+            .chunks_exact(3)
+            .map(|c| {
+                [
+                    f32::from(c[0]) / 255.0,
+                    f32::from(c[1]) / 255.0,
+                    f32::from(c[2]) / 255.0,
+                ]
+            })
+            .collect()
+    };
+    let two_shot_planes = [to_plane(&mid_odd), to_plane(&dark_odd_shifted)];
+    let (aligned_two_shot, two_shot_shifts) =
+        align_bracket_planes(&two_shot_planes, odd_w as usize, odd_h as usize, 32);
+    assert_eq!(aligned_two_shot.len(), 2);
+    assert_eq!(
+        two_shot_shifts[0],
+        (0, 0),
+        "0 EV frame closer to luma 128 must anchor 2-shot bracket"
+    );
+    assert!(
+        (two_shot_shifts[1].0 + 4).abs() <= 1 && (two_shot_shifts[1].1 - 3).abs() <= 1,
+        "unexpected 2-shot odd-dimension plane shift: {:?}",
+        two_shot_shifts[1]
+    );
+
+    // 3. align_frames: false leaves shifted frames unaligned while align_frames: true aligns them.
+    let odd_gt = fuse_exposure_bracket(
+        &[&mid_odd, &dark_odd_gt],
+        ExposureFusionConfig {
+            align_frames: false,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("odd-dimension ground truth fusion");
+    let odd_unaligned = fuse_exposure_bracket(
+        &[&mid_odd, &dark_odd_shifted],
+        ExposureFusionConfig {
+            align_frames: false,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("odd-dimension unaligned fusion");
+    let odd_aligned = fuse_exposure_bracket(
+        &[&mid_odd, &dark_odd_shifted],
+        ExposureFusionConfig {
+            align_frames: true,
+            max_align_shift_px: 32,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("odd-dimension aligned fusion");
+
+    assert!(matches!(odd_aligned, DynamicImage::ImageRgb16(_)));
+    assert_eq!((odd_aligned.width(), odd_aligned.height()), (odd_w, odd_h));
+    assert!(matches!(odd_unaligned, DynamicImage::ImageRgb16(_)));
+    assert_eq!(
+        (odd_unaligned.width(), odd_unaligned.height()),
+        (odd_w, odd_h)
+    );
+
+    let odd_mse_unaligned = interior_rgb16_mse(&odd_gt, &odd_unaligned, 8);
+    let odd_mse_aligned = interior_rgb16_mse(&odd_gt, &odd_aligned, 8);
+    let odd_false_vs_true_mse = interior_rgb16_mse(&odd_unaligned, &odd_aligned, 8);
+    assert!(
+        odd_mse_unaligned > 0.001 && odd_false_vs_true_mse > 0.001,
+        "align_frames: false must leave shifted 97x73 frames unaligned (mse_unaligned={odd_mse_unaligned:.6}, diff={odd_false_vs_true_mse:.6})"
+    );
+    assert!(
+        odd_mse_aligned * 5.0 < odd_mse_unaligned && odd_mse_aligned < 0.0005,
+        "align_frames: true must align shifted 97x73 2-shot bracket (aligned={odd_mse_aligned:.6}, unaligned={odd_mse_unaligned:.6})"
+    );
+
+    // 4. Flat solid-color frames (zero exclusion pixels) return (0, 0) safely with zero NaN/div-by-zero.
+    let flat_luma = [128u8; 64 * 64];
+    let (flat_mtb, flat_excl) = compute_mtb_and_exclusion(&flat_luma, 4);
+    assert!(
+        flat_mtb.iter().all(|&b| b == 0) && flat_excl.iter().all(|&e| e == 0),
+        "flat solid-color luma must produce zero exclusion pixels"
+    );
+
+    let flat_dark = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(64, 64, Rgb([40, 40, 40])));
+    let flat_mid = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(64, 64, Rgb([128, 128, 128])));
+    let flat_bright =
+        DynamicImage::ImageRgb8(ImageBuffer::from_pixel(64, 64, Rgb([235, 235, 235])));
+    assert_eq!(estimate_mtb_shift(&flat_mid, &flat_dark, 32), (0, 0));
+    assert_eq!(estimate_mtb_shift(&flat_mid, &flat_bright, 32), (0, 0));
+
+    let flat_planes = [
+        vec![[40.0 / 255.0; 3]; 64 * 64],
+        vec![[128.0 / 255.0; 3]; 64 * 64],
+        vec![[235.0 / 255.0; 3]; 64 * 64],
+    ];
+    let (flat_aligned_planes, flat_shifts) = align_bracket_planes(&flat_planes, 64, 64, 32);
+    assert_eq!(flat_shifts, [(0, 0), (0, 0), (0, 0)]);
+    assert!(
+        flat_aligned_planes
+            .iter()
+            .flatten()
+            .all(|px| px[0].is_finite() && px[1].is_finite() && px[2].is_finite()),
+        "aligned flat planes must contain only finite RGB values"
+    );
+
+    let fused_flat = fuse_exposure_bracket(
+        &[&flat_dark, &flat_mid, &flat_bright],
+        ExposureFusionConfig {
+            align_frames: true,
+            max_align_shift_px: 32,
+            ..ExposureFusionConfig::default()
+        },
+    )
+    .expect("fusing flat solid-color frames must succeed cleanly without NaN");
+    let DynamicImage::ImageRgb16(flat_rgb16) = fused_flat else {
+        panic!("expected ImageRgb16 for fused flat solid-color frames");
+    };
+    assert_eq!(flat_rgb16.dimensions(), (64, 64));
+    let center_px = flat_rgb16.get_pixel(32, 32).0;
+    assert!(
+        (20_000..=46_000).contains(&center_px[0])
+            && (20_000..=46_000).contains(&center_px[1])
+            && (20_000..=46_000).contains(&center_px[2]),
+        "fused flat solid bracket should remain well-exposed near mid-gray, got {center_px:?}"
+    );
+}

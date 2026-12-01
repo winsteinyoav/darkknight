@@ -19,9 +19,9 @@ use darkknight_lib::models::{
     AutoStackResult, CatalogScanReport, CollectionPhotosInput, CollectionRecord, ColorLabel,
     ColorLabelFilter, CreateCollectionInput, CreateSmartCollectionInput, DuplicateGroup,
     DuplicateGroupKind, EditSettings, ExifData, ExportColorSpace, ExportFormat, ExportOptions,
-    Flag, FlagFilter, ListPhotosFilter, PhotoMetadataPatch, PhotoRecord, ShiftCaptureTimeInput,
-    ShiftCaptureTimeResult, SmartCollectionRule, SmartMatchMode, SmartRuleField, SmartRuleOp,
-    StackOperationResult,
+    Flag, FlagFilter, IptcMetadata, ListPhotosFilter, PhotoMetadataPatch, PhotoRecord,
+    ShiftCaptureTimeInput, ShiftCaptureTimeResult, SmartCollectionRule, SmartMatchMode,
+    SmartRuleField, SmartRuleOp, StackOperationResult,
 };
 
 use crate::common::{
@@ -1835,4 +1835,155 @@ fn test_v041_desktop_cache_worldwide_raw_fast_path_thumbnails_and_previews() {
         get_or_generate_preview(&tiny_photo, cache_dir.path()).is_err(),
         "Develop preview must reject <160px icon previews and fall back to open_dynamic_image"
     );
+}
+
+#[test]
+fn test_v044_catalog_service_merge_hdr_bracket_end_to_end() {
+    let (_tmp, svc) = setup_service();
+    let media_dir = TempDir::new().expect("create media dir");
+
+    let render_bracket =
+        |w: u32, h: u32, exposure_scale: f32, shift_x: i32, shift_y: i32| -> RgbImage {
+            RgbImage::from_fn(w, h, |px, py| {
+                let x = px as i32 - shift_x;
+                let y = py as i32 - shift_y;
+                let h1 = (30 - (x - 40).abs()).max(0);
+                let h2 = (22 - ((x - 122).abs() * 2) / 3).max(0);
+                let sky_y = 56 - h1 - h2;
+                let fg_y = 78 + ((x - 80) / 10).clamp(-8, 8);
+                let in_tower = (74..88).contains(&x) && (18..74).contains(&y);
+                let in_house = (26..52).contains(&x) && (72..98).contains(&y);
+
+                let rad = if in_tower {
+                    [0.050f32, 0.055, 0.065]
+                } else if y < sky_y {
+                    let sun_d2 = (x - 24) * (x - 24) + (y - 16) * (y - 16);
+                    if sun_d2 <= 100 {
+                        [2.30, 2.20, 1.90]
+                    } else if (104..148).contains(&x) && (12..24).contains(&y) {
+                        [1.95, 2.00, 2.15]
+                    } else {
+                        [1.10, 1.35, 1.75]
+                    }
+                } else if y < fg_y || in_house {
+                    let t = (x.clamp(0, 159) as f32 / 160.0) * 0.04
+                        + (y.clamp(0, 119) as f32 / 120.0) * 0.02;
+                    [0.21 + t, 0.19 + t, 0.15 + t]
+                } else if (102..136).contains(&x) && (88..110).contains(&y) {
+                    if ((x - 102) / 4 + (y - 88) / 4) % 2 == 0 {
+                        [0.080, 0.072, 0.055]
+                    } else {
+                        [0.026, 0.030, 0.022]
+                    }
+                } else {
+                    [0.045, 0.055, 0.035]
+                };
+
+                let q =
+                    |c: f32| -> u8 { ((c * exposure_scale).clamp(0.0, 1.0) * 255.0).round() as u8 };
+                Rgb([q(rad[0]), q(rad[1]), q(rad[2])])
+            })
+        };
+
+    let (w, h) = (160u32, 120u32);
+    DynamicImage::ImageRgb8(render_bracket(w, h, 0.25, 5, -3))
+        .save(media_dir.path().join("bracket_01_dark.png"))
+        .expect("save -2 EV shifted PNG");
+    DynamicImage::ImageRgb8(render_bracket(w, h, 1.0, 0, 0))
+        .save(media_dir.path().join("bracket_02_mid.png"))
+        .expect("save 0 EV PNG");
+    DynamicImage::ImageRgb8(render_bracket(w, h, 4.0, -4, 3))
+        .save(media_dir.path().join("bracket_03_bright.png"))
+        .expect("save +2 EV shifted PNG");
+
+    let imported = svc
+        .import_folder(media_dir.path().to_str().expect("valid UTF-8 path"))
+        .expect("import bracket folder");
+    assert_eq!(imported.imported_count, 3);
+
+    let find_id = |name: &str| -> String {
+        imported
+            .photos
+            .iter()
+            .find(|p| p.file_name == name)
+            .unwrap_or_else(|| panic!("expected imported photo '{name}'"))
+            .id
+            .clone()
+    };
+    let id0 = find_id("bracket_01_dark.png");
+    let id1 = find_id("bracket_02_mid.png");
+    let id2 = find_id("bracket_03_bright.png");
+
+    svc.add_keywords(&id0, vec!["landscape".to_string(), "hdr".to_string()])
+        .expect("add keywords to first photo");
+    let expected_iptc = IptcMetadata {
+        title: Some("Alpine Dawn HDR".to_string()),
+        caption: None,
+        creator: None,
+        copyright: Some("© 2026 DarkKnight Studio".to_string()),
+    };
+    svc.update_photo_iptc_batch(vec![id0.clone()], expected_iptc.clone())
+        .expect("update IPTC metadata on first photo");
+
+    // Fewer than 2 photos must return a clear error.
+    let too_few_err = svc
+        .merge_hdr_bracket(std::slice::from_ref(&id0), Some(true))
+        .expect_err("merge_hdr_bracket with < 2 photos must return Err");
+    assert!(
+        too_few_err.contains("at least 2"),
+        "expected clear '< 2 photos' error message, got: {too_few_err}"
+    );
+
+    // End-to-end aligned HDR merge via CatalogService.
+    let merged = svc
+        .merge_hdr_bracket(&[id0, id1, id2], Some(true))
+        .expect("CatalogService::merge_hdr_bracket should succeed");
+
+    assert!(
+        merged.file_name.contains("_HDR_"),
+        "merged file_name must contain '_HDR_', got '{}'",
+        merged.file_name
+    );
+    assert!(merged.file_name.starts_with("bracket_01_dark_HDR_"));
+    assert!(merged.file_name.ends_with(".png"));
+    assert_eq!(merged.format, "png");
+    assert_eq!((merged.width, merged.height), (w, h));
+    assert!(merged.file_size > 0);
+    assert_eq!(merged.keywords.len(), 2);
+    assert!(merged.keywords.iter().any(|k| k == "landscape"));
+    assert!(merged.keywords.iter().any(|k| k == "hdr"));
+    assert_eq!(merged.iptc, Some(expected_iptc.clone()));
+
+    let merged_path = Path::new(&merged.file_path);
+    assert!(
+        merged_path.is_file(),
+        "merged HDR PNG '{}' must exist on disk",
+        merged.file_path
+    );
+    let decoded = image::open(merged_path).expect("merged HDR PNG must decode cleanly");
+    assert!(
+        matches!(decoded, DynamicImage::ImageRgb16(_)),
+        "merged HDR PNG must decode as lossless 16-bit DynamicImage::ImageRgb16"
+    );
+    assert_eq!((decoded.width(), decoded.height()), (w, h));
+
+    let all_photos = svc.list_photos(None).expect("list_photos after HDR merge");
+    assert_eq!(all_photos.len(), 4);
+    let persisted = all_photos
+        .iter()
+        .find(|p| p.id == merged.id)
+        .expect("list_photos must include the new merged HDR photo");
+    assert_eq!(persisted.file_name, merged.file_name);
+    assert_eq!(persisted.format, "png");
+    assert_eq!((persisted.width, persisted.height), (w, h));
+    assert_eq!(persisted.keywords, merged.keywords);
+    assert_eq!(persisted.iptc, Some(expected_iptc));
+
+    let thumb = get_or_generate_thumbnail(&merged, svc.cache_dir())
+        .expect("get_or_generate_thumbnail must succeed on merged 16-bit HDR photo");
+    assert_eq!(thumb.photo_id, merged.id);
+    assert_eq!(thumb.mime_type, "image/jpeg");
+    assert!(thumb.data_url.starts_with("data:image/jpeg;base64,"));
+    assert_eq!((thumb.width, thumb.height), (w, h));
+    assert!(thumbnail_cache_path(svc.cache_dir(), &merged.id).is_file());
 }

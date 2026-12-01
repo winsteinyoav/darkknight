@@ -1,35 +1,17 @@
 import {
-  BUILT_IN_EXPORT_PRESET_IDS,
   CollectionRecord,
   ExportPresetRecord,
-  IptcMetadata,
   PhotoRecord,
   PresetRecord,
   SmartCollectionRecord,
   SnapshotRecord,
-  normalizeIptcMetadata,
 } from "../../types/darkknight";
-import { BUILTIN_PRESET_IDS } from "../builtinPresets";
 import {
   StoredCollectionRecord,
-  isUnknownArray,
-  isValidCollectionPhotosMap,
-  isValidExportPresetRecord,
-  isValidPhotoRecord,
-  isValidPresetRecord,
-  isValidSmartCollectionRecord,
-  isValidSnapshotRecord,
-  isValidStoredCollection,
   safeReadJson,
   safeSetItem,
   safeWriteJson,
-  sanitizePhotoRecord,
 } from "../../store/storageGuard";
-import {
-  BUILTIN_SMART_COLLECTIONS,
-  BUILTIN_SMART_COLLECTION_IDS,
-  evaluateSmartCollection,
-} from "./browserXmp";
 import {
   ImportedMediaCacheStats,
   ImportedMediaEntry,
@@ -58,11 +40,21 @@ import {
   STORAGE_SMART_COLLECTIONS_KEY,
   STORAGE_SNAPSHOTS_KEY,
   STORAGE_XMP_CACHE_KEY,
-  cloneExportPreset,
-  clonePreset,
-  cloneSnapshot,
   loadDemoGalleryModule,
 } from "./types";
+import {
+  buildAllSmartCollections,
+  buildCollectionRecord,
+  isStorageAlreadySeeded,
+  loadStoredCatalog,
+  loadStoredCollectionPhotos,
+  loadStoredCollections,
+  loadStoredExportPresets,
+  loadStoredSmartCollections,
+  loadStoredSnapshots,
+  loadStoredUserPresets,
+  loadStoredXmpCache,
+} from "./browserStateCatalogHelpers";
 
 const MAX_LOCALSTORAGE_FALLBACK_MEDIA_BYTES = 65_536;
 
@@ -314,37 +306,11 @@ export function createBrowserBackendState(
     },
 
     getAllSmartCollections(): SmartCollectionRecord[] {
-      const combined = [
-        ...BUILTIN_SMART_COLLECTIONS.map((sc) => ({
-          ...sc,
-          rules: sc.rules.map((r) => ({ ...r })),
-        })),
-        ...state.userSmartCollections.map((sc) => ({
-          ...sc,
-          isBuiltin: false,
-          rules: sc.rules.map((r) => ({ ...r })),
-        })),
-      ];
-      return combined.map((sc) => ({
-        ...sc,
-        photoCount: state.catalog.reduce(
-          (acc, photo) => acc + (evaluateSmartCollection(photo, sc) ? 1 : 0),
-          0
-        ),
-      }));
+      return buildAllSmartCollections(state.catalog, state.userSmartCollections);
     },
 
     toCollectionRecord(col: StoredCollectionRecord): CollectionRecord {
-      const validIds = new Set(state.catalog.map((p) => p.id));
-      const memberIds = (state.collectionPhotos[col.id] ?? []).filter((id) =>
-        validIds.has(id)
-      );
-      return {
-        id: col.id,
-        name: col.name,
-        photoCount: memberIds.length,
-        createdAt: col.createdAt,
-      };
+      return buildCollectionRecord(col, state.catalog, state.collectionPhotos);
     },
 
     ensureInitialized(): Promise<void> {
@@ -363,214 +329,46 @@ export function createBrowserBackendState(
     let catalogRecovered = false;
 
     if (storage) {
-      const catRead = safeReadJson<unknown[]>(
-        storage,
-        STORAGE_CATALOG_KEY,
-        isUnknownArray,
-        [],
-        { quarantineOnCorrupt: true }
-      );
-      if (catRead.recovered) {
-        catalogRecovered = true;
-      } else if (catRead.found) {
-        const validPhotos: PhotoRecord[] = [];
-        let dropped = 0;
-        for (const item of catRead.value) {
-          if (isValidPhotoRecord(item)) {
-            const sanitized = sanitizePhotoRecord(item);
-            const rawIptc = (item as { iptc?: unknown }).iptc;
-            if (rawIptc && typeof rawIptc === "object") {
-              sanitized.iptc = normalizeIptcMetadata(rawIptc as Partial<IptcMetadata>);
-            }
-            const rawStackId = (item as { stackId?: unknown }).stackId;
-            if (typeof rawStackId === "string" && rawStackId.trim().length > 0) {
-              sanitized.stackId = rawStackId.trim();
-            } else if (rawStackId === null) {
-              sanitized.stackId = null;
-            }
-            const rawStackOrder = (item as { stackOrder?: unknown }).stackOrder;
-            if (typeof rawStackOrder === "number" && Number.isFinite(rawStackOrder)) {
-              sanitized.stackOrder = Math.max(0, Math.round(rawStackOrder));
-            }
-            validPhotos.push(sanitized);
-          } else {
-            dropped++;
-          }
-        }
-        state.catalog = validPhotos;
-        loadedFromStorage = true;
-        if (dropped > 0) {
-          if (validPhotos.length === 0 && catRead.value.length > 0) {
-            catalogRecovered = true;
-          } else {
-            state.persist();
-          }
-        }
+      const catalogLoad = loadStoredCatalog(storage);
+      if (catalogLoad.catalog !== null) state.catalog = catalogLoad.catalog;
+      loadedFromStorage = catalogLoad.loadedFromStorage;
+      catalogRecovered = catalogLoad.catalogRecovered;
+      if (catalogLoad.shouldPersist) state.persist();
+
+      const presetsLoad = loadStoredUserPresets(storage);
+      if (presetsLoad.items !== null) {
+        state.userPresets = presetsLoad.items;
+        if (presetsLoad.shouldPersist) state.persistPresets();
       }
 
-      const presetRead = safeReadJson<unknown[]>(
-        storage,
-        STORAGE_PRESETS_KEY,
-        isUnknownArray,
-        [],
-        { quarantineOnCorrupt: true }
-      );
-      if (presetRead.found) {
-        const valid: PresetRecord[] = [];
-        let dropped = 0;
-        for (const item of presetRead.value) {
-          if (
-            isValidPresetRecord(item) &&
-            !item.isBuiltin &&
-            !BUILTIN_PRESET_IDS.has(item.id)
-          ) {
-            valid.push(clonePreset(item));
-          } else {
-            dropped++;
-          }
-        }
-        state.userPresets = valid;
-        if (dropped > 0) state.persistPresets();
+      const snapshotsLoad = loadStoredSnapshots(storage);
+      if (snapshotsLoad.items !== null) {
+        state.snapshots = snapshotsLoad.items;
+        if (snapshotsLoad.shouldPersist) state.persistSnapshots();
       }
 
-      const snapRead = safeReadJson<unknown[]>(
-        storage,
-        STORAGE_SNAPSHOTS_KEY,
-        isUnknownArray,
-        [],
-        { quarantineOnCorrupt: true }
-      );
-      if (snapRead.found) {
-        const valid: SnapshotRecord[] = [];
-        let dropped = 0;
-        for (const item of snapRead.value) {
-          if (isValidSnapshotRecord(item)) valid.push(cloneSnapshot(item));
-          else dropped++;
-        }
-        state.snapshots = valid;
-        if (dropped > 0) state.persistSnapshots();
+      const collectionsLoad = loadStoredCollections(storage);
+      if (collectionsLoad.items !== null) {
+        state.collections = collectionsLoad.items;
+        if (collectionsLoad.shouldPersist) state.persistCollections();
       }
 
-      const colRead = safeReadJson<unknown[]>(
-        storage,
-        STORAGE_COLLECTIONS_KEY,
-        isUnknownArray,
-        [],
-        { quarantineOnCorrupt: true }
-      );
-      if (colRead.found) {
-        const valid: StoredCollectionRecord[] = [];
-        let dropped = 0;
-        for (const item of colRead.value) {
-          if (isValidStoredCollection(item)) {
-            valid.push({
-              id: item.id,
-              name: item.name,
-              createdAt:
-                typeof item.createdAt === "string"
-                  ? item.createdAt
-                  : new Date().toISOString(),
-            });
-          } else {
-            dropped++;
-          }
-        }
-        state.collections = valid;
-        if (dropped > 0) state.persistCollections();
+      const colPhotos = loadStoredCollectionPhotos(storage);
+      if (colPhotos !== null) state.collectionPhotos = colPhotos;
+
+      const smartLoad = loadStoredSmartCollections(storage);
+      if (smartLoad.items !== null) {
+        state.userSmartCollections = smartLoad.items;
+        if (smartLoad.shouldPersist) state.persistSmartCollections();
       }
 
-      const colPhotosRead = safeReadJson<Record<string, string[]>>(
-        storage,
-        STORAGE_COLLECTION_PHOTOS_KEY,
-        isValidCollectionPhotosMap,
-        {},
-        { quarantineOnCorrupt: true }
-      );
-      if (colPhotosRead.found) {
-        const sanitized: Record<string, string[]> = {};
-        for (const [k, v] of Object.entries(colPhotosRead.value)) {
-          if (Array.isArray(v)) {
-            sanitized[k] = Array.from(
-              new Set(v.filter((id) => typeof id === "string"))
-            );
-          }
-        }
-        state.collectionPhotos = sanitized;
-      }
+      const xmpCache = loadStoredXmpCache(storage);
+      if (xmpCache !== null) state.xmpCache = xmpCache;
 
-      const smartRead = safeReadJson<unknown[]>(
-        storage,
-        STORAGE_SMART_COLLECTIONS_KEY,
-        isUnknownArray,
-        [],
-        { quarantineOnCorrupt: true }
-      );
-      if (smartRead.found) {
-        const valid: SmartCollectionRecord[] = [];
-        let dropped = 0;
-        for (const item of smartRead.value) {
-          if (
-            isValidSmartCollectionRecord(item) &&
-            !item.isBuiltin &&
-            !BUILTIN_SMART_COLLECTION_IDS.has(item.id)
-          ) {
-            valid.push({
-              ...item,
-              isBuiltin: false,
-              photoCount: 0,
-              rules: item.rules.map((r) => ({ ...r })),
-              createdAt:
-                typeof item.createdAt === "string"
-                  ? item.createdAt
-                  : new Date().toISOString(),
-            });
-          } else {
-            dropped++;
-          }
-        }
-        state.userSmartCollections = valid;
-        if (dropped > 0) state.persistSmartCollections();
-      }
-
-      const xmpRead = safeReadJson<Record<string, unknown>>(
-        storage,
-        STORAGE_XMP_CACHE_KEY,
-        (v): v is Record<string, unknown> =>
-          typeof v === "object" && v !== null && !Array.isArray(v),
-        {},
-        { quarantineOnCorrupt: true }
-      );
-      if (xmpRead.found) {
-        const sanitizedXmp: Record<string, string> = {};
-        for (const [k, v] of Object.entries(xmpRead.value)) {
-          if (typeof v === "string") sanitizedXmp[k] = v;
-        }
-        state.xmpCache = sanitizedXmp;
-      }
-
-      const exportPresetRead = safeReadJson<unknown[]>(
-        storage,
-        STORAGE_EXPORT_PRESETS_KEY,
-        isUnknownArray,
-        [],
-        { quarantineOnCorrupt: true }
-      );
-      if (exportPresetRead.found) {
-        const valid: ExportPresetRecord[] = [];
-        let dropped = 0;
-        for (const item of exportPresetRead.value) {
-          if (
-            isValidExportPresetRecord(item) &&
-            !item.isBuiltin &&
-            !BUILT_IN_EXPORT_PRESET_IDS.has(item.id)
-          ) {
-            valid.push(cloneExportPreset({ ...item, isBuiltin: false }));
-          } else {
-            dropped++;
-          }
-        }
-        state.userExportPresets = valid;
-        if (dropped > 0) state.persistExportPresets();
+      const exportPresetsLoad = loadStoredExportPresets(storage);
+      if (exportPresetsLoad.items !== null) {
+        state.userExportPresets = exportPresetsLoad.items;
+        if (exportPresetsLoad.shouldPersist) state.persistExportPresets();
       }
     }
 
@@ -578,13 +376,7 @@ export function createBrowserBackendState(
     // Imported .CR3/local previews are loaded lazily on demand by `getImportedMediaAsync(photoId)`
     // into the bounded 8-slot RAM LRU.
 
-    let alreadySeeded = false;
-    try {
-      alreadySeeded = storage?.getItem(STORAGE_SEEDED_KEY) === "true";
-    } catch {
-      alreadySeeded = false;
-    }
-
+    const alreadySeeded = isStorageAlreadySeeded(storage);
     const shouldSeed =
       autoSeed &&
       ((!alreadySeeded && (!loadedFromStorage || state.catalog.length === 0)) ||

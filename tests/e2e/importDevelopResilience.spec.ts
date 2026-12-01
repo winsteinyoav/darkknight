@@ -157,6 +157,67 @@ async function createRealColorImageBytes(
 }
 
 /**
+ * Generates a real Chrome-encoded bracketed JPEG (`dark` high-contrast sky frame or
+ * `bright` shadow-detail foreground frame) for live end-to-end HDR Merge verification.
+ */
+async function createHdrBracketJpegBytes(
+  page: Page,
+  options: {
+    width: number;
+    height: number;
+    exposure: "dark" | "bright";
+  }
+): Promise<Uint8Array> {
+  const b64 = await page.evaluate(({ width, height, exposure }) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2D canvas context unavailable");
+
+    const halfH = Math.floor(height / 2);
+    if (exposure === "dark") {
+      // Dark high-contrast frame: rich cerulean sky + gold sun disc, deeply shadowed foreground
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, halfH);
+      skyGrad.addColorStop(0, "#1d57b8");
+      skyGrad.addColorStop(1, "#4c8ee0");
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, width, halfH);
+
+      ctx.fillStyle = "#f4cb54";
+      ctx.beginPath();
+      ctx.arc(Math.floor(width * 0.28), Math.floor(halfH * 0.45), Math.floor(height * 0.12), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#111510";
+      ctx.fillRect(0, halfH, width, height - halfH);
+      ctx.fillStyle = "#1d241c";
+      ctx.fillRect(Math.floor(width * 0.15), halfH + 14, Math.floor(width * 0.25), Math.floor(halfH * 0.55));
+    } else {
+      // Bright shadow-detail frame: blown-white sky, rich sunlit green/terracotta foreground blocks
+      ctx.fillStyle = "#f8faff";
+      ctx.fillRect(0, 0, width, halfH);
+
+      const fgGrad = ctx.createLinearGradient(0, halfH, 0, height);
+      fgGrad.addColorStop(0, "#3b7d38");
+      fgGrad.addColorStop(1, "#5c9e48");
+      ctx.fillStyle = fgGrad;
+      ctx.fillRect(0, halfH, width, height - halfH);
+
+      ctx.fillStyle = "#c87838";
+      ctx.fillRect(Math.floor(width * 0.15), halfH + 14, Math.floor(width * 0.25), Math.floor(halfH * 0.55));
+      ctx.fillStyle = "#925224";
+      ctx.fillRect(Math.floor(width * 0.58), halfH + 18, Math.floor(width * 0.28), Math.floor(halfH * 0.5));
+    }
+
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    return dataUrl.slice(dataUrl.indexOf(",") + 1);
+  }, options);
+
+  return base64ToUint8Array(b64);
+}
+
+/**
  * Builds a real-header Canon EOS R50 .CR3 ISOBMFF buffer where the top-level
  * CANON_PRVW_UUID box contains an 8-byte header prefix before the `PRVW` child box,
  * and `PRVW` carries the 16-byte Canon preview header before the embedded JPEG (no THMB fallback).
@@ -1272,5 +1333,133 @@ test.describe("DarkKnight v0.28.1 QA Escapee Gate — Real Binary Import, Zero-B
       await page.getByTestId("nav-library").click();
       await expect(page.getByTestId("library-grid")).toBeVisible();
     }
+  });
+
+  test("Escapee-6: Merge HDR Bracket End-to-End (Import 2 Bracketed JPEGs -> Multi-Select -> Click Merge HDR -> Zero Broken Images & Non-Blank Fused Pixels in Library & Develop)", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+
+    const initialCount = await page
+      .locator('[data-testid^="photo-card-"]')
+      .count();
+
+    // 1. Synthesize & import 2 genuine Chromium-encoded bracketed JPEGs
+    const darkBracketJpeg = await createHdrBracketJpegBytes(page, {
+      width: 320,
+      height: 240,
+      exposure: "dark",
+    });
+    const brightBracketJpeg = await createHdrBracketJpegBytes(page, {
+      width: 320,
+      height: 240,
+      exposure: "bright",
+    });
+
+    const fileInput = page.getByTestId("browser-file-input");
+    await expect(fileInput).toBeAttached();
+    await fileInput.setInputFiles([
+      {
+        name: "qa_hdr_bracket_dark.jpg",
+        mimeType: "image/jpeg",
+        buffer: toPlaywrightBuffer(darkBracketJpeg),
+      },
+      {
+        name: "qa_hdr_bracket_bright.jpg",
+        mimeType: "image/jpeg",
+        buffer: toPlaywrightBuffer(brightBracketJpeg),
+      },
+    ]);
+
+    await expect(page.locator('[data-testid^="photo-card-"]')).toHaveCount(
+      initialCount + 2,
+      { timeout: 15_000 }
+    );
+    const darkCard = photoCardByFileName(page, "qa_hdr_bracket_dark.jpg");
+    const brightCard = photoCardByFileName(page, "qa_hdr_bracket_bright.jpg");
+    await expect(darkCard).toBeVisible();
+    await expect(brightCard).toBeVisible();
+    await assertAllVisibleImagesDecoded(page, initialCount + 2);
+
+    // 2. Multi-select both bracket cards and click Merge HDR
+    await darkCard.scrollIntoViewIfNeeded();
+    await darkCard.click();
+    await brightCard.scrollIntoViewIfNeeded();
+    await brightCard.click({ modifiers: ["Control"] });
+
+    await expect(page.getByTestId("selection-count")).toContainText("2 selected", {
+      timeout: 5_000,
+    });
+    const mergeHdrBtn = page.getByTestId("btn-merge-hdr");
+    await expect(mergeHdrBtn).toBeEnabled({ timeout: 5_000 });
+    await mergeHdrBtn.click();
+
+    // 3. Wait for newly created _HDR.png photo card & verify zero broken images across Library
+    await expect(page.locator('[data-testid^="photo-card-"]')).toHaveCount(
+      initialCount + 3,
+      { timeout: 20_000 }
+    );
+    const hdrCard = page
+      .locator('[data-testid^="photo-card-"]')
+      .filter({ hasText: /_HDR\.png/ })
+      .first();
+    await expect(hdrCard).toBeVisible({ timeout: 10_000 });
+    await assertAllVisibleImagesDecoded(page, initialCount + 3);
+
+    // 4. Enter Develop for the merged _HDR.png photo & verify decoded UI + non-blank fused pixels
+    await hdrCard.scrollIntoViewIfNeeded();
+    await hdrCard.click();
+    await page.keyboard.press("d");
+    await expect(page.getByTestId("develop-canvas")).toBeVisible({
+      timeout: 15_000,
+    });
+    await waitFrames(page, 3);
+
+    await expect(page.getByTestId("preview-error-overlay")).toHaveCount(0);
+    await expect(page.getByTestId("navigator-preview-img")).toBeVisible({
+      timeout: 10_000,
+    });
+    await assertAllVisibleImagesDecoded(page, 2);
+
+    const navIsDecodedImg = await page
+      .getByTestId("navigator-preview-img")
+      .evaluate(
+        (el) =>
+          el instanceof HTMLImageElement &&
+          el.complete &&
+          el.naturalWidth > 0 &&
+          el.naturalHeight > 0
+      );
+    expect(
+      navIsDecodedImg,
+      "Expected navigator-preview-img for merged _HDR.png to be a decoded <img> with naturalWidth > 0"
+    ).toBe(true);
+
+    await expect
+      .poll(
+        async () => {
+          try {
+            const sample = await sampleDevelopCanvasPortraitAndVariance(page);
+            const topSum = sample.topR + sample.topG + sample.topB;
+            const botSum = sample.botR + sample.botG + sample.botB;
+            return (
+              sample.width >= 160 &&
+              sample.height >= 120 &&
+              sample.nonZeroPixels > 20 &&
+              sample.stdDev > 15 &&
+              topSum > 80 &&
+              botSum > 80
+            );
+          } catch {
+            return false;
+          }
+        },
+        {
+          timeout: 15_000,
+          message:
+            "Expected develop-canvas for merged _HDR.png to render non-blank fused HDR pixels with real variance",
+        }
+      )
+      .toBe(true);
   });
 });
