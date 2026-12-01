@@ -4,11 +4,14 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use rayon::prelude::*;
+#[cfg(feature = "desktop")]
 use tauri::State;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-use super::{run_blocking, AppState, CatalogService};
+use super::CatalogService;
+#[cfg(feature = "desktop")]
+use super::{run_blocking, AppState};
 use crate::imaging;
 use crate::models::{
     AutoStackResult, CatalogScanReport, ColorLabel, EditSettings, Flag, ImageDataResponse,
@@ -31,7 +34,15 @@ impl CatalogService {
         let mut skipped_count: usize = 0;
         let mut candidate_files: Vec<(PathBuf, &'static str, String)> = Vec::new();
 
-        for entry_res in WalkDir::new(root).follow_links(false) {
+        let walker = WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                !(e.depth() > 0
+                    && e.file_type().is_dir()
+                    && e.file_name().to_str() == Some(".darkknight"))
+            });
+        for entry_res in walker {
             let entry = match entry_res {
                 Ok(e) => e,
                 Err(_) => {
@@ -236,6 +247,7 @@ impl CatalogService {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn import_folder(
     state: State<'_, AppState>,
@@ -244,6 +256,7 @@ pub async fn import_folder(
     run_blocking(state, "Import", move |svc| svc.import_folder(&folder_path)).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_photos(
     state: State<'_, AppState>,
@@ -252,6 +265,7 @@ pub async fn list_photos(
     run_blocking(state, "List photos", move |svc| svc.list_photos(filter)).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_photo_thumbnail(
     state: State<'_, AppState>,
@@ -263,6 +277,7 @@ pub async fn get_photo_thumbnail(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_photo_preview(
     state: State<'_, AppState>,
@@ -274,6 +289,7 @@ pub async fn get_photo_preview(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_photo_metadata(
     state: State<'_, AppState>,
@@ -286,6 +302,7 @@ pub async fn update_photo_metadata(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_photo_from_catalog(
     state: State<'_, AppState>,
@@ -297,6 +314,7 @@ pub async fn delete_photo_from_catalog(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn create_virtual_copy(
     state: State<'_, AppState>,
@@ -309,6 +327,7 @@ pub async fn create_virtual_copy(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_photo_iptc_batch(
     state: State<'_, AppState>,
@@ -321,6 +340,7 @@ pub async fn update_photo_iptc_batch(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn scan_catalog_duplicates_and_integrity(
     state: State<'_, AppState>,
@@ -332,6 +352,7 @@ pub async fn scan_catalog_duplicates_and_integrity(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn shift_capture_time_batch(
     state: State<'_, AppState>,
@@ -343,6 +364,7 @@ pub async fn shift_capture_time_batch(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn stack_photos(
     state: State<'_, AppState>,
@@ -354,6 +376,7 @@ pub async fn stack_photos(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn unstack_photos(
     state: State<'_, AppState>,
@@ -365,6 +388,7 @@ pub async fn unstack_photos(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn auto_stack_by_capture_time(
     state: State<'_, AppState>,

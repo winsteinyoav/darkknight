@@ -2,9 +2,12 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use rayon::prelude::*;
+#[cfg(feature = "desktop")]
 use tauri::State;
 
-use super::{run_blocking, AppState, CatalogService};
+use super::CatalogService;
+#[cfg(feature = "desktop")]
+use super::{run_blocking, AppState};
 use crate::models::{
     BatchXmpExportItem, BatchXmpExportResult, CatalogBackupResult, CatalogRestoreResult,
     CollectionPhotosInput, CollectionRecord, CreateCollectionInput, CreateSmartCollectionInput,
@@ -202,11 +205,13 @@ impl CatalogService {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_collections(state: State<'_, AppState>) -> Result<Vec<CollectionRecord>, String> {
     run_blocking(state, "List collections", |svc| svc.list_collections()).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn create_collection(
     state: State<'_, AppState>,
@@ -218,6 +223,7 @@ pub async fn create_collection(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_collection(
     state: State<'_, AppState>,
@@ -229,6 +235,7 @@ pub async fn delete_collection(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn add_to_collection(
     state: State<'_, AppState>,
@@ -240,6 +247,7 @@ pub async fn add_to_collection(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn remove_from_collection(
     state: State<'_, AppState>,
@@ -251,11 +259,13 @@ pub async fn remove_from_collection(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_keywords(state: State<'_, AppState>) -> Result<Vec<KeywordRecord>, String> {
     run_blocking(state, "List keywords", |svc| svc.list_keywords()).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn add_keywords(
     state: State<'_, AppState>,
@@ -268,6 +278,7 @@ pub async fn add_keywords(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn remove_keyword(
     state: State<'_, AppState>,
@@ -280,6 +291,7 @@ pub async fn remove_keyword(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_smart_collections(
     state: State<'_, AppState>,
@@ -290,6 +302,7 @@ pub async fn list_smart_collections(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn create_smart_collection(
     state: State<'_, AppState>,
@@ -301,6 +314,7 @@ pub async fn create_smart_collection(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_smart_collection(
     state: State<'_, AppState>,
@@ -312,6 +326,7 @@ pub async fn delete_smart_collection(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn export_xmp_sidecar(
     state: State<'_, AppState>,
@@ -323,6 +338,7 @@ pub async fn export_xmp_sidecar(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn import_xmp_sidecar(
     state: State<'_, AppState>,
@@ -335,6 +351,7 @@ pub async fn import_xmp_sidecar(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn backup_catalog(
     state: State<'_, AppState>,
@@ -346,6 +363,7 @@ pub async fn backup_catalog(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn restore_catalog(
     state: State<'_, AppState>,
@@ -357,6 +375,7 @@ pub async fn restore_catalog(
     .await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn export_xmp_sidecars_batch(
     state: State<'_, AppState>,

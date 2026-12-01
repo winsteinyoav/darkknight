@@ -1,0 +1,55 @@
+//! Headless Rust Photo & Catalog SDK for DarkKnight (`darkknight_lib::sdk`).
+//!
+//! Compile without Tauri or WebView2 dependencies using `default-features = false` in `Cargo.toml`.
+//! All catalog mutations stay staged in memory until [`Catalog::commit`] persists them atomically
+//! to DarkKnight's SQLite database; original RAW/raster files on disk are never modified.
+//!
+//! # Quick Example
+//!
+//! ```no_run
+//! use darkknight_lib::sdk::{Catalog, SceneClass, SimilarityConfig};
+//!
+//! fn main() -> Result<(), String> {
+//!     let mut catalog = Catalog::from_folder("./shoot")?;
+//!     catalog.precompute_metrics();
+//!
+//!     for photo in catalog.unflagged_mut() {
+//!         if photo.blurriness()? > 68.0 || photo.is_overexposed(12.0)? {
+//!             photo.reject();
+//!         }
+//!     }
+//!
+//!     for mut group in catalog.similar_photo_iteration(SimilarityConfig::default())? {
+//!         let winner_id = group.sharpest()?.id().to_string();
+//!         group.keep_only(&winner_id);
+//!     }
+//!
+//!     for photo in catalog.picked_mut() {
+//!         photo.auto_lens_profile();
+//!         let scene = photo.auto_adjust(0.85)?;
+//!         if scene == SceneClass::Night {
+//!             photo.set_night_denoise(true);
+//!         }
+//!     }
+//!
+//!     println!("{}", catalog.dry_run_summary());
+//!     catalog.commit()?;
+//!     Ok(())
+//! }
+//! ```
+
+pub mod catalog;
+pub mod photo;
+pub mod similarity;
+
+pub use catalog::{Catalog, CommitSummary, DryRunPhotoChange, DryRunReport};
+pub use photo::{ExportConfig, Photo};
+pub use similarity::{SimilarGroupKind, SimilarPhotoGroup, SimilarityConfig};
+
+pub use crate::imaging::lens_profiles::ResolvedLensCorrection;
+pub use crate::imaging::photo_metrics::{PhotoHistogram, PhotoMetrics, SceneClass};
+pub use crate::models::{
+    ColorLabel, EditSettings, ExifData, ExportBorderOptions, ExportColorSpace, ExportFormat,
+    ExportResult, ExportWatermark, Flag, ImportFolderResult, IptcMetadata, ListPhotosFilter,
+    OutputSharpeningOptions,
+};

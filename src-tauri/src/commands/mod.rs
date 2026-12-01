@@ -4,18 +4,25 @@ pub mod export;
 pub mod studio;
 
 use std::fs;
+#[cfg(feature = "desktop")]
 use std::future::Future;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
 
+#[cfg(feature = "desktop")]
 use tauri::State;
 
 use crate::db::CatalogDb;
 use crate::models::PhotoRecord;
 
+#[cfg(feature = "desktop")]
 pub use catalog::*;
+#[cfg(feature = "desktop")]
 pub use develop::*;
+#[cfg(feature = "desktop")]
 pub use export::*;
+#[cfg(feature = "desktop")]
 pub use studio::*;
 
 pub struct CatalogService {
@@ -47,8 +54,10 @@ impl CatalogService {
     }
 }
 
+#[cfg(feature = "desktop")]
 pub struct AppState(pub Arc<CatalogService>);
 
+#[cfg(feature = "desktop")]
 fn run_blocking<F, T>(
     state: State<'_, AppState>,
     task_name: &'static str,
