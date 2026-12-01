@@ -31,6 +31,7 @@ interface ToneParams {
 }
 interface SampleFeatures {
   srcClipHigh: number; brightNeutralRatio: number; skyRatio: number; foliageRatio: number;
+  daylightSkyRatio: number; sunlitFoliageRatio: number;
   skinFrac: number; darkMass: number; brightMass: number; midMass: number;
   p90Sat: number; p98: number; neuFrac: number;
   neuR: number; neuG: number; neuB: number;
@@ -177,14 +178,16 @@ function analyzeSamples(a: InternalAnalysis): SampleFeatures {
   const n = a.sampleCount;
   if (n === 0) {
     return {
-      srcClipHigh: 0, brightNeutralRatio: 0, skyRatio: 0, foliageRatio: 0, skinFrac: 0,
+      srcClipHigh: 0, brightNeutralRatio: 0, skyRatio: 0, foliageRatio: 0,
+      daylightSkyRatio: 0, sunlitFoliageRatio: 0, skinFrac: 0,
       darkMass: 0, brightMass: 0, midMass: 0, p90Sat: 0, p98: 0, neuFrac: 0,
       neuR: 0.5, neuG: 0.5, neuB: 0.5, illumLinR: 1, illumLinG: 1, illumLinB: 1, illumR: 1, illumG: 1, illumB: 1,
     };
   }
   const { sampleR, sampleG, sampleB } = a;
   const satBins = new Uint32Array(256), lumBins = new Uint32Array(256);
-  let clipHi = 0, brightNeu = 0, skyC = 0, folC = 0, skinC = 0, darkM = 0, brightM = 0, midM = 0;
+  let clipHi = 0, brightNeu = 0, skyC = 0, folC = 0, daySkyC = 0, sunFolC = 0;
+  let skinC = 0, darkM = 0, brightM = 0, midM = 0;
   let cleanR = 0, cleanG = 0, cleanB = 0, cleanC = 0, allR = 0, allG = 0, allB = 0;
   let neuLinR = 0, neuLinG = 0, neuLinB = 0, neuSR = 0, neuSG = 0, neuSB = 0, neuC = 0;
 
@@ -205,6 +208,8 @@ function analyzeSamples(a: InternalAnalysis): SampleFeatures {
     const isFol = g > r * 1.12 && g > b * 1.12 && mx > 0.15;
     if (isSky) skyC++;
     if (isFol) folC++;
+    if (b > 0.72 && g > 0.55 && r > 0.40 && b >= r * 1.05) daySkyC++;
+    if (g > 0.25 && g > r * 1.12 && g > b * 1.15) sunFolC++;
     const rl = Math.pow(r, 2.2), gl = Math.pow(g, 2.2), bl = Math.pow(b, 2.2);
     allR += rl; allG += gl; allB += bl;
     if (!isSky && !isFol && lum > 0.04 && lum < 0.94) { cleanR += rl; cleanG += gl; cleanB += bl; cleanC++; }
@@ -229,6 +234,7 @@ function analyzeSamples(a: InternalAnalysis): SampleFeatures {
   }
   return {
     srcClipHigh: clipHi * invN, brightNeutralRatio: brightNeu * invN, skyRatio: skyC * invN, foliageRatio: folC * invN,
+    daylightSkyRatio: daySkyC * invN, sunlitFoliageRatio: sunFolC * invN,
     skinFrac: skinC * invN, darkMass: darkM * invN, brightMass: brightM * invN, midMass: midM * invN,
     p90Sat: findBinPercentile(satBins, n, 0.90), p98: findBinPercentile(lumBins, n, 0.98),
     neuFrac, neuR, neuG, neuB, illumLinR, illumLinG, illumLinB,
@@ -240,7 +246,10 @@ function analyzeSamples(a: InternalAnalysis): SampleFeatures {
 
 function classifyScene(m: SceneMetrics, sf: SampleFeatures, highKeyConf: number): SceneClass {
   if (sf.p90Sat < 0.06) return "monochrome";
-  if (m.p50 < 0.22 && (m.p95 < 0.72 || m.p75 < 0.36)) return "night";
+  const daylightCanopy = sf.daylightSkyRatio >= 0.05 || (sf.sunlitFoliageRatio >= 0.08 && m.p95 >= 0.80);
+  const darkFrame = m.p50 < 0.22 && (m.p95 < 0.72 || m.p75 < 0.36);
+  if (darkFrame && !daylightCanopy) return "night";
+  if (darkFrame && daylightCanopy && (m.p95 >= 0.80 || sf.srcClipHigh > 0.02)) return "backlit";
   if (m.warmFraction > 0.22 && m.warmFraction > sf.skinFrac + 0.12 && sf.illumR > sf.illumB * 1.15 && m.p50 >= 0.18) {
     return "sunset";
   }

@@ -231,7 +231,7 @@ fn classify_exposure_verdict(
             (0.68 + 0.22 * ((4.0 - subj_blown_pct) / 4.0).clamp(0.0, 1.0)).clamp(0.5, 0.92),
         );
     }
-    if blown_pct >= 15.0 && wall_ratio >= 0.40 {
+    if blown_pct >= 35.0 || (blown_pct >= 15.0 && wall_ratio >= 0.40 && subj_blown_pct >= 4.0) {
         return (
             ExposureVerdict::Overexposed,
             (0.72 + 0.25 * ((blown_pct - 15.0) / 35.0).min(1.0)).clamp(0.5, 0.98),

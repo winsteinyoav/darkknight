@@ -35,10 +35,10 @@ pub struct AutoAdjustOutput {
 /// Packed sliders: `[temp, tint, exp, con, hi, sh, wh, bl, vib, clarity, dh]`.
 type Tone = [f64; 11];
 
-/// `[clip_hi, bright_neu, sky, foliage, skin, dark_m, bright_m, mid_m, p90_sat, p98, neu_frac]`.
+/// `[clip_hi, bright_neu, sky, foliage, skin, dark_m, bright_m, mid_m, p90_sat, p98, neu_frac, day_sky, sun_fol]`.
 #[derive(Debug, Clone, Copy, Default)]
 struct Sf {
-    r: [f64; 11],
+    r: [f64; 13],
     neu_rgb: [f64; 3],
     illum_lin: [f64; 3],
     illum: [f64; 3],
@@ -95,7 +95,7 @@ fn analyze_samples(samples: &RgbSamples) -> Sf {
             ..Default::default()
         };
     }
-    let (mut sat_b, mut lum_b, mut cnt) = ([0u32; 256], [0u32; 256], [0usize; 10]);
+    let (mut sat_b, mut lum_b, mut cnt) = ([0u32; 256], [0u32; 256], [0usize; 12]);
     let (mut cln, mut all, mut n_lin, mut n_s) = ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]);
     for rgb in samples {
         let c = [rgb[0] as f64, rgb[1] as f64, rgb[2] as f64];
@@ -115,24 +115,27 @@ fn analyze_samples(samples: &RgbSamples) -> Sf {
             && (133.0..=173.0).contains(&cr);
         let ic = usize::from(!sky && !fol && lum > 0.04 && lum < 0.94);
         let inu = usize::from(d < 0.16 && sat < 0.28 && lum > 0.08 && lum < 0.90);
-        let (c0, c1, c2) = (
-            usize::from(mx >= 0.99),
-            usize::from(lum > 0.72 && d < 0.18),
-            usize::from(sky),
+        let (ds, sfol) = (
+            usize::from(b > 0.72 && g > 0.55 && r > 0.40 && b >= r * 1.05),
+            usize::from(g > 0.25 && g > r * 1.12 && g > b * 1.15),
         );
-        let (c3, c4, c5) = (usize::from(fol), usize::from(sk), usize::from(lum < 0.08));
-        let (c6, c7) = (
-            usize::from(lum > 0.75),
-            usize::from((0.18..=0.68).contains(&lum)),
-        );
-        (cnt[0], cnt[1], cnt[2], cnt[3]) = (cnt[0] + c0, cnt[1] + c1, cnt[2] + c2, cnt[3] + c3);
-        (cnt[4], cnt[5], cnt[6], cnt[7]) = (cnt[4] + c4, cnt[5] + c5, cnt[6] + c6, cnt[7] + c7);
+        cnt[0] += usize::from(mx >= 0.99);
+        cnt[1] += usize::from(lum > 0.72 && d < 0.18);
+        cnt[2] += usize::from(sky);
+        cnt[3] += usize::from(fol);
+        cnt[4] += usize::from(sk);
+        cnt[5] += usize::from(lum < 0.08);
+        cnt[6] += usize::from(lum > 0.75);
+        cnt[7] += usize::from((0.18..=0.68).contains(&lum));
+        cnt[8] += ic;
+        cnt[9] += inu;
+        cnt[10] += ds;
+        cnt[11] += sfol;
         let (lin, fc, fn_) = (c.map(|v| v.powf(2.2)), ic as f64, inu as f64);
         for k in 0..3 {
             (all[k], cln[k]) = (all[k] + lin[k], cln[k] + lin[k] * fc);
             (n_lin[k], n_s[k]) = (n_lin[k] + lin[k] * fn_, n_s[k] + c[k] * fn_);
         }
-        (cnt[8], cnt[9]) = (cnt[8] + ic, cnt[9] + inu);
     }
     let inv = 1.0 / n as f64;
     let uc = cnt[8] >= 8.max(n / 20);
@@ -146,11 +149,12 @@ fn analyze_samples(samples: &RgbSamples) -> Sf {
         let w = pick(nm > 1e-6, 0.65 * ss(0.03, 0.18, neu_frac), 0.0);
         illum_lin = [0, 1, 2].map(|k| lerp(b_lin[k], nl[k], w));
     }
-    let mut r = [0.0; 11];
+    let mut r = [0.0; 13];
     for i in 0..8 {
         r[i] = cnt[i] as f64 * inv;
     }
     (r[8], r[9], r[10]) = (bin_pct(&sat_b, n, 0.90), bin_pct(&lum_b, n, 0.98), neu_frac);
+    (r[11], r[12]) = (cnt[10] as f64 * inv, cnt[11] as f64 * inv);
     Sf {
         r,
         neu_rgb,
@@ -161,12 +165,15 @@ fn analyze_samples(samples: &RgbSamples) -> Sf {
 
 fn classify_scene(m: &PhotoMetrics, sf: &Sf, hk: f64) -> SceneClass {
     let (sp, p05, p50, p95) = (m.p95 - m.p05, m.p05, m.p50, m.p95);
+    let day_canopy = sf.r[11] >= 0.05 || (sf.r[12] >= 0.08 && p95 >= 0.80);
+    let dark_frame = p50 < 0.22 && (p95 < 0.72 || m.p75 < 0.36);
     let wf = m.warm_fraction > 0.22 && m.warm_fraction > sf.r[4] + 0.12;
     let sun = wf && sf.illum[0] > sf.illum[2] * 1.15 && p50 >= 0.18;
     let well = (0.36..=0.60).contains(&p50) && (0.04..=0.18).contains(&p05);
     match () {
         _ if sf.r[8] < 0.06 => SceneClass::Monochrome,
-        _ if p50 < 0.22 && (p95 < 0.72 || m.p75 < 0.36) => SceneClass::Night,
+        _ if dark_frame && !day_canopy => SceneClass::Night,
+        _ if dark_frame && day_canopy && (p95 >= 0.80 || sf.r[0] > 0.02) => SceneClass::Backlit,
         _ if sun => SceneClass::Sunset,
         _ if sp > 0.76 && m.p25 < 0.24 && (p95 > 0.86 || sf.r[0] > 0.025) => SceneClass::Backlit,
         _ if sp < 0.48 && hk <= 0.35 => SceneClass::Flat,
@@ -262,10 +269,8 @@ fn solve_params(m: &PhotoMetrics, sf: &Sf, scene: SceneClass, hk: f64, style: Au
     );
     let adapt = 0.65 * (0.30 + 0.70 * ss(0.02, 0.18, sf.r[10]));
     let [rl, gl, bl_] = sf.illum_lin;
-    let (nt, rbl) = (
-        (bl_ - rl) / (rl + bl_).max(0.05) * 125.0 * adapt,
-        0.5 * (rl + bl_),
-    );
+    let nt = (bl_ - rl) / (rl + bl_).max(0.05) * 125.0 * adapt;
+    let rbl = 0.5 * (rl + bl_);
     let ng = (gl - rbl) / (gl + rbl).max(0.05) * 135.0 * adapt;
     let (raw_t, raw_g, sk_c) = (
         rc(nt, -45.0, 45.0),

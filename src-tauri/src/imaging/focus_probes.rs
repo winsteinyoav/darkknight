@@ -102,11 +102,18 @@ pub(crate) fn score_reblur_and_lap(
     (0.70 * s_reblur + 0.30 * s_lap).clamp(0.0, 100.0)
 }
 
-/// 4-axis 1D directional re-blur asymmetry (`0°, 45°, 90°, 135°`) gated on both axes' coarse energy.
+/// 4-axis 1D directional re-blur asymmetry (`0°, 45°, 90°, 135°`) gated on tonal-range-normalized coarse energy.
 pub(crate) fn compute_4axis_motion_blur(y: &[f64], w: usize, h: usize, est_noise: f64) -> f64 {
-    if w < 7 || h < 7 {
+    if w < 7 || h < 7 || y.len() < w * h {
         return 0.0;
     }
+    let mut hist = [0u32; 256];
+    for &v in y.iter().take(w * h) {
+        hist[(v * 255.0 + 0.5).clamp(0.0, 255.0) as usize] += 1;
+    }
+    let n_px = (w * h) as u64;
+    let luma_range = (hist_pct(&hist, n_px, 0.95) - hist_pct(&hist, n_px, 0.05)).max(0.0);
+    let contrast_scale = luma_range.clamp(0.18, 1.0);
     let dirs: [(isize, isize); 4] = [(1, 0), (1, 1), (0, 1), (-1, 1)];
     let (mut s_ax, mut e_ax, n2) = ([0.0; 4], [0.0; 4], est_noise * est_noise);
     for (di, &(dx, dy)) in dirs.iter().enumerate() {
@@ -130,8 +137,8 @@ pub(crate) fn compute_4axis_motion_blur(y: &[f64], w: usize, h: usize, est_noise
         s_ax[di] = (orig_d - blur_d).max(0.0) / (orig_d + 1e-6);
         e_ax[di] = blur_d;
     }
-    let e_par = 0.0025_f64.max(est_noise * 1.2);
-    let e_perp = 0.008_f64.max(est_noise * 2.0);
+    let e_par = (0.0025 * contrast_scale).max(est_noise * 1.2);
+    let e_perp = (0.008 * contrast_scale).max(est_noise * 2.0);
     let mut best = 0.0_f64;
     for &(a, b) in &[(0, 2), (1, 3)] {
         let ((s_hi, e_hi), (s_lo, e_lo)) = if s_ax[a] >= s_ax[b] {

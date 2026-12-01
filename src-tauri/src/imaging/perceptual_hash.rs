@@ -203,19 +203,53 @@ pub fn compute_fingerprint_image(img: &DynamicImage) -> PerceptualFingerprint {
 }
 
 /// Computes normalized perceptual Hamming distance (`0..=64`) over mutually active
-/// horizontal + vertical gradient bits, penalizing severe structural-mask mismatch.
+/// horizontal + vertical gradient bits, guarding against horizon-dominated matches
+/// and penalizing severe structural-mask mismatch.
 pub fn fingerprint_hamming_distance(a: &PerceptualFingerprint, b: &PerceptualFingerprint) -> u32 {
     let mutual_h = a.active_mask_h & b.active_mask_h;
     let mutual_v = a.active_mask_v & b.active_mask_v;
-    let mutual_cnt = mutual_h.count_ones() + mutual_v.count_ones();
-    let union_cnt = (a.active_mask_h | b.active_mask_h).count_ones()
-        + (a.active_mask_v | b.active_mask_v).count_ones();
+    let active_h = mutual_h.count_ones();
+    let active_v = mutual_v.count_ones();
+    let mutual_cnt = active_h + active_v;
+    let union_h = (a.active_mask_h | b.active_mask_h).count_ones();
+    let union_v = (a.active_mask_v | b.active_mask_v).count_ones();
+    let union_cnt = union_h + union_v;
     if mutual_cnt < 12 || union_cnt == 0 {
         return 64;
     }
     let diff_h = ((a.h_hash ^ b.h_hash) & mutual_h).count_ones();
     let diff_v = ((a.v_hash ^ b.v_hash) & mutual_v).count_ones();
-    let mutual_dist = ((diff_h + diff_v) as f64 / mutual_cnt as f64) * 64.0;
+    let exact_match = diff_h == 0 && diff_v == 0 && union_cnt == mutual_cnt;
+    let base_rate = if active_h >= 6 && active_v >= 6 {
+        let rate_h = diff_h as f64 / active_h as f64;
+        let rate_v = diff_v as f64 / active_v as f64;
+        let horizon_pen = if !exact_match && active_h < 10 && active_v >= 20 {
+            0.18
+        } else {
+            0.0
+        };
+        0.55 * rate_h + 0.45 * rate_v + horizon_pen
+    } else if active_h < 10 && active_v >= 20 {
+        if exact_match {
+            0.0
+        } else {
+            let rate_v = diff_v as f64 / active_v as f64;
+            let rate_h = if union_h > 0 {
+                1.0 - (active_h.saturating_sub(diff_h) as f64 / union_h as f64)
+            } else {
+                0.0
+            };
+            let horizon_pen = if rate_h > 0.0 || diff_v > 0 {
+                0.18
+            } else {
+                0.0
+            };
+            0.55 * rate_h + 0.45 * rate_v + horizon_pen
+        }
+    } else {
+        (diff_h + diff_v) as f64 / mutual_cnt as f64
+    };
+    let mutual_dist = base_rate * 64.0;
     let overlap_ratio = mutual_cnt as f64 / union_cnt as f64;
     let penalty = if overlap_ratio < 0.6 {
         (0.6 - overlap_ratio) * 64.0

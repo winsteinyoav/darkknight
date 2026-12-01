@@ -870,3 +870,62 @@ describe("v0.31.0 — Critic #3 Auto Mode & Taste Adversarial IQ Suite (P0 & P1)
     expect(tonedNight.masks).toHaveLength(1);
   });
 });
+
+// --- v0.32.0 Real-Photo Critic Calibration Suite ---
+
+function makeDaytimeShadedCanopyTemple(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    // 12% sunlit blue sky opening (b > 0.72, g > 0.55, r > 0.40, b >= r * 1.05, lum ~ 0.84)
+    if (v < 0.12) return [0.66 + 0.08 * u, 0.84 + 0.06 * u, 0.96];
+    // 10% sunlit midtone limestone temple facade (lum ~ 0.48..0.53)
+    if (v < 0.22) return [0.54 + 0.06 * u, 0.48 + 0.05 * u, 0.38 + 0.04 * u];
+    // 18% sunlit green grass (g > 0.25, g > r * 1.12, g > b * 1.15, lum ~ 0.29..0.33)
+    if (v < 0.40) return [0.18 + 0.04 * u, 0.34 + 0.04 * u, 0.14 + 0.03 * u];
+    // 60% dark shaded canopy branches/leaves (lum ~ 0.06..0.11 -> p50 < 0.22, p75 < 0.36)
+    return [0.04 + 0.04 * u, 0.07 + 0.05 * u, 0.04 + 0.03 * u];
+  }, 321);
+}
+
+function makeShadedCanopySunlitFoliageOnly(): Uint8ClampedArray {
+  return buildScene((x, y) => {
+    const u = x / (W - 1), v = y / (H - 1);
+    // 10% bright neutral sunlit clearing (p95 >= 0.80, no blue sky)
+    if (v < 0.10) return [0.85 + 0.05 * u, 0.85 + 0.05 * u, 0.82 + 0.05 * u];
+    // 25% sunlit green foliage (g > 0.25, g > r * 1.12, g > b * 1.15, lum ~ 0.29..0.34)
+    if (v < 0.35) return [0.18 + 0.04 * u, 0.34 + 0.05 * u, 0.14 + 0.03 * u];
+    // 65% deep shaded tree canopy (p50 < 0.22, p75 < 0.36)
+    return [0.04 + 0.04 * u, 0.07 + 0.04 * u, 0.04 + 0.03 * u];
+  }, 322);
+}
+
+describe("v0.32.0 — Real-Photo Critic Calibration Suite", () => {
+  it("classifies a Daytime Shaded-Canopy Backlit temple scene as backlit (not night), lifting shadows >= +18 and recovering highlights <= -30", () => {
+    const canopy = makeDaytimeShadedCanopyTemple();
+    const res = computeDeepAutoEnhance(canopy, W, H);
+    expect(res.metrics.p50).toBeLessThan(0.22);
+    expect(res.metrics.p75).toBeLessThan(0.36);
+    expect(res.metrics.p95).toBeGreaterThanOrEqual(0.80);
+    expect(res.scene).toBe("backlit");
+    expect(res.edits.shadows).toBeGreaterThanOrEqual(18);
+    expect(res.edits.highlights).toBeLessThanOrEqual(-30);
+
+    const { metrics: outMetrics } = renderAndMeasure(canopy, res.edits);
+    expect(outMetrics.clipHighRatio).toBeLessThanOrEqual(0.015);
+  });
+
+  it("classifies sunlit-foliage shaded canopy as backlit while keeping true warm-streetlight night cityscapes as night", () => {
+    const foliageCanopy = makeShadedCanopySunlitFoliageOnly();
+    const folRes = computeDeepAutoEnhance(foliageCanopy, W, H);
+    expect(folRes.metrics.p50).toBeLessThan(0.22);
+    expect(folRes.metrics.p75).toBeLessThan(0.36);
+    expect(folRes.scene).toBe("backlit");
+    expect(folRes.edits.shadows).toBeGreaterThanOrEqual(18);
+    expect(folRes.edits.highlights).toBeLessThanOrEqual(-30);
+
+    const nightCity = makeNightCityStreetlamps();
+    const nightRes = computeDeepAutoEnhance(nightCity, W, H);
+    expect(nightRes.scene).toBe("night");
+    expect(nightRes.edits.shadows).toBeLessThanOrEqual(20);
+  });
+});
