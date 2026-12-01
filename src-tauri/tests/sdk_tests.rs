@@ -1258,9 +1258,12 @@ fn sdk_v34_exif_accessors_and_cull_summary_display() {
             stack_order: 0,
         };
         assert!(db.insert_photo_if_new(&rec).expect("insert exif-1"));
-        seed_photo_record(&db, "p-2", &img_path, 64, 64, "png", None);
-        seed_photo_record(&db, "p-3", &img_path, 64, 64, "png", None);
-        seed_photo_record(&db, "p-4", &img_path, 64, 64, "png", None);
+        let p2_path = dir.path().join("p2.png");
+        let p3_path = dir.path().join("p3.png");
+        let p4_path = dir.path().join("p4.png");
+        seed_photo_record(&db, "p-2", &p2_path, 64, 64, "png", None);
+        seed_photo_record(&db, "p-3", &p3_path, 64, 64, "png", None);
+        seed_photo_record(&db, "p-4", &p4_path, 64, 64, "png", None);
     }
 
     let mut catalog = Catalog::open(&db_path, &cache_dir).expect("open catalog");
@@ -1309,23 +1312,29 @@ fn sdk_v34_exif_accessors_and_cull_summary_display() {
 }
 
 fn seed_exif_photo(db: &CatalogDb, id: &str, path: &Path, exif: ExifData) {
-    let file_name = path
+    let unique_path = path.with_file_name(format!("{id}.png"));
+    if !unique_path.exists() && path.exists() {
+        let _ = std::fs::copy(path, &unique_path);
+    }
+    let file_name = unique_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("photo.png")
         .to_string();
-    let folder_path = path
+    let folder_path = unique_path
         .parent()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
     let rec = PhotoRecord {
         id: id.to_string(),
-        file_path: path.to_string_lossy().to_string(),
+        file_path: unique_path.to_string_lossy().to_string(),
         file_name,
         folder_path,
         width: 96,
         height: 64,
-        file_size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        file_size: std::fs::metadata(&unique_path)
+            .map(|m| m.len())
+            .unwrap_or(0),
         format: "png".to_string(),
         captured_at: Some("2026-07-01T12:00:00Z".to_string()),
         imported_at: Utc::now().to_rfc3339(),

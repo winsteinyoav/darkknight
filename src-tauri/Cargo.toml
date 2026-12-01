@@ -1,6 +1,6 @@
 [package]
 name = "darkknight"
-version = "0.35.0"
+version = "0.36.0"
 description = "DarkKnight — Non-destructive desktop darkroom photo editor and Rust catalog SDK"
 authors = ["DarkKnight Team"]
 edition = "2021"
@@ -37,8 +37,8 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 walkdir = "2"
 base64 = "0.22"
-sha2 = "0.10"
 rayon = "1.10"
 
 [dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"
