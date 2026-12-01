@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use darkknight_lib::sdk::{Catalog, Photo, SimilarGroupKind, SimilarityConfig};
+use rayon::prelude::*;
 
 #[derive(Clone)]
 struct EvalRow {
@@ -272,9 +273,15 @@ fn main() -> Result<(), String> {
     let sim_ms = t_s.elapsed().as_millis() as u64;
 
     let t_a = Instant::now();
+    let eval_results: Vec<Result<EvalRow, String>> = catalog
+        .photos_mut()
+        .par_iter_mut()
+        .filter(|p| !p.is_removed())
+        .map(|p| eval_photo(p, &photos_dir))
+        .collect();
     let (mut rows, mut failed) = (Vec::with_capacity(pre), 0usize);
-    for p in catalog.photos_mut().iter_mut().filter(|p| !p.is_removed()) {
-        match eval_photo(p, &photos_dir) {
+    for res in eval_results {
+        match res {
             Ok(r) => rows.push(r),
             Err(_) => failed += 1,
         }
@@ -314,11 +321,15 @@ fn main() -> Result<(), String> {
     .map(|r| r.id.clone())
     .collect();
     mined.extend(sim_rows.iter().flat_map(|g| g.5.iter().cloned()));
-    for p in catalog.photos().iter().filter(|p| mined.contains(p.id())) {
-        let _ = p
-            .preview_jpeg_bytes(360, 80)
-            .map(|b| fs::write(thumbs.join(format!("{}.jpg", p.id())), b));
-    }
+    catalog
+        .photos()
+        .par_iter()
+        .filter(|p| mined.contains(p.id()))
+        .for_each(|p| {
+            let _ = p
+                .preview_jpeg_bytes(360, 80)
+                .map(|b| fs::write(thumbs.join(format!("{}.jpg", p.id())), b));
+        });
 
     let by_id: HashMap<&str, &EvalRow> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
     let mut sc_hist: BTreeMap<&str, usize> = BTreeMap::new();

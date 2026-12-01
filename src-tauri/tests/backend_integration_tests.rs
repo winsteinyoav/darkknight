@@ -3319,7 +3319,9 @@ fn test_sprint6_ac6_1_v3_migration_keywords_and_smart_collections() {
         migrated_db.schema_version().unwrap(),
         CURRENT_SCHEMA_VERSION
     );
-    assert!(CURRENT_SCHEMA_VERSION >= 3);
+    const {
+        assert!(CURRENT_SCHEMA_VERSION >= 3);
+    }
     assert!(
         mig_tmp.path().join("legacy_v2.db.v2.bak").exists(),
         "Upgrading v2 -> v3 must create a pre-migration .v2.bak backup"
@@ -4605,7 +4607,9 @@ fn test_sprint7_ac72_point_curves_calibration_spots_export_and_immutability() {
 #[test]
 fn test_sprint8_ac81_v4_migration_export_presets_crud_and_legacy_edits() {
     // --- (a) SQLite v3 -> v4+ migration, pre-migration backup, and 4 canonical built-in Export Presets ---
-    assert!(CURRENT_SCHEMA_VERSION >= 4);
+    const {
+        assert!(CURRENT_SCHEMA_VERSION >= 4);
+    }
     let mig_tmp = TempDir::new().unwrap();
     let v3_db_path = mig_tmp.path().join("legacy_v3.db");
     {
@@ -5109,7 +5113,7 @@ fn test_sprint8_ac82_bilateral_luminance_nr_ycbcr_color_nr_and_immutability() {
     );
 
     // Direct RGBA alpha preservation & no-op check
-    let mut rgba_buf = vec![120u8, 130, 140, 199].repeat(16);
+    let mut rgba_buf = [120u8, 130, 140, 199].repeat(16);
     apply_denoise_in_place(&mut rgba_buf, 4, 4, 4, 0.0, 0.0);
     assert_eq!(&rgba_buf[0..4], &[120, 130, 140, 199]);
     apply_denoise_in_place(&mut rgba_buf, 4, 4, 4, 80.0, 80.0);
@@ -5389,8 +5393,10 @@ fn test_sprint9_ac93_camera_profile_legacy_json_xmp_and_cr3_export_immutability(
     let photo_id = imported.photos[0].id.clone();
 
     // Apply CameraProfile::Monochrome edit
-    let mut mono_edits = EditSettings::default();
-    mono_edits.camera_profile = CameraProfile::Monochrome;
+    let mono_edits = EditSettings {
+        camera_profile: CameraProfile::Monochrome,
+        ..Default::default()
+    };
     assert!(mono_edits.has_camera_profile_edit());
     assert!(mono_edits.has_edits());
 
@@ -6536,14 +6542,16 @@ fn test_deepening_d4_ac_d4_1_tiff16_tonal_fidelity_icc_and_exif() {
     let mut grad16 = Vec::with_capacity((w * h * 3) as usize);
     for _y in 0..h {
         for x in 0..w {
-            let v = ((x as u32 * 65_535) / (w - 1)) as u16;
+            let v = ((x * 65_535) / (w - 1)) as u16;
             grad16.extend_from_slice(&[v, v / 2, 65_535 - v]);
         }
     }
-    let mut edits = EditSettings::default();
-    edits.exposure = 0.2;
-    edits.contrast = 8.0;
-    edits.shadows = 12.0;
+    let edits = EditSettings {
+        exposure: 0.2,
+        contrast: 8.0,
+        shadows: 12.0,
+        ..Default::default()
+    };
     let edited16 = apply_edits_to_rgb16(&grad16, w, h, &edits);
     let direct_unique: HashSet<u16> = edited16.chunks_exact(3).map(|px| px[0]).collect();
     assert!(
@@ -7175,12 +7183,9 @@ fn test_deepening_d5_ac_d5_2_unknown_and_malformed_photo_ids() {
                 .is_err(),
             "remove_from_collection must Err for unknown collection"
         );
-        assert_eq!(
-            service
-                .delete_photo_from_catalog(bad_id)
-                .expect("delete_photo_from_catalog should return Ok(false) for missing ID"),
-            false
-        );
+        assert!(!service
+            .delete_photo_from_catalog(bad_id)
+            .expect("delete_photo_from_catalog should return Ok(false) for missing ID"));
     }
 
     assert_eq!(count_orphaned_temp_files(export_dir.path()), 0);
@@ -10121,7 +10126,9 @@ fn test_d16_ac1_3dlut_cube_parser_serializer_and_builtins() {
 
 #[test]
 fn test_d16_ac2_iptc_batch_sqlite_v5_xmp_and_export_embedding() {
-    assert!(CURRENT_SCHEMA_VERSION >= 5);
+    const {
+        assert!(CURRENT_SCHEMA_VERSION >= 5);
+    }
     let (_tmp, service) = setup_service();
     let media_dir = TempDir::new().unwrap();
     let out_dir = TempDir::new().unwrap();
@@ -10548,9 +10555,11 @@ fn sprint27_contact_sheet_render_export_and_icc() {
     }
 
     // 5. Verify ARCH-073 split re-exports stay intact and identical.
-    let mut e = EditSettings::default();
-    e.split_shadow_hue = 210.0;
-    e.split_shadow_sat = 40.0;
+    let e = EditSettings {
+        split_shadow_hue: 210.0,
+        split_shadow_sat: 40.0,
+        ..Default::default()
+    };
     assert_eq!(
         apply_color_grading_3way(0.3, 0.3, 0.3, &e),
         apply_split_toning(0.3, 0.3, 0.3, &e)

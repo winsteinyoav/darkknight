@@ -225,6 +225,16 @@ pub(crate) fn open_dynamic_image(path: &Path) -> Result<DynamicImage, String> {
         .map_err(|e| format!("Failed to decode image '{}': {}", path.display(), e))
 }
 
+/// Fast preview-resolution image loader for SDK metrics, fingerprinting, auto-adjust, and small
+/// previews. Uses Canon `.CR3` embedded orientation-corrected `PRVW` JPEG in O(1) when available,
+/// falling back seamlessly to full `open_dynamic_image`.
+pub(crate) fn open_analysis_image(path: &Path) -> Result<DynamicImage, String> {
+    if let Some(preview) = raw::decode_cr3_preview_image(path) {
+        return Ok(preview);
+    }
+    open_dynamic_image(path)
+}
+
 pub(crate) fn resize_down_only_owned(
     img: DynamicImage,
     max_edge: u32,

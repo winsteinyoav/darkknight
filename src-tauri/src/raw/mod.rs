@@ -279,6 +279,20 @@ pub fn read_raw_dimensions(path: &Path) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
+/// Fast O(1) embedded `PRVW` JPEG loader for Canon `.CR3` analysis/preview workflows.
+/// Skips the `mdat` RAW sensor payload via streaming `Seek` and applies `CMT1` EXIF orientation.
+pub fn decode_cr3_preview_image(path: &Path) -> Option<DynamicImage> {
+    if raw_format_for_path(path) != Some("cr3") {
+        return None;
+    }
+    let (jpeg, orientation) = cr3::extract_cr3_preview_jpeg_with_orientation_from_path(path)?;
+    let img = image::load_from_memory(&jpeg).ok()?;
+    Some(apply_raw_orientation(
+        img,
+        Orientation::from_u16(orientation),
+    ))
+}
+
 fn decode_cr3_preview_fallback(path: &Path, raw_err: &str) -> Option<DynamicImage> {
     let jpeg = cr3::extract_cr3_embedded_jpeg_from_path(path, true)?;
     eprintln!(

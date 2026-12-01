@@ -139,13 +139,12 @@ fn scan_cr3_stream<R: Read + Seek>(r: &mut R, opts: ScanOptions) -> ScanResult {
                     &mut dts,
                 );
             }
-            b"uuid" => {
+            b"uuid"
                 if prvw_uuid_span.is_none()
                     && read_uuid_header(r, top.payload_start, top.payload_end)
-                        == Some(CANON_PRVW_UUID)
-                {
-                    prvw_uuid_span = Some((top.payload_start + 16, top.payload_end));
-                }
+                        == Some(CANON_PRVW_UUID) =>
+            {
+                prvw_uuid_span = Some((top.payload_start + 16, top.payload_end));
             }
             // `mdat` and all other boxes are skipped in O(1) via `SeekFrom::Start(top.payload_end)`
             _ => {}
@@ -270,6 +269,20 @@ pub fn extract_cr3_thumbnail_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
 /// Streams a `.CR3` file from disk (skipping `mdat` in O(1)) and extracts its embedded `PRVW` JPEG.
 pub fn extract_cr3_preview_jpeg_from_path(path: &Path) -> Option<Vec<u8>> {
     scan_cr3_path(path, OPTS_PREVIEW)?.preview_jpeg
+}
+
+/// Streams a `.CR3` file once (skipping `mdat` in O(1)) and extracts its embedded `PRVW` JPEG
+/// alongside its `CMT1` EXIF orientation tag (`1..=8`).
+pub fn extract_cr3_preview_jpeg_with_orientation_from_path(path: &Path) -> Option<(Vec<u8>, u16)> {
+    let res = scan_cr3_path(
+        path,
+        ScanOptions {
+            want_meta: true,
+            want_thumb: false,
+            want_preview: true,
+        },
+    )?;
+    res.preview_jpeg.map(|jpeg| (jpeg, res.meta.orientation))
 }
 
 /// Streams a `.CR3` file from disk (skipping `mdat` in O(1)) and extracts its embedded `THMB` JPEG

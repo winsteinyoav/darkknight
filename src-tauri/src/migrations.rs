@@ -297,7 +297,17 @@ fn seed_builtin_export_presets(conn: &Connection) -> Result<(), String> {
     const BUILTIN_CREATED_AT: &str = "2026-01-01T00:00:00Z";
     const CLIENT_PROOF_WATERMARK_JSON: &str = r#"{"enabled":true,"text":"© Proof — Do Not Print","opacity":55,"position":"bottom-right","fontSize":28}"#;
 
-    let builtins: [(&str, &str, &str, i64, Option<i64>, &str, Option<&str>); 4] = [
+    type BuiltinExportPresetSeed<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        i64,
+        Option<i64>,
+        &'a str,
+        Option<&'a str>,
+    );
+
+    let builtins: [BuiltinExportPresetSeed<'_>; 4] = [
         (
             "export-web-2048-jpeg",
             "Web 2048px JPEG",
