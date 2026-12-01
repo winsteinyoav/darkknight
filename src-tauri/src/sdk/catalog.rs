@@ -12,8 +12,8 @@ use crate::commands::CatalogService;
 use crate::db::parse_timestamp_epoch_seconds;
 use crate::imaging::perceptual_hash::compute_fingerprint_image;
 use crate::imaging::{
-    export_batch_files, is_cache_entry_fresh, open_dynamic_image, preview_cache_paths,
-    thumbnail_cache_path,
+    export_batch_files, is_cache_entry_fresh, open_analysis_image, open_dynamic_image,
+    preview_cache_paths, thumbnail_cache_path,
 };
 use crate::models::{
     BatchEditUpdateItem, BatchExportOptions, BatchExportResult, Flag, ImportFolderResult,
@@ -279,7 +279,7 @@ impl Catalog {
                             .iter()
                             .find(|p| is_cache_entry_fresh(p, src))
                             .and_then(|p| open_dynamic_image(p).ok())
-                            .or_else(|| open_dynamic_image(src).ok())?;
+                            .or_else(|| open_analysis_image(src).ok())?;
                         let fp = compute_fingerprint_image(&img);
                         photo.set_cached_fingerprint(fp);
                         fp

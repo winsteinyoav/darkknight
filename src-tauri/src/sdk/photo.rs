@@ -18,7 +18,7 @@ use crate::imaging::photo_metrics::{
 use crate::imaging::{
     compute_fingerprint_image, dhash_to_hex, encode_jpeg_bytes, export_photo_file,
     fingerprint_chroma_distance, fingerprint_hamming_distance, is_cache_entry_fresh,
-    open_dynamic_image, preview_cache_paths, resize_down_only_owned,
+    open_analysis_image, open_dynamic_image, preview_cache_paths, resize_down_only_owned,
     resolve_builtin_lens_profile_with_options, similarity_pct_from_hamming, PerceptualFingerprint,
     PREVIEW_MAX_EDGE,
 };
@@ -239,7 +239,7 @@ impl Photo {
                 }
             }
         }
-        open_dynamic_image(source)
+        open_analysis_image(source)
     }
 
     pub(crate) fn precompute_analysis(&mut self) -> bool {
