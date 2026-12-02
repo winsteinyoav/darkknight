@@ -93,18 +93,15 @@ uniform vec2 u_outputSize;
 uniform int u_maskCount;
 uniform int u_showMaskOverlay;
 uniform int u_activeMaskIndex;
-uniform vec4 u_maskMeta[MAX_MASKS];      // (type: 0=lin 1=rad 2=lum 3=colorRange 4=brush, enabled, inverted, feather)
-uniform vec4 u_maskGeom[MAX_MASKS];      // lin/rad/lum/col or brush:(startIdx,count,0,0)
+uniform vec4 u_maskMeta[MAX_MASKS];      // (type: 0=lin 1=rad 2=lum 3=colorRange 4=atlas(brush/alphaMap), enabled, inverted, feather)
+uniform vec4 u_maskGeom[MAX_MASKS];      // lin/rad/lum/col or atlas:(slotIdx,0,0,0)
 uniform vec4 u_maskAdj0[MAX_MASKS];      // (exposure, contrast, highlights, shadows)
 uniform vec4 u_maskAdj1[MAX_MASKS];      // (temperature, tint, saturation, clarity)
 uniform float u_maskSharpness[MAX_MASKS];
 ${MASK_INTERSECT_UNIFORMS_GLSL}
 #ifdef ENABLE_BRUSH_MASK
-#define MAX_BRUSH_STROKES 32
-uniform int u_brushStrokeCount;
-uniform float u_brushAspect;
-uniform vec4 u_brushGeom[MAX_BRUSH_STROKES];  // (x0, y0, x1, y1)
-uniform vec4 u_brushStyle[MAX_BRUSH_STROKES]; // (radius, feather, flow, erase)
+// 2x4 tiled 512x1024 R8 GPU Mask Atlas (8x 256x256 tiles) for O(1) Brush & AI AlphaMap lookups
+uniform sampler2D u_maskAtlasTex;
 #endif
 #endif
 

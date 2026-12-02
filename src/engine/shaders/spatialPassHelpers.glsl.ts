@@ -42,25 +42,14 @@ float evalMaskAlpha(vec4 meta, vec4 geom, vec2 uv, vec3 rgb) {
   }
 #ifdef ENABLE_BRUSH_MASK
   else {
-    // Freehand Capsule-SDF Brush Mask (type == 4, ARCH-047 Spec §3.2)
-    int startIdx = int(geom.x + 0.5);
-    int endIdx = min(startIdx + int(geom.y + 0.5), min(u_brushStrokeCount, MAX_BRUSH_STROKES));
-    float aspect = max(u_brushAspect, 0.0001);
-    vec2 p = vec2(uv.x * aspect, uv.y);
-    float acc = 0.0;
-    for (int s = 0; s < MAX_BRUSH_STROKES; s++) {
-      if (s < startIdx) continue;
-      if (s >= endIdx) break;
-      vec4 g = u_brushGeom[s], st = u_brushStyle[s];
-      vec2 a = vec2(g.x * aspect, g.y), b = vec2(g.z * aspect, g.w);
-      vec2 pa = p - a, ba = b - a;
-      float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-      float dist = length(pa - ba * h);
-      float inner = st.x * clamp(1.0 - st.y / 100.0, 0.0, 0.999);
-      float sa = (1.0 - smoothstep(inner, max(st.x, inner + 1e-4), dist)) * (st.z / 100.0);
-      acc = (st.w < 0.5) ? clamp(acc + (1.0 - acc) * sa, 0.0, 1.0) : clamp(acc * (1.0 - sa), 0.0, 1.0);
-    }
-    rawAlpha = acc;
+    // O(1) Hardware-Bilinear 2x4 Tiled Mask Atlas lookup (Brush & AI 2D AlphaMap)
+    int slot = clamp(int(geom.x + 0.5), 0, MAX_MASKS - 1);
+    float col = float(slot & 1);
+    float row = float(slot >> 1);
+    vec2 inset = vec2(0.5 / 256.0);
+    vec2 tileUv = clamp(uv, inset, vec2(1.0) - inset);
+    vec2 atlasUv = vec2((col + tileUv.x) * 0.5, (row + tileUv.y) * 0.25);
+    rawAlpha = texture(u_maskAtlasTex, atlasUv).r;
   }
 #endif
 
@@ -314,17 +303,19 @@ export const SPATIAL_PASS_DENOISE_STAGE_GLSL = `  // Stage F.25 — Noise Reduct
   }`;
 
 export const SPATIAL_PASS_MASK_STAGE_GLSL = `#ifdef ENABLE_MASKS
-  // Stage F.5 — Multi-Mask Local Adjustments (fast-skip when u_maskCount == 0)
+  // Stage F.5 — Multi-Mask Local Adjustments (evaluate alpha against stable preMaskRgb!)
   float overlayAlpha = 0.0;
   if (u_maskCount > 0) {
+    vec3 preMaskRgb = rgb;
     for (int i = 0; i < MAX_MASKS; i++) {
       if (i >= u_maskCount) break;
 
       vec4 meta = u_maskMeta[i];
-      float alpha = evalMaskAlpha(meta, u_maskGeom[i], postCropUv, rgb);
+      float alpha = evalMaskAlpha(meta, u_maskGeom[i], postCropUv, preMaskRgb);
       if (alpha > 0.001) {
-        alpha *= evalMaskIntersectAlpha(u_maskIntersectA[i], u_maskIntersectB[i], rgb);
+        alpha *= evalMaskIntersectAlpha(u_maskIntersectA[i], u_maskIntersectB[i], preMaskRgb);
       }
+      alpha *= clamp(u_maskIntersectB[i].y, 0.0, 1.0);
 
       if (u_showMaskOverlay == 1 && i == u_activeMaskIndex) {
         overlayAlpha = alpha;

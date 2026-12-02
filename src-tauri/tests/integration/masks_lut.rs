@@ -77,6 +77,7 @@ fn test_sprint5_ac51_mask_schema_backward_compat_and_clamping() {
             clarity: 25.0,
             sharpness: 35.0,
         },
+        ..Default::default()
     };
     let radial_mask = MaskLayer {
         id: "mask-radial-1".to_string(),
@@ -194,6 +195,7 @@ fn test_sprint5_ac51_mask_schema_backward_compat_and_clamping() {
             clarity: 200.0,
             sharpness: -15.0,
         },
+        ..Default::default()
     };
     let mut ten_masks = vec![wild_mask];
     for idx in 1..10 {
@@ -1631,4 +1633,81 @@ fn test_d16_ac1_3dlut_cube_parser_serializer_and_builtins() {
     assert_eq!(wild.lut3d.intensity, 100.0);
     assert!(wild.has_lut3d_edits());
     assert!(wild.has_edits());
+}
+
+#[test]
+fn test_v046_alpha_map_mask_and_stable_premask_alpha() {
+    use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
+    use darkknight_lib::imaging::masks::apply_masks_in_place;
+    use darkknight_lib::models::MaskAlphaMap;
+
+    // 1. AlphaMap serde, bilinear sampling, refine_edge & density
+    // 4x2 map: left half = 255, right half = 0
+    let alpha_bytes: Vec<u8> = vec![255, 255, 0, 0, 255, 255, 0, 0];
+    let alpha_mask = MaskLayer {
+        id: "ai-alpha-1".to_string(),
+        name: "Auto Sky".to_string(),
+        mask_type: MaskType::AlphaMap,
+        enabled: true,
+        alpha_map: Some(MaskAlphaMap {
+            width: 4,
+            height: 2,
+            data: BASE64_STD.encode(&alpha_bytes),
+        }),
+        density: 100.0,
+        refine_edge: 0.0,
+        adjustments: MaskAdjustments {
+            exposure: -2.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let val = serde_json::to_value(&alpha_mask).unwrap();
+    assert_eq!(val["type"], "alphaMap");
+    let rt: MaskLayer = serde_json::from_value(val).unwrap();
+    assert_eq!(rt, alpha_mask);
+
+    assert!(evaluate_mask_alpha(&alpha_mask, 0.05, 0.5, 0.5, 0.5, 0.5) > 0.99);
+    assert!(evaluate_mask_alpha(&alpha_mask, 0.95, 0.5, 0.5, 0.5, 0.5) < 0.01);
+
+    let mut half_density = alpha_mask.clone();
+    half_density.density = 50.0;
+    assert!((evaluate_mask_alpha(&half_density, 0.05, 0.5, 0.5, 0.5, 0.5) - 0.5).abs() < 0.02);
+
+    // 2. Stable pre-mask alpha: Layer 1 boosting mid-gray (90) to bright MUST NOT trigger Layer 2 highlight mask
+    let layer1 = MaskLayer {
+        id: "m-l1".to_string(),
+        mask_type: MaskType::Linear,
+        enabled: true,
+        start_x: 0.5,
+        start_y: 0.0,
+        end_x: 0.5,
+        end_y: 1.0,
+        adjustments: MaskAdjustments {
+            exposure: 3.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let layer2 = MaskLayer {
+        id: "m-l2".to_string(),
+        mask_type: MaskType::Luminance,
+        enabled: true,
+        luma_min: 0.75,
+        luma_max: 1.0,
+        feather: 10.0,
+        adjustments: MaskAdjustments {
+            exposure: -3.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut img_one = vec![90u8; 8 * 8 * 3];
+    let mut img_both = vec![90u8; 8 * 8 * 3];
+    apply_masks_in_place(&mut img_one, 8, 8, 3, std::slice::from_ref(&layer1));
+    apply_masks_in_place(&mut img_both, 8, 8, 3, &[layer1, layer2]);
+    assert_eq!(
+        img_both[0], img_one[0],
+        "Layer 2 Luminance mask must evaluate pre-mask RGB (90/255), not Layer 1 boosted RGB"
+    );
 }

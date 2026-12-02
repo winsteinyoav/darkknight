@@ -41,8 +41,16 @@ export function renderFromSnapshot(renderer: DevelopRenderer, edits: EditSetting
   renderer.render(edits, s.showBefore && !s.cropMode, s.isSplit ? s.splitPosition : -1, options);
 }
 
-function getCanvasUvAtClientPoint(canvas: HTMLCanvasElement | null, clientX: number, clientY: number) {
-  const rect = canvas?.getBoundingClientRect();
+function getCanvasUvAtClientPoint(
+  canvas: HTMLCanvasElement | null,
+  clientX: number,
+  clientY: number,
+  cachedRect?: DOMRect | null
+) {
+  const rect =
+    cachedRect && cachedRect.width > 0 && cachedRect.height > 0
+      ? cachedRect
+      : canvas?.getBoundingClientRect();
   if (!rect || rect.width <= 0 || rect.height <= 0) return null;
   return {
     rect,
@@ -65,9 +73,13 @@ export function sampleWbLoupeAtClientPoint(
 }
 
 export function sampleCursorRgbAtClientPoint(
-  canvas: HTMLCanvasElement | null, renderer: DevelopRenderer | null, clientX: number, clientY: number
+  canvas: HTMLCanvasElement | null,
+  renderer: DevelopRenderer | null,
+  clientX: number,
+  clientY: number,
+  cachedRect?: DOMRect | null
 ): { hit: boolean; sample: CursorRgbSample | null } {
-  const hit = getCanvasUvAtClientPoint(canvas, clientX, clientY);
+  const hit = getCanvasUvAtClientPoint(canvas, clientX, clientY, cachedRect);
   if (!hit || !renderer) return { hit: false, sample: null };
   const rgb = renderer.sampleRenderedPixelAtUv(hit.u, hit.v);
   if (!rgb) return { hit: true, sample: null };

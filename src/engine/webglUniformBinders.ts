@@ -2,7 +2,6 @@ import {
   ClippingThresholdMode,
   EditSettings,
   HSL_COLOR_BANDS,
-  MAX_BRUSH_STROKES,
   MAX_MASK_LAYERS,
   MAX_SPOTS,
   SplitOrientation,
@@ -58,7 +57,7 @@ export const PASS2_SCALAR_UNIFORMS = [
   "u_nrRadius", "u_nrDetail", "u_nrSmoothness", "u_nrNightMode",
   "u_sharpness", "u_grainAmount", "u_grainSize",
   "u_outputSize", "u_maskCount", "u_showMaskOverlay", "u_activeMaskIndex",
-  "u_brushStrokeCount", "u_brushAspect",
+  "u_maskAtlasTex",
   "u_showShadowClipping", "u_showHighlightClipping", "u_clippingThresholdMode",
   "u_softProofMode", "u_lut3dTex", "u_lutSize", "u_lutIntensity",
   "u_halationAmount", "u_halationThreshold", "u_halationSpread",
@@ -67,7 +66,6 @@ export const PASS2_SCALAR_UNIFORMS = [
 export const PASS2_ARRAY_UNIFORMS = [
   "u_maskMeta", "u_maskGeom", "u_maskAdj0", "u_maskAdj1", "u_maskSharpness",
   "u_maskIntersectA", "u_maskIntersectB",
-  "u_brushGeom", "u_brushStyle",
 ] as const;
 
 export type UniformMap<
@@ -99,8 +97,6 @@ export interface WebglUniformScratch {
   maskSharpnessArray: Float32Array;
   maskIntersectAArray: Float32Array;
   maskIntersectBArray: Float32Array;
-  brushGeomArray: Float32Array;
-  brushStyleArray: Float32Array;
 }
 
 export function createUniformScratch(): WebglUniformScratch {
@@ -119,8 +115,6 @@ export function createUniformScratch(): WebglUniformScratch {
     maskSharpnessArray: new Float32Array(MAX_MASK_LAYERS),
     maskIntersectAArray: new Float32Array(MAX_MASK_LAYERS * 4),
     maskIntersectBArray: new Float32Array(MAX_MASK_LAYERS * 4),
-    brushGeomArray: new Float32Array(MAX_BRUSH_STROKES * 4),
-    brushStyleArray: new Float32Array(MAX_BRUSH_STROKES * 4),
   };
 }
 
@@ -324,6 +318,7 @@ export interface Pass2BindArgs {
   lut3dTexture?: WebGLTexture | null;
   lut3dSize?: number;
   lut3dIntensity?: number;
+  maskAtlasTexture?: WebGLTexture | null;
 }
 
 export function bindPass2Uniforms(args: Pass2BindArgs): void {
@@ -333,6 +328,7 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     rotWidth = outW, rotHeight = outH, targetW, targetH, showShadowClipping, showHighlightClipping,
     clippingThresholdMode = "off", showMaskOverlay = false, activeMaskId = null,
     softProofMode = false, lut3dTexture = null, lut3dSize = 0, lut3dIntensity = 0,
+    maskAtlasTexture = null,
   } = args;
 
   gl.useProgram(program);
@@ -412,7 +408,6 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   gl.uniform1i(u2.u_maskCount, maskCount);
 
   let activeIdx = -1;
-  let totalBrushStrokes = 0;
   if (maskCount > 0) {
     for (let i = 0; i < maskCount; i++) {
       const m = masks[i];
@@ -450,24 +445,8 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
           off
         );
       } else {
-        const strokes = m.brushStrokes ?? [];
-        const startIdx = totalBrushStrokes;
-        let copied = 0;
-        for (let s = 0; s < strokes.length && totalBrushStrokes < MAX_BRUSH_STROKES; s++) {
-          const seg = strokes[s];
-          const bOff = totalBrushStrokes * 4;
-          scratch.brushGeomArray[bOff] = seg.x0;
-          scratch.brushGeomArray[bOff + 1] = seg.y0;
-          scratch.brushGeomArray[bOff + 2] = seg.x1;
-          scratch.brushGeomArray[bOff + 3] = seg.y1;
-          scratch.brushStyleArray[bOff] = seg.radius;
-          scratch.brushStyleArray[bOff + 1] = seg.feather;
-          scratch.brushStyleArray[bOff + 2] = seg.flow;
-          scratch.brushStyleArray[bOff + 3] = seg.erase ? 1 : 0;
-          totalBrushStrokes++;
-          copied++;
-        }
-        scratch.maskGeomArray.set([startIdx, copied, 0, 0], off);
+        // Atlas slot index `i` (covers both Brush and 2D AI AlphaMap)
+        scratch.maskGeomArray.set([i, 0, 0, 0], off);
       }
 
       const a = m.adjustments;
@@ -475,16 +454,17 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
       scratch.maskAdj1Array.set([a.temperature, a.tint, a.saturation, a.clarity], off);
       scratch.maskSharpnessArray[i] = a.sharpness;
 
+      const densityNorm = Math.max(0, Math.min(1, (m.density ?? 100) / 100));
       const inter = clampMaskIntersect(m.intersect);
       if (inter.mode === "luminance") {
         scratch.maskIntersectAArray.set([1, inter.lumaMin, inter.lumaMax, inter.feather], off);
-        scratch.maskIntersectBArray.set([0, 0, 0, 0], off);
+        scratch.maskIntersectBArray.set([0, densityNorm, 0, 0], off);
       } else if (inter.mode === "colorRange") {
         scratch.maskIntersectAArray.set([2, inter.colorHue, inter.colorRange, inter.feather], off);
-        scratch.maskIntersectBArray.set([inter.colorSatMin, 0, 0, 0], off);
+        scratch.maskIntersectBArray.set([inter.colorSatMin, densityNorm, 0, 0], off);
       } else {
         scratch.maskIntersectAArray.set([0, 0, 0, 0], off);
-        scratch.maskIntersectBArray.set([0, 0, 0, 0], off);
+        scratch.maskIntersectBArray.set([0, densityNorm, 0, 0], off);
       }
     }
 
@@ -495,17 +475,10 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     if (u2.u_maskSharpness) gl.uniform1fv(u2.u_maskSharpness, scratch.maskSharpnessArray);
     if (u2.u_maskIntersectA) gl.uniform4fv(u2.u_maskIntersectA, scratch.maskIntersectAArray);
     if (u2.u_maskIntersectB) gl.uniform4fv(u2.u_maskIntersectB, scratch.maskIntersectBArray);
-    if (u2.u_brushStrokeCount) {
-      gl.uniform1i(u2.u_brushStrokeCount, totalBrushStrokes);
-      const brushAspect = applyCrop
-        ? outW / Math.max(outH, 1)
-        : (outW * Math.max(edits.cropW, 1e-4)) /
-          Math.max(outH * Math.max(edits.cropH, 1e-4), 1);
-      if (u2.u_brushAspect) gl.uniform1f(u2.u_brushAspect, brushAspect);
-      if (totalBrushStrokes > 0) {
-        if (u2.u_brushGeom) gl.uniform4fv(u2.u_brushGeom, scratch.brushGeomArray);
-        if (u2.u_brushStyle) gl.uniform4fv(u2.u_brushStyle, scratch.brushStyleArray);
-      }
+    if (u2.u_maskAtlasTex && maskAtlasTexture) {
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, maskAtlasTexture);
+      gl.uniform1i(u2.u_maskAtlasTex, 3);
     }
   }
 

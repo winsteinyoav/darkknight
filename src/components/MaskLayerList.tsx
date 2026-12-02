@@ -8,6 +8,7 @@ import {
   EyeOff,
   Palette,
   Plus,
+  Sparkles,
   SquareSplitVertical,
   Sun,
   Trash2,
@@ -42,6 +43,8 @@ function renderMaskTypeIcon(type: MaskType | "brush"): React.ReactNode {
       return <Palette size={12} className="mask-type-icon" />;
     case "brush":
       return <Brush size={12} className="mask-type-icon" />;
+    case "alphaMap":
+      return <Sparkles size={12} className="mask-type-icon" />;
   }
 }
 

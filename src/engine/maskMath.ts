@@ -14,6 +14,11 @@ import {
   clampMaskAdjustments,
   clampMaskLayer,
 } from "../types/maskTypes";
+import {
+  applyMaskEdgeAndDensity,
+  decodeMaskAlphaMap,
+  sampleDecodedAlphaMapBilinear,
+} from "./maskAtlasCache";
 
 export { clampMaskAdjustments, clampMaskLayer };
 
@@ -275,6 +280,43 @@ export function computeMaskAlpha(
     case "brush":
       rawAlpha = computeBrushMaskAlpha(u, v, mask.brushStrokes, options?.aspect ?? 1.0);
       break;
+    case "alphaMap": {
+      const decoded = decodeMaskAlphaMap(mask.alphaMap);
+      let acc = applyMaskEdgeAndDensity(
+        sampleDecodedAlphaMapBilinear(decoded, u, v),
+        mask.refineEdge ?? 0,
+        100
+      );
+      if (Array.isArray(mask.brushStrokes) && mask.brushStrokes.length > 0) {
+        const safeAspect = Number.isFinite(options?.aspect ?? 1) && (options?.aspect ?? 1) > 1e-4 ? (options?.aspect ?? 1) : 1.0;
+        const px = u * safeAspect;
+        const py = v;
+        const count = Math.min(mask.brushStrokes.length, MAX_BRUSH_STROKES);
+        for (let i = 0; i < count; i++) {
+          const s = mask.brushStrokes[i];
+          const ax = s.x0 * safeAspect;
+          const ay = s.y0;
+          const bx = s.x1 * safeAspect;
+          const by = s.y1;
+          const pax = px - ax;
+          const pay = py - ay;
+          const bax = bx - ax;
+          const bay = by - ay;
+          const h = clamp01((pax * bax + pay * bay) / Math.max(bax * bax + bay * bay, 1e-6));
+          const dx = pax - bax * h;
+          const dy = pay - bay * h;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const rad = clampRange(s.radius, 0.005, 0.25);
+          const inner = rad * clampRange(1.0 - clampRange(s.feather, 0.0, 100.0) / 100.0, 0.0, 0.999);
+          const sa =
+            (1.0 - smoothstep(inner, Math.max(rad, inner + 1e-4), dist)) *
+            (clampRange(s.flow, 1.0, 100.0) / 100.0);
+          acc = !s.erase ? clamp01(acc + (1.0 - acc) * sa) : clamp01(acc * (1.0 - sa));
+        }
+      }
+      rawAlpha = acc;
+      break;
+    }
     default:
       rawAlpha = 0.0;
       break;
@@ -288,6 +330,10 @@ export function computeMaskAlpha(
     } else if (inter.mode === "colorRange") {
       alpha *= computeColorRangeMaskAlpha(rgb[0], rgb[1], rgb[2], inter.colorHue, inter.colorSatMin, inter.colorRange, inter.feather);
     }
+  }
+  const density = mask.density ?? 100;
+  if (density < 99.999) {
+    alpha *= clamp01(density / 100.0);
   }
   return clamp01(alpha);
 }
@@ -414,14 +460,15 @@ export function applyMaskLayersToPixel(
   masks: readonly MaskLayer[],
   blurRgb?: RgbTuple
 ): RgbTuple {
-  let r = clamp01(rgb[0]);
-  let g = clamp01(rgb[1]);
-  let b = clamp01(rgb[2]);
+  const baseRgb: RgbTuple = [clamp01(rgb[0]), clamp01(rgb[1]), clamp01(rgb[2])];
+  let r = baseRgb[0];
+  let g = baseRgb[1];
+  let b = baseRgb[2];
 
   const count = Math.min(masks.length, MAX_MASK_LAYERS);
   for (let i = 0; i < count; i++) {
     const mask = masks[i];
-    const alpha = computeMaskAlpha(mask, u, v, [r, g, b]);
+    const alpha = computeMaskAlpha(mask, u, v, baseRgb);
     if (alpha <= 0.001) {
       continue;
     }

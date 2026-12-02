@@ -6,6 +6,7 @@ import { computePass1Signature } from "./pass1Signature";
 import { computeSourceHistogramFromImage } from "./previewImageCache";
 import { bindPass1Uniforms, bindPass2Uniforms, createUniformScratch } from "./webglUniformBinders";
 import { HISTOGRAM_FBO_HEIGHT, HISTOGRAM_FBO_WIDTH, WebglFboManager } from "./webglFboManager";
+import { WebglMaskAtlasManager, maskUsesAtlas } from "./maskAtlasCache";
 import { WebglProgramCache } from "./webglProgramCache";
 import { publishScopeReadbackFrame } from "../store/histogramChannel";
 import {
@@ -42,6 +43,7 @@ export class DevelopRenderer {
   private fallbackCanvas: HTMLCanvasElement | null = null;
   private fallbackCtx2d: CanvasRenderingContext2D | null = null;
   private readonly fboManager = new WebglFboManager();
+  private readonly maskAtlas = new WebglMaskAtlasManager();
   private readonly programCache = new WebglProgramCache();
   private readonly uniformScratch = createUniformScratch();
 
@@ -164,6 +166,7 @@ export class DevelopRenderer {
     this.sourceVersion += 1;
     this.uniformScratch.lastPointCurveSig = "";
     this.programCache.clearGlHandleRefs();
+    this.maskAtlas.clearGlHandleRefs();
     this.fboManager.clearGlHandleRefs(notifyHdrChange);
   }
 
@@ -205,14 +208,16 @@ export class DevelopRenderer {
   }
 
   private resolvePass2Program(
-    gl: WebGL2RenderingContext, edits: EditSettings, showBefore: boolean, enableSoftProof: boolean
+    gl: WebGL2RenderingContext, edits: EditSettings, showBefore: boolean, enableSoftProof: boolean,
+    postCropAspect: number
   ) {
     const needNightDenoise = !showBefore && edits.nrNightMode && (edits.nrLuminance > 0 || edits.nrColor > 0);
     const needMasks = !showBefore && edits.masks.length > 0;
-    const needBrushMask = needMasks && edits.masks.some((m) => m.type === "brush");
+    const needBrushMask = needMasks && edits.masks.some(maskUsesAtlas);
     const needDcpDehaze = !showBefore && edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4;
     const resolvedLut = !showBefore && hasLut3dEdits(edits.lut3d) ? resolveLut3dData(edits.lut3d) : null;
     const lut3dTexture = resolvedLut ? this.fboManager.ensureLut3dTexture(gl, resolvedLut) : null;
+    const maskAtlasTexture = needBrushMask ? this.maskAtlas.ensureAndSync(gl, edits.masks, postCropAspect) : null;
     const needHalation = !showBefore && edits.halationAmount > 1e-4;
     const pass2Base = this.programCache.getPass2Base()!;
     const activePass2 =
@@ -224,6 +229,7 @@ export class DevelopRenderer {
       lut3dTexture,
       lut3dSize: resolvedLut?.size ?? 0,
       lut3dIntensity: resolvedLut ? edits.lut3d.intensity / 100 : 0,
+      maskAtlasTexture,
     };
   }
 
@@ -406,8 +412,11 @@ export class DevelopRenderer {
         this.pass1RenderCount += 1;
       }
 
-      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity } = this.resolvePass2Program(
-        gl, edits, showBefore, enableSoftProof
+      const postCropAspect = applyCrop
+        ? outW / Math.max(outH, 1)
+        : (outW * Math.max(edits.cropW, 1e-4)) / Math.max(outH * Math.max(edits.cropH, 1e-4), 1);
+      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } = this.resolvePass2Program(
+        gl, edits, showBefore, enableSoftProof, postCropAspect
       );
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, backingW, backingH);
@@ -416,7 +425,7 @@ export class DevelopRenderer {
         scratch: this.uniformScratch, edits, showBefore, activeSplit, splitOrientation, applyCrop,
         outW, outH, rotWidth, rotHeight, targetW: outW, targetH: outH, showShadowClipping, showHighlightClipping,
         clippingThresholdMode, showMaskOverlay, activeMaskId, softProofMode: enableSoftProof,
-        lut3dTexture, lut3dSize, lut3dIntensity,
+        lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture,
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       this.pass2RenderCount += 1;
@@ -449,12 +458,16 @@ export class DevelopRenderer {
       const gl = this.gl;
       const { edits, showBefore, splitPosition, options } = this.lastRenderState;
       const activeSplit = !showBefore && splitPosition >= 0 && splitPosition <= 1 ? splitPosition : -1;
-      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity } = this.resolvePass2Program(
-        gl, edits, showBefore, false
+      const applyCropHist = options?.applyCrop ?? true;
+      const histAspect = applyCropHist
+        ? w / Math.max(h, 1)
+        : (w * Math.max(edits.cropW, 1e-4)) / Math.max(h * Math.max(edits.cropH, 1e-4), 1);
+      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } = this.resolvePass2Program(
+        gl, edits, showBefore, false, histAspect
       );
       const readback = this.fboManager.getHistReadbackBuffer();
       const { rotWidth, rotHeight } = getOutputDimensions(
-        this.imageWidth, this.imageHeight, edits, options?.applyCrop ?? true
+        this.imageWidth, this.imageHeight, edits, applyCropHist
       );
       gl.bindFramebuffer(gl.FRAMEBUFFER, histFbo);
       gl.viewport(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT);
@@ -462,11 +475,11 @@ export class DevelopRenderer {
         gl, program: activePass2.program, vao: this.fboManager.getVao(), pass1Tex,
         sourceTexture: this.fboManager.getSourceTexture(), u2: activePass2.uniforms,
         scratch: this.uniformScratch, edits, showBefore, activeSplit,
-        splitOrientation: options?.splitOrientation ?? "vertical", applyCrop: options?.applyCrop ?? true,
+        splitOrientation: options?.splitOrientation ?? "vertical", applyCrop: applyCropHist,
         outW: w, outH: h, rotWidth, rotHeight, targetW: HISTOGRAM_FBO_WIDTH, targetH: HISTOGRAM_FBO_HEIGHT,
         showShadowClipping: false, showHighlightClipping: false, clippingThresholdMode: "off",
         showMaskOverlay: false, activeMaskId: null, softProofMode: false,
-        lut3dTexture, lut3dSize, lut3dIntensity,
+        lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture,
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.readPixels(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, readback);
@@ -504,6 +517,7 @@ export class DevelopRenderer {
     const gl = this.gl;
     const glAlive = Boolean(gl && !(typeof gl.isContextLost === "function" && gl.isContextLost()));
     this.fboManager.dispose(glAlive ? gl : null);
+    this.maskAtlas.dispose(glAlive ? gl : null);
     this.programCache.dispose(glAlive ? gl : null);
     if (gl && glAlive && releaseContext) gl.getExtension("WEBGL_lose_context")?.loseContext();
 

@@ -434,6 +434,22 @@ function areMaskLayersEqual(a: MaskLayer, b: MaskLayer): boolean {
       return false;
     }
   }
+  if (
+    Math.abs((a.density ?? 100) - (b.density ?? 100)) >= 1e-4 ||
+    Math.abs((a.refineEdge ?? 0) - (b.refineEdge ?? 0)) >= 1e-4
+  ) {
+    return false;
+  }
+  if (Boolean(a.alphaMap) !== Boolean(b.alphaMap)) return false;
+  if (
+    a.alphaMap &&
+    b.alphaMap &&
+    (a.alphaMap.width !== b.alphaMap.width ||
+      a.alphaMap.height !== b.alphaMap.height ||
+      a.alphaMap.data !== b.alphaMap.data)
+  ) {
+    return false;
+  }
   const ia = clampMaskIntersect(a.intersect);
   const ib = clampMaskIntersect(b.intersect);
   if (

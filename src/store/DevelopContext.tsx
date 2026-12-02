@@ -3,7 +3,7 @@ import React, {
 } from "react";
 import {
   EditClipboard, EditSettings, ExportPresetRecord, PhotoRecord, PresetRecord, SnapshotRecord,
-  areEditsEqual, createDefaultEditSettings, normalizeEditSettings,
+  areEditsEqual, createDefaultEditSettings, hasEdits, normalizeEditSettings,
 } from "../types/darkknight";
 import { AutoStyle } from "../engine/sceneAutoEnhance";
 import {
@@ -129,9 +129,13 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
         clearTimeout(existing.timer);
         pendingEditsRef.current.delete(photoId);
       }
+      const prevPhoto = bridgeRef.current.findPhotoById(photoId);
+      const editedStateChanged = !prevPhoto || hasEdits(prevPhoto.edits) !== hasEdits(edits);
       void backend
         .updatePhotoEdits(photoId, edits)
-        .then(() => bridgeRef.current.refreshSmartCollections())
+        .then(() => {
+          if (editedStateChanged) void bridgeRef.current.refreshSmartCollections();
+        })
         .catch((err) => console.error("Failed to persist edits:", err));
     },
     [backend, bridgeRef]
@@ -143,10 +147,14 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (existing) clearTimeout(existing.timer);
       const timer = setTimeout(() => {
         pendingEditsRef.current.delete(photoId);
+        const prevPhoto = bridgeRef.current.findPhotoById(photoId);
+        const editedStateChanged = !prevPhoto || hasEdits(prevPhoto.edits) !== hasEdits(edits);
         syncPhotoToCatalog(photoId, edits);
         void backend
           .updatePhotoEdits(photoId, edits)
-          .then(() => bridgeRef.current.refreshSmartCollections())
+          .then(() => {
+            if (editedStateChanged) void bridgeRef.current.refreshSmartCollections();
+          })
           .catch((err) => console.error("Failed to persist edits:", err));
       }, 200);
       pendingEditsRef.current.set(photoId, { timer, edits });

@@ -14,10 +14,17 @@ export interface MaskIntersectConfig {
   feather: number; // 0.0..100.0, default 35.0
 }
 
-export type MaskType = "linear" | "radial" | "luminance" | "colorRange" | "brush";
+export type MaskType = "linear" | "radial" | "luminance" | "colorRange" | "brush" | "alphaMap";
 
 export const MAX_MASK_LAYERS = 8;
 export const MAX_BRUSH_STROKES = 32;
+export const MAX_ALPHA_MAP_DIM = 512;
+
+export interface MaskAlphaMap {
+  width: number;  // 2..512
+  height: number; // 2..512
+  data: string;   // base64-encoded R8 (width * height bytes, 0..255, top-down row-major)
+}
 
 export interface BrushStrokeSegment {
   x0: number;      // 0..1 normalized post-crop UV start
@@ -65,7 +72,10 @@ export interface MaskLayer {
   colorSatMin: number; // 0.0..1.0, default 0.15
   colorRange: number; // 5.0..90.0 deg half-width, default 30.0
   colorFeather: number; // 0.0..100.0, default 40.0
-  brushStrokes?: BrushStrokeSegment[]; // <= 32 capsule-SDF segments for type === "brush"
+  brushStrokes?: BrushStrokeSegment[]; // <= 32 capsule-SDF segments for brush or alphaMap refinement
+  alphaMap?: MaskAlphaMap; // 2D R8 soft-alpha matte for pixel-accurate Auto Sky / Auto Subject
+  density?: number; // 0..100 overall mask strength multiplier (default 100)
+  refineEdge?: number; // -100..100 soft-edge contract/expand gamma shift (default 0)
   intersect?: MaskIntersectConfig; // ARCH-055 optional range intersection
   adjustments: MaskAdjustments;
 }
@@ -159,6 +169,8 @@ function getDefaultMaskName(type: MaskType, index: number): string {
       return `Color Range ${safeIndex}`;
     case "brush":
       return `Brush ${safeIndex}`;
+    case "alphaMap":
+      return `AI Mask ${safeIndex}`;
   }
 }
 
@@ -272,8 +284,22 @@ function isValidMaskType(raw: unknown): raw is MaskType {
     raw === "radial" ||
     raw === "luminance" ||
     raw === "colorRange" ||
-    raw === "brush"
+    raw === "brush" ||
+    raw === "alphaMap"
   );
+}
+
+export function clampMaskAlphaMap(
+  input?: Partial<MaskAlphaMap> | null
+): MaskAlphaMap | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const w = typeof input.width === "number" && Number.isFinite(input.width) ? Math.round(input.width) : 0;
+  const h = typeof input.height === "number" && Number.isFinite(input.height) ? Math.round(input.height) : 0;
+  const data = typeof input.data === "string" ? input.data.trim() : "";
+  if (w < 2 || h < 2 || w > MAX_ALPHA_MAP_DIM || h > MAX_ALPHA_MAP_DIM || data.length === 0) {
+    return undefined;
+  }
+  return { width: w, height: h, data };
 }
 
 export function clampMaskLayer(
@@ -360,6 +386,18 @@ export function clampMaskLayer(
   if (type === "brush" || Array.isArray(src.brushStrokes)) {
     result.brushStrokes = clampBrushStrokes(src.brushStrokes);
   }
+  const clampedAlpha = clampMaskAlphaMap(src.alphaMap);
+  if (clampedAlpha) {
+    result.alphaMap = clampedAlpha;
+  }
+  if (typeof src.density === "number" && Number.isFinite(src.density)) {
+    const d = cleanZero(clampNumber(src.density, 0, 100, 100), 100);
+    if (d !== 100) result.density = d;
+  }
+  if (typeof src.refineEdge === "number" && Number.isFinite(src.refineEdge)) {
+    const re = cleanZero(clampNumber(src.refineEdge, -100, 100, 0), 100);
+    if (re !== 0) result.refineEdge = re;
+  }
   if (src.intersect && typeof src.intersect === "object") {
     result.intersect = clampMaskIntersect(src.intersect);
   }
@@ -375,6 +413,9 @@ export function cloneMaskLayer(mask: MaskLayer, newId?: string): MaskLayer {
   };
   if (clamped.brushStrokes) {
     cloned.brushStrokes = clamped.brushStrokes.map((s) => ({ ...s }));
+  }
+  if (clamped.alphaMap) {
+    cloned.alphaMap = { ...clamped.alphaMap };
   }
   if (clamped.intersect) {
     cloned.intersect = { ...clamped.intersect };

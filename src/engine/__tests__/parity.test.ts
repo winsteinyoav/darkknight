@@ -1236,7 +1236,7 @@ describe("ARCH-046 / ARCH-047 / ARCH-049 (D11): Band-Pass Texture, Edge-Gated De
     expect(nonBrushMaskSrc).not.toContain("#define ENABLE_BRUSH_MASK 1");
     expect(brushMaskSrc).toContain("#define ENABLE_MASKS 1");
     expect(brushMaskSrc).toContain("#define ENABLE_BRUSH_MASK 1");
-    expect(brushMaskSrc).toContain("uniform vec4 u_brushGeom[MAX_BRUSH_STROKES];");
+    expect(brushMaskSrc).toContain("uniform sampler2D u_maskAtlasTex;");
   });
 
   it("ARCH-050 (D12): Spatial DCP Atmospheric Dehaze (v2), lazy 5-bit #ifdef ENABLE_DCP_DEHAZE & v1 backward compatibility", () => {

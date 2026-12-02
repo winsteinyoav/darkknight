@@ -41,6 +41,18 @@ const DevelopStageInner: React.FC = () => {
   if (!schedulerRef.current) schedulerRef.current = createDevelopRenderScheduler();
   const maskFlashTimerRef = useRef<number | null>(null);
   const tatDragCleanupRef = useRef<(() => void) | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
+  const lastHistInputsRef = useRef<{
+    photoId: string;
+    edits: typeof effectiveEdits;
+    showBefore: boolean;
+    isSplit: boolean;
+    splitPosition: number;
+    splitOrientation: typeof vp.splitOrientation;
+    cropMode: boolean;
+    thresholdMode: ClippingThresholdMode;
+    softProof: boolean;
+  } | null>(null);
 
   const [rendererMode, setRendererMode] = useState<"webgl2" | "canvas2d">("webgl2");
   const [hdrFboMode, setHdrFboMode] = useState<HdrFboMode>("rgba8");
@@ -217,13 +229,17 @@ const DevelopStageInner: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPhoto?.id, preview?.dataUrl, retryCounter]);
 
-  // Keep HiDPI backing store crisp when stage/zoom layout changes (guarded for jsdom)
+  // Keep HiDPI backing store & cached canvas rect crisp when stage/zoom layout changes
   useEffect(() => {
-    if (dpr <= 1 || !imageReady || !canvasRef.current || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => rendererRef.current?.syncHiDpiBackingSize());
+    canvasRectRef.current = null;
+    if (!imageReady || !canvasRef.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      canvasRectRef.current = null;
+      if (dpr > 1) rendererRef.current?.syncHiDpiBackingSize();
+    });
     observer.observe(canvasRef.current);
     return () => observer.disconnect();
-  }, [dpr, imageReady]);
+  }, [dpr, imageReady, vp.zoomLevel, vp.panOffset.x, vp.panOffset.y]);
 
   // Cancellable +/-1 adjacent-photo idle prefetch (strictly bounded by 8-slot MediaCache LRU)
   useEffect(() => {
@@ -237,12 +253,40 @@ const DevelopStageInner: React.FC = () => {
     });
   }, [imageReady, selectedPhoto?.id, photos, cache, ensurePreview]);
 
-  // rAF-coalesced 2-pass WebGL2 update + 64ms scrub-throttled 160x120 Histogram FBO update
+  // rAF-coalesced 2-pass WebGL2 update + deferred Histogram FBO readback (0 stalls on overlays/drags!)
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !selectedPhoto || !effectiveEdits || !imageReady) return;
     if (loadedPhotoIdRef.current !== selectedPhoto.id) return;
     const photoId = selectedPhoto.id;
+    const prevHist = lastHistInputsRef.current;
+    const histInputsChanged =
+      !prevHist ||
+      prevHist.photoId !== photoId ||
+      prevHist.edits !== effectiveEdits ||
+      prevHist.showBefore !== vp.showBefore ||
+      prevHist.isSplit !== isSplit ||
+      prevHist.splitPosition !== vp.splitPosition ||
+      prevHist.splitOrientation !== vp.splitOrientation ||
+      prevHist.cropMode !== vp.cropMode ||
+      prevHist.thresholdMode !== effectiveThresholdMode ||
+      prevHist.softProof !== effectiveSoftProof;
+
+    const shouldRunHistogram = histInputsChanged && !vp.isMaskDragging;
+    if (shouldRunHistogram) {
+      lastHistInputsRef.current = {
+        photoId,
+        edits: effectiveEdits,
+        showBefore: vp.showBefore,
+        isSplit,
+        splitPosition: vp.splitPosition,
+        splitOrientation: vp.splitOrientation,
+        cropMode: vp.cropMode,
+        thresholdMode: effectiveThresholdMode,
+        softProof: effectiveSoftProof,
+      };
+    }
+
     schedulerRef.current?.scheduleRender(
       () => {
         const active = rendererRef.current;
@@ -250,16 +294,18 @@ const DevelopStageInner: React.FC = () => {
         if (!active || !latest.edits || loadedPhotoIdRef.current !== photoId) return;
         renderFromSnapshot(active, latest.edits, latest);
       },
-      () => {
-        const active = rendererRef.current;
-        if (!active || loadedPhotoIdRef.current !== photoId) return;
-        setHistogram(active.computeHistogram());
-      }
+      shouldRunHistogram
+        ? () => {
+            const active = rendererRef.current;
+            if (!active || loadedPhotoIdRef.current !== photoId) return;
+            setHistogram(active.computeHistogram());
+          }
+        : undefined
     );
   }, [
     selectedPhoto, effectiveEdits, vp.showBefore, isSplit, vp.splitPosition, vp.splitOrientation,
     vp.cropMode, vp.showShadowClipping, vp.showHighlightClipping, effectiveThresholdMode,
-    effectiveMaskOverlay, activeMask?.id, effectiveSoftProof, imageReady, setHistogram,
+    effectiveMaskOverlay, activeMask?.id, effectiveSoftProof, vp.isMaskDragging, imageReady, setHistogram,
   ]);
 
   const canSampleWb = vp.wbPickerMode && Boolean(selectedPhoto) && imageReady && !vp.cropMode;
@@ -270,10 +316,19 @@ const DevelopStageInner: React.FC = () => {
     !vp.cropMode &&
     activeMask?.type === "colorRange";
 
+  const handleCanvasPointerEnter = useCallback(() => {
+    canvasRectRef.current = canvasRef.current?.getBoundingClientRect() ?? null;
+  }, []);
+
   const handleCanvasPointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (imageReady && selectedPhoto && rendererRef.current) {
-        const res = sampleCursorRgbAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
+        if (!canvasRectRef.current && canvasRef.current) {
+          canvasRectRef.current = canvasRef.current.getBoundingClientRect();
+        }
+        const res = sampleCursorRgbAtClientPoint(
+          canvasRef.current, rendererRef.current, e.clientX, e.clientY, canvasRectRef.current
+        );
         if (res.hit) publishCursorRgb(res.sample);
       }
       if (!canSampleWb) return;
@@ -284,6 +339,7 @@ const DevelopStageInner: React.FC = () => {
   );
 
   const handleCanvasPointerLeave = useCallback(() => {
+    canvasRectRef.current = null;
     publishCursorRgb(null);
     if (vp.wbPickerMode) setWbLoupe(null);
   }, [vp.wbPickerMode]);
@@ -443,6 +499,7 @@ const DevelopStageInner: React.FC = () => {
                 data-rotation={String(effectiveEdits?.rotation ?? 0)}
                 className={`stage-canvas develop-canvas ${vp.maskColorPickerActive ? "is-mask-color-picker" : ""} ${vp.tatMode !== "off" ? "is-tat-active" : ""}`.trim()}
                 onPointerDown={handleCanvasPointerDown}
+                onPointerEnter={handleCanvasPointerEnter}
                 onPointerMove={handleCanvasPointerMove}
                 onPointerLeave={handleCanvasPointerLeave}
                 onClick={handleCanvasClick}

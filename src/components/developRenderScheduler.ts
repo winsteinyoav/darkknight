@@ -1,5 +1,5 @@
-export const HISTOGRAM_SCRUB_THROTTLE_MS = 64;
-export const HISTOGRAM_TRAILING_IDLE_MS = 80;
+export const HISTOGRAM_SCRUB_THROTTLE_MS = 160;
+export const HISTOGRAM_TRAILING_IDLE_MS = 120;
 
 export interface RenderSchedulerTimers {
   now?: () => number;

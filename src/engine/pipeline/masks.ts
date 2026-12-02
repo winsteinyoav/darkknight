@@ -6,6 +6,11 @@ import {
 } from "../../types/darkknight";
 import { clamp01, smoothstep } from "./luts";
 import { getClarityRadius, getSharpnessRadius } from "./spatial";
+import {
+  applyMaskEdgeAndDensity,
+  decodeMaskAlphaMap,
+  sampleDecodedAlphaMapBilinear,
+} from "../maskAtlasCache";
 
 // ============================================================================
 // Stage F.5 — Local Mask Alpha Evaluation, Adjustments & Display-Only Overlay
@@ -83,14 +88,19 @@ export function evaluateMaskAlphaPixel(
     rawAlpha = 1.0 - smoothstep(inner, 1.0, dist);
   } else if (mask.type === "luminance") {
     rawAlpha = evalLuminanceRangePixel(r, g, b, mask.lumaMin, mask.lumaMax, mask.feather);
-  } else if (mask.type === "brush") {
-    // Capsule-SDF Brush mask (ARCH-047 Spec §3.2 verbatim)
+  } else if (mask.type === "brush" || mask.type === "alphaMap") {
+    let acc = 0.0;
+    if (mask.type === "alphaMap") {
+      const decoded = decodeMaskAlphaMap(mask.alphaMap);
+      acc = sampleDecodedAlphaMapBilinear(decoded, u, v);
+      acc = applyMaskEdgeAndDensity(acc, mask.refineEdge ?? 0, 100);
+    }
+    // Capsule-SDF Brush mask (or brush refinement strokes on top of alphaMap)
     const strokes = mask.brushStrokes;
     if (Array.isArray(strokes) && strokes.length > 0) {
       const safeAspect = Number.isFinite(aspect) && aspect > 1e-4 ? aspect : 1.0;
       const px = u * safeAspect;
       const py = v;
-      let acc = 0.0;
       const n = Math.min(strokes.length, MAX_BRUSH_STROKES);
       for (let i = 0; i < n; i++) {
         const s = strokes[i];
@@ -113,8 +123,8 @@ export function evaluateMaskAlphaPixel(
         const sa = (1.0 - smoothstep(inner, Math.max(rad, inner + 1e-4), dist)) * (flow / 100.0);
         acc = !s.erase ? clamp01(acc + (1.0 - acc) * sa) : clamp01(acc * (1.0 - sa));
       }
-      rawAlpha = acc;
     }
+    rawAlpha = acc;
   } else {
     // Color Range mask (ARCH-036 Spec §3.1 verbatim)
     rawAlpha = evalColorRangePixel(r, g, b, mask.colorHue, mask.colorSatMin, mask.colorRange, mask.colorFeather);
@@ -128,6 +138,10 @@ export function evaluateMaskAlphaPixel(
     } else if (inter.mode === "colorRange") {
       alpha *= evalColorRangePixel(r, g, b, inter.colorHue, inter.colorSatMin, inter.colorRange, inter.feather);
     }
+  }
+  const density = mask.density ?? 100;
+  if (density < 99.999) {
+    alpha *= clamp01(density / 100.0);
   }
   return clamp01(alpha);
 }
@@ -331,9 +345,12 @@ export function runMaskPostPass(
       const cIdx = pxIdx * 3;
       const dstIdx = pxIdx << 2;
 
-      let r = maskRgb[cIdx];
-      let g = maskRgb[cIdx + 1];
-      let b = maskRgb[cIdx + 2];
+      const baseR = maskRgb[cIdx];
+      const baseG = maskRgb[cIdx + 1];
+      const baseB = maskRgb[cIdx + 2];
+      let r = baseR;
+      let g = baseG;
+      let b = baseB;
 
       const uOut = outW > 1 ? x * invOutW : 0.5;
       const maskU = applyCrop ? uOut : clamp01((uOut - cropX) * invCropW);
@@ -344,7 +361,7 @@ export function runMaskPostPass(
 
       for (let m = 0; m < maskCount; m++) {
         const mask = activeMasks[m];
-        const alpha = evaluateMaskAlphaPixel(mask, maskU, maskV, r, g, b, postCropAspect);
+        const alpha = evaluateMaskAlphaPixel(mask, maskU, maskV, baseR, baseG, baseB, postCropAspect);
         if (m === activeMaskIndex) {
           overlayAlpha = alpha;
         }

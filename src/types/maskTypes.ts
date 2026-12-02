@@ -8,11 +8,13 @@
 export {
   DEFAULT_MASK_ADJUSTMENTS,
   DEFAULT_MASK_INTERSECT,
+  MAX_ALPHA_MAP_DIM,
   MAX_BRUSH_STROKES,
   MAX_MASK_LAYERS,
   clampBrushStrokeSegment,
   clampBrushStrokes,
   clampMaskAdjustments,
+  clampMaskAlphaMap,
   clampMaskIntersect,
   clampMaskLayer,
   createDefaultMaskAdjustments,
@@ -26,6 +28,7 @@ export type {
   BrushStrokeSegment,
   MaskAdjustmentKey,
   MaskAdjustments,
+  MaskAlphaMap,
   MaskIntersectConfig,
   MaskIntersectMode,
   MaskLayer,
@@ -53,6 +56,9 @@ export type MaskGeometryPatch = Partial<
     | "colorRange"
     | "colorFeather"
     | "brushStrokes"
+    | "alphaMap"
+    | "density"
+    | "refineEdge"
     | "intersect"
   >
 >;
@@ -88,6 +94,7 @@ export const MASK_TYPE_LABELS: Readonly<Record<MaskType, string>> =
     luminance: "Luminance Range",
     colorRange: "Color Range",
     brush: "Brush",
+    alphaMap: "AI Mask",
   });
 
 export const DEFAULT_RADIAL_FEATHER = 50;

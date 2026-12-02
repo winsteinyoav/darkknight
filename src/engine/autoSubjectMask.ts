@@ -16,7 +16,7 @@ import {
   getSourceAnalysisBuffer as readGlobalSourceBuffer,
 } from "../services/sourceAnalysisChannel";
 
-export const AUTO_SUBJECT_OVERLAY_FLASH_MS = 700;
+export const AUTO_SUBJECT_OVERLAY_FLASH_MS = 2200;
 
 const SRGB_TO_LIN = new Float32Array(256);
 for (let i = 0; i < 256; i++) {

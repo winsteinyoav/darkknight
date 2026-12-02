@@ -17,7 +17,7 @@ import {
   getSourceAnalysisBuffer as readGlobalSourceBuffer,
 } from "../services/sourceAnalysisChannel";
 
-export const AUTO_SKY_OVERLAY_FLASH_MS = 700;
+export const AUTO_SKY_OVERLAY_FLASH_MS = 2200;
 
 const clamp = (v: number, lo: number, hi: number): number =>
   !Number.isFinite(v) ? lo : v < lo ? lo : v > hi ? hi : v;

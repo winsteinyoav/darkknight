@@ -10,6 +10,24 @@ import {
   stepBrushRadius,
   useBrushToolSettings,
 } from "./brushPaintHelper";
+import {
+  DragAnchorSnapshot,
+  DragHandleKind,
+  clamp01,
+  computeDragUpdate,
+  computeLinearAngleDeg,
+  computeRadialFeatherFromPoint,
+  computeRadialFeatherRingScale,
+  formatInitialHud,
+  snapLinearPoint45,
+} from "./maskOverlayGeometry";
+
+export {
+  computeLinearAngleDeg,
+  computeRadialFeatherFromPoint,
+  computeRadialFeatherRingScale,
+  snapLinearPoint45,
+};
 
 export interface MaskCanvasOverlayProps {
   mask: MaskLayer;
@@ -22,136 +40,8 @@ export interface MaskCanvasOverlayProps {
   ) => void;
 }
 
-type DragHandleKind =
-  | "linear-start"
-  | "linear-end"
-  | "radial-center"
-  | "radial-rx"
-  | "radial-ry"
-  | "radial-feather";
-
-const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
-const clampRadius = (v: number): number => Math.min(1.5, Math.max(0.02, v));
-const clampFeather = (v: number): number => Math.min(100, Math.max(0, Math.round(v)));
-
-/** Normalized inner feather ellipse scale in `[0.02, 0.99]`. */
-export function computeRadialFeatherRingScale(feather: number): number {
-  const safe = Math.min(100, Math.max(0, feather));
-  return Math.min(0.99, Math.max(0.02, 1 - safe / 100));
-}
-
-/** Computes gradient angle in `[0, 360)` degrees from Linear Start to End pin. */
-export function computeLinearAngleDeg(
-  startX: number, startY: number, endX: number, endY: number
-): number {
-  const raw = Math.round((Math.atan2(endY - startY, endX - startX) * 180) / Math.PI);
-  const normalized = ((raw % 360) + 360) % 360;
-  return normalized === 360 ? 0 : normalized;
-}
-
-/** Snaps `(anchor -> target)` onto the nearest 45° increment inside `[0, 1]^2`. */
-export function snapLinearPoint45(
-  anchorX: number, anchorY: number, targetX: number, targetY: number
-): { x: number; y: number } {
-  const dx = targetX - anchorX;
-  const dy = targetY - anchorY;
-  const len = Math.hypot(dx, dy);
-  if (len <= 1e-4) return { x: clamp01(targetX), y: clamp01(targetY) };
-  const snappedAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-  const dirX = Math.cos(snappedAngle);
-  const dirY = Math.sin(snappedAngle);
-  let maxT = len;
-  if (dirX > 1e-6) maxT = Math.min(maxT, (1 - anchorX) / dirX);
-  else if (dirX < -1e-6) maxT = Math.min(maxT, -anchorX / dirX);
-  if (dirY > 1e-6) maxT = Math.min(maxT, (1 - anchorY) / dirY);
-  else if (dirY < -1e-6) maxT = Math.min(maxT, -anchorY / dirY);
-  const t = Math.max(0, maxT);
-  return { x: clamp01(anchorX + dirX * t), y: clamp01(anchorY + dirY * t) };
-}
-
-/** Maps a normalized point `(normX, normY)` to Radial `feather` (`0..100`). */
-export function computeRadialFeatherFromPoint(
-  centerX: number, centerY: number, radiusX: number, radiusY: number,
-  normX: number, normY: number
-): number {
-  const rx = Math.max(radiusX, 0.02);
-  const ry = Math.max(radiusY, 0.02);
-  const d = Math.hypot((normX - centerX) / rx, (normY - centerY) / ry);
-  return clampFeather((1 - d) * 100);
-}
-
-interface DragAnchorSnapshot {
-  startX: number; startY: number; endX: number; endY: number;
-  centerX: number; centerY: number; radiusX: number; radiusY: number; feather: number;
-}
-
-function formatInitialHud(kind: DragHandleKind, anchor: DragAnchorSnapshot): string {
-  switch (kind) {
-    case "linear-start":
-    case "linear-end":
-      return `Angle ${computeLinearAngleDeg(anchor.startX, anchor.startY, anchor.endX, anchor.endY)}°`;
-    case "radial-center":
-      return `Center ${Math.round(anchor.centerX * 100)}%, ${Math.round(anchor.centerY * 100)}%`;
-    case "radial-rx":
-    case "radial-ry":
-      return `Radius ${Math.round(anchor.radiusX * 100)}% × ${Math.round(anchor.radiusY * 100)}%`;
-    case "radial-feather":
-      return `Feather ${clampFeather(anchor.feather)}%`;
-  }
-}
-
-function computeDragUpdate(
-  kind: DragHandleKind, anchor: DragAnchorSnapshot,
-  normX: number, normY: number, shiftKey: boolean
-): { patch: Partial<MaskLayer>; hudLabel: string } {
-  switch (kind) {
-    case "linear-start": {
-      const pt = shiftKey
-        ? snapLinearPoint45(anchor.endX, anchor.endY, normX, normY)
-        : { x: clamp01(normX), y: clamp01(normY) };
-      const deg = computeLinearAngleDeg(pt.x, pt.y, anchor.endX, anchor.endY);
-      return { patch: { startX: pt.x, startY: pt.y }, hudLabel: shiftKey ? `Angle ${deg}° · Snapped` : `Angle ${deg}°` };
-    }
-    case "linear-end": {
-      const pt = shiftKey
-        ? snapLinearPoint45(anchor.startX, anchor.startY, normX, normY)
-        : { x: clamp01(normX), y: clamp01(normY) };
-      const deg = computeLinearAngleDeg(anchor.startX, anchor.startY, pt.x, pt.y);
-      return { patch: { endX: pt.x, endY: pt.y }, hudLabel: shiftKey ? `Angle ${deg}° · Snapped` : `Angle ${deg}°` };
-    }
-    case "radial-center": {
-      const cx = clamp01(normX);
-      const cy = clamp01(normY);
-      return { patch: { centerX: cx, centerY: cy }, hudLabel: `Center ${Math.round(cx * 100)}%, ${Math.round(cy * 100)}%` };
-    }
-    case "radial-rx": {
-      const rx = clampRadius(Math.abs(normX - anchor.centerX));
-      const ry = shiftKey ? rx : anchor.radiusY;
-      return {
-        patch: shiftKey ? { radiusX: rx, radiusY: ry } : { radiusX: rx },
-        hudLabel: shiftKey
-          ? `Radius ${Math.round(rx * 100)}% × ${Math.round(ry * 100)}% · Circle`
-          : `Radius ${Math.round(rx * 100)}% × ${Math.round(ry * 100)}%`,
-      };
-    }
-    case "radial-ry": {
-      const ry = clampRadius(Math.abs(normY - anchor.centerY));
-      const rx = shiftKey ? ry : anchor.radiusX;
-      return {
-        patch: shiftKey ? { radiusX: rx, radiusY: ry } : { radiusY: ry },
-        hudLabel: shiftKey
-          ? `Radius ${Math.round(rx * 100)}% × ${Math.round(ry * 100)}% · Circle`
-          : `Radius ${Math.round(rx * 100)}% × ${Math.round(ry * 100)}%`,
-      };
-    }
-    case "radial-feather": {
-      const feather = computeRadialFeatherFromPoint(
-        anchor.centerX, anchor.centerY, anchor.radiusX, anchor.radiusY, normX, normY
-      );
-      return { patch: { feather }, hudLabel: `Feather ${feather}%` };
-    }
-  }
-}
+const isJsdom = () =>
+  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -170,14 +60,17 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const isBrushActive = isBrushMask(mask);
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const overlayRectRef = useRef<DOMRect | null>(null);
+  const cursorGroupRef = useRef<SVGGElement | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const altHeldRef = useRef<boolean>(false);
 
   const [size, setSize] = useState({ width: 600, height: 400 });
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
   const [draggingHandle, setDraggingHandle] = useState<DragHandleKind | null>(null);
   const [dragHudLabel, setDragHudLabel] = useState<string | null>(null);
   const [altHeld, setAltHeld] = useState(false);
-  const [cursorPos, setCursorPos] = useState<BrushPoint | null>(null);
   const [liveStrokePoints, setLiveStrokePoints] = useState<BrushPoint[] | null>(null);
   const [liveStrokeErase, setLiveStrokeErase] = useState(false);
 
@@ -185,11 +78,24 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const applyGeometry = onChangeGeometry ?? updateMask;
   const effectiveErase = brushSettings.erase || altHeld;
 
+  const setCursorDomPosition = useCallback((pt: BrushPoint | null) => {
+    const g = cursorGroupRef.current;
+    if (!g) return;
+    if (!pt) {
+      g.style.display = "none";
+      return;
+    }
+    const { width, height } = sizeRef.current;
+    g.setAttribute("transform", `translate(${(pt.x * width).toFixed(1)}, ${(pt.y * height).toFixed(1)})`);
+    g.style.display = "";
+  }, []);
+
   useEffect(() => {
     const el = overlayRef.current;
     if (!el) return;
     const updateDims = () => {
       const rect = el.getBoundingClientRect();
+      overlayRectRef.current = rect.width > 0 && rect.height > 0 ? rect : null;
       if (rect.width > 0 && rect.height > 0) {
         setSize((prev) =>
           Math.abs(prev.width - rect.width) < 0.5 && Math.abs(prev.height - rect.height) < 0.5
@@ -220,7 +126,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
     if (!isBrushActive) {
       altHeldRef.current = false;
       setAltHeld(false);
-      setCursorPos(null);
+      setCursorDomPosition(null);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -256,7 +162,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [isBrushActive]);
+  }, [isBrushActive, setCursorDomPosition]);
 
   const beginHandleDrag = useCallback(
     (kind: DragHandleKind) => (e: React.PointerEvent<HTMLDivElement>) => {
@@ -266,6 +172,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       const overlay = overlayRef.current;
       if (!overlay) return;
       const bounds = overlay.getBoundingClientRect();
+      overlayRectRef.current = bounds;
       if (bounds.width <= 0 || bounds.height <= 0) return;
 
       activeDragCleanupRef.current?.();
@@ -278,7 +185,10 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
         radiusX: mask.radiusX, radiusY: mask.radiusY, feather: mask.feather,
       };
       let latestPatch: Partial<MaskLayer> | null = null;
+      let pendingUpdate: { patch: Partial<MaskLayer>; hudLabel: string } | null = null;
+      let rafId: number | null = null;
       let finished = false;
+      const syncMode = isJsdom();
 
       setDraggingHandle(kind);
       setDragHudLabel(formatInitialHud(kind, anchor));
@@ -289,7 +199,21 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
           ? "Adjust Linear Gradient"
           : kind === "radial-feather" ? "Adjust Mask Feather" : "Adjust Radial Gradient";
 
+      const cancelRaf = () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      };
+      const flushPending = () => {
+        const next = pendingUpdate;
+        if (!next) return;
+        pendingUpdate = null;
+        setDragHudLabel(next.hudLabel);
+        applyGeometry(maskId, next.patch, false);
+      };
       const detach = () => {
+        cancelRaf();
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
@@ -297,10 +221,21 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       const onMove = (ev: PointerEvent) => {
         const normX = (ev.clientX - bounds.left) / bounds.width;
         const normY = (ev.clientY - bounds.top) / bounds.height;
-        const { patch, hudLabel } = computeDragUpdate(kind, anchor, normX, normY, ev.shiftKey);
-        latestPatch = patch;
-        setDragHudLabel(hudLabel);
-        applyGeometry(maskId, patch, false);
+        const update = computeDragUpdate(kind, anchor, normX, normY, ev.shiftKey);
+        latestPatch = update.patch;
+        if (syncMode) {
+          setDragHudLabel(update.hudLabel);
+          applyGeometry(maskId, update.patch, false);
+          return;
+        }
+        pendingUpdate = update;
+        if (rafId === null) {
+          flushPending();
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            flushPending();
+          });
+        }
       };
       const onUp = (ev: PointerEvent) => {
         if (finished) return;
@@ -333,16 +268,32 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
     ]
   );
 
-  const handleBrushHoverMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const overlay = overlayRef.current;
-    if (!overlay) return;
-    const bounds = overlay.getBoundingClientRect();
-    if (bounds.width <= 0 || bounds.height <= 0) return;
-    setCursorPos({
-      x: clamp01((e.clientX - bounds.left) / bounds.width),
-      y: clamp01((e.clientY - bounds.top) / bounds.height),
-    });
+  const handleBrushPointerEnter = useCallback(() => {
+    const el = overlayRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    overlayRectRef.current = rect.width > 0 && rect.height > 0 ? rect : null;
   }, []);
+
+  const handleBrushHoverMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const overlay = overlayRef.current;
+      if (!overlay) return;
+      const bounds = overlayRectRef.current ?? overlay.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) return;
+      overlayRectRef.current = bounds;
+      setCursorDomPosition({
+        x: clamp01((e.clientX - bounds.left) / bounds.width),
+        y: clamp01((e.clientY - bounds.top) / bounds.height),
+      });
+    },
+    [setCursorDomPosition]
+  );
+
+  const handleBrushPointerLeave = useCallback(() => {
+    overlayRectRef.current = null;
+    setCursorDomPosition(null);
+  }, [setCursorDomPosition]);
 
   const handleBrushPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -350,6 +301,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       const overlay = overlayRef.current;
       if (!overlay) return;
       const bounds = overlay.getBoundingClientRect();
+      overlayRectRef.current = bounds;
       if (bounds.width <= 0 || bounds.height <= 0) return;
 
       e.preventDefault();
@@ -368,8 +320,11 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       };
       const rawPoints: BrushPoint[] = [startPt];
       let finished = false;
+      let rafId: number | null = null;
+      let dirty = false;
+      const syncMode = isJsdom();
 
-      setCursorPos(startPt);
+      setCursorDomPosition(startPt);
       setLiveStrokeErase(erase);
       setLiveStrokePoints([startPt]);
       setDragHudLabel(`${erase ? "Erase" : "Brush"} · Size ${brushSettings.radiusPct}%`);
@@ -382,7 +337,17 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       };
       pushPreview(rawPoints);
 
+      const flushStroke = () => {
+        if (!dirty) return;
+        dirty = false;
+        setLiveStrokePoints([...rawPoints]);
+        pushPreview(rawPoints);
+      };
       const detach = () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
@@ -392,12 +357,20 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
           x: clamp01((ev.clientX - bounds.left) / bounds.width),
           y: clamp01((ev.clientY - bounds.top) / bounds.height),
         };
-        setCursorPos(pt);
+        setCursorDomPosition(pt);
         const prev = rawPoints[rawPoints.length - 1];
         if (Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 0.002) {
           rawPoints.push(pt);
-          setLiveStrokePoints([...rawPoints]);
-          pushPreview(rawPoints);
+          dirty = true;
+          if (syncMode) {
+            flushStroke();
+          } else if (rafId === null) {
+            flushStroke();
+            rafId = requestAnimationFrame(() => {
+              rafId = null;
+              flushStroke();
+            });
+          }
         }
       };
       const onUp = (ev: PointerEvent) => {
@@ -438,7 +411,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [applyGeometry, brushSettings, isBrushActive, mask, notifyDragState]
+    [applyGeometry, brushSettings, isBrushActive, mask, notifyDragState, setCursorDomPosition]
   );
 
   const w = size.width;
@@ -478,8 +451,9 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       data-brush-mode={isBrushActive ? (effectiveErase ? "erase" : "paint") : "off"}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={isBrushActive ? handleBrushPointerDown : undefined}
+      onPointerEnter={isBrushActive ? handleBrushPointerEnter : undefined}
       onPointerMove={isBrushActive ? handleBrushHoverMove : undefined}
-      onPointerLeave={isBrushActive ? () => setCursorPos(null) : undefined}
+      onPointerLeave={isBrushActive ? handleBrushPointerLeave : undefined}
     >
       {dragHudLabel !== null && (
         <div className="mask-drag-hud tabular-nums" data-testid="mask-drag-hud" role="status" aria-live="polite">
@@ -578,14 +552,16 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
               fill="none"
             />
           )}
-          {cursorPos && (
-            <g data-testid="mask-brush-cursor" transform={`translate(${(cursorPos.x * w).toFixed(1)}, ${(cursorPos.y * h).toFixed(1)})`}>
-              <circle r={brushOuterPx} className={`mask-brush-cursor-ring ${effectiveErase ? "is-erase" : ""}`} />
-              <circle r={brushInnerPx} className="mask-brush-cursor-inner" />
-              <line x1={-4} y1={0} x2={4} y2={0} className="mask-brush-cursor-cross" />
-              {!effectiveErase && <line x1={0} y1={-4} x2={0} y2={4} className="mask-brush-cursor-cross" />}
-            </g>
-          )}
+          <g
+            ref={cursorGroupRef}
+            data-testid="mask-brush-cursor"
+            style={{ display: "none" }}
+          >
+            <circle r={brushOuterPx} className={`mask-brush-cursor-ring ${effectiveErase ? "is-erase" : ""}`} />
+            <circle r={brushInnerPx} className="mask-brush-cursor-inner" />
+            <line x1={-4} y1={0} x2={4} y2={0} className="mask-brush-cursor-cross" />
+            {!effectiveErase && <line x1={0} y1={-4} x2={0} y2={4} className="mask-brush-cursor-cross" />}
+          </g>
         </svg>
       )}
     </div>

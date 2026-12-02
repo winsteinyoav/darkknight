@@ -7,6 +7,38 @@ use super::{
 
 pub const MAX_MASK_LAYERS: usize = 8;
 pub const MAX_BRUSH_STROKES: usize = 32;
+pub const MAX_ALPHA_MAP_DIM: u32 = 512;
+
+fn default_hundred() -> f64 {
+    100.0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskAlphaMap {
+    pub width: u32,
+    pub height: u32,
+    pub data: String,
+}
+
+impl MaskAlphaMap {
+    pub fn clamped(&self) -> Option<Self> {
+        let trimmed = self.data.trim();
+        if self.width < 2
+            || self.height < 2
+            || self.width > MAX_ALPHA_MAP_DIM
+            || self.height > MAX_ALPHA_MAP_DIM
+            || trimmed.is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            width: self.width,
+            height: self.height,
+            data: trimmed.to_string(),
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -61,6 +93,7 @@ pub enum MaskType {
     Luminance,
     ColorRange,
     Brush,
+    AlphaMap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -206,6 +239,18 @@ pub struct MaskLayer {
     #[serde(default)]
     pub brush_strokes: Vec<BrushStrokeSegment>,
 
+    // 2D R8 Soft-Alpha Matte (v0.46.0+: pixel-accurate Auto Sky / Auto Subject mattes)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_map: Option<MaskAlphaMap>,
+
+    // Overall mask strength multiplier (0..100, default 100)
+    #[serde(default = "default_hundred")]
+    pub density: f64,
+
+    // Soft-edge contract/expand gamma shift (-100..100, default 0)
+    #[serde(default)]
+    pub refine_edge: f64,
+
     // Range Intersection (Sprint D13 / ARCH-055: intersect primary mask with Luminance or Color Range)
     #[serde(default)]
     pub intersect: MaskIntersectConfig,
@@ -237,6 +282,9 @@ impl Default for MaskLayer {
             color_range: default_color_range(),
             color_feather: default_color_feather(),
             brush_strokes: Vec::new(),
+            alpha_map: None,
+            density: 100.0,
+            refine_edge: 0.0,
             intersect: MaskIntersectConfig::default(),
             adjustments: MaskAdjustments::default(),
         }
@@ -275,6 +323,9 @@ impl MaskLayer {
                 .take(MAX_BRUSH_STROKES)
                 .map(BrushStrokeSegment::clamped)
                 .collect(),
+            alpha_map: self.alpha_map.as_ref().and_then(MaskAlphaMap::clamped),
+            density: clamp_finite_or(self.density, 0.0, 100.0, 100.0),
+            refine_edge: clamp_finite_or(self.refine_edge, -100.0, 100.0, 0.0),
             intersect: self.intersect.clamped(),
             adjustments: self.adjustments.clamped(),
         }
