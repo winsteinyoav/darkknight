@@ -1,6 +1,6 @@
 [package]
 name = "darkknight"
-version = "0.61.0"
+version = "0.61.1"
 description = "DarkKnight — Non-destructive desktop darkroom photo editor and Rust catalog SDK"
 authors = ["DarkKnight Team"]
 edition = "2021"

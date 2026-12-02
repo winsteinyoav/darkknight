@@ -32,11 +32,11 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
   it("sorts by quality, auto-keeps acceptable threshold while preserving manual overrides, and supports fullscreen nitpick flow", async () => {
     const baseBackend = createBrowserBackend({ storage: new MemoryStorage() });
     const photos = await baseBackend.listPhotos();
-    const [pA, pB, pC] = photos;
+    const [pA, pB, pC, pD, pE] = photos;
 
     const mockedReport: CatalogScanReport = {
       scannedCount: photos.length,
-      duplicateGroupCount: 0,
+      duplicateGroupCount: 1,
       burstGroupCount: 1,
       offlineCount: 0,
       offlinePhotoIds: [],
@@ -100,6 +100,44 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
             },
           ],
         },
+        {
+          id: "dup-2",
+          kind: "duplicate",
+          photoIds: [pD.id, pE.id],
+          bestPhotoId: pD.id,
+          similarityPct: 98,
+          maxHammingDistance: 1,
+          assessments: [
+            {
+              photoId: pD.id,
+              qualityScore: 91,
+              sharpnessScore: 90,
+              exposureScore: 90,
+              noiseScore: 92,
+              motionBlurScore: 5,
+              blownHighlightsPct: 0,
+              crushedShadowsPct: 0,
+              focusVerdict: "sharp",
+              exposureVerdict: "wellExposed",
+              isRaw: false,
+              tags: [{ id: "top_pick", label: "Top Pick", severity: "positive" }],
+            },
+            {
+              photoId: pE.id,
+              qualityScore: 62,
+              sharpnessScore: 60,
+              exposureScore: 70,
+              noiseScore: 40,
+              motionBlurScore: 12,
+              blownHighlightsPct: 0,
+              crushedShadowsPct: 0,
+              focusVerdict: "acceptable",
+              exposureVerdict: "wellExposed",
+              isRaw: false,
+              tags: [{ id: "noisy", label: "Noisy", severity: "warn" }],
+            },
+          ],
+        },
       ],
     };
 
@@ -158,6 +196,15 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
     const tagsText = screen.getByTestId("dup-fs-tags").textContent ?? "";
     expect(tagsText).toContain("Motion Blur");
     expect(tagsText).toContain("Blown Highlights");
+
+    // v0.61.1: Pressing ArrowRight on last frame of Group 1 seamlessly flows into Group 2 Frame 1 (and resets zoom to Fit)
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("91%");
+    expect(screen.getByTestId("dup-fs-stage").getAttribute("data-zoom")).toBe("fit");
+
+    // Pressing ArrowLeft flows right back to Group 1's last frame (pC, 48%)
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("48%");
 
     // Esc closes fullscreen and returns to modal with pB manual Keep preserved
     fireEvent.keyDown(window, { key: "Escape" });

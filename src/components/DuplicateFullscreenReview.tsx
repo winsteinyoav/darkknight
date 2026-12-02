@@ -112,20 +112,32 @@ export const DuplicateFullscreenReview: React.FC<DuplicateFullscreenReviewProps>
   const activePreview = usePhotoPreview(activePhotoId || undefined, cache);
   const displaySrc = activePreview?.dataUrl || activeThumb?.dataUrl;
 
-  // Prefetch active frame and immediate neighbors at full preview resolution for instant arrow-key nitpicking
+  // Prefetch active frame, next 2 frames, prev frame, AND cross-group neighbor frames so
+  // continuous left/right scrolling across aggregates is instantaneous.
   useEffect(() => {
     if (!group) return;
     const ids = group.photoIds;
-    const targets = [
-      ids[clampedPhotoIdx],
-      ids[clampedPhotoIdx + 1],
-      ids[clampedPhotoIdx - 1],
-    ].filter(Boolean);
-    for (const pid of targets) {
+    const targets: string[] = [];
+    for (const offset of [0, 1, 2, -1]) {
+      const idx = clampedPhotoIdx + offset;
+      if (idx >= 0 && idx < ids.length) {
+        targets.push(ids[idx]);
+      } else if (safeGroupCount > 1) {
+        if (idx >= ids.length) {
+          const nextG = groups[(groupIdx + 1) % safeGroupCount];
+          if (nextG?.photoIds[0]) targets.push(nextG.photoIds[0]);
+        } else if (idx < 0) {
+          const prevG = groups[(groupIdx - 1 + safeGroupCount) % safeGroupCount];
+          const lastId = prevG?.photoIds[prevG.photoIds.length - 1];
+          if (lastId) targets.push(lastId);
+        }
+      }
+    }
+    for (const pid of new Set(targets)) {
       ensureThumbnail(pid);
       ensurePreview(pid);
     }
-  }, [group, clampedPhotoIdx, ensureThumbnail, ensurePreview]);
+  }, [group, groups, groupIdx, safeGroupCount, clampedPhotoIdx, ensureThumbnail, ensurePreview]);
 
   const activeDecision: CullDecision =
     group && activePhotoId
@@ -140,10 +152,32 @@ export const DuplicateFullscreenReview: React.FC<DuplicateFullscreenReviewProps>
     resetView();
   };
 
+  // Continuous left/right navigation flows seamlessly across different duplicate/burst groups
+  // (keeps locked 1:1/2:1 zoom & pan inside the same group; resets to Fit when entering a new group).
   const goFrame = (delta: number) => {
     if (!group || group.photoIds.length === 0) return;
-    const len = group.photoIds.length;
-    setPhotoIdx((prev) => (prev + delta + len) % len);
+    const nextIdx = clampedPhotoIdx + delta;
+    if (nextIdx >= 0 && nextIdx < group.photoIds.length) {
+      setPhotoIdx(nextIdx);
+      return;
+    }
+    if (safeGroupCount <= 1) {
+      const len = group.photoIds.length;
+      setPhotoIdx((nextIdx + len) % len);
+      return;
+    }
+    if (nextIdx >= group.photoIds.length) {
+      const nextGroupIdx = (groupIdx + 1) % safeGroupCount;
+      setGroupIdx(nextGroupIdx);
+      setPhotoIdx(0);
+      resetView();
+    } else {
+      const prevGroupIdx = (groupIdx - 1 + safeGroupCount) % safeGroupCount;
+      const prevGroupLen = groups[prevGroupIdx]?.photoIds.length ?? 1;
+      setGroupIdx(prevGroupIdx);
+      setPhotoIdx(Math.max(0, prevGroupLen - 1));
+      resetView();
+    }
   };
 
   useEffect(() => {
@@ -364,8 +398,8 @@ export const DuplicateFullscreenReview: React.FC<DuplicateFullscreenReviewProps>
           />
         </div>
 
-        {/* Left/Right quick navigation arrows */}
-        {group.photoIds.length > 1 && (
+        {/* Left/Right quick navigation arrows (flow across all groups seamlessly) */}
+        {(group.photoIds.length > 1 || safeGroupCount > 1) && (
           <>
             <button
               type="button"

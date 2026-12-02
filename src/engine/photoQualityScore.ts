@@ -173,15 +173,18 @@ export function assessPhotoQualityTs(
         : 50;
 
   let quality =
-    0.5 * (0.7 * sharpness + 0.3 * focusScore) +
-    0.3 * exposureScore +
-    0.12 * noiseScore +
+    0.46 * (0.7 * sharpness + 0.3 * focusScore) +
+    0.28 * exposureScore +
+    0.18 * noiseScore +
     0.08 * fidelityScore;
 
   if (focusVerdict === "motionBlurred") quality = Math.min(quality, 58);
   else if (focusVerdict === "blurry") quality = Math.min(quality, 52);
   if (exposureVerdict === "overexposed" && blownPct >= 20) {
     quality = Math.min(quality, 64);
+  }
+  if (noiseEst >= 34 || (iso !== null && iso >= 6400)) {
+    quality = Math.min(quality, 76);
   }
 
   const tags: PhotoQualityTag[] = [];
@@ -198,7 +201,7 @@ export function assessPhotoQualityTs(
     pushTag("blurry", "Blurry", "danger", `Sharpness ${Math.round(sharpness)}/100`);
   } else if (focusVerdict === "soft") {
     pushTag("soft_focus", "Soft Focus", "warn", `Sharpness ${Math.round(sharpness)}/100`);
-  } else if (focusVerdict === "sharp") {
+  } else if (focusVerdict === "sharp" && noiseEst < 26 && (iso ?? 0) < 3200) {
     pushTag("sharp", "Sharp", "positive", `Crisp focus (${Math.round(sharpness)}/100)`);
   }
 
@@ -208,10 +211,17 @@ export function assessPhotoQualityTs(
   if (crushedPct >= 25) {
     pushTag("crushed_shadows", "Crushed Shadows", "warn", `Crushed shadows: ${crushedPct.toFixed(1)}%`);
   }
-  if (iso && iso >= 3200) {
-    pushTag("high_iso", `High ISO ${iso}`, iso >= 6400 ? "danger" : "warn", `Captured at ISO ${iso}`);
-  } else if (noiseEst >= 52) {
-    pushTag("noisy", "Noisy", "warn", `Measured noise: ${Math.round(noiseEst)}/100`);
+  if (iso && iso >= 1600) {
+    pushTag("high_iso", `High ISO ${iso}`, iso >= 3200 ? "danger" : "warn", `Captured at ISO ${iso}`);
+  }
+  if (noiseEst >= 22) {
+    const heavy = noiseEst >= 34;
+    pushTag(
+      "noisy",
+      heavy ? "Heavy Noise" : "Noisy",
+      heavy ? "danger" : "warn",
+      `Measured noise: ${Math.round(noiseEst)}/100`
+    );
   }
   const shutterSecs = parseShutterSeconds(photo.exif?.shutterSpeed);
   if (shutterSecs !== null && shutterSecs >= 1 / 30 - 1e-4 && motionScore >= 35) {

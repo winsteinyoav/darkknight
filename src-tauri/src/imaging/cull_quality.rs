@@ -174,9 +174,9 @@ pub fn assess_photo_quality(photo: &PhotoRecord, img: &DynamicImage) -> Duplicat
     let fidelity_comp = format_fidelity_score(photo, is_raw);
 
     let mut score =
-        0.50 * sharpness_comp + 0.30 * exposure_comp + 0.12 * noise_comp + 0.08 * fidelity_comp;
+        0.46 * sharpness_comp + 0.28 * exposure_comp + 0.18 * noise_comp + 0.08 * fidelity_comp;
 
-    // Hard defect caps prevent a blurry or blown-out RAW from scoring in the "Keep" range.
+    // Hard defect caps prevent a blurry, blown-out, or heavily noisy RAW from scoring as top Keep.
     if m.focus.verdict == FocusVerdict::MotionBlurred {
         score = score.min(58.0);
     } else if m.focus.verdict == FocusVerdict::Blurry {
@@ -187,9 +187,13 @@ pub fn assess_photo_quality(photo: &PhotoRecord, img: &DynamicImage) -> Duplicat
     {
         score = score.min(64.0);
     }
+    let iso_val = photo.exif.iso.unwrap_or(0);
+    if m.noise_level >= 34.0 || iso_val >= 6400 {
+        score = score.min(76.0);
+    }
 
     let mut tags = Vec::new();
-    // 1. Focus & sharpness tags
+    // 1. Focus & sharpness tags (suppress clean "Sharp" pill when heavy sensor noise mimics edges)
     match m.focus.verdict {
         FocusVerdict::MotionBlurred => push_tag(
             &mut tags,
@@ -215,13 +219,17 @@ pub fn assess_photo_quality(photo: &PhotoRecord, img: &DynamicImage) -> Duplicat
             QualityTagSeverity::Warn,
             Some(format!("Focus sharpness: {:.0}/100", m.focus.sharpness)),
         ),
-        FocusVerdict::Sharp if m.focus.focus_confidence >= 0.30 => push_tag(
-            &mut tags,
-            "sharp",
-            "Sharp",
-            QualityTagSeverity::Positive,
-            Some(format!("Crisp focus ({:.0}/100)", m.focus.sharpness)),
-        ),
+        FocusVerdict::Sharp
+            if m.focus.focus_confidence >= 0.30 && m.noise_level < 26.0 && iso_val < 3200 =>
+        {
+            push_tag(
+                &mut tags,
+                "sharp",
+                "Sharp",
+                QualityTagSeverity::Positive,
+                Some(format!("Crisp focus ({:.0}/100)", m.focus.sharpness)),
+            )
+        }
         _ => {
             if m.focus.back_focus_suspect {
                 push_tag(
@@ -272,12 +280,10 @@ pub fn assess_photo_quality(photo: &PhotoRecord, img: &DynamicImage) -> Duplicat
         );
     }
 
-    // 3. ISO / Sensor Noise & Slow Shutter tags
-    let mut emitted_iso_tag = false;
+    // 3. ISO / Sensor Noise & Slow Shutter tags (calibrated for APS-C & full-frame grain)
     if let Some(iso) = photo.exif.iso {
-        if iso >= 3200 {
-            emitted_iso_tag = true;
-            let sev = if iso >= 6400 {
+        if iso >= 1600 {
+            let sev = if iso >= 3200 {
                 QualityTagSeverity::Danger
             } else {
                 QualityTagSeverity::Warn
@@ -291,12 +297,17 @@ pub fn assess_photo_quality(photo: &PhotoRecord, img: &DynamicImage) -> Duplicat
             );
         }
     }
-    if !emitted_iso_tag && m.noise_level >= 52.0 {
+    if m.noise_level >= 22.0 {
+        let is_heavy = m.noise_level >= 34.0;
         push_tag(
             &mut tags,
             "noisy",
-            "Noisy",
-            QualityTagSeverity::Warn,
+            if is_heavy { "Heavy Noise" } else { "Noisy" },
+            if is_heavy {
+                QualityTagSeverity::Danger
+            } else {
+                QualityTagSeverity::Warn
+            },
             Some(format!("Measured sensor noise: {:.0}/100", m.noise_level)),
         );
     }
@@ -487,6 +498,7 @@ mod tests {
         assert!(a_jpg.quality_score > a_iso.quality_score);
         assert!(a_raw.quality_score > a_blown.quality_score);
         assert!(a_iso.tags.iter().any(|t| t.id == "high_iso"));
+        assert!(!a_iso.tags.iter().any(|t| t.id == "sharp"));
         assert!(a_blown.tags.iter().any(|t| t.id == "blown_highlights"));
         assert!(a_raw.tags.iter().any(|t| t.id == "raw"));
     }
