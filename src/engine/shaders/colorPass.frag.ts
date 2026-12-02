@@ -18,7 +18,7 @@ export const COLOR_PASS_FRAGMENT_SHADER_SOURCE = `#version 300 es
 precision highp float;
 
 #ifdef ENABLE_SPOTS
-#define MAX_SPOTS 32
+#define MAX_SPOTS 64
 #endif
 
 in vec2 v_texCoord;
@@ -140,10 +140,66 @@ void main() {
       float alpha = (1.0 - smoothstep(inner, radius, dist)) * (sp.z / 100.0);
       if (alpha <= 0.0001) continue;
 
+      int sMode = int(sp.w + 0.5);
+      if (sMode == 3) {
+        // Human Red-Eye correction: desaturate red excess while preserving white catchlight
+        float minC = min(rgb.r, min(rgb.g, rgb.b));
+        if (minC <= 0.78) {
+          float gbMax = max(max(rgb.g, rgb.b), 0.0001);
+          float redMask = smoothstep(1.18, 1.65, rgb.r / gbMax)
+                        * smoothstep(0.04, 0.14, max(0.0, rgb.r - gbMax));
+          float a = clamp(alpha * redMask, 0.0, 1.0);
+          float darkGain = 0.52;
+          vec3 fixedEye = vec3(
+            (0.55 * rgb.g + 0.45 * rgb.b) * darkGain,
+            rgb.g * mix(1.0, darkGain, 0.55),
+            rgb.b * mix(1.0, darkGain, 0.55)
+          );
+          rgb = mix(rgb, fixedEye, a);
+        }
+        continue;
+      }
+      if (sMode == 4) {
+        // Pet-Eye tapetum glare suppression with subtle natural catchlight
+        float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+        float a = clamp(alpha * smoothstep(0.18, 0.36, luma), 0.0, 1.0);
+        vec3 pupil = vec3(0.055, 0.055, 0.060);
+        float cDist = length(vec2((postCropUv.x - (ts.x - (radius * 0.24) / aspect)) * aspect,
+                                  postCropUv.y - (ts.y - radius * 0.24)));
+        float catchR = max(radius * 0.16, 0.0001);
+        if (cDist < catchR) {
+          pupil = mix(pupil, vec3(0.92, 0.93, 0.96), 1.0 - smoothstep(catchR * 0.2, catchR, cDist));
+        }
+        rgb = mix(rgb, pupil, a);
+        continue;
+      }
+      if (sMode == 2) {
+        // Content-Aware Remove GPU preview: 8-direction weighted surround synthesis
+        float rimRx = (radius * 1.18) / aspect;
+        float rimRy = radius * 1.18;
+        const vec2 rimDirs[8] = vec2[8](
+          vec2(1.0, 0.0), vec2(0.70710678, 0.70710678),
+          vec2(0.0, 1.0), vec2(-0.70710678, 0.70710678),
+          vec2(-1.0, 0.0), vec2(-0.70710678, -0.70710678),
+          vec2(0.0, -1.0), vec2(0.70710678, -0.70710678)
+        );
+        vec2 dirP = (dist >= 1e-4) ? vec2(dx / dist, dy / dist) : vec2(0.0);
+        vec3 acc = vec3(0.0);
+        float sw = 0.0;
+        for (int k = 0; k < 8; k++) {
+          vec2 uvOut = clamp(ts.xy + vec2(rimDirs[k].x * rimRx, rimDirs[k].y * rimRy), 0.0, 1.0);
+          float wK = (dist >= 1e-4) ? pow(max(0.0, dot(dirP, rimDirs[k])) * 0.5 + 0.5, 2.0) : 0.25;
+          acc += wK * samplePostCrop(uvOut, hasLens);
+          sw += wK;
+        }
+        rgb = mix(rgb, acc / max(sw, 1e-6), alpha);
+        continue;
+      }
+
       vec2 srcPc = clamp(ts.zw + deltaUv, 0.0, 1.0);
       vec3 srcRgb = samplePostCrop(srcPc, hasLens);
       vec3 patchRgb = srcRgb;
-      if (sp.w < 0.5) {
+      if (sMode == 0) {
         float rimRx = (radius * 1.05) / aspect;
         float rimRy = radius * 1.05;
         const vec2 rimDirs[8] = vec2[8](

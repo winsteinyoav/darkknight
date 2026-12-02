@@ -107,7 +107,17 @@ export const SpotRemovalPanel: React.FC<SpotRemovalPanelProps> = ({
     onChangeToolDefaults({ mode });
     if (activeSpot && activeSpot.mode !== mode) {
       onUpdateSpot(activeSpot.id, { mode });
-      onCommit(mode === "heal" ? "Spot Mode (Heal)" : "Spot Mode (Clone)");
+      const modeLabel =
+        mode === "remove"
+          ? "Content-Aware Remove"
+          : mode === "redeye"
+            ? "Red-Eye"
+            : mode === "peteye"
+              ? "Pet-Eye"
+              : mode === "clone"
+                ? "Clone"
+                : "Heal";
+      onCommit(`Spot Mode (${modeLabel})`);
     }
   };
 
@@ -226,12 +236,27 @@ export const SpotRemovalPanel: React.FC<SpotRemovalPanelProps> = ({
               </span>
             </div>
 
-            {/* Heal | Clone Mode Toggle */}
+            {/* Remove | Heal | Clone | Red-Eye | Pet-Eye Mode Bar */}
             <div
               className="spot-mode-toggle"
               role="group"
               aria-label="Spot Removal Mode"
+              style={{ flexWrap: "wrap" }}
             >
+              <button
+                type="button"
+                data-testid="spot-mode-remove"
+                className={`spot-mode-btn ${
+                  currentMode === "remove" ? "is-active" : ""
+                }`}
+                aria-pressed={currentMode === "remove"}
+                disabled={disabled}
+                onClick={() => handleModeChange("remove")}
+                title="Remove — Non-generative PatchMatch content-aware fill"
+              >
+                <Eraser size={11} />
+                <span>Remove</span>
+              </button>
               <button
                 type="button"
                 data-testid="spot-mode-heal"
@@ -259,6 +284,32 @@ export const SpotRemovalPanel: React.FC<SpotRemovalPanelProps> = ({
               >
                 <Crosshair size={11} />
                 <span>Clone</span>
+              </button>
+              <button
+                type="button"
+                data-testid="spot-mode-redeye"
+                className={`spot-mode-btn ${
+                  currentMode === "redeye" ? "is-active" : ""
+                }`}
+                aria-pressed={currentMode === "redeye"}
+                disabled={disabled}
+                onClick={() => handleModeChange("redeye")}
+                title="Red-Eye — removes crimson flash reflection while preserving catchlights"
+              >
+                <span>Red-Eye</span>
+              </button>
+              <button
+                type="button"
+                data-testid="spot-mode-peteye"
+                className={`spot-mode-btn ${
+                  currentMode === "peteye" ? "is-active" : ""
+                }`}
+                aria-pressed={currentMode === "peteye"}
+                disabled={disabled}
+                onClick={() => handleModeChange("peteye")}
+                title="Pet-Eye — suppresses bright tapetum flash glare with natural catchlight"
+              >
+                <span>Pet-Eye</span>
               </button>
             </div>
 

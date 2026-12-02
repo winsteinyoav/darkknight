@@ -250,7 +250,16 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
         scratch.spotParamsArray[off] = s.radius;
         scratch.spotParamsArray[off + 1] = s.feather;
         scratch.spotParamsArray[off + 2] = s.opacity;
-        scratch.spotParamsArray[off + 3] = s.mode === "clone" ? 1 : 0;
+        scratch.spotParamsArray[off + 3] =
+          s.mode === "clone"
+            ? 1
+            : s.mode === "remove"
+              ? 2
+              : s.mode === "redeye"
+                ? 3
+                : s.mode === "peteye"
+                  ? 4
+                  : 0;
       }
       if (u1.u_spotTargetSource) {
         gl.uniform4fv(u1.u_spotTargetSource, scratch.spotTargetSourceArray);

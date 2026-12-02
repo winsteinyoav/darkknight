@@ -50,7 +50,7 @@ export type ShortcutDispatchContext = Pick<
   | "toggleClippingOverlays" | "toggleSoftProofMode" | "selectRelativePhoto"
   | "openExportModal" | "openCopySettingsModal" | "openSyncSettingsModal"
   | "openEnhanceModal" | "applyAutoEnhance" | "pasteSettings" | "undo" | "redo"
-> & Partial<Pick<DarkKnightContextValue, "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected" | "showToast">>;
+> & Partial<Pick<DarkKnightContextValue, "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected" | "showToast" | "spotToolDefaults" | "setSpotToolDefaults">>;
 
 function isBrushMaskActive(ctx: ShortcutDispatchContext): boolean {
   const masks = ctx.selectedPhoto?.edits?.masks;
@@ -221,14 +221,18 @@ export function handleSingleKeyShortcut(
       if (inDevelop) {
         e.preventDefault();
         if (isBrushMaskActive(ctx)) stepBrushRadius(1);
-        else ctx.rotate90CW();
+        else if (ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
+          ctx.setSpotToolDefaults({ radius: Math.min(0.15, +(ctx.spotToolDefaults.radius + 0.006).toFixed(3)) });
+        } else ctx.rotate90CW();
       }
       break;
     case "[":
       if (inDevelop) {
         e.preventDefault();
         if (isBrushMaskActive(ctx)) stepBrushRadius(-1);
-        else ctx.rotate90CCW();
+        else if (ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
+          ctx.setSpotToolDefaults({ radius: Math.max(0.005, +(ctx.spotToolDefaults.radius - 0.006).toFixed(3)) });
+        } else ctx.rotate90CCW();
       }
       break;
     case "k":

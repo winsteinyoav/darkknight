@@ -190,7 +190,7 @@ pub(crate) fn normalize_rotation(rot: i32) -> i32 {
 }
 
 pub const MAX_CURVE_POINTS: usize = 16;
-pub const MAX_SPOTS: usize = 32;
+pub const MAX_SPOTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -270,6 +270,9 @@ pub enum SpotMode {
     #[default]
     Heal,
     Clone,
+    Remove,
+    Redeye,
+    Peteye,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -284,6 +287,14 @@ pub struct SpotRemoval {
     pub radius: f64,
     pub feather: f64,
     pub opacity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_darken: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_catchlight: Option<bool>,
 }
 
 impl Default for SpotRemoval {
@@ -298,12 +309,27 @@ impl Default for SpotRemoval {
             radius: 0.028,
             feather: 50.0,
             opacity: 100.0,
+            points: None,
+            seed: None,
+            eye_darken: None,
+            eye_catchlight: None,
         }
     }
 }
 
 impl SpotRemoval {
     pub fn clamped(&self) -> Self {
+        let points = self.points.as_ref().map(|pts| {
+            pts.iter()
+                .take(64)
+                .map(|p| {
+                    [
+                        clamp_finite_or(p[0], 0.0, 1.0, 0.5),
+                        clamp_finite_or(p[1], 0.0, 1.0, 0.5),
+                    ]
+                })
+                .collect()
+        });
         Self {
             id: self.id.clone(),
             mode: self.mode,
@@ -314,6 +340,12 @@ impl SpotRemoval {
             radius: clamp_finite_or(self.radius, 0.005, 0.15, 0.028),
             feather: clamp_finite_or(self.feather, 0.0, 100.0, 50.0),
             opacity: clamp_finite_or(self.opacity, 1.0, 100.0, 100.0),
+            points,
+            seed: self.seed,
+            eye_darken: self
+                .eye_darken
+                .map(|v| clamp_finite_or(v, 0.0, 100.0, 55.0)),
+            eye_catchlight: self.eye_catchlight,
         }
     }
 }

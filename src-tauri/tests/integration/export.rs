@@ -1586,6 +1586,7 @@ fn test_v049_hdr16_spot_removal_parity_and_avif_export() {
         radius: 0.08,
         feather: 25.0,
         opacity: 100.0,
+        ..Default::default()
     };
     let edits = EditSettings {
         spots: vec![spot],
@@ -1660,4 +1661,117 @@ fn test_v049_hdr16_spot_removal_parity_and_avif_export() {
         "AVIF ftyp box must declare avif brand"
     );
     assert_eq!(sha256_file(&src_path), src_hash);
+}
+
+#[test]
+fn test_v051_patchmatch_remove_redeye_peteye_and_heif_ispe() {
+    use darkknight_lib::imaging::heif_native::{is_heif_extension, parse_heif_ispe_dimensions};
+    use darkknight_lib::imaging::is_supported_extension;
+    use darkknight_lib::imaging::retouch::{
+        apply_content_aware_fill_f32, apply_peteye_f32, apply_redeye_f32,
+    };
+    use darkknight_lib::models::{SpotMode, SpotRemoval};
+
+    // 1. Deterministic PatchMatch Content-Aware Fill in f32 removes dark blotch cleanly
+    let (w, h) = (96usize, 96usize);
+    let mut buf = vec![0.0_f32; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 3;
+            buf[o] = 0.70;
+            buf[o + 1] = 0.78;
+            buf[o + 2] = 0.88;
+        }
+    }
+    for y in 42..=54 {
+        for x in 42..=54 {
+            let o = (y * w + x) * 3;
+            buf[o] = 0.04;
+            buf[o + 1] = 0.04;
+            buf[o + 2] = 0.05;
+        }
+    }
+    let rm_spot = SpotRemoval {
+        id: "rm".to_string(),
+        mode: SpotMode::Remove,
+        target_x: 0.5,
+        target_y: 0.5,
+        radius: 0.10,
+        feather: 20.0,
+        opacity: 100.0,
+        seed: Some(42),
+        ..Default::default()
+    };
+    let mut run2 = buf.clone();
+    apply_content_aware_fill_f32(&mut buf, w, h, &rm_spot);
+    apply_content_aware_fill_f32(&mut run2, w, h, &rm_spot);
+    assert_eq!(
+        buf, run2,
+        "PatchMatch fill must be deterministic for same seed"
+    );
+    assert!(
+        buf[(48 * w + 48) * 3] > 0.58,
+        "PatchMatch fill must replace dark center with surrounding sky"
+    );
+
+    // 2. Red-Eye preserves white catchlight while neutralizing red pupil
+    let mut eye = vec![0.0_f32; 64 * 64 * 3];
+    for px in eye.chunks_exact_mut(3) {
+        px.copy_from_slice(&[0.88, 0.14, 0.12]);
+    }
+    let catch = (30 * 64 + 30) * 3;
+    eye[catch..catch + 3].copy_from_slice(&[0.97, 0.97, 0.97]);
+    apply_redeye_f32(
+        &mut eye,
+        64,
+        64,
+        &SpotRemoval {
+            mode: SpotMode::Redeye,
+            target_x: 0.5,
+            target_y: 0.5,
+            radius: 0.12,
+            feather: 10.0,
+            opacity: 100.0,
+            ..Default::default()
+        },
+    );
+    assert!(eye[(32 * 64 + 32) * 3] < 0.25);
+    assert!((eye[catch] - 0.97).abs() < 1e-5);
+
+    // 3. Pet-Eye suppresses bright tapetum glare
+    let mut pet = vec![0.0_f32; 64 * 64 * 3];
+    for px in pet.chunks_exact_mut(3) {
+        px.copy_from_slice(&[0.70, 0.95, 0.35]);
+    }
+    apply_peteye_f32(
+        &mut pet,
+        64,
+        64,
+        &SpotRemoval {
+            mode: SpotMode::Peteye,
+            target_x: 0.5,
+            target_y: 0.5,
+            radius: 0.14,
+            feather: 15.0,
+            opacity: 100.0,
+            eye_catchlight: Some(true),
+            ..Default::default()
+        },
+    );
+    assert!(pet[(32 * 64 + 32) * 3 + 1] < 0.20);
+
+    // 4. HEIC / HEIF / .HIF extensions & pure-Rust ISOBMFF `ispe` dimension parser
+    assert!(
+        is_heif_extension("heic") && is_heif_extension("HIF") && is_supported_extension("heic")
+    );
+    let mut synth_heif = Vec::new();
+    synth_heif.extend_from_slice(&24u32.to_be_bytes());
+    synth_heif.extend_from_slice(b"ftypheic");
+    synth_heif.extend_from_slice(&[0u8; 12]);
+    synth_heif.extend_from_slice(&20u32.to_be_bytes());
+    synth_heif.extend_from_slice(b"ispe");
+    synth_heif.extend_from_slice(&0u32.to_be_bytes());
+    synth_heif.extend_from_slice(&6000u32.to_be_bytes());
+    synth_heif.extend_from_slice(&4000u32.to_be_bytes());
+    assert_eq!(parse_heif_ispe_dimensions(&synth_heif), Some((6000, 4000)));
 }

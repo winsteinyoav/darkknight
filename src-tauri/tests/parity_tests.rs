@@ -652,6 +652,7 @@ fn test_s85_sprint7_point_curves_calibration_and_spots_parity() {
             radius: 0.08,
             feather: 0.0,
             opacity: 100.0,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -675,6 +676,7 @@ fn test_s85_sprint7_point_curves_calibration_and_spots_parity() {
             radius: 0.06,
             feather: 20.0,
             opacity: 100.0,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -1624,6 +1626,7 @@ fn test_deepening_d10_ac_d10_4_8point_directional_spot_heal_reduces_rim_error() 
         radius: radius as f64,
         feather: 0.0,
         opacity: 100.0,
+        ..Default::default()
     };
 
     let mut healed_8pt = base.clone();

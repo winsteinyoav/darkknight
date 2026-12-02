@@ -16,6 +16,11 @@ import {
   clampSpotRadius,
   clampUnit,
 } from "../types/masteryTools";
+import {
+  applyContentAwareFillRgba,
+  applyPetEyeRgba,
+  applyRedEyeRgba,
+} from "./retouchFill";
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const span = edge1 - edge0;
@@ -187,6 +192,18 @@ export function applySpotsToImageBuffer(
 
   for (let sIdx = 0; sIdx < count; sIdx++) {
     const spot = spots[sIdx];
+    if (spot.mode === "remove") {
+      applyContentAwareFillRgba(out, width, height, spot);
+      continue;
+    }
+    if (spot.mode === "redeye") {
+      applyRedEyeRgba(out, width, height, spot);
+      continue;
+    }
+    if (spot.mode === "peteye") {
+      applyPetEyeRgba(out, width, height, spot);
+      continue;
+    }
     const radius = clampSpotRadius(spot.radius);
     const snapshot = new Uint8ClampedArray(out);
 

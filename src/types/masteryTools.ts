@@ -249,7 +249,13 @@ export function clampSpotOpacity(value: number | undefined | null): number {
 }
 
 export function isSpotMode(value: unknown): value is SpotMode {
-  return value === "heal" || value === "clone";
+  return (
+    value === "heal" ||
+    value === "clone" ||
+    value === "remove" ||
+    value === "redeye" ||
+    value === "peteye"
+  );
 }
 
 export function formatSpotRadius(radius: number): string {

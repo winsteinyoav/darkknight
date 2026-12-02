@@ -7,7 +7,7 @@ export interface CurvePoint {
 
 export type PointCurveChannel = "rgb" | "red" | "green" | "blue";
 
-export type SpotMode = "heal" | "clone";
+export type SpotMode = "heal" | "clone" | "remove" | "redeye" | "peteye";
 
 export interface SpotRemoval {
   id: string;
@@ -19,10 +19,14 @@ export interface SpotRemoval {
   radius: number; // 0.005..0.15 normalized to image height, default 0.028
   feather: number; // 0..100, default 50
   opacity: number; // 1..100, default 100
+  points?: Array<[number, number]>;
+  seed?: number;
+  eyeDarken?: number;
+  eyeCatchlight?: boolean;
 }
 
 export const MAX_CURVE_POINTS = 16;
-export const MAX_SPOTS = 32;
+export const MAX_SPOTS = 64;
 
 export const DEFAULT_IDENTITY_CURVE: readonly CurvePoint[] = Object.freeze([
   Object.freeze({ x: 0, y: 0 }),
@@ -108,12 +112,19 @@ export function clampSpotRemoval(input?: Partial<SpotRemoval> | null): SpotRemov
       typeof v === "number" && Number.isFinite(v) ? clampNumber(v, 0, 1, fb) : fb,
       1_000_000
     );
-  return {
+  const mode: SpotMode =
+    src.mode === "clone" ||
+    src.mode === "remove" ||
+    src.mode === "redeye" ||
+    src.mode === "peteye"
+      ? src.mode
+      : "heal";
+  const result: SpotRemoval = {
     id:
       typeof src.id === "string" && src.id.trim().length > 0
         ? src.id.trim()
         : generateSpotId(),
-    mode: src.mode === "clone" ? "clone" : "heal",
+    mode,
     targetX: coord(src.targetX, 0.5),
     targetY: coord(src.targetY, 0.5),
     sourceX: coord(src.sourceX, 0.57),
@@ -137,6 +148,22 @@ export function clampSpotRemoval(input?: Partial<SpotRemoval> | null): SpotRemov
       100
     ),
   };
+  if (Array.isArray(src.points) && src.points.length > 0) {
+    result.points = src.points
+      .slice(0, 64)
+      .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2)
+      .map((p) => [coord(p[0], 0.5), coord(p[1], 0.5)]);
+  }
+  if (typeof src.seed === "number" && Number.isFinite(src.seed)) {
+    result.seed = Math.floor(Math.abs(src.seed)) >>> 0;
+  }
+  if (typeof src.eyeDarken === "number" && Number.isFinite(src.eyeDarken)) {
+    result.eyeDarken = cleanZero(clampNumber(src.eyeDarken, 0, 100, 55), 100);
+  }
+  if (typeof src.eyeCatchlight === "boolean") {
+    result.eyeCatchlight = src.eyeCatchlight;
+  }
+  return result;
 }
 
 export function cloneSpotRemoval(spot: SpotRemoval, newId?: string): SpotRemoval {

@@ -592,6 +592,7 @@ fn test_sprint7_ac72_point_curves_calibration_spots_export_and_immutability() {
                     radius: 0.08,
                     feather: 20.0,
                     opacity: 100.0,
+                    ..Default::default()
                 }],
                 ..Default::default()
             },
@@ -644,6 +645,7 @@ fn test_sprint7_ac72_point_curves_calibration_spots_export_and_immutability() {
                     radius: 0.08,
                     feather: 20.0,
                     opacity: 100.0,
+                    ..Default::default()
                 }],
                 ..Default::default()
             },

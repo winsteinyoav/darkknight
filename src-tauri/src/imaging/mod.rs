@@ -19,6 +19,7 @@ pub(crate) mod focus_probes;
 pub mod frame_border;
 pub mod geometry;
 pub mod halation;
+pub mod heif_native;
 pub mod lens;
 pub mod lens_hdr;
 pub mod lens_profiles;
@@ -31,6 +32,8 @@ pub mod perceptual_hash;
 pub mod photo_metrics;
 pub mod pipeline;
 pub mod pipeline_hdr16;
+pub mod retouch;
+pub mod retouch_eyes;
 pub mod split_toning;
 pub mod super_res;
 pub(crate) mod super_res_tensor;
@@ -172,6 +175,7 @@ pub use watermark::{apply_watermark_in_place, compute_watermark_metrics};
 pub fn is_supported_extension(ext: &str) -> bool {
     let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     raw::is_raw_extension(&lower)
+        || heif_native::is_heif_extension(&lower)
         || matches!(
             lower.as_str(),
             "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" | "bmp"
@@ -179,12 +183,15 @@ pub fn is_supported_extension(ext: &str) -> bool {
 }
 
 /// Returns the canonical lowercase format string if the file extension is supported
-/// (standard raster formats + pure-Rust camera RAW formats).
+/// (standard raster formats + pure-Rust camera RAW formats + OS-native HEIC/HEIF/.HIF).
 pub fn supported_format_for_path(path: &Path) -> Option<&'static str> {
     if let Some(raw_fmt) = raw::raw_format_for_path(path) {
         return Some(raw_fmt);
     }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if heif_native::is_heif_extension(&ext) {
+        return Some("heif");
+    }
     match ext.as_str() {
         "jpg" | "jpeg" => Some("jpeg"),
         "png" => Some("png"),
@@ -213,6 +220,9 @@ pub fn read_image_dimensions(path: &Path) -> Result<(u32, u32), String> {
     if raw::is_raw_path(path) {
         return raw::read_raw_dimensions(path);
     }
+    if heif_native::is_heif_path(path) {
+        return heif_native::read_heif_dimensions(path);
+    }
     let reader = ImageReader::open(path)
         .map_err(|e| format!("Failed to open image '{}': {}", path.display(), e))?
         .with_guessed_format()
@@ -225,6 +235,9 @@ pub fn read_image_dimensions(path: &Path) -> Result<(u32, u32), String> {
 pub(crate) fn open_dynamic_image(path: &Path) -> Result<DynamicImage, String> {
     if raw::is_raw_path(path) {
         return raw::decode_raw_image(path);
+    }
+    if heif_native::is_heif_path(path) {
+        return heif_native::decode_heif_native(path);
     }
     ImageReader::open(path)
         .map_err(|e| format!("Failed to open image '{}': {}", path.display(), e))?

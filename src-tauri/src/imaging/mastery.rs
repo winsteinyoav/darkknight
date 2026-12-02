@@ -5,6 +5,8 @@ use crate::models::{
     sanitize_curve_points, CurvePoint, EditSettings, SpotMode, SpotRemoval, MAX_SPOTS,
 };
 
+pub use crate::imaging::retouch::apply_spots_in_place_f32;
+
 const INV_255: f32 = 1.0 / 255.0;
 pub const POINT_CURVE_LUT_LEN: usize = 256;
 
@@ -278,7 +280,7 @@ impl Patch<'_> {
 }
 
 #[inline]
-fn uv_bounds(lo: f32, hi: f32, dim: usize) -> (usize, usize) {
+pub(crate) fn uv_bounds(lo: f32, hi: f32, dim: usize) -> (usize, usize) {
     let a = (lo * dim as f32 - 0.5).clamp(0.0, (dim - 1) as f32).floor() as usize;
     let b = (hi * dim as f32 - 0.5).clamp(0.0, (dim - 1) as f32).floor() as usize;
     (a.saturating_sub(1), (b + 2).min(dim))
@@ -299,6 +301,39 @@ pub fn apply_spots_in_place(raw: &mut [u8], w: usize, h: usize, ch: usize, spots
     let aspect = (w as f32) / (h.max(1) as f32);
 
     for spot in spots.iter().take(MAX_SPOTS).map(SpotRemoval::clamped) {
+        if matches!(
+            spot.mode,
+            SpotMode::Remove | SpotMode::Redeye | SpotMode::Peteye
+        ) {
+            let mut f32_buf = vec![0.0_f32; w * h * 3];
+            for idx in 0..(w * h) {
+                let s = idx * ch;
+                let d = idx * 3;
+                f32_buf[d] = buf[s] as f32 * INV_255;
+                f32_buf[d + 1] = buf[s + 1] as f32 * INV_255;
+                f32_buf[d + 2] = buf[s + 2] as f32 * INV_255;
+            }
+            match spot.mode {
+                SpotMode::Remove => {
+                    crate::imaging::retouch::apply_content_aware_fill_f32(&mut f32_buf, w, h, &spot)
+                }
+                SpotMode::Redeye => {
+                    crate::imaging::retouch::apply_redeye_f32(&mut f32_buf, w, h, &spot)
+                }
+                SpotMode::Peteye => {
+                    crate::imaging::retouch::apply_peteye_f32(&mut f32_buf, w, h, &spot)
+                }
+                _ => {}
+            }
+            for idx in 0..(w * h) {
+                let d = idx * ch;
+                let s = idx * 3;
+                buf[d] = to_u8(f32_buf[s]);
+                buf[d + 1] = to_u8(f32_buf[s + 1]);
+                buf[d + 2] = to_u8(f32_buf[s + 2]);
+            }
+            continue;
+        }
         let (tx, ty) = (spot.target_x as f32, spot.target_y as f32);
         let (sx, sy) = (spot.source_x as f32, spot.source_y as f32);
         let radius = spot.radius as f32;
@@ -387,180 +422,6 @@ pub fn apply_spots_in_place(raw: &mut [u8], w: usize, h: usize, ch: usize, spots
                     row[i] = to_u8(mix(row[i] as f32 * INV_255, pr, alpha));
                     row[i + 1] = to_u8(mix(row[i + 1] as f32 * INV_255, pg, alpha));
                     row[i + 2] = to_u8(mix(row[i + 2] as f32 * INV_255, pb, alpha));
-                }
-            });
-    }
-}
-
-struct PatchF32<'a>(&'a [f32], [usize; 4], [usize; 2]);
-
-impl PatchF32<'_> {
-    #[inline]
-    fn sample(&self, u: f32, v: f32) -> (f32, f32, f32) {
-        let ([ox, oy, pw, ph], [w, h]) = (self.1, self.2);
-        let sx = (u.clamp(0.0, 1.0) * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-        let sy = (v.clamp(0.0, 1.0) * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-        let (fx, fy) = (sx - sx.floor(), sy - sy.floor());
-        let (ix, iy) = (sx.floor() as usize, sy.floor() as usize);
-        let lx0 = ix.saturating_sub(ox).min(pw - 1);
-        let lx1 = (ix + 1).saturating_sub(ox).min(pw - 1);
-        let ly0 = iy.saturating_sub(oy).min(ph - 1);
-        let ly1 = (iy + 1).saturating_sub(oy).min(ph - 1);
-        let stride = pw * 3;
-        let (i00, i10) = (ly0 * stride + lx0 * 3, ly0 * stride + lx1 * 3);
-        let (i01, i11) = (ly1 * stride + lx0 * 3, ly1 * stride + lx1 * 3);
-        let c = |k: usize| {
-            mix(
-                mix(self.0[i00 + k], self.0[i10 + k], fx),
-                mix(self.0[i01 + k], self.0[i11 + k], fx),
-                fy,
-            )
-        };
-        (c(0), c(1), c(2))
-    }
-
-    fn rim_deltas_8(
-        &self,
-        tx: f32,
-        ty: f32,
-        sx: f32,
-        sy: f32,
-        rim_ru: f32,
-        rim_r: f32,
-    ) -> RimDeltas8 {
-        let mut rim = [(0.0_f32, 0.0_f32, 0.0_f32); 8];
-        let (mut mr, mut mg, mut mb) = (0.0_f32, 0.0_f32, 0.0_f32);
-        for (k, &(cos_k, sin_k)) in RIM_DIRS.iter().enumerate() {
-            let (tr, tg, tb) = self.sample(
-                (tx + cos_k * rim_ru).clamp(0.0, 1.0),
-                (ty + sin_k * rim_r).clamp(0.0, 1.0),
-            );
-            let (sr, sg, sb) = self.sample(
-                (sx + cos_k * rim_ru).clamp(0.0, 1.0),
-                (sy + sin_k * rim_r).clamp(0.0, 1.0),
-            );
-            let d = (tr - sr, tg - sg, tb - sb);
-            rim[k] = d;
-            mr += d.0;
-            mg += d.1;
-            mb += d.2;
-        }
-        RimDeltas8 {
-            rim,
-            mean: (mr * 0.125, mg * 0.125, mb * 0.125),
-        }
-    }
-}
-
-/// Full-precision `f32` Spot Removal Heal/Clone pass for 16-bit/RAW HDR exports (`v0.49.0`).
-/// Parity-matched to [`apply_spots_in_place`] with zero 8-bit quantization.
-pub fn apply_spots_in_place_f32(buf: &mut [f32], w: usize, h: usize, spots: &[SpotRemoval]) {
-    let total = match w.checked_mul(h).and_then(|n| n.checked_mul(3)) {
-        Some(n) if n > 0 => n,
-        _ => return,
-    };
-    if buf.len() < total || spots.is_empty() {
-        return;
-    }
-    let buf = &mut buf[..total];
-    let (stride, inv_w, inv_h) = (w * 3, 1.0 / (w as f32), 1.0 / (h as f32));
-    let aspect = (w as f32) / (h.max(1) as f32);
-
-    for spot in spots.iter().take(MAX_SPOTS).map(SpotRemoval::clamped) {
-        let (tx, ty) = (spot.target_x as f32, spot.target_y as f32);
-        let (sx, sy) = (spot.source_x as f32, spot.source_y as f32);
-        let radius = spot.radius as f32;
-        let ru = radius / aspect.max(1e-4);
-        let inner = radius * (1.0 - spot.feather as f32 / 100.0).clamp(0.0, 0.999);
-        let opacity = (spot.opacity as f32 / 100.0).clamp(0.01, 1.0);
-
-        let tx0 = ((tx - ru) * w as f32).floor().max(0.0) as usize;
-        let tx1 = (((tx + ru) * w as f32).ceil().max(0.0) as usize).min(w);
-        let ty0 = ((ty - radius) * h as f32).floor().max(0.0) as usize;
-        let ty1 = (((ty + radius) * h as f32).ceil().max(0.0) as usize).min(h);
-        if tx0 >= tx1 || ty0 >= ty1 {
-            continue;
-        }
-
-        let is_heal = spot.mode == SpotMode::Heal;
-        let heal_rim = if is_heal {
-            PatchF32(buf, [0, 0, w, h], [w, h]).rim_deltas_8(
-                tx,
-                ty,
-                sx,
-                sy,
-                ru * 1.05,
-                radius * 1.05,
-            )
-        } else {
-            RimDeltas8 {
-                rim: [(0.0_f32, 0.0_f32, 0.0_f32); 8],
-                mean: (0.0_f32, 0.0_f32, 0.0_f32),
-            }
-        };
-
-        let su0 = (sx + ((tx0 as f32 + 0.5) * inv_w - tx)).clamp(0.0, 1.0);
-        let su1 = (sx + (((tx1 - 1) as f32 + 0.5) * inv_w - tx)).clamp(0.0, 1.0);
-        let sv0 = (sy + ((ty0 as f32 + 0.5) * inv_h - ty)).clamp(0.0, 1.0);
-        let sv1 = (sy + (((ty1 - 1) as f32 + 0.5) * inv_h - ty)).clamp(0.0, 1.0);
-        let (sx0, sx1) = uv_bounds(su0, su1, w);
-        let (sy0, sy1) = uv_bounds(sv0, sv1, h);
-        let (pw, ph) = (sx1 - sx0, sy1 - sy0);
-        let mut src_data = Vec::with_capacity(pw * ph * 3);
-        for py in sy0..sy1 {
-            let start = py * stride + sx0 * 3;
-            src_data.extend_from_slice(&buf[start..start + pw * 3]);
-        }
-        let patch = PatchF32(&src_data, [sx0, sy0, pw, ph], [w, h]);
-
-        buf[ty0 * stride..ty1 * stride]
-            .par_chunks_mut(stride)
-            .enumerate()
-            .for_each(|(dy_row, row)| {
-                let v = ((ty0 + dy_row) as f32 + 0.5) * inv_h;
-                let dy = v - ty;
-                for x in tx0..tx1 {
-                    let u = (x as f32 + 0.5) * inv_w;
-                    let dx = (u - tx) * aspect;
-                    let dist = dx.hypot(dy);
-                    if dist >= radius {
-                        continue;
-                    }
-                    let alpha = (1.0 - smoothstep(inner, radius, dist)) * opacity;
-                    if alpha <= 1e-4 {
-                        continue;
-                    }
-                    let su = (sx + (u - tx)).clamp(0.0, 1.0);
-                    let sv = (sy + (v - ty)).clamp(0.0, 1.0);
-                    let (mut pr, mut pg, mut pb) = patch.sample(su, sv);
-                    if is_heal {
-                        let local_shift = if dist < 1e-4 {
-                            heal_rim.mean
-                        } else {
-                            let inv_d = 1.0 / dist;
-                            let (dir_x, dir_y) = (dx * inv_d, dy * inv_d);
-                            let (mut sr, mut sg, mut sb, mut sw) =
-                                (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
-                            for (k, &(cos_k, sin_k)) in RIM_DIRS.iter().enumerate() {
-                                let wk =
-                                    ((dir_x * cos_k + dir_y * sin_k).max(0.0) * 0.5 + 0.5).powi(2);
-                                let dk = heal_rim.rim[k];
-                                sr += wk * dk.0;
-                                sg += wk * dk.1;
-                                sb += wk * dk.2;
-                                sw += wk;
-                            }
-                            let inv_sw = 1.0 / sw.max(1e-6);
-                            (sr * inv_sw, sg * inv_sw, sb * inv_sw)
-                        };
-                        pr = (pr + local_shift.0 * 0.80).clamp(0.0, 1.0);
-                        pg = (pg + local_shift.1 * 0.80).clamp(0.0, 1.0);
-                        pb = (pb + local_shift.2 * 0.80).clamp(0.0, 1.0);
-                    }
-                    let i = x * 3;
-                    row[i] = mix(row[i], pr, alpha);
-                    row[i + 1] = mix(row[i + 1], pg, alpha);
-                    row[i + 2] = mix(row[i + 2], pb, alpha);
                 }
             });
     }

@@ -1,4 +1,7 @@
 import React from "react";
+import { computeAutoSpotSource } from "../engine/spotHealMath";
+import { findSmartSpotSource } from "../engine/retouchFill";
+import { getSourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
 import {
   CurvePoint,
   DkPresetFile,
@@ -115,6 +118,11 @@ export function createDevelopMasteryActions(deps: DevelopMasteryActionDeps) {
     const defaults = bridgeRef.current.getSpotToolDefaults();
     const u = clampCoord(targetX, 0, 1);
     const v = clampCoord(targetY, 0, 1);
+    const srcBuf = getSourceAnalysisBuffer();
+    const autoSrc =
+      srcBuf && srcBuf.width > 16 && srcBuf.height > 16
+        ? findSmartSpotSource(srcBuf.data, srcBuf.width, srcBuf.height, u, v, defaults.radius)
+        : computeAutoSpotSource(u, v, defaults.radius);
     const newSpot = clampSpotRemoval({
       id: generateSpotId(),
       mode: defaults.mode,
@@ -123,15 +131,25 @@ export function createDevelopMasteryActions(deps: DevelopMasteryActionDeps) {
       opacity: defaults.opacity,
       targetX: u,
       targetY: v,
-      sourceX: clampCoord(u + 0.07, 0.05, 0.95),
-      sourceY: clampCoord(v - 0.03, 0.05, 0.95),
+      sourceX: autoSrc.sourceX,
+      sourceY: autoSrc.sourceY,
       ...overrides,
     });
     const nextEdits = normalizeEditSettings({
       ...current.edits,
       spots: [...current.edits.spots, newSpot],
     });
-    applyDiscreteEdit(current.id, newSpot.mode === "clone" ? "Add Clone Spot" : "Add Heal Spot", nextEdits);
+    const addLabel =
+      newSpot.mode === "remove"
+        ? "Content-Aware Remove"
+        : newSpot.mode === "redeye"
+          ? "Fix Red-Eye"
+          : newSpot.mode === "peteye"
+            ? "Fix Pet-Eye"
+            : newSpot.mode === "clone"
+              ? "Add Clone Spot"
+              : "Add Heal Spot";
+    applyDiscreteEdit(current.id, addLabel, nextEdits);
     bridgeRef.current.activateSpot(newSpot.id, true);
     return newSpot;
   };

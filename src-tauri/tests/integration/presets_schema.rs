@@ -813,6 +813,7 @@ fn test_sprint7_ac71_schema_backward_compat_roundtrip_and_clamping() {
                 radius: 0.04,
                 feather: 60.0,
                 opacity: 90.0,
+                ..Default::default()
             },
             SpotRemoval {
                 id: "spot-2".to_string(),
@@ -824,6 +825,7 @@ fn test_sprint7_ac71_schema_backward_compat_roundtrip_and_clamping() {
                 radius: 0.025,
                 feather: 25.0,
                 opacity: 100.0,
+                ..Default::default()
             },
         ],
         cal_shadow_tint: -25.0,
@@ -879,7 +881,7 @@ fn test_sprint7_ac71_schema_backward_compat_roundtrip_and_clamping() {
 
     // 3. Clamping, NaN/Inf safety, curve sanitization, and MAX_SPOTS (32) / MAX_CURVE_POINTS (16) caps
     let mut wild_spots = Vec::new();
-    for i in 0..40 {
+    for i in 0..70 {
         wild_spots.push(SpotRemoval {
             id: format!("s-{}", i),
             mode: if i % 2 == 0 {
@@ -894,6 +896,7 @@ fn test_sprint7_ac71_schema_backward_compat_roundtrip_and_clamping() {
             radius: 0.9,
             feather: 150.0,
             opacity: -10.0,
+            ..Default::default()
         });
     }
     let mut many_pts = Vec::new();
