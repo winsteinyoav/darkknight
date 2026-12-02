@@ -260,7 +260,7 @@ impl CatalogService {
             .parent()
             .filter(|p| !p.as_os_str().is_empty() && p.exists())
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| std::env::temp_dir().join("darkknight_hdr"));
+            .unwrap_or_else(|| self.cache_dir.join("hdr_merges"));
         let primary_dest = primary_dir.join(&file_name);
 
         let dest_path = if fs::create_dir_all(&primary_dir).is_ok()
@@ -268,7 +268,7 @@ impl CatalogService {
         {
             primary_dest
         } else {
-            let fallback_dir = std::env::temp_dir().join("darkknight_hdr");
+            let fallback_dir = self.cache_dir.join("hdr_merges");
             fs::create_dir_all(&fallback_dir).map_err(|e| {
                 format!(
                     "Failed to create fallback HDR directory '{}': {}",

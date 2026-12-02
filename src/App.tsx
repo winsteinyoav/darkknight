@@ -121,10 +121,7 @@ const ExportModalConnected: React.FC = () => {
           if (mode === "batch") {
             return backend.pickExportDirectory();
           }
-          if (format === "jpeg" || format === "png" || format === "tiff16") {
-            return backend.pickExportPath(defaultName, format);
-          }
-          return backend.pickExportDirectory();
+          return backend.pickExportPath(defaultName, format);
         }}
         onExportSingle={async (photoId, opts) => {
           const colorSpace: D14ExportColorSpace = opts.colorSpace ?? "srgb";

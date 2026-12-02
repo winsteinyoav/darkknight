@@ -196,6 +196,7 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
         </defs>
 
         {spots.map((spot) => {
+          if (spot.mode !== "heal" && spot.mode !== "clone") return null;
           const tx = spot.targetX * w;
           const ty = spot.targetY * h;
           const sx = spot.sourceX * w;
@@ -251,28 +252,31 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
         const isSourceDragging =
           dragging?.spotId === spot.id && dragging.part === "source";
 
+        const hasManualSource = spot.mode === "heal" || spot.mode === "clone";
         return (
           <React.Fragment key={spot.id}>
-            <div
-              className={`spot-ring spot-ring-source ${
-                isActive ? "is-active" : ""
-              } ${isSourceDragging ? "is-dragging" : ""}`}
-              data-testid={`spot-source-${spot.id}`}
-              data-spot-id={spot.id}
-              data-active={isActive ? "true" : "false"}
-              style={{
-                left: `${spot.sourceX * 100}%`,
-                top: `${spot.sourceY * 100}%`,
-                width: `${diameter}px`,
-                height: `${diameter}px`,
-              }}
-              onPointerDown={beginRingDrag(spot, "source")}
-              title={`Drag ${spot.mode} source patch`}
-              role="slider"
-              aria-label={`Spot source handle ${spot.id}`}
-              aria-valuenow={Math.round(spot.sourceX * 100)}
-              tabIndex={0}
-            />
+            {hasManualSource && (
+              <div
+                className={`spot-ring spot-ring-source ${
+                  isActive ? "is-active" : ""
+                } ${isSourceDragging ? "is-dragging" : ""}`}
+                data-testid={`spot-source-${spot.id}`}
+                data-spot-id={spot.id}
+                data-active={isActive ? "true" : "false"}
+                style={{
+                  left: `${spot.sourceX * 100}%`,
+                  top: `${spot.sourceY * 100}%`,
+                  width: `${diameter}px`,
+                  height: `${diameter}px`,
+                }}
+                onPointerDown={beginRingDrag(spot, "source")}
+                title={`Drag ${spot.mode} source patch`}
+                role="slider"
+                aria-label={`Spot source handle ${spot.id}`}
+                aria-valuenow={Math.round(spot.sourceX * 100)}
+                tabIndex={0}
+              />
+            )}
 
             <div
               className={`spot-ring spot-ring-target ${

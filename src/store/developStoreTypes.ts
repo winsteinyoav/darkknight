@@ -196,8 +196,8 @@ export interface DevelopActions {
   exportBatchPhotos: (
     options: BatchExportOptions
   ) => Promise<BatchExportResult | null>;
-  undo: () => void;
-  redo: () => void;
+  undo: () => boolean | void;
+  redo: () => boolean | void;
   jumpToHistory: (targetIndex: number) => void;
   setPreviewEdits: (edits: EditSettings | null) => void;
   applyPreset: (preset: PresetRecord) => void;

@@ -33,6 +33,19 @@ test.describe("DarkKnight v0.49–v0.54 Feature Release Verification (Live Chrom
     await page.keyboard.press("Control+Shift+Z");
     await expect(firstCard).toHaveAttribute("data-flag", "pick");
 
+    // v0.55.0: Entering Develop & making an edit then pressing Ctrl+Z must undo the Develop edit,
+    // NOT hijack and undo the Library pick flag!
+    await page.keyboard.press("d");
+    await expect(page.getByTestId("develop-canvas")).toBeVisible();
+    const expSlider = page.getByTestId("slider-exposure");
+    await expect(expSlider).toBeVisible();
+    await expSlider.fill("1.5");
+    await expSlider.dispatchEvent("change");
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("g");
+    await expect(firstCard).toHaveAttribute("data-flag", "pick");
+    await expect(firstCard).toHaveAttribute("data-rating", "5");
+
     expect(errors).toEqual([]);
   });
 
@@ -74,12 +87,13 @@ test.describe("DarkKnight v0.49–v0.54 Feature Release Verification (Live Chrom
     await page.keyboard.press("]");
     await page.keyboard.press("[");
 
-    // Place a content-aware Remove spot on the canvas
+    // Place a content-aware Remove spot on the canvas — must NOT show a dead source ring!
     const box = await canvas.boundingBox();
     expect(box).not.toBeNull();
     if (box) {
       await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
     }
+    await expect(page.locator('[data-testid^="spot-source-"]')).toHaveCount(0);
 
     // Switch active spot to Red-Eye and Pet-Eye modes cleanly
     await page.getByTestId("spot-mode-redeye").click();

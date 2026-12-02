@@ -27,6 +27,7 @@ pub mod lens_profiles;
 pub mod lensfun;
 pub mod lut3d;
 pub mod masks;
+pub mod masks_apply;
 pub mod mastery;
 pub mod metadata_inject;
 pub mod perceptual_hash;

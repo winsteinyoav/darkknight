@@ -1,15 +1,13 @@
 use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
-use rayon::prelude::*;
 
-use crate::imaging::color_math::{mix, smoothstep};
-use crate::imaging::pipeline::{sample_cross_blur, sharpness_radius_px, spatial_radius_px};
+use crate::imaging::color_math::smoothstep;
+pub use crate::imaging::masks_apply::{apply_masks_f32_in_place, apply_masks_in_place};
 use crate::models::{
     MaskAdjustments, MaskAlphaMap, MaskIntersectMode, MaskLayer, MaskType, MAX_ALPHA_MAP_DIM,
-    MAX_BRUSH_STROKES, MAX_MASK_LAYERS,
+    MAX_BRUSH_STROKES,
 };
 
 const INV_255: f32 = 1.0 / 255.0;
-const ALPHA_EPSILON: f32 = 0.001;
 
 #[derive(Debug, Clone)]
 pub struct DecodedAlphaMap {
@@ -100,11 +98,6 @@ fn eval_brush_strokes_on_acc(
         }
     }
     acc
-}
-
-#[inline]
-fn to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// Shared Luminance Range smoothstep helper used by both primary `MaskType::Luminance`
@@ -323,7 +316,7 @@ pub fn apply_local_mask_adjustments(
 }
 
 #[inline]
-fn apply_local_mask_adjustments_split(
+pub(crate) fn apply_local_mask_adjustments_split(
     r_in: f32,
     g_in: f32,
     b_in: f32,
@@ -394,229 +387,7 @@ fn apply_local_mask_adjustments_split(
     (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0))
 }
 
-fn apply_point_mask_batch(
-    raw: &mut [u8],
-    base_rgb_src: Option<&[u8]>,
-    w: usize,
-    h: usize,
-    ch: usize,
-    batch: &[(MaskLayer, Option<DecodedAlphaMap>)],
-) {
-    let stride = w * ch;
-    let inv_w = 1.0 / (w as f32);
-    let inv_h = 1.0 / (h as f32);
-    let aspect = (w as f32) / (h as f32).max(1.0);
-
-    raw.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
-        let v = (y as f32 + 0.5) * inv_h;
-        let base_row = base_rgb_src.map(|s| &s[y * stride..(y + 1) * stride]);
-        for x in 0..w {
-            let u = (x as f32 + 0.5) * inv_w;
-            let i = x * ch;
-            let mut r = row[i] as f32 * INV_255;
-            let mut g = row[i + 1] as f32 * INV_255;
-            let mut b = row[i + 2] as f32 * INV_255;
-            let (base_r, base_g, base_b) = match base_row {
-                Some(br) => (
-                    br[i] as f32 * INV_255,
-                    br[i + 1] as f32 * INV_255,
-                    br[i + 2] as f32 * INV_255,
-                ),
-                None => (r, g, b),
-            };
-            let mut touched = false;
-
-            for (mask, decoded) in batch {
-                let alpha = evaluate_mask_alpha_cached(
-                    mask,
-                    decoded.as_ref(),
-                    u,
-                    v,
-                    (base_r, base_g, base_b),
-                    aspect,
-                );
-                if alpha <= ALPHA_EPSILON {
-                    continue;
-                }
-                let (ar, ag, ab) = apply_local_mask_adjustments(r, g, b, &mask.adjustments, None);
-                r = mix(r, ar, alpha);
-                g = mix(g, ag, alpha);
-                b = mix(b, ab, alpha);
-                touched = true;
-            }
-
-            if touched {
-                row[i] = to_u8(r);
-                row[i + 1] = to_u8(g);
-                row[i + 2] = to_u8(b);
-            }
-        }
-    });
-}
-
-fn apply_spatial_mask(
-    raw: &mut [u8],
-    base_rgb_src: Option<&[u8]>,
-    w: usize,
-    h: usize,
-    ch: usize,
-    mask: &MaskLayer,
-    decoded: Option<&DecodedAlphaMap>,
-) {
-    let stride = w * ch;
-    let inv_w = 1.0 / (w as f32);
-    let inv_h = 1.0 / (h as f32);
-    let aspect = (w as f32) / (h as f32).max(1.0);
-    let clarity_radius = spatial_radius_px(w, h);
-    let sharp_radius = sharpness_radius_px(w, h);
-    let has_clarity = mask.adjustments.clarity.abs() >= 1e-6;
-    let has_sharpness = mask.adjustments.sharpness > 0.0;
-    let (w_max, h_max) = (w - 1, h - 1);
-    let src = raw.to_vec();
-
-    raw.par_chunks_mut(stride)
-        .enumerate()
-        .for_each(|(y, dst_row)| {
-            let v = (y as f32 + 0.5) * inv_h;
-            let row = y * stride;
-            let cl_row_up = y.saturating_sub(clarity_radius) * stride;
-            let cl_row_dn = (y + clarity_radius).min(h_max) * stride;
-            let sh_row_up = y.saturating_sub(sharp_radius) * stride;
-            let sh_row_dn = (y + sharp_radius).min(h_max) * stride;
-
-            for x in 0..w {
-                let i = x * ch;
-                let r = src[row + i] as f32 * INV_255;
-                let g = src[row + i + 1] as f32 * INV_255;
-                let b = src[row + i + 2] as f32 * INV_255;
-                let (base_r, base_g, base_b) = match base_rgb_src {
-                    Some(br) => (
-                        br[row + i] as f32 * INV_255,
-                        br[row + i + 1] as f32 * INV_255,
-                        br[row + i + 2] as f32 * INV_255,
-                    ),
-                    None => (r, g, b),
-                };
-                let u = (x as f32 + 0.5) * inv_w;
-
-                let alpha = evaluate_mask_alpha_cached(
-                    mask,
-                    decoded,
-                    u,
-                    v,
-                    (base_r, base_g, base_b),
-                    aspect,
-                );
-                if alpha <= ALPHA_EPSILON {
-                    continue;
-                }
-
-                let clarity_hp = if has_clarity {
-                    let il = x.saturating_sub(clarity_radius) * ch;
-                    let ir = (x + clarity_radius).min(w_max) * ch;
-                    let (br, bg, bb) =
-                        sample_cross_blur(&src, row, cl_row_up, cl_row_dn, i, il, ir);
-                    Some((r - br, g - bg, b - bb))
-                } else {
-                    None
-                };
-
-                let sharpness_hp = if has_sharpness {
-                    if sharp_radius == clarity_radius && clarity_hp.is_some() {
-                        clarity_hp
-                    } else {
-                        let il = x.saturating_sub(sharp_radius) * ch;
-                        let ir = (x + sharp_radius).min(w_max) * ch;
-                        let (br, bg, bb) =
-                            sample_cross_blur(&src, row, sh_row_up, sh_row_dn, i, il, ir);
-                        Some((r - br, g - bg, b - bb))
-                    }
-                } else {
-                    None
-                };
-
-                let (ar, ag, ab) = apply_local_mask_adjustments_split(
-                    r,
-                    g,
-                    b,
-                    &mask.adjustments,
-                    clarity_hp,
-                    sharpness_hp,
-                );
-
-                dst_row[i] = to_u8(mix(r, ar, alpha));
-                dst_row[i + 1] = to_u8(mix(g, ag, alpha));
-                dst_row[i + 2] = to_u8(mix(b, ab, alpha));
-            }
-        });
-}
-
 pub(crate) fn mask_reads_pixel_rgb(m: &MaskLayer) -> bool {
     matches!(m.mask_type, MaskType::Luminance | MaskType::ColorRange)
         || m.intersect.mode != MaskIntersectMode::None
-}
-
-/// Applies up to `MAX_MASK_LAYERS` (8) enabled local adjustment masks sequentially in-place
-/// via `rayon`, operating in post-crop normalized UV coordinates. Never renders display-only
-/// overlays (such as the Ruby-Red mask preview overlay).
-pub fn apply_masks_in_place(raw: &mut [u8], w: usize, h: usize, ch: usize, masks: &[MaskLayer]) {
-    let total = match w.checked_mul(h).and_then(|n| n.checked_mul(ch)) {
-        Some(n) if n > 0 => n,
-        _ => return,
-    };
-    if ch < 3 || raw.len() < total || masks.is_empty() {
-        return;
-    }
-    let buf = &mut raw[..total];
-
-    let active: Vec<(MaskLayer, Option<DecodedAlphaMap>)> = masks
-        .iter()
-        .take(MAX_MASK_LAYERS)
-        .filter(|m| m.enabled)
-        .map(MaskLayer::clamped)
-        .filter(|m| !m.adjustments.is_identity())
-        .map(|m| {
-            let dec = if m.mask_type == MaskType::AlphaMap {
-                m.alpha_map.as_ref().and_then(DecodedAlphaMap::decode)
-            } else {
-                None
-            };
-            (m, dec)
-        })
-        .collect();
-
-    if active.is_empty() {
-        return;
-    }
-
-    // Preserve pre-mask RGB snapshot when multiple passes exist and any later mask reads RGB
-    let needs_stable_snapshot =
-        active.len() > 1 && active.iter().skip(1).any(|(m, _)| mask_reads_pixel_rgb(m));
-    let base_snapshot = if needs_stable_snapshot {
-        Some(buf.to_vec())
-    } else {
-        None
-    };
-
-    let mut idx = 0;
-    while idx < active.len() {
-        if active[idx].0.adjustments.has_spatial_edits() {
-            apply_spatial_mask(
-                buf,
-                base_snapshot.as_deref(),
-                w,
-                h,
-                ch,
-                &active[idx].0,
-                active[idx].1.as_ref(),
-            );
-            idx += 1;
-        } else {
-            let start = idx;
-            while idx < active.len() && !active[idx].0.adjustments.has_spatial_edits() {
-                idx += 1;
-            }
-            apply_point_mask_batch(buf, base_snapshot.as_deref(), w, h, ch, &active[start..idx]);
-        }
-    }
 }

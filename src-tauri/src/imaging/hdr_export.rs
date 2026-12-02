@@ -267,37 +267,90 @@ fn build_mpf_app2_segment(
     seg
 }
 
-/// Pure-Rust Ultra HDR Gain-Map JPEG (ISO 21496-1 / `hdrgm` + MPF APP2) encoder.
-pub fn encode_ultrahdr_jpeg_bytes(
-    hdr_rec2020: &[f32],
-    sdr_rgb8: &RgbImage,
+/// Resizes a Linear Rec.2020 `f32` RGB buffer down to `max_edge` on its longest side
+/// using bilinear sampling (preserves unclamped `> 1.0` HDR values without clamping).
+pub fn resize_hdr_f32_down_only(
+    hdr_rec2020: Vec<f32>,
     width: u32,
     height: u32,
-    quality: u8,
+    max_edge: u32,
+) -> (Vec<f32>, u32, u32) {
+    let longest = width.max(height);
+    if max_edge == 0 || longest <= max_edge || width == 0 || height == 0 {
+        return (hdr_rec2020, width, height);
+    }
+    let scale = (max_edge as f64) / (longest as f64);
+    let nw = ((width as f64) * scale).round().max(1.0) as u32;
+    let nh = ((height as f64) * scale).round().max(1.0) as u32;
+    let (sw, sh, dw, dh) = (width as usize, height as usize, nw as usize, nh as usize);
+    let mut out = vec![0.0_f32; dw * dh * 3];
+    out.par_chunks_exact_mut(dw * 3)
+        .enumerate()
+        .for_each(|(dy, row)| {
+            let fy = ((dy as f32 + 0.5) * (sh as f32) / (dh as f32) - 0.5)
+                .clamp(0.0, (sh.saturating_sub(1)) as f32);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(sh.saturating_sub(1));
+            let wy = fy - y0 as f32;
+            for dx in 0..dw {
+                let fx = ((dx as f32 + 0.5) * (sw as f32) / (dw as f32) - 0.5)
+                    .clamp(0.0, (sw.saturating_sub(1)) as f32);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(sw.saturating_sub(1));
+                let wx = fx - x0 as f32;
+                let i00 = (y0 * sw + x0) * 3;
+                let i10 = (y0 * sw + x1) * 3;
+                let i01 = (y1 * sw + x0) * 3;
+                let i11 = (y1 * sw + x1) * 3;
+                let o = dx * 3;
+                for c in 0..3 {
+                    let top = hdr_rec2020[i00 + c] * (1.0 - wx) + hdr_rec2020[i10 + c] * wx;
+                    let bot = hdr_rec2020[i01 + c] * (1.0 - wx) + hdr_rec2020[i11 + c] * wx;
+                    row[o + c] = top * (1.0 - wy) + bot * wy;
+                }
+            }
+        });
+    (out, nw, nh)
+}
+
+/// Pure-Rust Ultra HDR Gain-Map JPEG (ISO 21496-1 / `hdrgm` + MPF APP2) encoder using a
+/// pre-encoded SDR base JPEG (which may already contain EXIF/IPTC, sharpening, or watermark).
+pub fn encode_ultrahdr_jpeg_bytes_with_base(
+    hdr_rec2020: &[f32],
+    sdr_rgb8: &RgbImage,
+    base_jpeg: &[u8],
+    width: u32,
+    height: u32,
 ) -> Result<Vec<u8>, String> {
     let n_px = (width as usize) * (height as usize);
     if width == 0 || height == 0 || hdr_rec2020.len() != n_px * 3 {
         return Err("Ultra HDR JPEG buffer mismatch".to_string());
     }
+    if base_jpeg.len() < 4 || base_jpeg[0] != 0xFF || base_jpeg[1] != 0xD8 {
+        return Err("Invalid base JPEG stream for Ultra HDR".to_string());
+    }
 
-    // 1. Compute per-pixel log2 HDR-to-SDR luminance gain ratio
+    // 1. Compute per-pixel log2 HDR-to-SDR luminance gain ratio in parallel
     const K_OFFSET: f32 = 1.0 / 64.0;
-    let mut log_ratios = vec![0.0_f32; n_px];
     let sdr_raw = sdr_rgb8.as_raw();
+    let log_ratios: Vec<f32> = (0..n_px)
+        .into_par_iter()
+        .map(|i| {
+            let o = i * 3;
+            let y_hdr = (0.2627 * hdr_rec2020[o]
+                + 0.6780 * hdr_rec2020[o + 1]
+                + 0.0593 * hdr_rec2020[o + 2])
+                .max(0.0);
+            let sr = srgb_to_linear(sdr_raw[o] as f32 / 255.0);
+            let sg = srgb_to_linear(sdr_raw[o + 1] as f32 / 255.0);
+            let sb = srgb_to_linear(sdr_raw[o + 2] as f32 / 255.0);
+            let y_sdr = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).max(0.0);
+            ((y_hdr + K_OFFSET) / (y_sdr + K_OFFSET)).log2()
+        })
+        .collect();
     let mut min_log = f32::INFINITY;
     let mut max_log = f32::NEG_INFINITY;
-
-    for (i, slot) in log_ratios.iter_mut().enumerate() {
-        let o = i * 3;
-        let y_hdr =
-            (0.2627 * hdr_rec2020[o] + 0.6780 * hdr_rec2020[o + 1] + 0.0593 * hdr_rec2020[o + 2])
-                .max(0.0);
-        let sr = srgb_to_linear(sdr_raw[o] as f32 / 255.0);
-        let sg = srgb_to_linear(sdr_raw[o + 1] as f32 / 255.0);
-        let sb = srgb_to_linear(sdr_raw[o + 2] as f32 / 255.0);
-        let y_sdr = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).max(0.0);
-        let lg = ((y_hdr + K_OFFSET) / (y_sdr + K_OFFSET)).log2();
-        *slot = lg;
+    for &lg in &log_ratios {
         if lg < min_log {
             min_log = lg;
         }
@@ -319,13 +372,7 @@ pub fn encode_ultrahdr_jpeg_bytes(
     let gain_rgb = DynamicImage::ImageLuma8(gain_gray).into_rgb8();
     let gain_jpeg = encode_jpeg_bytes(&DynamicImage::ImageRgb8(gain_rgb), 85)?;
 
-    // 3. Encode SDR base JPEG
-    let base_jpeg = encode_jpeg_bytes(&DynamicImage::ImageRgb8(sdr_rgb8.clone()), quality)?;
-    if base_jpeg.len() < 4 || base_jpeg[0] != 0xFF || base_jpeg[1] != 0xD8 {
-        return Err("Invalid base JPEG stream for Ultra HDR".to_string());
-    }
-
-    // 4. Build XMP APP1 (`hdrgm` + `GContainer:Directory`)
+    // 3. Build XMP APP1 (`hdrgm` + `GContainer:Directory`)
     let cap_max = max_log.max(0.5);
     let xmp_xml = format!(
         r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/" hdrgm:Version="1.0" hdrgm:GainMapMin="{min_log:.5}" hdrgm:GainMapMax="{max_log:.5}" hdrgm:Gamma="1.0" hdrgm:OffsetSDR="0.015625" hdrgm:OffsetHDR="0.015625" hdrgm:HDRCapacityMin="0.0" hdrgm:HDRCapacityMax="{cap_max:.5}"><Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="GainMap" Item:Mime="image/jpeg" Item:Length="{gm_len}"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#,
@@ -339,10 +386,9 @@ pub fn encode_ultrahdr_jpeg_bytes(
     xmp_seg.extend_from_slice(xmp_ns);
     xmp_seg.extend_from_slice(xmp_xml.as_bytes());
 
-    // 5. Build MPF APP2 with exact relative offset from MPF endian header (`MM`) to appended gain-map JPEG
+    // 4. Build MPF APP2 with exact relative offset from MPF endian header (`MM`) to appended gain-map JPEG
     let mpf_dummy = build_mpf_app2_segment(0, gain_jpeg.len() as u32, 0);
     let primary_total_len = (2 + xmp_seg.len() + mpf_dummy.len() + (base_jpeg.len() - 2)) as u32;
-    // Offset in MPF is relative to the MPF TIFF header start (`2(SOI) + xmp_seg.len() + 8(FF E2 len MPF\0)`)
     let mpf_tiff_start = (2 + xmp_seg.len() + 8) as u32;
     let gain_rel_offset = primary_total_len - mpf_tiff_start;
     let mpf_seg =
@@ -355,6 +401,18 @@ pub fn encode_ultrahdr_jpeg_bytes(
     out.extend_from_slice(&base_jpeg[2..]);
     out.extend_from_slice(&gain_jpeg);
     Ok(out)
+}
+
+/// Pure-Rust Ultra HDR Gain-Map JPEG (ISO 21496-1 / `hdrgm` + MPF APP2) encoder.
+pub fn encode_ultrahdr_jpeg_bytes(
+    hdr_rec2020: &[f32],
+    sdr_rgb8: &RgbImage,
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    let base_jpeg = encode_jpeg_bytes(&DynamicImage::ImageRgb8(sdr_rgb8.clone()), quality)?;
+    encode_ultrahdr_jpeg_bytes_with_base(hdr_rec2020, sdr_rgb8, &base_jpeg, width, height)
 }
 
 /// Pure-Rust 10-bit BT.2020 SMPTE ST 2084 PQ HDR AVIF encoder via `rav1e` + `avif-serialize`.
@@ -384,43 +442,44 @@ pub fn encode_hdr_avif_10bit_bytes(
         matrix_coefficients: MatrixCoefficients::BT2020NCL,
     });
 
-    let cfg = Config::new().with_encoder_config(enc_cfg).with_threads(2);
+    let threads = rayon::current_num_threads().clamp(2, 8);
+    let cfg = Config::new()
+        .with_encoder_config(enc_cfg)
+        .with_threads(threads);
     let mut ctx: rav1e::Context<u16> = cfg
         .new_context()
         .map_err(|e| format!("Failed to initialize 10-bit HDR AVIF encoder: {:?}", e))?;
 
-    // Convert Linear Rec.2020 -> PQ [0, 1] -> Full-Range 10-bit BT.2020 NCL YCbCr planes
-    let mut y_plane = vec![0u16; w * h];
-    let mut u_plane = vec![512u16; w * h];
-    let mut v_plane = vec![512u16; w * h];
+    // Parallel Linear Rec.2020 -> PQ [0, 1] -> Full-Range 10-bit BT.2020 NCL YCbCr raw byte planes
+    let mut y_bytes = vec![0u8; w * h * 2];
+    let mut u_bytes = vec![0u8; w * h * 2];
+    let mut v_bytes = vec![0u8; w * h * 2];
     const KR: f32 = 0.2627;
     const KG: f32 = 0.6780;
     const KB: f32 = 0.0593;
 
-    for i in 0..(w * h) {
-        let o = i * 3;
-        let pr = linear_to_pq(hdr_rec2020[o]);
-        let pg = linear_to_pq(hdr_rec2020[o + 1]);
-        let pb = linear_to_pq(hdr_rec2020[o + 2]);
-        let y = (KR * pr + KG * pg + KB * pb).clamp(0.0, 1.0);
-        let cb = ((pb - y) / (2.0 * (1.0 - KB))).clamp(-0.5, 0.5) + 0.5;
-        let cr = ((pr - y) / (2.0 * (1.0 - KR))).clamp(-0.5, 0.5) + 0.5;
-        y_plane[i] = (y * 1023.0).round() as u16;
-        u_plane[i] = (cb * 1023.0).round() as u16;
-        v_plane[i] = (cr * 1023.0).round() as u16;
-    }
+    y_bytes
+        .par_chunks_exact_mut(2)
+        .zip(u_bytes.par_chunks_exact_mut(2))
+        .zip(v_bytes.par_chunks_exact_mut(2))
+        .enumerate()
+        .for_each(|(i, ((yb, ub), vb))| {
+            let o = i * 3;
+            let pr = linear_to_pq(hdr_rec2020[o]);
+            let pg = linear_to_pq(hdr_rec2020[o + 1]);
+            let pb = linear_to_pq(hdr_rec2020[o + 2]);
+            let y = (KR * pr + KG * pg + KB * pb).clamp(0.0, 1.0);
+            let cb = ((pb - y) / (2.0 * (1.0 - KB))).clamp(-0.5, 0.5) + 0.5;
+            let cr = ((pr - y) / (2.0 * (1.0 - KR))).clamp(-0.5, 0.5) + 0.5;
+            yb.copy_from_slice(&((y * 1023.0).round() as u16).to_ne_bytes());
+            ub.copy_from_slice(&((cb * 1023.0).round() as u16).to_ne_bytes());
+            vb.copy_from_slice(&((cr * 1023.0).round() as u16).to_ne_bytes());
+        });
 
-    let u16_to_bytes = |plane: &[u16]| -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(plane.len() * 2);
-        for &v in plane {
-            bytes.extend_from_slice(&v.to_ne_bytes());
-        }
-        bytes
-    };
     let mut frame = ctx.new_frame();
-    frame.planes[0].copy_from_raw_u8(&u16_to_bytes(&y_plane), w * 2, 2);
-    frame.planes[1].copy_from_raw_u8(&u16_to_bytes(&u_plane), w * 2, 2);
-    frame.planes[2].copy_from_raw_u8(&u16_to_bytes(&v_plane), w * 2, 2);
+    frame.planes[0].copy_from_raw_u8(&y_bytes, w * 2, 2);
+    frame.planes[1].copy_from_raw_u8(&u_bytes, w * 2, 2);
+    frame.planes[2].copy_from_raw_u8(&v_bytes, w * 2, 2);
 
     ctx.send_frame(frame)
         .map_err(|e| format!("Failed to send frame to HDR AVIF encoder: {:?}", e))?;

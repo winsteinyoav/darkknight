@@ -300,39 +300,50 @@ pub fn apply_spots_in_place(raw: &mut [u8], w: usize, h: usize, ch: usize, spots
     let (stride, inv_w, inv_h) = (w * ch, 1.0 / (w as f32), 1.0 / (h as f32));
     let aspect = (w as f32) / (h.max(1) as f32);
 
+    let mut shared_f32: Option<Vec<f32>> = None;
+    let mut f32_dirty = false;
+    let sync_f32_to_u8 = |f32_buf: &[f32], dst: &mut [u8]| {
+        dst.par_chunks_exact_mut(ch)
+            .zip(f32_buf.par_chunks_exact(3))
+            .for_each(|(p, s)| {
+                p[0] = to_u8(s[0]);
+                p[1] = to_u8(s[1]);
+                p[2] = to_u8(s[2]);
+            });
+    };
+
     for spot in spots.iter().take(MAX_SPOTS).map(SpotRemoval::clamped) {
         if matches!(
             spot.mode,
             SpotMode::Remove | SpotMode::Redeye | SpotMode::Peteye
         ) {
-            let mut f32_buf = vec![0.0_f32; w * h * 3];
-            for idx in 0..(w * h) {
-                let s = idx * ch;
-                let d = idx * 3;
-                f32_buf[d] = buf[s] as f32 * INV_255;
-                f32_buf[d + 1] = buf[s + 1] as f32 * INV_255;
-                f32_buf[d + 2] = buf[s + 2] as f32 * INV_255;
+            let f32_buf = shared_f32.get_or_insert_with(|| vec![0.0_f32; w * h * 3]);
+            if !f32_dirty {
+                f32_buf
+                    .par_chunks_exact_mut(3)
+                    .zip(buf.par_chunks_exact(ch))
+                    .for_each(|(d, s)| {
+                        d[0] = s[0] as f32 * INV_255;
+                        d[1] = s[1] as f32 * INV_255;
+                        d[2] = s[2] as f32 * INV_255;
+                    });
             }
             match spot.mode {
                 SpotMode::Remove => {
-                    crate::imaging::retouch::apply_content_aware_fill_f32(&mut f32_buf, w, h, &spot)
+                    crate::imaging::retouch::apply_content_aware_fill_f32(f32_buf, w, h, &spot)
                 }
-                SpotMode::Redeye => {
-                    crate::imaging::retouch::apply_redeye_f32(&mut f32_buf, w, h, &spot)
-                }
-                SpotMode::Peteye => {
-                    crate::imaging::retouch::apply_peteye_f32(&mut f32_buf, w, h, &spot)
-                }
+                SpotMode::Redeye => crate::imaging::retouch::apply_redeye_f32(f32_buf, w, h, &spot),
+                SpotMode::Peteye => crate::imaging::retouch::apply_peteye_f32(f32_buf, w, h, &spot),
                 _ => {}
             }
-            for idx in 0..(w * h) {
-                let d = idx * ch;
-                let s = idx * 3;
-                buf[d] = to_u8(f32_buf[s]);
-                buf[d + 1] = to_u8(f32_buf[s + 1]);
-                buf[d + 2] = to_u8(f32_buf[s + 2]);
-            }
+            f32_dirty = true;
             continue;
+        }
+        if f32_dirty {
+            if let Some(ref f32_buf) = shared_f32 {
+                sync_f32_to_u8(f32_buf, buf);
+            }
+            f32_dirty = false;
         }
         let (tx, ty) = (spot.target_x as f32, spot.target_y as f32);
         let (sx, sy) = (spot.source_x as f32, spot.source_y as f32);
@@ -424,5 +435,10 @@ pub fn apply_spots_in_place(raw: &mut [u8], w: usize, h: usize, ch: usize, spots
                     row[i + 2] = to_u8(mix(row[i + 2] as f32 * INV_255, pb, alpha));
                 }
             });
+    }
+    if f32_dirty {
+        if let Some(ref f32_buf) = shared_f32 {
+            sync_f32_to_u8(f32_buf, buf);
+        }
     }
 }

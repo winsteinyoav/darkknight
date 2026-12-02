@@ -179,25 +179,37 @@ export const ExportFormatSection: React.FC<ExportFormatSectionProps> = ({
 
       <div className="form-field export-color-space-field">
         <label htmlFor="export-color-space-select" className="form-label">Color Space</label>
-        <select
-          id="export-color-space-select"
-          data-testid="select-export-color-space"
-          className="export-preset-select"
-          value={colorSpace}
-          disabled={disabled}
-          onChange={(e) => onColorSpaceChange(sanitizeExportColorSpace(e.target.value))}
-        >
-          <option value="srgb">sRGB (Web / Standard)</option>
-          <option value="displayP3">Display P3 (Wide Gamut)</option>
-          <option value="adobeRgb">Adobe RGB (1998) (Print)</option>
-        </select>
+        {format === "tiff32f" || format === "ultraHdrJpeg" || format === "hdrAvif" ? (
+          <div className="export-target-note" data-testid="hdr-colorspace-note">
+            Linear Rec.2020 (HDR){format === "ultraHdrJpeg" ? " + sRGB SDR Base" : format === "hdrAvif" ? " · SMPTE ST 2084 PQ 10-bit" : " · 32-bit IEEE Float"}
+          </div>
+        ) : (
+          <select
+            id="export-color-space-select"
+            data-testid="select-export-color-space"
+            className="export-preset-select"
+            value={colorSpace}
+            disabled={disabled}
+            onChange={(e) => onColorSpaceChange(sanitizeExportColorSpace(e.target.value))}
+          >
+            <option value="srgb">sRGB (Web / Standard)</option>
+            <option value="displayP3">Display P3 (Wide Gamut)</option>
+            <option value="adobeRgb">Adobe RGB (1998) (Print)</option>
+          </select>
+        )}
       </div>
 
       <div className="form-field">
         <div className="form-label-row">
           <label htmlFor="export-quality-range" className="form-label">{qualityLabel}</label>
           <span className="tabular-nums form-value">
-            {isLossy ? `${quality}%` : format === "tiff16" ? "16-bit Lossless" : "Lossless"}
+            {isLossy
+              ? `${quality}%`
+              : format === "tiff32f"
+                ? "32-bit Float HDR"
+                : format === "tiff16"
+                  ? "16-bit Lossless"
+                  : "Lossless"}
           </span>
         </div>
         <input

@@ -175,14 +175,14 @@ export function createDevelopEditActions(deps: DevelopEditActionDeps) {
 
   const applyHistoryTransition = (
     step: (h: PhotoHistory) => PhotoHistory | null
-  ) => {
+  ): boolean => {
     const current = getLivePhoto();
-    if (!current) return;
+    if (!current) return false;
     commitPendingSliderHistory();
     setPreviewEdits(null);
     const history = ensurePhotoHistorySync(current);
     const nextHistory = step(history);
-    if (!nextHistory || nextHistory === history) return;
+    if (!nextHistory || nextHistory === history) return false;
 
     const restoredEdits = nextHistory.entries[nextHistory.index].edits;
     setPhotoHistorySync(current.id, nextHistory);
@@ -191,6 +191,7 @@ export function createDevelopEditActions(deps: DevelopEditActionDeps) {
     bridgeRef.current.reconcileMaskSelection(restoredEdits);
     bridgeRef.current.reconcileSpotSelection(restoredEdits);
     persistEditsNow(current.id, restoredEdits);
+    return true;
   };
 
   const undo = () =>

@@ -170,7 +170,7 @@ impl CatalogDb {
         let conn = self.lock_conn()?;
         let photo_exists: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM photos WHERE id = ?1 LIMIT 1",
+                "SELECT 1 FROM photos WHERE id = ?1 AND deleted_at IS NULL LIMIT 1",
                 params![input.photo_id],
                 |row| row.get(0),
             )

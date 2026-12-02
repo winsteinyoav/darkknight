@@ -88,14 +88,14 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
           onClick={vp.toggleSpotMode}
           aria-label={
             hasSpots
-              ? `Spot Removal — Heal / Clone (${spotList.length} spots)`
-              : "Spot Removal — Heal / Clone (Q)"
+              ? `Retouch — Remove / Heal / Clone / Red-Eye (${spotList.length} spots)`
+              : "Retouch — Remove / Heal / Clone / Red-Eye (Q)"
           }
-          title="Spot Removal — Heal / Clone (Q)"
+          title="Retouch — Remove / Heal / Clone / Red-Eye (Q)"
         >
           <Eraser size={13} />
           <span className="toolbar-btn-label">
-            {hasSpots ? `Heal (${spotList.length})` : "Heal (Q)"}
+            {hasSpots ? `Retouch (${spotList.length})` : "Retouch (Q)"}
           </span>
         </button>
 

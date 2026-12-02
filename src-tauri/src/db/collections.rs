@@ -84,7 +84,7 @@ impl CatalogDb {
         for photo_id in &input.photo_ids {
             conn.execute(
                 "INSERT OR IGNORE INTO collection_photos (collection_id, photo_id, added_at) \
-                 SELECT ?1, id, ?3 FROM photos WHERE id = ?2",
+                 SELECT ?1, id, ?3 FROM photos WHERE id = ?2 AND deleted_at IS NULL",
                 params![input.collection_id, photo_id, now],
             )
             .map_err(|e| {

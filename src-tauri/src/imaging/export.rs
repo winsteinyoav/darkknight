@@ -51,34 +51,66 @@ fn render_and_encode_photo(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     let original = open_dynamic_image_hdr(source_path)?;
 
-    // Next-Gen Linear Rec.2020 HDR Export path (v0.52.0):
-    // 32-bit Float TIFF, Ultra HDR Gain-Map JPEG (ISO 21496-1), and 10-bit BT.2020 PQ HDR AVIF
+    // Next-Gen Linear Rec.2020 HDR Export path (v0.52.0 / hardened v0.55.0):
+    // Edits & crop run BEFORE `max_edge` downscale, and Ultra HDR preserves EXIF/IPTC + sharpening + watermark!
     if matches!(
         params.format,
         ExportFormat::Tiff32f | ExportFormat::UltraHdrJpeg | ExportFormat::HdrAvif
     ) {
-        let src_resized = if let Some(edge) = params.max_edge {
-            if edge > 0 && original.width().max(original.height()) > edge {
-                resize_down_only_owned(original, edge, FilterType::Lanczos3)
+        let (hdr_raw, sdr_raw, rw, rh) =
+            crate::imaging::hdr_export::render_linear_rec2020_hdr_f32(original, &photo.edits);
+        let (hdr_rec2020, mut sdr_rgb8, width, height) = if let Some(edge) = params.max_edge {
+            if edge > 0 && rw.max(rh) > edge {
+                let (hdr_ds, nw, nh) =
+                    crate::imaging::hdr_export::resize_hdr_f32_down_only(hdr_raw, rw, rh, edge);
+                let sdr_ds = resize_down_only_owned(
+                    DynamicImage::ImageRgb8(sdr_raw),
+                    edge,
+                    FilterType::Lanczos3,
+                )
+                .into_rgb8();
+                (hdr_ds, sdr_ds, nw, nh)
             } else {
-                original
+                (hdr_raw, sdr_raw, rw, rh)
             }
         } else {
-            original
+            (hdr_raw, sdr_raw, rw, rh)
         };
-        let (hdr_rec2020, sdr_rgb8, width, height) =
-            crate::imaging::hdr_export::render_linear_rec2020_hdr_f32(src_resized, &photo.edits);
         let encoded = match params.format {
             ExportFormat::Tiff32f => {
                 crate::imaging::hdr_export::encode_tiff32f_bytes(&hdr_rec2020, width, height)?
             }
-            ExportFormat::UltraHdrJpeg => crate::imaging::hdr_export::encode_ultrahdr_jpeg_bytes(
-                &hdr_rec2020,
-                &sdr_rgb8,
-                width,
-                height,
-                params.quality.clamp(1, 100),
-            )?,
+            ExportFormat::UltraHdrJpeg => {
+                let mut dyn_sdr = DynamicImage::ImageRgb8(sdr_rgb8);
+                if let Some(sharpen) = params.output_sharpening {
+                    apply_output_sharpening_dynamic(&mut dyn_sdr, sharpen);
+                }
+                if let Some(wm) = params.watermark {
+                    apply_watermark_in_place(&mut dyn_sdr, wm);
+                }
+                sdr_rgb8 = dyn_sdr.into_rgb8();
+                let mut base_jpeg = encode_jpeg_bytes(
+                    &DynamicImage::ImageRgb8(sdr_rgb8.clone()),
+                    params.quality.clamp(1, 100),
+                )?;
+                if params.include_exif {
+                    base_jpeg = inject_jpeg_metadata_with_iptc(
+                        &base_jpeg,
+                        Some(&photo.exif),
+                        photo.captured_at.as_deref(),
+                        photo.iptc.as_ref(),
+                        true,
+                        ExportColorSpace::Srgb,
+                    );
+                }
+                crate::imaging::hdr_export::encode_ultrahdr_jpeg_bytes_with_base(
+                    &hdr_rec2020,
+                    &sdr_rgb8,
+                    &base_jpeg,
+                    width,
+                    height,
+                )?
+            }
             ExportFormat::HdrAvif => crate::imaging::hdr_export::encode_hdr_avif_10bit_bytes(
                 &hdr_rec2020,
                 width,

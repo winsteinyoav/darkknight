@@ -149,7 +149,7 @@ void main() {
           float redMask = smoothstep(1.18, 1.65, rgb.r / gbMax)
                         * smoothstep(0.04, 0.14, max(0.0, rgb.r - gbMax));
           float a = clamp(alpha * redMask, 0.0, 1.0);
-          float darkGain = 0.52;
+          float darkGain = mix(0.85, 0.25, clamp(ts.z, 0.0, 1.0));
           vec3 fixedEye = vec3(
             (0.55 * rgb.g + 0.45 * rgb.b) * darkGain,
             rgb.g * mix(1.0, darkGain, 0.55),
@@ -160,15 +160,18 @@ void main() {
         continue;
       }
       if (sMode == 4) {
-        // Pet-Eye tapetum glare suppression with subtle natural catchlight
+        // Pet-Eye tapetum glare suppression with configurable darken & optional catchlight
         float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
         float a = clamp(alpha * smoothstep(0.18, 0.36, luma), 0.0, 1.0);
-        vec3 pupil = vec3(0.055, 0.055, 0.060);
-        float cDist = length(vec2((postCropUv.x - (ts.x - (radius * 0.24) / aspect)) * aspect,
-                                  postCropUv.y - (ts.y - radius * 0.24)));
-        float catchR = max(radius * 0.16, 0.0001);
-        if (cDist < catchR) {
-          pupil = mix(pupil, vec3(0.92, 0.93, 0.96), 1.0 - smoothstep(catchR * 0.2, catchR, cDist));
+        float pVal = mix(0.14, 0.035, clamp(ts.z, 0.0, 1.0));
+        vec3 pupil = vec3(pVal, pVal, min(1.0, pVal * 1.08));
+        if (ts.w > 0.5) {
+          float cDist = length(vec2((postCropUv.x - (ts.x - (radius * 0.24) / aspect)) * aspect,
+                                    postCropUv.y - (ts.y - radius * 0.24)));
+          float catchR = max(radius * 0.16, 0.0001);
+          if (cDist < catchR) {
+            pupil = mix(pupil, vec3(0.92, 0.93, 0.96), 1.0 - smoothstep(catchR * 0.2, catchR, cDist));
+          }
         }
         rgb = mix(rgb, pupil, a);
         continue;

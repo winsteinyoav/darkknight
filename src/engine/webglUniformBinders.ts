@@ -245,8 +245,15 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
         const off = i * 4;
         scratch.spotTargetSourceArray[off] = s.targetX;
         scratch.spotTargetSourceArray[off + 1] = s.targetY;
-        scratch.spotTargetSourceArray[off + 2] = s.sourceX;
-        scratch.spotTargetSourceArray[off + 3] = s.sourceY;
+        if (s.mode === "redeye" || s.mode === "peteye") {
+          const defaultDarken = s.mode === "peteye" ? 75 : 55;
+          scratch.spotTargetSourceArray[off + 2] =
+            Math.max(0, Math.min(100, s.eyeDarken ?? defaultDarken)) / 100;
+          scratch.spotTargetSourceArray[off + 3] = s.eyeCatchlight === false ? 0 : 1;
+        } else {
+          scratch.spotTargetSourceArray[off + 2] = s.sourceX;
+          scratch.spotTargetSourceArray[off + 3] = s.sourceY;
+        }
         scratch.spotParamsArray[off] = s.radius;
         scratch.spotParamsArray[off + 1] = s.feather;
         scratch.spotParamsArray[off + 2] = s.opacity;

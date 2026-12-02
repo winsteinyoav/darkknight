@@ -246,6 +246,11 @@ async function renderBlobForFormat(
     }
   }
 
+  if (format === "tiff32f" || format === "hdrAvif" || format === "ultraHdrJpeg") {
+    throw new Error(
+      `Native ${format === "tiff32f" ? "32-bit Float HDR TIFF" : format === "hdrAvif" ? "10-bit PQ HDR AVIF" : "Ultra HDR Gain-Map JPEG"} encoding requires the DarkKnight Desktop app (no silent SDR downgrade).`
+    );
+  }
   if (format !== "tiff16") {
     return renderEditedBlob(sourceDataUrl, edits, format, quality, maxEdge, fallbackNaturalSize, watermark);
   }

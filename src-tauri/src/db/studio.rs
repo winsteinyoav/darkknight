@@ -214,6 +214,7 @@ pub(super) fn attach_keywords_batch(
         .prepare_cached(
             "SELECT pk.photo_id, k.name FROM photo_keywords pk \
              INNER JOIN keywords k ON k.id = pk.keyword_id \
+             INNER JOIN photos p ON p.id = pk.photo_id AND p.deleted_at IS NULL \
              ORDER BY k.name ASC",
         )
         .map_err(|e| format!("Failed to prepare batch keywords query: {}", e))?;

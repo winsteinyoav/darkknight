@@ -1990,3 +1990,100 @@ fn test_v053_stabilization_fuzz_hdr_retouch_and_heif_degenerate_inputs() {
         );
     }
 }
+
+#[test]
+fn test_v055_heif_irot_ultrahdr_crop_exif_and_soft_delete_isolation() {
+    use darkknight_lib::commands::CatalogService;
+    use darkknight_lib::imaging::heif_native::parse_heif_ispe_dimensions;
+    use darkknight_lib::models::{CollectionPhotosInput, CreateCollectionInput, ExportColorSpace};
+
+    // 1. ISOBMFF `irot` 90°/270° rotation swaps width & height for portrait iPhone/Canon HEIF
+    let mut heif = Vec::new();
+    heif.extend_from_slice(&[0, 0, 0, 16]);
+    heif.extend_from_slice(b"ftypheic\0\0\0\0");
+    heif.extend_from_slice(&[0, 0, 0, 20]);
+    heif.extend_from_slice(b"ispe");
+    heif.extend_from_slice(&[0, 0, 0, 0]);
+    heif.extend_from_slice(&4032u32.to_be_bytes());
+    heif.extend_from_slice(&3024u32.to_be_bytes());
+    // Without irot -> 4032 x 3024
+    assert_eq!(parse_heif_ispe_dimensions(&heif), Some((4032, 3024)));
+    // Add `irot` box (size 9, angle = 1 => 90° CCW) -> portrait 3024 x 4032
+    heif.extend_from_slice(&9u32.to_be_bytes());
+    heif.extend_from_slice(b"irot");
+    heif.push(1);
+    assert_eq!(parse_heif_ispe_dimensions(&heif), Some((3024, 4032)));
+
+    // 2. Ultra HDR JPEG applies crop BEFORE max_edge and preserves EXIF APP1 + MPF gain map
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src");
+    fs::create_dir_all(&src_dir).unwrap();
+    let src_path = src_dir.join("hdr_crop_exif.png");
+    let img = RgbImage::from_fn(200, 100, |x, y| {
+        Rgb([
+            (x as u8).saturating_add(40),
+            (y as u8).saturating_mul(2),
+            180,
+        ])
+    });
+    img.save(&src_path).unwrap();
+
+    let svc = CatalogService::new(tmp.path().join("cat.db"), tmp.path().join("cache")).unwrap();
+    let imp = svc.import_folder(&src_dir.to_string_lossy()).unwrap();
+    let mut photo = imp.photos[0].clone();
+    photo.edits.crop_x = 0.0;
+    photo.edits.crop_y = 0.0;
+    photo.edits.crop_w = 0.5;
+    photo.edits.crop_h = 1.0;
+    photo.edits.exposure = 1.0;
+    svc.update_photo_edits(&photo.id, photo.edits.clone())
+        .unwrap();
+
+    let out_uhdr = tmp.path().join("out_uhdr.jpg");
+    let res = svc
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::UltraHdrJpeg,
+                quality: 90,
+                max_edge: None,
+                output_path: out_uhdr.to_string_lossy().to_string(),
+                watermark: None,
+                output_sharpening: None,
+                include_exif: true,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_eq!((res.width, res.height), (100, 100));
+    let uhdr_bytes = fs::read(&out_uhdr).unwrap();
+    assert!(uhdr_bytes.windows(4).any(|w| w == b"Exif"));
+    assert!(uhdr_bytes.windows(4).any(|w| w == b"MPF\0"));
+    assert!(uhdr_bytes.windows(5).any(|w| w == b"hdrgm"));
+
+    // 3. Soft-deleted photos cannot leak into collections, auto-stacks, or backup counts
+    let src_path2 = src_dir.join("second.png");
+    img.save(&src_path2).unwrap();
+    let imp2 = svc.import_folder(&src_dir.to_string_lossy()).unwrap();
+    assert_eq!(imp2.imported_count, 1);
+    let p2_id = imp2.photos[0].id.clone();
+
+    let col = svc
+        .create_collection(CreateCollectionInput {
+            name: "Active Only".to_string(),
+        })
+        .unwrap();
+    svc.delete_photo_from_catalog(&p2_id).unwrap();
+    let updated_col = svc
+        .add_to_collection(CollectionPhotosInput {
+            collection_id: col.id.clone(),
+            photo_ids: vec![photo.id.clone(), p2_id.clone()],
+        })
+        .unwrap();
+    assert_eq!(updated_col.photo_count, 1);
+
+    let bak_path = tmp.path().join("backup.dkcat");
+    let bak = svc.backup_catalog(&bak_path.to_string_lossy()).unwrap();
+    assert_eq!(bak.photo_count, 1);
+}

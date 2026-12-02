@@ -30,18 +30,20 @@ pub fn is_heif_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Pure-Rust O(1) ISOBMFF `ispe` (Image Spatial Extents) box scanner for `.heic`/`.heif`/`.hif`
-/// headers so catalog import reads dimensions without decoding full pixels.
+/// Pure-Rust O(1) ISOBMFF `ispe` (Image Spatial Extents) + `irot` (rotation) box scanner for
+/// `.heic`/`.heif`/`.hif` headers so catalog import reads upright dimensions without decoding pixels.
 pub fn parse_heif_ispe_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     // Verify ISO BMFF `ftyp` header
     if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return None;
     }
     // Scan for `ispe` fullbox: [size:4]["ispe":4][version+flags:4][width:4][height:4]
+    // and `irot` box: [size:4 (== 9)]["irot":4][angle_ccw_90_mod_4:1]
     let mut best: Option<(u32, u32)> = None;
+    let mut swap_wh = false;
     let mut i = 8usize;
-    while i + 16 <= bytes.len() {
-        if &bytes[i..i + 4] == b"ispe" {
+    while i + 5 <= bytes.len() {
+        if i + 16 <= bytes.len() && &bytes[i..i + 4] == b"ispe" {
             let w = u32::from_be_bytes([bytes[i + 8], bytes[i + 9], bytes[i + 10], bytes[i + 11]]);
             let h =
                 u32::from_be_bytes([bytes[i + 12], bytes[i + 13], bytes[i + 14], bytes[i + 15]]);
@@ -55,9 +57,21 @@ pub fn parse_heif_ispe_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             i += 16;
             continue;
         }
+        if i >= 4 && &bytes[i..i + 4] == b"irot" {
+            let box_size =
+                u32::from_be_bytes([bytes[i - 4], bytes[i - 3], bytes[i - 2], bytes[i - 1]]);
+            if box_size == 9 {
+                let angle = bytes[i + 4] & 0x03;
+                if angle == 1 || angle == 3 {
+                    swap_wh = true;
+                }
+            }
+            i += 5;
+            continue;
+        }
         i += 1;
     }
-    best
+    best.map(|(w, h)| if swap_wh { (h, w) } else { (w, h) })
 }
 
 pub fn read_heif_dimensions(path: &Path) -> Result<(u32, u32), String> {
@@ -116,10 +130,16 @@ fn transcode_heif_to_png(src: &Path, dst_png: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // Uses Windows built-in PresentationCore / WIC BitmapDecoder (hardware HEVC when installed)
+    // Uses Windows built-in PresentationCore / WIC BitmapDecoder (hardware HEVC when installed).
+    // Paths are passed via environment variables so `-Command` never fails to bind `param(...)`
+    // and special characters/spaces in file paths require zero shell escaping.
     let script = r#"
-param([string]$Src, [string]$Dst)
 $ErrorActionPreference = 'Stop'
+$Src = $env:DK_HEIF_SRC
+$Dst = $env:DK_HEIF_DST
+if ([string]::IsNullOrWhiteSpace($Src) -or [string]::IsNullOrWhiteSpace($Dst)) {
+  throw 'Missing DK_HEIF_SRC or DK_HEIF_DST'
+}
 Add-Type -AssemblyName PresentationCore
 $stream = [System.IO.File]::OpenRead($Src)
 try {
@@ -138,6 +158,8 @@ try {
 "#;
     let output = Command::new("powershell.exe")
         .creation_flags(CREATE_NO_WINDOW)
+        .env("DK_HEIF_SRC", src)
+        .env("DK_HEIF_DST", dst_png)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -145,11 +167,7 @@ try {
             "Bypass",
             "-Command",
             script,
-            "-Src",
         ])
-        .arg(src)
-        .arg("-Dst")
-        .arg(dst_png)
         .output()
         .map_err(|e| format!("Windows WIC HEIF decoder failed to launch: {}", e))?;
 

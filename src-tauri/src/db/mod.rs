@@ -180,10 +180,19 @@ impl CatalogDb {
 
         let stored_path = db_path.to_path_buf();
         match open_verified_connection(db_path) {
-            Ok(conn) => Ok(Self {
-                db_path: stored_path,
-                conn: Mutex::new(conn),
-            }),
+            Ok(conn) => {
+                // Purge expired soft-delete tombstones (> 30 days old) and refresh query planner stats
+                let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+                let _ = conn.execute(
+                    "DELETE FROM photos WHERE deleted_at IS NOT NULL AND deleted_at < ?1",
+                    params![cutoff],
+                );
+                let _ = conn.execute_batch("PRAGMA optimize;");
+                Ok(Self {
+                    db_path: stored_path,
+                    conn: Mutex::new(conn),
+                })
+            }
             Err(initial_err) => {
                 if !db_path.exists() {
                     return Err(initial_err);

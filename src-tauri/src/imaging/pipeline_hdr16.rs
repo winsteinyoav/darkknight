@@ -437,74 +437,9 @@ fn apply_edits_to_rgb16_inner(
         });
     }
 
-    // Pass 3: Local Adjustment Masks in full f32 precision (with pre-decoded AlphaMaps & stable pre-mask RGB)
+    // Pass 3: Local Adjustment Masks in full f32 precision (with split clarity/sharpness radii)
     if e.has_active_masks() {
-        let aspect = (w as f32) / (h as f32).max(1.0);
-        let active_masks: Vec<(&crate::models::MaskLayer, Option<masks::DecodedAlphaMap>)> = e
-            .masks
-            .iter()
-            .filter(|m| m.enabled && !m.adjustments.is_identity())
-            .map(|m| {
-                let dec = if m.mask_type == crate::models::MaskType::AlphaMap {
-                    m.alpha_map
-                        .as_ref()
-                        .and_then(masks::DecodedAlphaMap::decode)
-                } else {
-                    None
-                };
-                (m, dec)
-            })
-            .collect();
-        let needs_stable_base = active_masks.len() > 1
-            && active_masks
-                .iter()
-                .skip(1)
-                .any(|(m, _)| masks::mask_reads_pixel_rgb(m));
-        let base_snap = needs_stable_base.then(|| buf.clone());
-        let m_rad = spatial_radius_px(w, h);
-
-        for (mask, decoded) in &active_masks {
-            let spatial = mask.adjustments.has_spatial_edits();
-            let snap = spatial.then(|| buf.clone());
-            let base_ref = base_snap.as_deref();
-            buf.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
-                let v = (y as f32 + 0.5) * inv_h;
-                let row_off = y * stride;
-                let row_up = y.saturating_sub(m_rad) * stride;
-                let row_dn = (y + m_rad).min(h_max) * stride;
-                for x in 0..w {
-                    let i = x * 3;
-                    let (r0, g0, b0) = (row[i], row[i + 1], row[i + 2]);
-                    let base_rgb = match base_ref {
-                        Some(bs) => (bs[row_off + i], bs[row_off + i + 1], bs[row_off + i + 2]),
-                        None => (r0, g0, b0),
-                    };
-                    let alpha = masks::evaluate_mask_alpha_cached(
-                        mask,
-                        decoded.as_ref(),
-                        (x as f32 + 0.5) * inv_w,
-                        v,
-                        base_rgb,
-                        aspect,
-                    );
-                    if alpha <= 0.001 {
-                        continue;
-                    }
-                    let hp = snap.as_deref().map(|src| {
-                        let il = x.saturating_sub(m_rad) * 3;
-                        let ir = (x + m_rad).min(w_max) * 3;
-                        let (br, bg, bb) =
-                            sample_cross_blur_f32(src, row_off, row_up, row_dn, i, il, ir);
-                        (r0 - br, g0 - bg, b0 - bb)
-                    });
-                    let (ar, ag, ab) =
-                        masks::apply_local_mask_adjustments(r0, g0, b0, &mask.adjustments, hp);
-                    row[i] = mix(r0, ar, alpha).clamp(0.0, 1.0);
-                    row[i + 1] = mix(g0, ag, alpha).clamp(0.0, 1.0);
-                    row[i + 2] = mix(b0, ab, alpha).clamp(0.0, 1.0);
-                }
-            });
-        }
+        masks::apply_masks_f32_in_place(&mut buf, w, h, &e.masks);
     }
 
     buf.into_par_iter().map(to_u16).collect()

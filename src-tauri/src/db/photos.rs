@@ -385,7 +385,7 @@ impl CatalogDb {
                 let mut stmt = conn
                     .prepare(
                         "SELECT copy_name FROM photos \
-                         WHERE parent_photo_id = ?1 AND is_virtual_copy = 1",
+                         WHERE parent_photo_id = ?1 AND is_virtual_copy = 1 AND deleted_at IS NULL",
                     )
                     .map_err(|e| format!("Failed to query existing virtual copies: {}", e))?;
                 let existing_names = stmt

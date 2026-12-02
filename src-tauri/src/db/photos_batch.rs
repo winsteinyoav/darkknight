@@ -38,7 +38,10 @@ fn read_back_photos_in_tx(conn: &Connection, ids: &[String]) -> Result<Vec<Photo
     }
     let mut photos = Vec::with_capacity(ids.len());
     {
-        let sql = format!("SELECT {} FROM photos WHERE id = ?1", PHOTO_SELECT_COLS);
+        let sql = format!(
+            "SELECT {} FROM photos WHERE id = ?1 AND deleted_at IS NULL",
+            PHOTO_SELECT_COLS
+        );
         let mut stmt = conn
             .prepare_cached(&sql)
             .map_err(|e| format!("Failed to prepare batch photo readback: {}", e))?;
@@ -189,7 +192,7 @@ impl CatalogDb {
         {
             let mut sel = tx
                 .prepare_cached(
-                    "SELECT captured_at, imported_at, exif_json FROM photos WHERE id = ?1",
+                    "SELECT captured_at, imported_at, exif_json FROM photos WHERE id = ?1 AND deleted_at IS NULL",
                 )
                 .map_err(|e| format!("Failed to prepare capture time lookup: {}", e))?;
             let mut upd_cap = tx
@@ -260,7 +263,7 @@ impl CatalogDb {
         let mut existing: Vec<(String, Option<String>)> = Vec::with_capacity(unique_ids.len());
         {
             let mut sel = tx
-                .prepare_cached("SELECT stack_id FROM photos WHERE id = ?1")
+                .prepare_cached("SELECT stack_id FROM photos WHERE id = ?1 AND deleted_at IS NULL")
                 .map_err(|e| format!("Failed to prepare stack lookup: {}", e))?;
             for id in &unique_ids {
                 if let Some(prev_sid) = sel
@@ -300,7 +303,7 @@ impl CatalogDb {
             for old_sid in old_stacks {
                 let remaining: i64 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM photos WHERE stack_id = ?1",
+                        "SELECT COUNT(*) FROM photos WHERE stack_id = ?1 AND deleted_at IS NULL",
                         params![old_sid],
                         |r| r.get(0),
                     )
@@ -343,7 +346,7 @@ impl CatalogDb {
         let member_ids: Vec<String> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT id FROM photos WHERE stack_id = ?1 ORDER BY stack_order ASC, id ASC",
+                    "SELECT id FROM photos WHERE stack_id = ?1 AND deleted_at IS NULL ORDER BY stack_order ASC, id ASC",
                 )
                 .map_err(|e| format!("Failed to query stack members: {}", e))?;
             let rows = stmt
@@ -385,7 +388,7 @@ impl CatalogDb {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, captured_at FROM photos \
-                     WHERE (stack_id IS NULL OR TRIM(stack_id) = '') AND captured_at IS NOT NULL",
+                     WHERE deleted_at IS NULL AND (stack_id IS NULL OR TRIM(stack_id) = '') AND captured_at IS NOT NULL",
                 )
                 .map_err(|e| format!("Failed to scan unstacked photos: {}", e))?;
             let rows = stmt
