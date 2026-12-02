@@ -23,6 +23,8 @@ import {
 import { DEFAULT_SPOT_TOOL_DEFAULTS } from "../../store/storeTypes";
 import { createDefaultMaskLayer } from "../../types/darkknight";
 import type { MaskLayer } from "../../types/darkknight";
+import { MaskRangeControls } from "../MaskRangeControls";
+import { resetBrushToolSettings } from "../brushPaintHelper";
 
 const mockUpdateMask = vi.fn();
 const mockSetIsMaskDragging = vi.fn();
@@ -424,5 +426,61 @@ describe("ARCH-033: MaskCanvasOverlay — Auto Overlay, Live Feather Ring & Shif
     const lumaMask = createDefaultMaskLayer("luminance", 1, "mask-luma-1");
     rerender(<MaskCanvasOverlay mask={lumaMask} />);
     expect(screen.getByTestId("mask-luminance-hud")).toBeTruthy();
+  });
+
+  it("v0.48.0: toggles Refine Brush on AI alphaMap masks and paints/erases refinement strokes live", () => {
+    resetBrushToolSettings();
+    const alphaMask: MaskLayer = {
+      ...createDefaultMaskLayer("alphaMap", 1, "mask-ai-sky"),
+      name: "Auto Sky",
+      alphaMap: { width: 4, height: 4, data: "////////////////////AA==" },
+      brushStrokes: [],
+    };
+    const onChangeGeometry = vi.fn();
+    const onCommit = vi.fn();
+
+    render(
+      <>
+        <MaskRangeControls
+          activeMask={alphaMask}
+          disabled={false}
+          isColorPickerActive={false}
+          onChangeGeometry={onChangeGeometry}
+          onCommit={onCommit}
+        />
+        <MaskCanvasOverlay mask={alphaMask} />
+      </>
+    );
+
+    const overlay = screen.getByTestId("mask-canvas-overlay");
+    mockOverlayBounds(overlay, 400, 400);
+
+    // Off by default for alphaMap so panning/inspection isn't interrupted
+    expect(overlay.getAttribute("data-brush-mode")).toBe("off");
+    expect(screen.queryByTestId("btn-brush-erase-toggle")).toBeNull();
+
+    // Toggle Refine Brush ON -> paint mode active + brush toolbar visible
+    fireEvent.click(screen.getByTestId("btn-alphamap-refine-brush"));
+    expect(overlay.getAttribute("data-brush-mode")).toBe("paint");
+    expect(screen.getByTestId("btn-brush-erase-toggle")).toBeTruthy();
+
+    // Paint a stroke across the canvas -> commits brushStrokes on the alphaMap layer
+    fireEvent.pointerDown(overlay, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 160 });
+    fireEvent.pointerUp(window, { clientX: 200, clientY: 160 });
+    const lastCall = mockUpdateMask.mock.calls.at(-1);
+    expect(lastCall?.[0]).toBe("mask-ai-sky");
+    expect(Array.isArray((lastCall?.[1] as MaskLayer).brushStrokes)).toBe(true);
+    expect(((lastCall?.[1] as MaskLayer).brushStrokes ?? []).length).toBeGreaterThan(0);
+
+    // Switch to Erase mode -> overlay switches to erase mode cleanly
+    fireEvent.click(screen.getByTestId("btn-brush-erase-toggle"));
+    expect(overlay.getAttribute("data-brush-mode")).toBe("erase");
+
+    // Disable Refine Brush via toggle button -> returns to off cleanly with zero act warnings
+    fireEvent.click(screen.getByTestId("btn-alphamap-refine-brush"));
+    expect(overlay.getAttribute("data-brush-mode")).toBe("off");
+    cleanup();
+    resetBrushToolSettings();
   });
 });

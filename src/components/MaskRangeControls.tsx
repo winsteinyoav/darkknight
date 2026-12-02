@@ -16,7 +16,7 @@ import { PrecisionSlider } from "./PrecisionSlider";
 import {
   DEFAULT_BRUSH_TOOL_SETTINGS,
   getMaskBrushStrokes,
-  isBrushMask,
+  isBrushPaintActive,
   setBrushToolSettings,
   useBrushToolSettings,
 } from "./brushPaintHelper";
@@ -310,7 +310,21 @@ export const MaskRangeControls: React.FC<MaskRangeControlsProps> = ({
 
       {activeMask.type === "alphaMap" && (
         <div className="mask-geometry-block" data-testid="mask-alphamap-controls">
-          <div className="mask-sub-header">AI Mask Refinement</div>
+          <div className="mask-brush-header">
+            <div className="mask-sub-header">AI Mask Refinement</div>
+            <button
+              type="button"
+              data-testid="btn-alphamap-refine-brush"
+              aria-pressed={brushSettings.refineAlphaMap}
+              disabled={disabled}
+              className={`mask-brush-toggle-btn ${brushSettings.refineAlphaMap ? "is-active" : ""}`.trim()}
+              onClick={() => setBrushToolSettings({ refineAlphaMap: !brushSettings.refineAlphaMap })}
+              title="Paint (Add) or Alt-drag (Erase) directly on top of this AI mask"
+            >
+              <Brush size={11} />
+              <span>{brushSettings.refineAlphaMap ? "Done Brushing" : "Refine Brush"}</span>
+            </button>
+          </div>
           <MaskSliderRow
             id="dk-slider-mask-density" testKey="density" label="Density"
             value={activeMask.density ?? 100} displayValue={`${Math.round(activeMask.density ?? 100)}%`}
@@ -339,10 +353,12 @@ export const MaskRangeControls: React.FC<MaskRangeControlsProps> = ({
         </div>
       )}
 
-      {isBrushMask(activeMask) && (
+      {isBrushPaintActive(activeMask, brushSettings) && (
         <div className="mask-geometry-block mask-brush-controls">
           <div className="mask-brush-header">
-            <div className="mask-sub-header">Freehand Brush</div>
+            <div className="mask-sub-header">
+              {activeMask.type === "alphaMap" ? "Brush Touch-Up (AI Mask)" : "Freehand Brush"}
+            </div>
             <span className="mask-brush-count-badge tabular-nums">
               {activeBrushStrokes.length}/32 segs
             </span>

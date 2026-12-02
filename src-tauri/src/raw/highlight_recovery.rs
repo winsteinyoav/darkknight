@@ -1,7 +1,9 @@
-use image::RgbImage;
+use image::{ImageBuffer, Rgb, RgbImage};
 use rayon::prelude::*;
 
-use super::color_matrix::{apply_matrix_3x3, linear_to_srgb_u8, srgb_lut, IDENTITY_3X3};
+use super::color_matrix::{
+    apply_matrix_3x3, linear_to_srgb, linear_to_srgb_u8, srgb_lut, IDENTITY_3X3,
+};
 
 /// Pre-WB sensor saturation threshold at which a channel is treated as hard-clipped.
 pub const RAW_CLIP_THRESHOLD: f32 = 0.985;
@@ -170,4 +172,57 @@ pub(crate) fn convert_linear_rgb_samples(
         });
     RgbImage::from_raw(w as u32, h as u32, bytes)
         .ok_or_else(|| "Linear RGB RAW buffer error".to_string())
+}
+
+/// Full 16-bit variant of `convert_linear_rgb_samples` preserving 65,536 tonal levels per channel.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn convert_linear_rgb_samples_rgb16(
+    samples: &[f32],
+    w: usize,
+    h: usize,
+    cpp: usize,
+    bl: [f32; 4],
+    wl: [f32; 4],
+    wb_coeffs: [f32; 4],
+    cam_to_srgb: [[f32; 3]; 3],
+) -> Result<ImageBuffer<Rgb<u16>, Vec<u16>>, String> {
+    let expected = (w > 0 && h > 0 && cpp >= 3)
+        .then(|| w.checked_mul(h).and_then(|n| n.checked_mul(cpp)))
+        .flatten()
+        .ok_or("Invalid multi-channel RAW image layout")?;
+    if samples.len() < expected {
+        return Err(format!(
+            "RAW RGB buffer too short: expected {}, got {}",
+            expected,
+            samples.len()
+        ));
+    }
+    let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
+    let mut out16 = vec![0u16; w * h * 3];
+    out16
+        .par_chunks_mut(w * 3)
+        .enumerate()
+        .for_each(|(y, out)| {
+            for x in 0..w {
+                let base = (y * w + x) * cpp;
+                let cam = [0, 1, 2].map(|c| {
+                    let v = samples[base + c];
+                    if v.is_finite() {
+                        ((v - bl[c]) / (wl[c] - bl[c]).max(1.0)).max(0.0)
+                    } else {
+                        0.0
+                    }
+                });
+                let mut lin = recover_highlight_pixel(cam, wb);
+                if use_mat {
+                    lin = apply_matrix_3x3(&cam_to_srgb, lin);
+                }
+                let o = x * 3;
+                out[o] = (linear_to_srgb(lin[0]).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16;
+                out[o + 1] = (linear_to_srgb(lin[1]).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16;
+                out[o + 2] = (linear_to_srgb(lin[2]).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16;
+            }
+        });
+    ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(w as u32, h as u32, out16)
+        .ok_or_else(|| "Linear RGB16 RAW buffer error".to_string())
 }

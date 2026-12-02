@@ -12,7 +12,8 @@ pub use color_matrix::{
 };
 pub use demosaic::{
     demosaic_bayer_bilinear, demosaic_bayer_mhc_linear, demosaic_bayer_with_matrix,
-    demosaic_bayer_with_matrix as demosaic_bayer_mhc_to_rgb8, demosaic_u16_bayer_bilinear,
+    demosaic_bayer_with_matrix as demosaic_bayer_mhc_to_rgb8, demosaic_bayer_with_matrix_rgb16,
+    demosaic_u16_bayer_bilinear,
 };
 pub use highlight_recovery::{
     apply_wb_and_highlight_recovery_in_place, normalize_wb_coeffs, recover_highlight_pixel,
@@ -325,6 +326,16 @@ fn decode_cr3_preview_fallback(path: &Path, raw_err: &str) -> Option<DynamicImag
 /// sRGB LUT conversion, active-area cropping, and EXIF orientation correction, with seamless
 /// `PRVW` JPEG fallback for unsupported Canon C-RAW variants.
 pub fn decode_raw_image(path: &Path) -> Result<DynamicImage, String> {
+    decode_raw_image_inner(path, false)
+}
+
+/// Full 16-bit RAW decoder (v0.48.0): demosaics directly into `DynamicImage::ImageRgb16`
+/// (zero 8-bit quantization) so RAW exports preserve full 14/16-bit dynamic range end-to-end.
+pub fn decode_raw_image_u16(path: &Path) -> Result<DynamicImage, String> {
+    decode_raw_image_inner(path, true)
+}
+
+fn decode_raw_image_inner(path: &Path, high_bit_depth: bool) -> Result<DynamicImage, String> {
     let is_cr3 = raw_format_for_path(path) == Some("cr3");
     let raw = match decode_raw_file_safe(path) {
         Ok(raw) => raw,
@@ -375,28 +386,54 @@ pub fn decode_raw_image(path: &Path) -> Result<DynamicImage, String> {
         RawPhotometricInterpretation::BlackIsZero | RawPhotometricInterpretation::LinearRaw => None,
     };
 
-    let rgb_img = if raw.cpp == 1 {
-        demosaic_bayer_with_matrix(
-            &samples,
-            raw.width,
-            raw.height,
-            cfa_opt,
-            bl,
-            wl,
-            wb,
-            cam_to_srgb,
-        )?
+    let mut dyn_img = if raw.cpp == 1 {
+        if high_bit_depth {
+            DynamicImage::ImageRgb16(demosaic_bayer_with_matrix_rgb16(
+                &samples,
+                raw.width,
+                raw.height,
+                cfa_opt,
+                bl,
+                wl,
+                wb,
+                cam_to_srgb,
+            )?)
+        } else {
+            DynamicImage::ImageRgb8(demosaic_bayer_with_matrix(
+                &samples,
+                raw.width,
+                raw.height,
+                cfa_opt,
+                bl,
+                wl,
+                wb,
+                cam_to_srgb,
+            )?)
+        }
     } else if raw.cpp >= 3 {
-        highlight_recovery::convert_linear_rgb_samples(
-            &samples,
-            raw.width,
-            raw.height,
-            raw.cpp,
-            bl,
-            wl,
-            wb,
-            cam_to_srgb,
-        )?
+        if high_bit_depth {
+            DynamicImage::ImageRgb16(highlight_recovery::convert_linear_rgb_samples_rgb16(
+                &samples,
+                raw.width,
+                raw.height,
+                raw.cpp,
+                bl,
+                wl,
+                wb,
+                cam_to_srgb,
+            )?)
+        } else {
+            DynamicImage::ImageRgb8(highlight_recovery::convert_linear_rgb_samples(
+                &samples,
+                raw.width,
+                raw.height,
+                raw.cpp,
+                bl,
+                wl,
+                wb,
+                cam_to_srgb,
+            )?)
+        }
     } else {
         return Err(format!(
             "Unsupported RAW components-per-pixel ({}) in '{}'",
@@ -404,8 +441,6 @@ pub fn decode_raw_image(path: &Path) -> Result<DynamicImage, String> {
             path.display()
         ));
     };
-
-    let mut dyn_img = DynamicImage::ImageRgb8(rgb_img);
 
     if let Some((x, y, w, h)) = resolve_crop_rect(&raw) {
         if x > 0 || y > 0 || w < raw.width as u32 || h < raw.height as u32 {

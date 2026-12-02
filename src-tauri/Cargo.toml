@@ -1,6 +1,6 @@
 [package]
 name = "darkknight"
-version = "0.47.0"
+version = "0.48.0"
 description = "DarkKnight — Non-destructive desktop darkroom photo editor and Rust catalog SDK"
 authors = ["DarkKnight Team"]
 edition = "2021"
@@ -10,6 +10,7 @@ resolver = "3"
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-plugin-dialog"]
+custom-protocol = ["desktop", "tauri/custom-protocol"]
 ai-superres = []
 
 [lib]

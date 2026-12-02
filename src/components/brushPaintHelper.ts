@@ -18,11 +18,12 @@ export interface BrushToolSettings {
   feather: number;   // 0..100
   flow: number;      // 1..100
   erase: boolean;
+  refineAlphaMap: boolean;
 }
 
 export const MAX_BRUSH_SEGMENTS = 32;
 export const DEFAULT_BRUSH_TOOL_SETTINGS: Readonly<BrushToolSettings> = Object.freeze({
-  radiusPct: 6, feather: 50, flow: 80, erase: false,
+  radiusPct: 6, feather: 50, flow: 80, erase: false, refineAlphaMap: false,
 });
 
 let currentBrushSettings: BrushToolSettings = { ...DEFAULT_BRUSH_TOOL_SETTINGS };
@@ -40,7 +41,8 @@ export function clampBrushToolSettings(
   const flow = typeof patch.flow === "number" && Number.isFinite(patch.flow)
     ? Math.min(100, Math.max(1, Math.round(patch.flow))) : prev.flow;
   const erase = typeof patch.erase === "boolean" ? patch.erase : prev.erase;
-  return { radiusPct, feather, flow, erase };
+  const refineAlphaMap = typeof patch.refineAlphaMap === "boolean" ? patch.refineAlphaMap : prev.refineAlphaMap;
+  return { radiusPct, feather, flow, erase, refineAlphaMap };
 }
 
 export const getBrushToolSettings = (): BrushToolSettings => currentBrushSettings;
@@ -51,7 +53,8 @@ export function setBrushToolSettings(patch: Partial<BrushToolSettings>): void {
     next.radiusPct === currentBrushSettings.radiusPct &&
     next.feather === currentBrushSettings.feather &&
     next.flow === currentBrushSettings.flow &&
-    next.erase === currentBrushSettings.erase
+    next.erase === currentBrushSettings.erase &&
+    next.refineAlphaMap === currentBrushSettings.refineAlphaMap
   ) return;
   currentBrushSettings = next;
   emitBrushChange();
@@ -76,6 +79,12 @@ export const useBrushToolSettings = (): BrushToolSettings =>
 export const isBrushMask = (
   mask: Pick<MaskLayer, "type"> | { type?: string } | null | undefined
 ): boolean => Boolean(mask && (mask.type as string) === "brush");
+
+export const isBrushPaintActive = (
+  mask: Pick<MaskLayer, "type"> | { type?: string } | null | undefined,
+  settings: Pick<BrushToolSettings, "refineAlphaMap"> = currentBrushSettings
+): boolean =>
+  Boolean(mask && ((mask.type as string) === "brush" || ((mask.type as string) === "alphaMap" && settings.refineAlphaMap)));
 
 export function getMaskBrushStrokes(
   mask: MaskLayer | D11MaskLayer | null | undefined

@@ -429,16 +429,36 @@ fn apply_edits_to_rgb16_inner(
         });
     }
 
-    // Pass 3: Local Adjustment Masks in full f32 precision
+    // Pass 3: Local Adjustment Masks in full f32 precision (with pre-decoded AlphaMaps & stable pre-mask RGB)
     if e.has_active_masks() {
         let aspect = (w as f32) / (h as f32).max(1.0);
-        for mask in &e.masks {
-            if !mask.enabled || mask.adjustments.is_identity() {
-                continue;
-            }
+        let active_masks: Vec<(&crate::models::MaskLayer, Option<masks::DecodedAlphaMap>)> = e
+            .masks
+            .iter()
+            .filter(|m| m.enabled && !m.adjustments.is_identity())
+            .map(|m| {
+                let dec = if m.mask_type == crate::models::MaskType::AlphaMap {
+                    m.alpha_map
+                        .as_ref()
+                        .and_then(masks::DecodedAlphaMap::decode)
+                } else {
+                    None
+                };
+                (m, dec)
+            })
+            .collect();
+        let needs_stable_base = active_masks.len() > 1
+            && active_masks
+                .iter()
+                .skip(1)
+                .any(|(m, _)| masks::mask_reads_pixel_rgb(m));
+        let base_snap = needs_stable_base.then(|| buf.clone());
+        let m_rad = spatial_radius_px(w, h);
+
+        for (mask, decoded) in &active_masks {
             let spatial = mask.adjustments.has_spatial_edits();
             let snap = spatial.then(|| buf.clone());
-            let m_rad = spatial_radius_px(w, h);
+            let base_ref = base_snap.as_deref();
             buf.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
                 let v = (y as f32 + 0.5) * inv_h;
                 let row_off = y * stride;
@@ -447,13 +467,16 @@ fn apply_edits_to_rgb16_inner(
                 for x in 0..w {
                     let i = x * 3;
                     let (r0, g0, b0) = (row[i], row[i + 1], row[i + 2]);
-                    let alpha = masks::evaluate_mask_alpha_with_aspect(
+                    let base_rgb = match base_ref {
+                        Some(bs) => (bs[row_off + i], bs[row_off + i + 1], bs[row_off + i + 2]),
+                        None => (r0, g0, b0),
+                    };
+                    let alpha = masks::evaluate_mask_alpha_cached(
                         mask,
+                        decoded.as_ref(),
                         (x as f32 + 0.5) * inv_w,
                         v,
-                        r0,
-                        g0,
-                        b0,
+                        base_rgb,
                         aspect,
                     );
                     if alpha <= 0.001 {
@@ -477,6 +500,52 @@ fn apply_edits_to_rgb16_inner(
     }
 
     buf.into_par_iter().map(to_u16).collect()
+}
+
+/// Converts a 16-bit RGB buffer to 8-bit `RgbImage` at final encode time using deterministic
+/// sub-LSB triangular-PDF (TPDF) dithering to prevent sky & shadow gradient banding while
+/// preserving exact 0 and 255 endpoints.
+pub fn rgb16_to_rgb8_dithered(rgb16: &[u16], width: u32, height: u32) -> image::RgbImage {
+    let w = width as usize;
+    let h = height as usize;
+    let total = w.saturating_mul(h).saturating_mul(3);
+    let mut out = vec![0u8; total];
+    if total == 0 || rgb16.len() < total {
+        return image::RgbImage::from_raw(width, height, out)
+            .unwrap_or_else(|| image::RgbImage::new(width, height));
+    }
+    const SCALE: f32 = 255.0 / 65_535.0;
+    let stride = w * 3;
+    out.par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let src_row = &rgb16[y * stride..(y + 1) * stride];
+            for x in 0..w {
+                // Deterministic hash for TPDF noise in (-0.5, +0.5) LSB
+                let mut h1 = (x as u32)
+                    .wrapping_mul(374_761_393)
+                    .wrapping_add((y as u32).wrapping_mul(668_265_263));
+                h1 = (h1 ^ (h1 >> 13)).wrapping_mul(1_274_126_177);
+                let u1 = ((h1 ^ (h1 >> 16)) & 0xFFFF) as f32 * (1.0 / 65_536.0);
+                let h2 = h1.wrapping_mul(2_246_822_519).wrapping_add(326_648_991);
+                let u2 = ((h2 ^ (h2 >> 16)) & 0xFFFF) as f32 * (1.0 / 65_536.0);
+                let dither = (u1 - u2) * 0.5;
+
+                let i = x * 3;
+                for c in 0..3 {
+                    let s = src_row[i + c];
+                    dst_row[i + c] = if s == 0 {
+                        0
+                    } else if s == 65_535 {
+                        255
+                    } else {
+                        (s as f32 * SCALE + dither + 0.5).clamp(0.0, 255.0) as u8
+                    };
+                }
+            }
+        });
+    image::RgbImage::from_raw(width, height, out)
+        .unwrap_or_else(|| image::RgbImage::new(width, height))
 }
 
 /// Applies optical lens + geometry + full `f32 -> u16` pipeline directly to a `DynamicImage`,

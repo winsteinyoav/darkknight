@@ -1324,3 +1324,222 @@ fn sprint27_contact_sheet_render_export_and_icc() {
             < 1e-6
     );
 }
+
+#[test]
+fn test_v048_zero_8bit_quantization_16bit_raw_and_dithered_export() {
+    use base64::Engine as _;
+    use darkknight_lib::imaging::{apply_edits_to_dynamic_image_u16, rgb16_to_rgb8_dithered};
+    use darkknight_lib::models::{MaskAdjustments, MaskAlphaMap, MaskLayer, MaskType};
+    use darkknight_lib::raw::demosaic::demosaic_bayer_with_matrix_rgb16;
+    use std::collections::HashSet;
+
+    // 1. 16-bit Bayer RAW demosaic preserves > 500 distinct 16-bit tonal levels (zero 8-bit truncation)
+    let (bw, bh) = (512usize, 16usize);
+    let mut bayer = vec![0.0f32; bw * bh];
+    for y in 0..bh {
+        for x in 0..bw {
+            // Smooth 14-bit ramp from black level (256) to near-white (14000)
+            let t = x as f32 / (bw - 1) as f32;
+            bayer[y * bw + x] = 256.0 + t * 13_744.0;
+        }
+    }
+    let identity_mat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let demosaiced = demosaic_bayer_with_matrix_rgb16(
+        &bayer,
+        bw,
+        bh,
+        None,
+        [256.0; 4],
+        [16383.0; 4],
+        [1.0; 4],
+        identity_mat,
+    )
+    .expect("16-bit Bayer demosaic must succeed");
+    let mut unique_bayer_u16 = HashSet::new();
+    for x in 4..(bw - 4) {
+        unique_bayer_u16.insert(demosaiced.get_pixel(x as u32, 8).0[1]);
+    }
+    assert!(
+        unique_bayer_u16.len() > 400,
+        "16-bit RAW demosaic must preserve > 400 distinct u16 tonal levels (got {})",
+        unique_bayer_u16.len()
+    );
+
+    // 2. End-to-end 16-bit PNG -> HDR16 edit (with AlphaMap mask + stable pre-mask alpha) -> TIFF16 + PNG/JPEG
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+
+    let mut ramp16 = image::ImageBuffer::<Rgb<u16>, Vec<u16>>::new(512, 32);
+    for y in 0..32u32 {
+        for x in 0..512u32 {
+            // Narrow midtone ramp spanning ~1/8 of the tonal range (would have only ~32 levels in 8-bit!)
+            let v = (16_384u32 + x * 16) as u16;
+            ramp16.put_pixel(x, y, Rgb([v, v, v]));
+        }
+    }
+    let src_16 = media_dir.path().join("ramp16.png");
+    DynamicImage::ImageRgb16(ramp16.clone())
+        .save(&src_16)
+        .unwrap();
+    let src_hash = sha256_file(&src_16);
+
+    let photo = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap()
+        .photos
+        .remove(0);
+
+    // Build a left-half AlphaMap mask (16x8) + exposure boost
+    let mut alpha_bytes = vec![0u8; 16 * 8];
+    for y in 0..8 {
+        for x in 0..8 {
+            alpha_bytes[y * 16 + x] = 255;
+        }
+    }
+    let alpha_b64 = base64::engine::general_purpose::STANDARD.encode(&alpha_bytes);
+    let mask = MaskLayer {
+        id: "m-hdr16".to_string(),
+        name: "Auto Subject".to_string(),
+        mask_type: MaskType::AlphaMap,
+        enabled: true,
+        inverted: false,
+        alpha_map: Some(MaskAlphaMap {
+            width: 16,
+            height: 8,
+            data: alpha_b64,
+        }),
+        adjustments: MaskAdjustments {
+            exposure: 0.75,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let edits = EditSettings {
+        exposure: 0.25,
+        masks: vec![mask],
+        ..Default::default()
+    };
+    service
+        .update_photo_edits(&photo.id, edits.clone())
+        .unwrap();
+
+    // Direct HDR16 check: left half boosted by AlphaMap mask relative to unmasked baseline,
+    // and right half matches unmasked baseline exactly
+    let base_edits = EditSettings {
+        exposure: 0.25,
+        ..Default::default()
+    };
+    let (base_buf, _, _) =
+        apply_edits_to_dynamic_image_u16(DynamicImage::ImageRgb16(ramp16.clone()), &base_edits);
+    let (hdr_buf, hw, hh) =
+        apply_edits_to_dynamic_image_u16(DynamicImage::ImageRgb16(ramp16), &edits);
+    assert_eq!((hw, hh), (512, 32));
+    let left_base = base_buf[(16 * 512 + 32) * 3];
+    let left_masked = hdr_buf[(16 * 512 + 32) * 3];
+    let right_base = base_buf[(16 * 512 + 480) * 3];
+    let right_masked = hdr_buf[(16 * 512 + 480) * 3];
+    assert!(
+        left_masked > left_base + 3000,
+        "Left-half AlphaMap +0.75 EV boost ({left_masked}) must strongly exceed unmasked baseline ({left_base})"
+    );
+    assert_eq!(
+        right_masked, right_base,
+        "Unmasked right half ({right_masked}) must equal baseline ({right_base}) exactly"
+    );
+
+    // Export TIFF16 and confirm > 256 unique u16 values survive end-to-end
+    let tiff_out = out_dir.path().join("ramp16_out.tiff");
+    service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Tiff16,
+                quality: 100,
+                output_path: tiff_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("TIFF16 export must succeed");
+    let decoded_tiff16 = image::open(&tiff_out).unwrap().to_rgb16();
+    let mut unique_tiff16 = HashSet::new();
+    for x in 0..512u32 {
+        unique_tiff16.insert(decoded_tiff16.get_pixel(x, 16).0[0]);
+    }
+    assert!(
+        unique_tiff16.len() > 260,
+        "16-bit TIFF export must preserve > 260 distinct u16 tonal levels (got {})",
+        unique_tiff16.len()
+    );
+
+    // Export JPEG & PNG from the 16-bit source (routed via HDR16 -> TPDF dither at final encode)
+    let jpg_out = out_dir.path().join("ramp16_dithered.jpg");
+    let jpg_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 95,
+                output_path: jpg_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("16-bit source JPEG export must succeed");
+    assert_eq!((jpg_res.width, jpg_res.height), (512, 32));
+    assert_eq!(sha256_file(&src_16), src_hash);
+
+    // 3. TPDF dither exact endpoint & sub-LSB accuracy verification
+    let mut dither_in = vec![0u16; 64 * 64 * 3];
+    // Pixel (0,0) = exact black 0, Pixel (1,0) = exact white 65535, rest = 128.5 LSB (33024)
+    let half_lsb: u16 = ((128.5f32 / 255.0) * 65535.0).round() as u16;
+    for px in dither_in.chunks_exact_mut(3) {
+        px.copy_from_slice(&[half_lsb, half_lsb, half_lsb]);
+    }
+    dither_in[0..3].copy_from_slice(&[0, 0, 0]);
+    dither_in[3..6].copy_from_slice(&[65535, 65535, 65535]);
+
+    let dithered = rgb16_to_rgb8_dithered(&dither_in, 64, 64);
+    assert_eq!(
+        dithered.get_pixel(0, 0).0,
+        [0, 0, 0],
+        "Exact black preserved"
+    );
+    assert_eq!(
+        dithered.get_pixel(1, 0).0,
+        [255, 255, 255],
+        "Exact white preserved"
+    );
+    let mut c128 = 0usize;
+    let mut c129 = 0usize;
+    for y in 1..64u32 {
+        for x in 0..64u32 {
+            let v = dithered.get_pixel(x, y).0[0];
+            assert!(
+                v == 128 || v == 129,
+                "TPDF dither around 128.5 LSB must stay within [128, 129], got {v}"
+            );
+            if v == 128 {
+                c128 += 1;
+            } else {
+                c129 += 1;
+            }
+        }
+    }
+    let total = (c128 + c129) as f32;
+    let mean = (c128 as f32 * 128.0 + c129 as f32 * 129.0) / total;
+    assert!(
+        (mean - 128.5).abs() < 0.08,
+        "TPDF dithered mean ({mean:.3}) must accurately reproduce 128.5 sub-LSB tone"
+    );
+}

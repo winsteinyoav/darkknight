@@ -18,9 +18,9 @@ try {
     & npm.cmd run build
     if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
 
-    Write-Host "==> Building standalone Windows desktop binary (Tauri v2 --no-bundle)..." -ForegroundColor Cyan
-    & npx.cmd tauri build --no-bundle
-    if ($LASTEXITCODE -ne 0) { throw "Tauri release build failed" }
+    Write-Host "==> Building standalone Windows desktop binary (Cargo release + embedded Tauri v2 custom-protocol frontend)..." -ForegroundColor Cyan
+    & cargo build --release --manifest-path (Join-Path $RepoRoot "src-tauri\Cargo.toml") --features custom-protocol
+    if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed" }
   }
 
   $ReleaseDir = Join-Path $RepoRoot "src-tauri\target\release"
@@ -28,6 +28,23 @@ try {
   if (-not (Test-Path $ExeSource)) {
     throw "Expected release binary not found at $ExeSource"
   }
+  $ExeSizeMb = [Math]::Round((Get-Item $ExeSource).Length / 1MB, 2)
+  if ($ExeSizeMb -lt 2.0) {
+    throw "Unexpectedly small release binary ($ExeSizeMb MB) — verify frontend dist/ embedding"
+  }
+
+  # Verify PE32+ GUI subsystem (zero CMD console window) and embedded dist/ frontend (not devUrl)
+  $ExeBytes = [System.IO.File]::ReadAllBytes($ExeSource)
+  $PeOffset = [System.BitConverter]::ToUInt32($ExeBytes, 0x3C)
+  $Subsystem = [System.BitConverter]::ToUInt16($ExeBytes, $PeOffset + 24 + 68)
+  if ($Subsystem -ne 2) {
+    throw "Expected Windows GUI subsystem (2) for zero-CMD launch, got $Subsystem"
+  }
+  $AsciiProbe = [System.Text.Encoding]::ASCII.GetString($ExeBytes)
+  if (-not ($AsciiProbe.Contains("assets/index-"))) {
+    throw "Embedded Vite dist/ frontend not found inside DarkKnight.exe (check custom-protocol feature)"
+  }
+  Write-Host "==> Verified DarkKnight.exe: Windows GUI subsystem (no CMD) + embedded dist/ ($ExeSizeMb MB)" -ForegroundColor Green
 
   $OutRoot = Join-Path $RepoRoot "release-dist"
   $StageDir = Join-Path $OutRoot "DarkKnight"

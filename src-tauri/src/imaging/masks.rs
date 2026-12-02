@@ -22,11 +22,7 @@ impl DecodedAlphaMap {
     pub fn decode(map: &MaskAlphaMap) -> Option<Self> {
         let w = map.width as usize;
         let h = map.height as usize;
-        if w < 2
-            || h < 2
-            || w > MAX_ALPHA_MAP_DIM as usize
-            || h > MAX_ALPHA_MAP_DIM as usize
-        {
+        if w < 2 || h < 2 || w > MAX_ALPHA_MAP_DIM as usize || h > MAX_ALPHA_MAP_DIM as usize {
             return None;
         }
         let expected = w.checked_mul(h)?;
@@ -220,7 +216,7 @@ pub fn evaluate_mask_alpha_with_aspect(
 }
 
 #[inline]
-fn evaluate_mask_alpha_cached(
+pub(crate) fn evaluate_mask_alpha_cached(
     mask: &MaskLayer,
     decoded_alpha: Option<&DecodedAlphaMap>,
     u: f32,
@@ -555,7 +551,7 @@ fn apply_spatial_mask(
         });
 }
 
-fn mask_reads_pixel_rgb(m: &MaskLayer) -> bool {
+pub(crate) fn mask_reads_pixel_rgb(m: &MaskLayer) -> bool {
     matches!(m.mask_type, MaskType::Luminance | MaskType::ColorRange)
         || m.intersect.mode != MaskIntersectMode::None
 }

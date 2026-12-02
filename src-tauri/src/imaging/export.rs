@@ -21,10 +21,10 @@ use crate::imaging::metadata_inject::{
     inject_png_metadata_with_iptc,
 };
 use crate::imaging::pipeline::apply_edits_to_image_owned;
-use crate::imaging::pipeline_hdr16::apply_edits_to_dynamic_image_u16;
+use crate::imaging::pipeline_hdr16::{apply_edits_to_dynamic_image_u16, rgb16_to_rgb8_dithered};
 use crate::imaging::watermark::apply_watermark_in_place;
 use crate::imaging::{
-    encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes, normalize_path, open_dynamic_image,
+    encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes, normalize_path, open_dynamic_image_hdr,
     resize_down_only_owned,
 };
 use crate::models::{
@@ -49,9 +49,21 @@ fn render_and_encode_photo(
     source_path: &Path,
     params: &RenderExportParams<'_>,
 ) -> Result<(Vec<u8>, u32, u32), String> {
-    let original = open_dynamic_image(source_path)?;
+    let original = open_dynamic_image_hdr(source_path)?;
 
-    if params.format == ExportFormat::Tiff16 {
+    // End-to-end 16-bit / f32 HDR pipeline (v0.48.0):
+    // Used for ALL Tiff16 exports AND all high-bit-depth sources (RAW .CR3/.DNG/.ARW/.NEF/.RAF/...
+    // and 16-bit TIFF/PNG), ensuring ZERO 8-bit quantization until final JPEG/PNG/WebP encode!
+    let is_high_bit_depth_source = matches!(
+        original,
+        DynamicImage::ImageRgb16(_) | DynamicImage::ImageRgba16(_) | DynamicImage::ImageLuma16(_)
+    );
+    let preserve_alpha_8bit = matches!(
+        original,
+        DynamicImage::ImageRgba8(_) | DynamicImage::ImageLumaA8(_)
+    ) && matches!(params.format, ExportFormat::Png | ExportFormat::Webp);
+
+    if params.format == ExportFormat::Tiff16 || (is_high_bit_depth_source && !preserve_alpha_8bit) {
         let (mut rgb16, mut width, mut height) =
             apply_edits_to_dynamic_image_u16(original, &photo.edits);
         if let Some(edge) = params.max_edge {
@@ -68,7 +80,7 @@ fn render_and_encode_photo(
                     height = resized.height();
                     rgb16 = resized.into_raw();
                 } else {
-                    return Err("TIFF16 resize buffer size mismatch".to_string());
+                    return Err("HDR16 resize buffer size mismatch".to_string());
                 }
             }
         }
@@ -84,17 +96,50 @@ fn render_and_encode_photo(
                 apply_frame_border_u16(&rgb16, width, height, b, ex, photo.iptc.as_ref());
         }
         convert_rgb16_color_space(&mut rgb16, params.color_space);
-        let encoded = encode_tiff16_bytes_with_metadata(
-            &rgb16,
-            width,
-            height,
-            Some(&photo.exif),
-            photo.captured_at.as_deref(),
-            photo.iptc.as_ref(),
-            params.include_exif,
-            params.color_space,
-        )?;
-        return Ok((encoded, width, height));
+        if params.format == ExportFormat::Tiff16 {
+            let encoded = encode_tiff16_bytes_with_metadata(
+                &rgb16,
+                width,
+                height,
+                Some(&photo.exif),
+                photo.captured_at.as_deref(),
+                photo.iptc.as_ref(),
+                params.include_exif,
+                params.color_space,
+            )?;
+            return Ok((encoded, width, height));
+        }
+
+        // Final-stage TPDF-dithered quantization to 8-bit ONLY at final JPEG/PNG/WebP encode!
+        let final_8bit = DynamicImage::ImageRgb8(rgb16_to_rgb8_dithered(&rgb16, width, height));
+        drop(rgb16);
+        let encoded_bytes = match params.format {
+            ExportFormat::Jpeg => {
+                let raw = encode_jpeg_bytes(&final_8bit, params.quality.clamp(1, 100))?;
+                inject_jpeg_metadata_with_iptc(
+                    &raw,
+                    Some(&photo.exif),
+                    photo.captured_at.as_deref(),
+                    photo.iptc.as_ref(),
+                    params.include_exif,
+                    params.color_space,
+                )
+            }
+            ExportFormat::Png => {
+                let raw = encode_png_bytes(&final_8bit)?;
+                inject_png_metadata_with_iptc(
+                    &raw,
+                    Some(&photo.exif),
+                    photo.captured_at.as_deref(),
+                    photo.iptc.as_ref(),
+                    params.include_exif,
+                    params.color_space,
+                )
+            }
+            ExportFormat::Webp => encode_webp_bytes(&final_8bit)?,
+            ExportFormat::Tiff16 => unreachable!("Tiff16 handled above"),
+        };
+        return Ok((encoded_bytes, width, height));
     }
 
     let mut edited = apply_edits_to_image_owned(original, &photo.edits);

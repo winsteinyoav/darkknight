@@ -5,7 +5,7 @@ import {
   BrushPoint,
   buildBrushStrokeSegments,
   getMaskBrushStrokes,
-  isBrushMask,
+  isBrushPaintActive,
   mergeBrushStrokes,
   stepBrushRadius,
   useBrushToolSettings,
@@ -57,7 +57,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const { updateMask } = useDevelop();
   const { showMaskOverlay, setIsMaskDragging } = useViewport();
   const brushSettings = useBrushToolSettings();
-  const isBrushActive = isBrushMask(mask);
+  const isBrushActive = isBrushPaintActive(mask, brushSettings);
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const overlayRectRef = useRef<DOMRect | null>(null);

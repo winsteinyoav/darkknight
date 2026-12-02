@@ -1,4 +1,4 @@
-use image::RgbImage;
+use image::{ImageBuffer, Rgb, RgbImage};
 use rawler::CFA;
 use rayon::prelude::*;
 
@@ -223,6 +223,104 @@ fn render_rgb8<F: Fn(usize, &mut [u8]) + Sync>(
         .for_each(|(y, out)| row_fn(y, out));
     RgbImage::from_raw(w as u32, h as u32, bytes)
         .ok_or_else(|| "Demosaiced RAW buffer error".to_string())
+}
+
+#[inline(always)]
+fn linear_to_srgb_u16(v: f32) -> u16 {
+    (linear_to_srgb(v).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16
+}
+
+#[inline(always)]
+fn write_srgb16(out: &mut [u16], x: usize, mut lin: [f32; 3], mat: &[[f32; 3]; 3], use_mat: bool) {
+    if use_mat {
+        lin = apply_matrix_3x3(mat, lin);
+    }
+    let o = x * 3;
+    out[o] = linear_to_srgb_u16(lin[0]);
+    out[o + 1] = linear_to_srgb_u16(lin[1]);
+    out[o + 2] = linear_to_srgb_u16(lin[2]);
+}
+
+fn render_rgb16<F: Fn(usize, &mut [u16]) + Sync>(
+    w: usize,
+    h: usize,
+    row_fn: F,
+) -> Result<ImageBuffer<Rgb<u16>, Vec<u16>>, String> {
+    let mut buf = vec![0u16; w * h * 3];
+    buf.par_chunks_mut(w * 3)
+        .enumerate()
+        .for_each(|(y, out)| row_fn(y, out));
+    ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(w as u32, h as u32, buf)
+        .ok_or_else(|| "Demosaiced 16-bit RAW buffer error".to_string())
+}
+
+/// Full 16-bit RAW Bayer pipeline (v0.48.0): fused `rayon`-parallel 5×5 MHC demosaic +
+/// Pre-WB Highlight Magenta Recovery + 3×3 Color Matrix + exact linear-to-sRGB `u16` (ZERO 8-bit truncation!).
+#[allow(clippy::too_many_arguments)]
+pub fn demosaic_bayer_with_matrix_rgb16(
+    samples: &[f32],
+    w: usize,
+    h: usize,
+    cfa: Option<&CFA>,
+    bl: [f32; 4],
+    wl: [f32; 4],
+    wb_coeffs: [f32; 4],
+    cam_to_srgb: [[f32; 3]; 3],
+) -> Result<ImageBuffer<Rgb<u16>, Vec<u16>>, String> {
+    let active = cfa.filter(|c| c.width > 0 && c.height > 0);
+    let mosaic = normalize_mosaic(samples, w, h, active, bl, wl)?;
+    let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
+    let Some(cfa) = active else {
+        return render_rgb16(w, h, |y, out| {
+            for x in 0..w {
+                let v = linear_to_srgb_u16(mosaic[y * w + x]);
+                out[x * 3..x * 3 + 3].copy_from_slice(&[v, v, v]);
+            }
+        });
+    };
+    let Some(pat) = bayer_2x2(cfa) else {
+        let mut norm = mosaic.to_vec();
+        norm.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = (*v * wb[cfa.color_at(y, x).min(3)]).clamp(0.0, 1.0);
+            }
+        });
+        let (w_max, h_max) = (w - 1, h - 1);
+        return render_rgb16(w, h, |y, out| {
+            for x in 0..w {
+                let (own, own_val) = (cfa_rgb(cfa.color_at(y, x)), norm[y * w + x]);
+                let (mut sums, mut cnts) = ([0.0_f32; 3], [0_u32; 3]);
+                for ny in y.saturating_sub(1)..=(y + 1).min(h_max) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(w_max) {
+                        let c = cfa_rgb(cfa.color_at(ny, nx));
+                        sums[c] += norm[ny * w + nx];
+                        cnts[c] += 1;
+                    }
+                }
+                let lin = [0, 1, 2].map(|c| {
+                    if c == own {
+                        own_val
+                    } else if cnts[c] > 0 {
+                        sums[c] / cnts[c] as f32
+                    } else {
+                        own_val
+                    }
+                });
+                write_srgb16(out, x, lin, &cam_to_srgb, use_mat);
+            }
+        });
+    };
+    render_rgb16(w, h, |y, out| {
+        mhc_row(&mosaic, w, h, &pat, y, |x, cam_rgb| {
+            write_srgb16(
+                out,
+                x,
+                recover_highlight_pixel(cam_rgb, wb),
+                &cam_to_srgb,
+                use_mat,
+            );
+        });
+    })
 }
 
 /// `rayon`-parallel 5×5 Malvar–He–Cutler (MHC) Bayer demosaicing returning unclamped linear camera RGB.

@@ -156,7 +156,9 @@ pub use pipeline::{
     grain_cell_size_px, hsl_to_rgb, rgb_to_hsl, sharpness_radius_px, spatial_radius_px,
     texture_radii_px,
 };
-pub use pipeline_hdr16::{apply_edits_to_dynamic_image_u16, apply_edits_to_rgb16};
+pub use pipeline_hdr16::{
+    apply_edits_to_dynamic_image_u16, apply_edits_to_rgb16, rgb16_to_rgb8_dithered,
+};
 pub use split_toning::apply_color_grading_3way;
 pub use super_res::{
     plan_tiles, raised_cosine_weight, upscale_image_super_res, upscale_image_super_res_with_tiling,
@@ -229,6 +231,16 @@ pub(crate) fn open_dynamic_image(path: &Path) -> Result<DynamicImage, String> {
         .map_err(|e| format!("Failed to detect format for '{}': {}", path.display(), e))?
         .decode()
         .map_err(|e| format!("Failed to decode image '{}': {}", path.display(), e))
+}
+
+/// High-precision 16-bit image loader (v0.48.0): decodes camera RAW files directly into
+/// 16-bit `DynamicImage::ImageRgb16` (zero 8-bit truncation!) and preserves native 16-bit
+/// TIFF/PNG inputs for end-to-end 16-bit / f32 linear RGB export.
+pub fn open_dynamic_image_hdr(path: &Path) -> Result<DynamicImage, String> {
+    if raw::is_raw_path(path) {
+        return raw::decode_raw_image_u16(path);
+    }
+    open_dynamic_image(path)
 }
 
 /// Fast preview-resolution image loader for SDK metrics, fingerprinting, auto-adjust, and small
