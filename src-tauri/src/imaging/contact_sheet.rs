@@ -281,6 +281,9 @@ pub fn export_contact_sheet_to_file(
             inject_png_metadata_with_color_space(&raw, None, None, false, ExportColorSpace::Srgb)
         }
         ExportFormat::Webp => encode_webp_bytes(&dyn_img)?,
+        ExportFormat::Avif => {
+            encode_image_for_format(&dyn_img, ExportFormat::Avif, options.quality.clamp(1, 100))?
+        }
         ExportFormat::Tiff16 => encode_image_for_format(&dyn_img, ExportFormat::Tiff16, 100)?,
     };
 

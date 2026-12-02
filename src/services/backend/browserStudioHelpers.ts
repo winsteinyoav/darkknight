@@ -155,6 +155,7 @@ export function createBrowserStudioHelperMethods(
       const format: ExportFormat =
         input.format === "png" ||
         input.format === "webp" ||
+        input.format === "avif" ||
         input.format === "tiff16"
           ? input.format
           : "jpeg";

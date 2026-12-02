@@ -188,9 +188,10 @@ export function hasColorGradingEdits(
 
 export function getFormatExtension(
   format: BatchExportFormat
-): "jpg" | "png" | "webp" | "tif" {
+): "jpg" | "png" | "webp" | "avif" | "tif" {
   if (format === "png") return "png";
   if (format === "webp") return "webp";
+  if (format === "avif") return "avif";
   if (format === "tiff16") return "tif";
   return "jpg";
 }

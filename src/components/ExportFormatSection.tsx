@@ -43,6 +43,11 @@ const FORMAT_OPTIONS: ReadonlyArray<{
   { value: "png", label: "PNG" },
   { value: "webp", label: "WebP" },
   {
+    value: "avif",
+    label: "AVIF",
+    title: "Modern AV1 image format — high perceptual quality at small file sizes",
+  },
+  {
     value: "tiff16",
     label: "TIFF 16-bit",
     title: "Uncompressed 16-bit RGB TIFF with embedded sRGB ICC profile",
@@ -67,11 +72,12 @@ export const ExportFormatSection: React.FC<ExportFormatSectionProps> = ({
   outputSharpening, disabled, onFormatChange, onColorSpaceChange,
   onQualityChange, onOutputSharpeningChange,
 }) => {
-  const isLossy = format === "jpeg" || format === "webp";
+  const isLossy = format === "jpeg" || format === "webp" || format === "avif";
   const singleDims = computeResizedDims(primaryWidth, primaryHeight, effectiveMaxEdge);
   const validBatchThumbs = previewThumbs.filter((t) => Boolean(t.url?.trim()));
   const qualityLabel =
     format === "webp" ? "WebP Quality"
+    : format === "avif" ? "AVIF Quality"
     : format === "jpeg" ? "JPEG Quality"
     : format === "tiff16" ? "Bit Depth" : "Compression";
 

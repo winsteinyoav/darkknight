@@ -89,7 +89,7 @@ macro_rules! impl_export_builders {
 
 impl ExportConfig {
     impl_export_builders!(
-        ctors: [jpeg, ExportFormat::Jpeg], [png, ExportFormat::Png], [webp, ExportFormat::Webp], [tiff16, ExportFormat::Tiff16];
+        ctors: [jpeg, ExportFormat::Jpeg], [png, ExportFormat::Png], [webp, ExportFormat::Webp], [avif, ExportFormat::Avif], [tiff16, ExportFormat::Tiff16];
         opts: [with_output_sharpening, output_sharpening, OutputSharpeningOptions], [with_watermark, watermark, ExportWatermark], [with_border, border, ExportBorderOptions];
         vals: [with_color_space, color_space, ExportColorSpace], [with_include_exif, include_exif, bool]
     );

@@ -1,7 +1,7 @@
 {
   "name": "darkknight",
   "private": true,
-  "version": "0.48.0",
+  "version": "0.49.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -22,7 +22,7 @@
     "bench": "vitest run --config vitest.perf.config.ts",
     "test:perf:cpu": "vitest run --config vitest.perf.config.ts",
     "test:perf:browser": "playwright test --config playwright.perf.config.ts",
-    "test:perf": "npm.cmd run test:perf:cpu && npm.cmd run test:perf:browser"
+    "test:perf": "npm run test:perf:cpu && npm run test:perf:browser"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

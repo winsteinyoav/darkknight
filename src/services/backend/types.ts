@@ -279,6 +279,7 @@ export function cloneExportPreset(preset: ExportPresetRecord): ExportPresetRecor
   const format: ExportFormat =
     preset.format === "png" ||
     preset.format === "webp" ||
+    preset.format === "avif" ||
     preset.format === "tiff16"
       ? preset.format
       : "jpeg";

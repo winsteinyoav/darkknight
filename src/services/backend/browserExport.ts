@@ -19,6 +19,7 @@ import { BackendService, loadDemoGalleryModule, resolveDemoSpecId } from "./type
 function getExportExt(format: ExportFormat): string {
   if (format === "png") return "png";
   if (format === "webp") return "webp";
+  if (format === "avif") return "avif";
   if (format === "tiff16") return "tif";
   return "jpg";
 }
@@ -199,7 +200,9 @@ async function encodeRgbaWithWatermark(
       ? "image/png"
       : format === "webp"
         ? "image/webp"
-        : "image/jpeg";
+        : format === "avif"
+          ? "image/avif"
+          : "image/jpeg";
   const clampedQuality = Math.min(1, Math.max(0.01, quality / 100));
   const qualityArg = format === "png" ? undefined : clampedQuality;
   const encode = (m: string, q?: number) =>
@@ -208,7 +211,7 @@ async function encodeRgbaWithWatermark(
     );
 
   let blob = await encode(mime, qualityArg);
-  if (!blob && format === "webp") {
+  if (!blob && (format === "webp" || format === "avif")) {
     blob = await encode("image/jpeg", clampedQuality);
   }
   return blob ? { blob, width: outW, height: outH } : null;

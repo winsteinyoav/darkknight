@@ -1543,3 +1543,121 @@ fn test_v048_zero_8bit_quantization_16bit_raw_and_dithered_export() {
         "TPDF dithered mean ({mean:.3}) must accurately reproduce 128.5 sub-LSB tone"
     );
 }
+
+#[test]
+fn test_v049_hdr16_spot_removal_parity_and_avif_export() {
+    use darkknight_lib::imaging::apply_edits_to_dynamic_image_u16;
+    use darkknight_lib::models::{SpotMode, SpotRemoval};
+
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+
+    // Create a 16-bit uniform sky (rgb16 = 45000) with a dark sensor dust blotch at center (0.5, 0.5)
+    let mut img16 = image::ImageBuffer::<Rgb<u16>, Vec<u16>>::from_pixel(
+        128,
+        128,
+        Rgb([45_000, 46_000, 48_000]),
+    );
+    for y in 58..70u32 {
+        for x in 58..70u32 {
+            img16.put_pixel(x, y, Rgb([4_000, 4_000, 4_000]));
+        }
+    }
+    let src_path = media_dir.path().join("sensor_dust_16bit.png");
+    DynamicImage::ImageRgb16(img16.clone())
+        .save(&src_path)
+        .unwrap();
+    let src_hash = sha256_file(&src_path);
+
+    let photo = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap()
+        .photos
+        .remove(0);
+
+    let spot = SpotRemoval {
+        id: "dust-1".to_string(),
+        mode: SpotMode::Heal,
+        target_x: 0.5,
+        target_y: 0.5,
+        source_x: 0.2,
+        source_y: 0.2,
+        radius: 0.08,
+        feather: 25.0,
+        opacity: 100.0,
+    };
+    let edits = EditSettings {
+        spots: vec![spot],
+        ..Default::default()
+    };
+    service
+        .update_photo_edits(&photo.id, edits.clone())
+        .unwrap();
+
+    // 1. Direct HDR16 pipeline removes the dust blotch completely
+    let (hdr_out, w, h) = apply_edits_to_dynamic_image_u16(DynamicImage::ImageRgb16(img16), &edits);
+    assert_eq!((w, h), (128, 128));
+    let center_r = hdr_out[(64 * 128 + 64) * 3];
+    assert!(
+        center_r > 40_000,
+        "HDR16 Spot Heal must remove dark dust blotch (expected > 40000, got {center_r})"
+    );
+
+    // 2. TIFF16 export preserves the spot heal
+    let tiff_out = out_dir.path().join("healed_16bit.tif");
+    service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Tiff16,
+                quality: 100,
+                output_path: tiff_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("TIFF16 spot export must succeed");
+    let decoded_tif = image::open(&tiff_out).unwrap().to_rgb16();
+    assert!(
+        decoded_tif.get_pixel(64, 64).0[0] > 40_000,
+        "Exported TIFF16 must reflect healed spot"
+    );
+
+    // 3. Pure-Rust AVIF export from 16-bit source emits valid ISO BMFF ftyp/avif container
+    let avif_out = out_dir.path().join("healed.avif");
+    let avif_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Avif,
+                quality: 80,
+                output_path: avif_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("AVIF export must succeed");
+    assert_eq!(avif_res.format, ExportFormat::Avif);
+    assert_eq!((avif_res.width, avif_res.height), (128, 128));
+    assert!(avif_res.file_size > 100);
+    let avif_bytes = fs::read(&avif_out).unwrap();
+    assert_eq!(
+        &avif_bytes[4..8],
+        b"ftyp",
+        "AVIF must start with ISO BMFF ftyp box"
+    );
+    assert!(
+        avif_bytes[8..32].windows(4).any(|w| w == b"avif"),
+        "AVIF ftyp box must declare avif brand"
+    );
+    assert_eq!(sha256_file(&src_path), src_hash);
+}

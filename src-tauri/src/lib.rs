@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(feature = "desktop")]
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 #[cfg(feature = "desktop")]
 use crate::commands::{AppState, CatalogService};
@@ -97,10 +97,43 @@ async fn merge_hdr_bracket(
         .map_err(|e| format!("Merge HDR bracket task failed: {}", e))?
 }
 
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+fn install_macos_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::menu::{MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
+    // Keep standard App + Cut/Copy/Paste Edit menu items while intentionally omitting
+    // Undo/Redo/SelectAll predefined accelerators so Cmd+Z / Cmd+Shift+Z / Cmd+A reach
+    // DarkKnight's WKWebView shortcut handler cleanly.
+    let app_menu = SubmenuBuilder::new(app, "DarkKnight")
+        .item(&PredefinedMenuItem::about(app, None, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, None)?)
+        .item(&PredefinedMenuItem::hide_others(app, None)?)
+        .item(&PredefinedMenuItem::show_all(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(app, None)?)
+        .build()?;
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .build()?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::close_window(app, None)?)
+        .build()?;
+    let menu = MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&edit_menu)
+        .item(&window_menu)
+        .build()?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app
@@ -116,6 +149,10 @@ pub fn run() {
 
             app.manage(AppState(Arc::new(service)));
             app.manage(CloseFlushState::default());
+
+            #[cfg(target_os = "macos")]
+            install_macos_menu(app)?;
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -194,6 +231,38 @@ pub fn run() {
             commands::auto_stack_by_capture_time,
             merge_hdr_bracket,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running DarkKnight Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building DarkKnight Tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            // Ensure Cmd+Q on macOS (or programmatic app exit) triggers the same
+            // flush-before-close handshake as clicking the window close button.
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let flush_state = app_handle.state::<CloseFlushState>();
+                match flush_state.begin_close_flush() {
+                    CloseFlushAction::AllowImmediateClose => {}
+                    CloseFlushAction::AlreadyFlushing => {
+                        api.prevent_exit();
+                    }
+                    CloseFlushAction::StartFlush => {
+                        api.prevent_exit();
+                        if window.emit(FLUSH_BEFORE_CLOSE_EVENT, ()).is_err() {
+                            flush_state.force_allow_close();
+                            app_handle.exit(0);
+                            return;
+                        }
+                        let handle_clone = app_handle.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(CLOSE_FLUSH_TIMEOUT_MS));
+                            let state = handle_clone.state::<CloseFlushState>();
+                            if state.expire_timeout() {
+                                handle_clone.exit(0);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    });
 }

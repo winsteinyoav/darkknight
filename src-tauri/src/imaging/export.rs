@@ -24,8 +24,8 @@ use crate::imaging::pipeline::apply_edits_to_image_owned;
 use crate::imaging::pipeline_hdr16::{apply_edits_to_dynamic_image_u16, rgb16_to_rgb8_dithered};
 use crate::imaging::watermark::apply_watermark_in_place;
 use crate::imaging::{
-    encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes, normalize_path, open_dynamic_image_hdr,
-    resize_down_only_owned,
+    encode_avif_bytes, encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes, normalize_path,
+    open_dynamic_image_hdr, resize_down_only_owned,
 };
 use crate::models::{
     BatchExportItemResult, BatchExportOptions, BatchExportResult, ExportBorderOptions,
@@ -137,6 +137,7 @@ fn render_and_encode_photo(
                 )
             }
             ExportFormat::Webp => encode_webp_bytes(&final_8bit)?,
+            ExportFormat::Avif => encode_avif_bytes(&final_8bit, params.quality.clamp(1, 100))?,
             ExportFormat::Tiff16 => unreachable!("Tiff16 handled above"),
         };
         return Ok((encoded_bytes, width, height));
@@ -185,6 +186,7 @@ fn render_and_encode_photo(
             )
         }
         ExportFormat::Webp => encode_webp_bytes(&edited)?,
+        ExportFormat::Avif => encode_avif_bytes(&edited, params.quality.clamp(1, 100))?,
         ExportFormat::Tiff16 => unreachable!("Tiff16 handled above"),
     };
     drop(edited);

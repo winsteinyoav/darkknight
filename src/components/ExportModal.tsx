@@ -45,7 +45,7 @@ export const ExportModal: React.FC = () => {
 
   if (!exportModalOpen || !selectedPhoto) return null;
 
-  const isLossy = format === "jpeg" || format === "webp";
+  const isLossy = format === "jpeg" || format === "webp" || format === "avif";
 
   const handleFormatChange = (nextFormat: ExportFormat) => {
     setFormat(nextFormat);
@@ -168,6 +168,14 @@ export const ExportModal: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  data-testid="export-format-avif"
+                  className={`format-option-btn ${format === "avif" ? "is-active" : ""}`}
+                  onClick={() => handleFormatChange("avif")}
+                >
+                  AVIF
+                </button>
+                <button
+                  type="button"
                   data-testid="export-format-tiff16"
                   className={`format-option-btn ${format === "tiff16" ? "is-active" : ""}`}
                   onClick={() => handleFormatChange("tiff16")}
@@ -185,11 +193,13 @@ export const ExportModal: React.FC = () => {
                 >
                   {format === "webp"
                     ? "WebP Quality"
-                    : format === "jpeg"
-                      ? "JPEG Quality"
-                      : format === "tiff16"
-                        ? "Bit Depth"
-                        : "Compression"}
+                    : format === "avif"
+                      ? "AVIF Quality"
+                      : format === "jpeg"
+                        ? "JPEG Quality"
+                        : format === "tiff16"
+                          ? "Bit Depth"
+                          : "Compression"}
                 </label>
                 <span className="tabular-nums form-value">
                   {isLossy

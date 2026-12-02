@@ -267,24 +267,36 @@ export function createTauriClient(
     ): Promise<string | null> {
       const { save } = await import("@tauri-apps/plugin-dialog");
       const ext =
-        format === "png" ? "png" : format === "webp" ? "webp" : format === "tiff16" ? "tif" : "jpg";
+        format === "png"
+          ? "png"
+          : format === "webp"
+            ? "webp"
+            : format === "avif"
+              ? "avif"
+              : format === "tiff16"
+                ? "tif"
+                : "jpg";
       const base = defaultFileName.replace(/\.[^.]+$/, "");
       const filterName =
         format === "png"
           ? "PNG Image"
           : format === "webp"
             ? "WebP Image"
-            : format === "tiff16"
-              ? "16-Bit TIFF Image"
-              : "JPEG Image";
+            : format === "avif"
+              ? "AVIF Image"
+              : format === "tiff16"
+                ? "16-Bit TIFF Image"
+                : "JPEG Image";
       const filterExts =
         format === "png"
           ? ["png"]
           : format === "webp"
             ? ["webp"]
-            : format === "tiff16"
-              ? ["tif", "tiff"]
-              : ["jpg", "jpeg"];
+            : format === "avif"
+              ? ["avif"]
+              : format === "tiff16"
+                ? ["tif", "tiff"]
+                : ["jpg", "jpeg"];
       const chosen = await save({
         title: "Export Edited Photo",
         defaultPath: `${base}_edited.${ext}`,

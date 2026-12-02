@@ -109,9 +109,9 @@
   color: var(--text-primary, #e0e0e0);
 }
 
-/* Pro Export UI: 4-Column Format Grid & EXIF/ICC Metadata Toggle */
+/* Pro Export UI: Responsive Multi-Column Format Grid & EXIF/ICC Metadata Toggle */
 .format-toggle-row-4 {
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
 }
 .export-metadata-field {
   gap: 4px;

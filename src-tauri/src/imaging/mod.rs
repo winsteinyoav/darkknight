@@ -39,6 +39,7 @@ pub mod watermark;
 use std::fs;
 use std::path::Path;
 
+use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
@@ -315,6 +316,31 @@ pub(crate) fn encode_webp_bytes(img: &DynamicImage) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+pub(crate) fn encode_avif_bytes(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    // Speed 6 balances fast pure-Rust rav1e encoding with high perceptual quality.
+    let encoder = AvifEncoder::new_with_speed_quality(&mut buf, 6, quality.clamp(1, 100));
+    match img {
+        DynamicImage::ImageRgb8(rgb) => rgb
+            .write_with_encoder(encoder)
+            .map_err(|e| format!("Failed to encode AVIF: {}", e))?,
+        DynamicImage::ImageRgba8(rgba) => rgba
+            .write_with_encoder(encoder)
+            .map_err(|e| format!("Failed to encode AVIF: {}", e))?,
+        _ if img.color().has_alpha() => {
+            let rgba = img.to_rgba8();
+            rgba.write_with_encoder(encoder)
+                .map_err(|e| format!("Failed to encode AVIF: {}", e))?;
+        }
+        _ => {
+            let rgb = img.to_rgb8();
+            rgb.write_with_encoder(encoder)
+                .map_err(|e| format!("Failed to encode AVIF: {}", e))?;
+        }
+    }
+    Ok(buf)
+}
+
 pub fn encode_image_for_format(
     img: &DynamicImage,
     format: ExportFormat,
@@ -324,6 +350,7 @@ pub fn encode_image_for_format(
         ExportFormat::Jpeg => encode_jpeg_bytes(img, quality.clamp(1, 100)),
         ExportFormat::Png => encode_png_bytes(img),
         ExportFormat::Webp => encode_webp_bytes(img),
+        ExportFormat::Avif => encode_avif_bytes(img, quality.clamp(1, 100)),
         ExportFormat::Tiff16 => {
             let rgb16 = img.to_rgb16();
             let (w, h) = rgb16.dimensions();

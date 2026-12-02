@@ -11,7 +11,9 @@ use crate::imaging::halation;
 use crate::imaging::lens_hdr;
 use crate::imaging::lut3d::{apply_lut3d_pixel, resolve_active_lut3d};
 use crate::imaging::masks;
-use crate::imaging::mastery::{build_point_curve_luts, CalibrationPrecomp};
+use crate::imaging::mastery::{
+    apply_spots_in_place_f32, build_point_curve_luts, CalibrationPrecomp,
+};
 use crate::imaging::pipeline::{
     apply_grain_px, apply_texture_px, apply_vignette_px, grain_cell_size_px, sharpness_radius_px,
     spatial_radius_px, texture_radii_px,
@@ -89,6 +91,7 @@ fn has_rgb16_pixel_stages(e: &EditSettings, include_lens: bool) -> bool {
         || e.has_halation_edits()
         || e.has_active_denoise()
         || e.has_detail_edits()
+        || e.has_spot_edits()
         || e.has_active_masks()
 }
 
@@ -225,6 +228,11 @@ fn apply_edits_to_rgb16_inner(
     // Pre-grade optical lens corrections (distortion + CA warp, optical/legacy vignette, defringe) in full f32
     if !lens_done && e.has_lens_edits() {
         lens_hdr::apply_lens_corrections_f32(&mut buf, w, h, e);
+    }
+
+    // Pass 0 (v0.49.0): Spot Removal (Heal & Clone) in full f32 precision for RAW & 16-bit exports
+    if e.has_spot_edits() {
+        apply_spots_in_place_f32(&mut buf, w, h, &e.spots);
     }
 
     // Pass 1 (Stage B/C/D): Camera Profile -> Extended HDR Basic & C1 Shoulder ->

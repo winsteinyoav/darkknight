@@ -215,6 +215,7 @@ pub(crate) fn format_extension(format: ExportFormat) -> &'static str {
         ExportFormat::Jpeg => "jpg",
         ExportFormat::Png => "png",
         ExportFormat::Webp => "webp",
+        ExportFormat::Avif => "avif",
         ExportFormat::Tiff16 => "tif",
     }
 }

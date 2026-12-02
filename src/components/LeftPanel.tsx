@@ -466,7 +466,7 @@ export const LeftPanel: React.FC = () => {
             <span>Compare / Survey View</span>
           </div>
           <div className="shortcut-hint-row">
-            <kbd>Ctrl+&apos;</kbd>
+            <kbd>{typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "Cmd+'" : "Ctrl+'"}</kbd>
             <span>Virtual Copy</span>
           </div>
           <div className="shortcut-hint-row">

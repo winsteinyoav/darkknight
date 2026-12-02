@@ -210,7 +210,7 @@ export const HistorySnapshotsPanel: React.FC = () => {
               className="accordion-action-btn"
               disabled={!canUndo}
               onClick={undo}
-              title="Undo (Ctrl+Z)"
+              title={typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "Undo (Cmd+Z)" : "Undo (Ctrl+Z)"}
               aria-label="Undo"
             >
               <Undo2 size={12} />
@@ -221,7 +221,7 @@ export const HistorySnapshotsPanel: React.FC = () => {
               className="accordion-action-btn"
               disabled={!canRedo}
               onClick={redo}
-              title="Redo (Ctrl+Shift+Z)"
+              title={typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "Redo (Cmd+Shift+Z)" : "Redo (Ctrl+Shift+Z)"}
               aria-label="Redo"
             >
               <Redo2 size={12} />

@@ -5,7 +5,7 @@ import type {
   OutputSharpeningOptions,
 } from "./ipc";
 
-export type ExportFormat = "jpeg" | "png" | "webp" | "tiff16";
+export type ExportFormat = "jpeg" | "png" | "webp" | "avif" | "tiff16";
 
 export type WatermarkPosition =
   | "top-left"

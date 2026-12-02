@@ -1,0 +1,160 @@
+name: Release Portable macOS Universal App Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package and publish (defaults to package.json version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-universal:
+    name: Build & Publish macOS Universal (Apple Silicon + Intel) Bundle
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain (ARM64 + x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Resolve release version tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VER=$(node -p "require('./package.json').version")
+            TAG="v${VER}"
+          fi
+          VER_NUM="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER_NUM}" >> "$GITHUB_OUTPUT"
+          echo "Packaging DarkKnight macOS Universal release: ${TAG}"
+
+      - name: Build production frontend (Vite)
+        run: npm run build
+
+      - name: Build Apple Silicon & Intel release binaries (embedded Tauri v2 custom-protocol frontend)
+        shell: bash
+        run: |
+          cargo build --release --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --features custom-protocol
+          cargo build --release --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin --features custom-protocol
+
+      - name: Assemble signed Universal DarkKnight.app and package zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          OUT_DIR="release-dist-macos"
+          APP_DIR="${OUT_DIR}/DarkKnight.app"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+
+          # Combine ARM64 + x86_64 Mach-O binaries into one Universal executable
+          lipo -create \
+            src-tauri/target/aarch64-apple-darwin/release/darkknight \
+            src-tauri/target/x86_64-apple-darwin/release/darkknight \
+            -output "${APP_DIR}/Contents/MacOS/DarkKnight"
+          chmod +x "${APP_DIR}/Contents/MacOS/DarkKnight"
+          lipo -info "${APP_DIR}/Contents/MacOS/DarkKnight"
+
+          # Verify embedded Vite frontend inside universal binary
+          if ! strings "${APP_DIR}/Contents/MacOS/DarkKnight" | grep -q "assets/index-"; then
+            echo "ERROR: Embedded Vite dist/ frontend not found in Universal binary!"
+            exit 1
+          fi
+
+          cp src-tauri/icons/icon.icns "${APP_DIR}/Contents/Resources/icon.icns"
+
+          node -e "
+            const fs = require('fs');
+            const ver = process.env.VER;
+            const plist = [
+              '<?xml version=\"1.0\" encoding=\"UTF-8\"?>',
+              '<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">',
+              '<plist version=\"1.0\"><dict>',
+              '  <key>CFBundleDevelopmentRegion</key><string>en</string>',
+              '  <key>CFBundleDisplayName</key><string>DarkKnight</string>',
+              '  <key>CFBundleExecutable</key><string>DarkKnight</string>',
+              '  <key>CFBundleIconFile</key><string>icon.icns</string>',
+              '  <key>CFBundleIdentifier</key><string>com.darkknight.app</string>',
+              '  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>',
+              '  <key>CFBundleName</key><string>DarkKnight</string>',
+              '  <key>CFBundlePackageType</key><string>APPL</string>',
+              '  <key>CFBundleShortVersionString</key><string>' + ver + '</string>',
+              '  <key>CFBundleVersion</key><string>' + ver + '</string>',
+              '  <key>LSMinimumSystemVersion</key><string>12.0</string>',
+              '  <key>NSHighResolutionCapable</key><true/>',
+              '  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>',
+              '</dict></plist>',
+            ].join('\n');
+            fs.writeFileSync(process.env.PLIST_PATH, plist + '\n', 'utf8');
+          " VER="${VER}" PLIST_PATH="${APP_DIR}/Contents/Info.plist"
+
+          # Ad-hoc sign so Apple Silicon executes cleanly without SIGKILL
+          codesign --force --deep --sign - "${APP_DIR}"
+          codesign --verify --deep --strict "${APP_DIR}"
+
+          ZIP_NAME="DarkKnight-${TAG}-macos-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${OUT_DIR}/${ZIP_NAME}"
+          (cd "${OUT_DIR}" && shasum -a 256 "${ZIP_NAME}" > "SHA256SUMS-macos.txt")
+          ls -lh "${OUT_DIR}/${ZIP_NAME}" "${OUT_DIR}/SHA256SUMS-macos.txt"
+
+      - name: Upload macOS Universal bundle to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP="release-dist-macos/DarkKnight-${TAG}-macos-universal.zip"
+          SUMS="release-dist-macos/SHA256SUMS-macos.txt"
+          NOTES="## DarkKnight ${TAG} — Portable Desktop Releases (Windows x64 & macOS Universal)
+
+          **Zero installer. Extract & double-click.**
+
+          ### Windows 10 / 11 (x64)
+          1. Download \`DarkKnight-${TAG}-windows-x64-portable.zip\`, right-click -> **Extract All...**
+          2. Double-click \`DarkKnight.exe\` (no CMD window, no browser).
+
+          ### macOS 12+ (Apple Silicon & Intel Universal)
+          1. Download \`DarkKnight-${TAG}-macos-universal.zip\` and double-click to extract \`DarkKnight.app\`.
+          2. Because this open-source release is ad-hoc signed (not Apple-notarized), macOS may block the first launch; run once in Terminal:
+             \`\`\`bash
+             xattr -cr ~/Downloads/DarkKnight.app
+             \`\`\`
+             Then double-click \`DarkKnight.app\` (or drag it into \`/Applications\`)."
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP}" "${SUMS}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP}" "${SUMS}" --title "DarkKnight ${TAG} (Windows & macOS Portable)" --notes "${NOTES}"
+          fi

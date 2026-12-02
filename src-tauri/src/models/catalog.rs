@@ -295,6 +295,7 @@ pub enum ExportFormat {
     Jpeg,
     Png,
     Webp,
+    Avif,
     Tiff16,
 }
 
@@ -304,6 +305,7 @@ impl ExportFormat {
             ExportFormat::Jpeg => "jpeg",
             ExportFormat::Png => "png",
             ExportFormat::Webp => "webp",
+            ExportFormat::Avif => "avif",
             ExportFormat::Tiff16 => "tiff16",
         }
     }
@@ -312,6 +314,7 @@ impl ExportFormat {
         match s.to_ascii_lowercase().as_str() {
             "png" => ExportFormat::Png,
             "webp" => ExportFormat::Webp,
+            "avif" => ExportFormat::Avif,
             "tiff16" | "tiff" | "tif" => ExportFormat::Tiff16,
             _ => ExportFormat::Jpeg,
         }

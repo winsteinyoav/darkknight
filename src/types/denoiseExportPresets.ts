@@ -98,6 +98,7 @@ export const VALID_EXPORT_FORMATS: ReadonlySet<string> = new Set([
   "jpeg",
   "png",
   "webp",
+  "avif",
   "tiff16",
 ]);
 
