@@ -121,55 +121,15 @@ jobs:
             npx playwright install-deps chromium
           fi
 
-      - name: Run Playwright headless Chromium E2E (Import/Develop Resilience & WebGL2 Parity)
+      - name: Run Playwright headless Chromium E2E (Import/Develop Resilience, Release Regression & WebGL2 Parity)
         shell: bash
         run: |
-          cat <<'EOF' > "$RUNNER_TEMP/playwright.ci.config.mjs"
-          import path from "node:path";
-
-          export default {
-            testDir: path.resolve(process.cwd(), "tests/e2e"),
-            timeout: 45_000,
-            expect: {
-              timeout: 10_000,
-            },
-            fullyParallel: true,
-            workers: 2,
-            retries: 0,
-            reporter: [["list"]],
-            use: {
-              baseURL: "http://127.0.0.1:1420",
-              viewport: { width: 1440, height: 900 },
-              headless: true,
-              launchOptions: {
-                args: [
-                  "--no-sandbox",
-                  "--disable-gpu-sandbox",
-                  "--use-gl=angle",
-                  "--use-angle=swiftshader",
-                  "--enable-unsafe-swiftshader",
-                  "--enable-webgl",
-                  "--ignore-gpu-blocklist",
-                ],
-              },
-              trace: "retain-on-failure",
-            },
-            webServer: {
-              command: "npm run preview -- --host 127.0.0.1 --port 1420 --strictPort",
-              url: "http://127.0.0.1:1420",
-              reuseExistingServer: false,
-              timeout: 30_000,
-              stdout: "pipe",
-              stderr: "pipe",
-            },
-          };
-          EOF
           npx playwright test \
-            --config "$RUNNER_TEMP/playwright.ci.config.mjs" \
             tests/e2e/importDevelopResilience.spec.ts \
             tests/e2e/sadFaceBlindSpot.spec.ts \
             tests/e2e/lensfunWorldwide.spec.ts \
-            tests/e2e/webglParity.spec.ts
+            tests/e2e/webglParity.spec.ts \
+            tests/e2e/v054ReleaseVerification.spec.ts
 
   rust-headless-sdk:
     name: Rust Headless SDK (fmt, clippy, tests)

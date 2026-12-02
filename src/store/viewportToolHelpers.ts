@@ -4,6 +4,7 @@ import {
   SpotRemoval,
   ZoomLevel,
 } from "../types/darkknight";
+import { isSpotMode } from "../types/masteryTools";
 import { DetailLoupeCenter, SpotToolDefaults, StoreBridge } from "./storeTypes";
 
 export const ZERO_PAN_OFFSET: Readonly<{ x: number; y: number }> = Object.freeze({
@@ -83,12 +84,7 @@ export function computeNextSpotDefaults(
   patch: Partial<SpotToolDefaults>
 ): SpotToolDefaults {
   return {
-    mode:
-      patch.mode === "clone"
-        ? "clone"
-        : patch.mode === "heal"
-          ? "heal"
-          : prev.mode,
+    mode: isSpotMode(patch.mode) ? patch.mode : prev.mode,
     radius:
       typeof patch.radius === "number" && Number.isFinite(patch.radius)
         ? Math.min(0.15, Math.max(0.005, patch.radius))

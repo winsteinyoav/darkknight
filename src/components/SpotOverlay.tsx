@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SpotRemoval } from "../types/darkknight";
+import { formatSpotModeLabel } from "../types/masteryTools";
 import { useDevelop, useViewport } from "../store/useDarkKnightStore";
 
 interface SpotOverlayProps {
@@ -299,7 +300,7 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
 
       <div className="spot-hud tabular-nums">
         <span className="spot-hud-mode">
-          {spotToolDefaults.mode === "clone" ? "Clone" : "Heal"}
+          {formatSpotModeLabel(spotToolDefaults.mode)}
         </span>
         <span className="spot-hud-sep">•</span>
         <span>Click to place</span>

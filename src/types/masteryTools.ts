@@ -258,6 +258,21 @@ export function isSpotMode(value: unknown): value is SpotMode {
   );
 }
 
+export function formatSpotModeLabel(mode: SpotMode): string {
+  switch (mode) {
+    case "remove":
+      return "Remove";
+    case "redeye":
+      return "Red-Eye";
+    case "peteye":
+      return "Pet-Eye";
+    case "clone":
+      return "Clone";
+    default:
+      return "Heal";
+  }
+}
+
 export function formatSpotRadius(radius: number): string {
   return `${(clampSpotRadius(radius) * 100).toFixed(1)}%`;
 }

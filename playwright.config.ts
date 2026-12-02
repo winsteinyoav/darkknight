@@ -11,14 +11,16 @@ const CHROME_ARGS = [
   "--no-sandbox",
   "--disable-gpu-sandbox",
   "--use-gl=angle",
-  ...(USE_NATIVE_GPU ? [] : ["--use-angle=swiftshader"]),
+  ...(USE_NATIVE_GPU
+    ? []
+    : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]),
   "--enable-webgl",
   "--ignore-gpu-blocklist",
 ];
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  timeout: 30_000,
+  timeout: process.env.CI ? 45_000 : 30_000,
   expect: {
     timeout: 10_000,
   },

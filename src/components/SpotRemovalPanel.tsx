@@ -25,6 +25,7 @@ import {
   clampSpotFeather,
   clampSpotOpacity,
   clampSpotRadius,
+  formatSpotModeLabel,
   formatSpotRadius,
 } from "../types/masteryTools";
 
@@ -510,7 +511,7 @@ export const SpotRemovalPanel: React.FC<SpotRemovalPanelProps> = ({
                         <span
                           className={`spot-mode-pill is-mode-${spot.mode}`}
                         >
-                          {spot.mode === "heal" ? "Heal" : "Clone"}
+                          {formatSpotModeLabel(spot.mode)}
                         </span>
                         <span className="spot-item-meta tabular-nums">
                           {formatSpotRadius(spot.radius)} · {spot.opacity}%

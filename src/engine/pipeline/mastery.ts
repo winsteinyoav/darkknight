@@ -7,6 +7,11 @@ import {
   sanitizeCurvePoints,
 } from "../../types/darkknight";
 import { clamp01, smoothstep } from "./luts";
+import {
+  applyContentAwareFillRgba,
+  applyPetEyeRgba,
+  applyRedEyeRgba,
+} from "../retouchFill";
 
 // ============================================================================
 // Stage C.2 — Fritsch–Carlson Monotonic Cubic Hermite Spline & 256-Entry LUT
@@ -298,6 +303,28 @@ export function runSpotRemovalStage(
 
   for (let i = 0; i < count; i++) {
     const s = spots[i];
+    if (s.mode === "remove" || s.mode === "redeye" || s.mode === "peteye") {
+      const rgba = new Uint8ClampedArray(outW * outH * 4);
+      for (let p = 0; p < outW * outH; p++) {
+        rgba[p * 4] = Math.round(clamp01(rgbBuf[p * 3]) * 255);
+        rgba[p * 4 + 1] = Math.round(clamp01(rgbBuf[p * 3 + 1]) * 255);
+        rgba[p * 4 + 2] = Math.round(clamp01(rgbBuf[p * 3 + 2]) * 255);
+        rgba[p * 4 + 3] = 255;
+      }
+      if (s.mode === "remove") applyContentAwareFillRgba(rgba, outW, outH, s);
+      else if (s.mode === "redeye") applyRedEyeRgba(rgba, outW, outH, s);
+      else applyPetEyeRgba(rgba, outW, outH, s);
+      for (let y = 0; y < outH; y++) {
+        for (let x = startX; x < outW; x++) {
+          const p = y * outW + x;
+          rgbBuf[p * 3] = rgba[p * 4] / 255;
+          rgbBuf[p * 3 + 1] = rgba[p * 4 + 1] / 255;
+          rgbBuf[p * 3 + 2] = rgba[p * 4 + 2] / 255;
+        }
+      }
+      origBuf.set(rgbBuf.subarray(0, outW * outH * 3));
+      continue;
+    }
     const radius = s.radius;
     const rxUv = radius / Math.max(aspect, 1e-4);
     const ryUv = radius;
