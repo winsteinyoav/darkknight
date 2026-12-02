@@ -8,6 +8,7 @@ import { bindPass1Uniforms, bindPass2Uniforms, createUniformScratch } from "./we
 import { HISTOGRAM_FBO_HEIGHT, HISTOGRAM_FBO_WIDTH, WebglFboManager } from "./webglFboManager";
 import { WebglMaskAtlasManager, maskUsesAtlas } from "./maskAtlasCache";
 import { WebglProgramCache } from "./webglProgramCache";
+import { WebglRetouchCache } from "./webglRetouchCache";
 import { publishScopeReadbackFrame } from "../store/histogramChannel";
 import {
   CpuImageInput,
@@ -45,6 +46,7 @@ export class DevelopRenderer {
   private readonly fboManager = new WebglFboManager();
   private readonly maskAtlas = new WebglMaskAtlasManager();
   private readonly programCache = new WebglProgramCache();
+  private readonly retouchCache = new WebglRetouchCache();
   private readonly uniformScratch = createUniformScratch();
 
   private readonly resizeSurface: ResizeSurfaceState = { canvas: null, ctx: null };
@@ -275,6 +277,7 @@ export class DevelopRenderer {
       this.gl.bindTexture(this.gl.TEXTURE_2D, sourceTexture);
       this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, 1);
       this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, uploadSource);
+      this.retouchCache.invalidate();
     } else if (this.ctx2d || this.contextLost) {
       this.prepareCpuFallbackFromLastImage();
       if (!this.sourceHistogram && this.sourceImageData) {
@@ -284,8 +287,8 @@ export class DevelopRenderer {
   }
 
   public getSourceAnalysisBuffer(
-    maxW = 160,
-    maxH = 120
+    maxW = 320,
+    maxH = 240
   ): { data: Uint8ClampedArray; width: number; height: number } | null {
     const capW = Math.max(1, maxW | 0);
     const capH = Math.max(1, maxH | 0);
@@ -409,15 +412,23 @@ export class DevelopRenderer {
     ) {
       const gl = this.gl;
       const vao = this.fboManager.getVao();
+      const { prebakedRemove, textureChanged } = this.retouchCache.syncSourceTexture(
+        gl, sourceTexture, this.lastImageSource, this.imageWidth, this.imageHeight,
+        this.sourceVersion, edits, showBefore
+      );
+      const pass1Edits =
+        prebakedRemove && edits.spots.some((s) => s.mode === "remove")
+          ? { ...edits, spots: edits.spots.filter((s) => s.mode !== "remove") }
+          : edits;
       const pass1Sig = computePass1Signature(this.sourceVersion, outW, outH, applyCrop, showBefore, edits);
-      if (pass1Sig !== this.lastPass1Signature || !this.fboManager.hasValidPass1()) {
-        const activePass1 = this.programCache.getPass1Variant(gl, !showBefore && edits.spots.length > 0) ?? pass1Base;
+      if (textureChanged || pass1Sig !== this.lastPass1Signature || !this.fboManager.hasValidPass1()) {
+        const activePass1 = this.programCache.getPass1Variant(gl, !showBefore && pass1Edits.spots.length > 0) ?? pass1Base;
         gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
         gl.viewport(0, 0, outW, outH);
         bindPass1Uniforms({
           gl, program: activePass1.program, vao, sourceTexture,
           pointCurveLutTex: this.fboManager.getPointCurveLutTex(), u1: activePass1.uniforms,
-          scratch: this.uniformScratch, edits, showBefore, applyCrop, outW, outH, rotWidth, rotHeight,
+          scratch: this.uniformScratch, edits: pass1Edits, showBefore, applyCrop, outW, outH, rotWidth, rotHeight,
         });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.fboManager.markPass1Valid();

@@ -198,4 +198,27 @@ describe("v0.46.0: GPU 2D Mask Texture Atlas, AlphaMap Codec & Stable Pre-Mask A
     expect(computeMaskAlpha(alphaMask, 0, 0, [0.5, 0.5, 0.5])).toBeCloseTo(0.0, 2);
     mgr.dispose(mockGl);
   });
+
+  it("v0.57.0: bakeMaskStrokesToAlphaMap preserves > 50 brush strokes (stroke #1 and #50) with zero silent loss", async () => {
+    const { bakeMaskStrokesToAlphaMap, decodeMaskAlphaMap, sampleDecodedAlphaMapBilinear } =
+      await import("../maskAtlasCache");
+    const base = createDefaultMaskLayer("brush", 1, "m-unlimited");
+    const strokes = Array.from({ length: 50 }, (_, i) => ({
+      x0: 0.08 + (i / 50) * 0.84,
+      y0: 0.5,
+      x1: 0.08 + (i / 50) * 0.84,
+      y1: 0.5,
+      radius: 0.04,
+      feather: 20,
+      flow: 100,
+      erase: false,
+    }));
+    const baked = bakeMaskStrokesToAlphaMap(base, strokes, 1.5, 256);
+    const decoded = decodeMaskAlphaMap(baked);
+    expect(decoded).not.toBeNull();
+    // Both stroke #1 (x=0.08) and stroke #50 (x=0.90) must be strongly preserved!
+    expect(sampleDecodedAlphaMapBilinear(decoded, 0.08, 0.5)).toBeGreaterThan(0.8);
+    expect(sampleDecodedAlphaMapBilinear(decoded, 0.90, 0.5)).toBeGreaterThan(0.8);
+    expect(sampleDecodedAlphaMapBilinear(decoded, 0.5, 0.05)).toBeLessThan(0.05);
+  });
 });

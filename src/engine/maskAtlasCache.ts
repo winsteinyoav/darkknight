@@ -14,8 +14,8 @@ import {
  * bilinear texture fetches (`texture(u_maskAtlasTex, atlasUv).r`), while also powering
  * pixel-accurate 2D soft-alpha mattes (`type === "alphaMap"`) for Auto Sky & Auto Subject!
  */
-export const MASK_ATLAS_TILE_W = 256;
-export const MASK_ATLAS_TILE_H = 256;
+export const MASK_ATLAS_TILE_W = 512;
+export const MASK_ATLAS_TILE_H = 512;
 export const MASK_ATLAS_COLS = 2;
 export const MASK_ATLAS_ROWS = 4;
 export const MASK_ATLAS_WIDTH = MASK_ATLAS_TILE_W * MASK_ATLAS_COLS;
@@ -226,6 +226,46 @@ export function rasterizeMaskTileR8(
   for (let i = 0; i < n; i++) {
     rasterizeStrokeIntoTile(strokes[i], safeAspect, invAspect, outTile, tileW, tileH);
   }
+}
+
+/**
+ * Bakes a mask's existing `alphaMap` (if any) plus ALL accumulated brush strokes
+ * (unlimited count!) into a single R8 `MaskAlphaMap` (`dim x dim`) so painting > 32
+ * strokes never silently drops earlier strokes and evaluates in O(1) on GPU & Rust.
+ */
+export function bakeMaskStrokesToAlphaMap(
+  mask: MaskLayer,
+  extraStrokes: readonly BrushStrokeSegment[],
+  aspect: number,
+  dim = 256
+): MaskAlphaMap {
+  const safeDim = Math.max(64, Math.min(MAX_ALPHA_MAP_DIM, Math.round(dim)));
+  const safeAspect = Number.isFinite(aspect) && aspect > 1e-4 ? aspect : 1.0;
+  const invAspect = 1.0 / safeAspect;
+  const tile = new Uint8Array(safeDim * safeDim);
+
+  // Start from existing alphaMap if present (without re-applying refineEdge so slider stays non-destructive)
+  const decoded = decodeMaskAlphaMap(mask.alphaMap);
+  if (decoded) {
+    const invW = 1 / Math.max(1, safeDim - 1);
+    const invH = 1 / Math.max(1, safeDim - 1);
+    for (let y = 0; y < safeDim; y++) {
+      const v = y * invH;
+      const row = y * safeDim;
+      for (let x = 0; x < safeDim; x++) {
+        tile[row + x] = (sampleDecodedAlphaMapBilinear(decoded, x * invW, v) * 255 + 0.5) | 0;
+      }
+    }
+  }
+
+  const allStrokes: BrushStrokeSegment[] = [
+    ...(Array.isArray(mask.brushStrokes) ? mask.brushStrokes : []),
+    ...extraStrokes,
+  ];
+  for (let i = 0; i < allStrokes.length; i++) {
+    rasterizeStrokeIntoTile(allStrokes[i], safeAspect, invAspect, tile, safeDim, safeDim);
+  }
+  return encodeMaskAlphaMap(tile, safeDim, safeDim);
 }
 
 function rasterizeStrokeIntoTile(

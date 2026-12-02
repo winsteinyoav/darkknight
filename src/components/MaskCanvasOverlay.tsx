@@ -3,6 +3,7 @@ import { MaskLayer } from "../types/darkknight";
 import { useDevelop, useViewport } from "../store/useDarkKnightStore";
 import {
   BrushPoint,
+  MAX_BRUSH_SEGMENTS,
   buildBrushStrokeSegments,
   getMaskBrushStrokes,
   isBrushPaintActive,
@@ -10,6 +11,7 @@ import {
   stepBrushRadius,
   useBrushToolSettings,
 } from "./brushPaintHelper";
+import { bakeMaskStrokesToAlphaMap } from "../engine/maskAtlasCache";
 import {
   DragAnchorSnapshot,
   DragHandleKind,
@@ -391,13 +393,25 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
           rawPoints.push(endPt);
         }
         const simplified = buildBrushStrokeSegments(rawPoints, strokeSettings);
-        const finalStrokes = mergeBrushStrokes(existingStrokes, simplified);
-        applyGeometry(
-          maskId,
-          { brushStrokes: finalStrokes } as unknown as Partial<MaskLayer>,
-          true,
-          erase ? "Erase Brush Stroke" : "Brush Stroke"
-        );
+        if (existingStrokes.length + simplified.length > MAX_BRUSH_SEGMENTS) {
+          // v0.57.0: Bake overflow brush strokes into an R8 alphaMap so ZERO old strokes are ever lost!
+          const aspect = bounds.width / Math.max(bounds.height, 1);
+          const baked = bakeMaskStrokesToAlphaMap(mask, simplified, aspect, 256);
+          applyGeometry(
+            maskId,
+            { type: "alphaMap", alphaMap: baked, brushStrokes: [] } as unknown as Partial<MaskLayer>,
+            true,
+            erase ? "Erase Brush Stroke" : "Brush Stroke"
+          );
+        } else {
+          const finalStrokes = mergeBrushStrokes(existingStrokes, simplified);
+          applyGeometry(
+            maskId,
+            { brushStrokes: finalStrokes } as unknown as Partial<MaskLayer>,
+            true,
+            erase ? "Erase Brush Stroke" : "Brush Stroke"
+          );
+        }
       };
 
       activeDragCleanupRef.current = () => {

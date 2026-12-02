@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SpotRemoval } from "../types/darkknight";
 import { formatSpotModeLabel } from "../types/masteryTools";
 import { useDevelop, useViewport } from "../store/useDarkKnightStore";
+import { simplifyPolylineRdp } from "./brushPaintHelper";
 
 interface SpotOverlayProps {
   spots: readonly SpotRemoval[];
@@ -25,6 +26,9 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
     part: "target" | "source";
   } | null>(null);
   const [cursorUv, setCursorUv] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(
     null
   );
 
@@ -71,9 +75,60 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
 
       const u = clamp01((e.clientX - bounds.left) / bounds.width);
       const v = clamp01((e.clientY - bounds.top) / bounds.height);
+
+      // v0.57.0: Click-and-drag freehand brush strokes in Content-Aware Remove mode
+      if (spotToolDefaults.mode === "remove") {
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const rawPts: Array<{ x: number; y: number }> = [{ x: u, y: v }];
+        let didDrag = false;
+        setLiveStroke([[u, v]]);
+
+        const onMove = (ev: PointerEvent) => {
+          const nu = clamp01((ev.clientX - bounds.left) / bounds.width);
+          const nv = clamp01((ev.clientY - bounds.top) / bounds.height);
+          setCursorUv({ x: nu, y: nv });
+          if (!didDrag && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 5) {
+            didDrag = true;
+          }
+          const last = rawPts[rawPts.length - 1];
+          if (Math.hypot(nu - last.x, nv - last.y) >= 0.004) {
+            rawPts.push({ x: nu, y: nv });
+            setLiveStroke(rawPts.map((p) => [p.x, p.y]));
+          }
+        };
+
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          setLiveStroke(null);
+          if (didDrag && rawPts.length >= 2) {
+            let simplified = simplifyPolylineRdp(rawPts, 0.005);
+            if (simplified.length > 32) {
+              const step = (simplified.length - 1) / 31;
+              simplified = Array.from({ length: 32 }, (_, i) => simplified[Math.round(i * step)]);
+            }
+            const mid = simplified[Math.floor(simplified.length / 2)];
+            const pts: Array<[number, number]> = simplified.map((p) => [
+              Math.round(p.x * 10_000) / 10_000,
+              Math.round(p.y * 10_000) / 10_000,
+            ]);
+            addSpot(mid.x, mid.y, { points: pts });
+          } else {
+            addSpot(u, v);
+          }
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+        return;
+      }
+
       addSpot(u, v);
     },
-    [addSpot]
+    [addSpot, spotToolDefaults.mode]
   );
 
   const handleCanvasPointerMove = useCallback(
@@ -196,6 +251,23 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
         </defs>
 
         {spots.map((spot) => {
+          if (Array.isArray(spot.points) && spot.points.length >= 2) {
+            const isActive = spot.id === activeSpotId;
+            const strokeW = Math.max(8, spot.radius * h * 2);
+            const ptsAttr = spot.points.map(([px, py]) => `${(px * w).toFixed(1)},${(py * h).toFixed(1)}`).join(" ");
+            return (
+              <polyline
+                key={`stroke-${spot.id}`}
+                data-testid={`spot-stroke-${spot.id}`}
+                points={ptsAttr}
+                fill="none"
+                stroke={isActive ? "rgba(76, 139, 245, 0.55)" : "rgba(255, 255, 255, 0.35)"}
+                strokeWidth={strokeW}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          }
           if (spot.mode !== "heal" && spot.mode !== "clone") return null;
           const tx = spot.targetX * w;
           const ty = spot.targetY * h;
@@ -229,6 +301,18 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
             />
           );
         })}
+
+        {liveStroke && liveStroke.length >= 2 && (
+          <polyline
+            data-testid="spot-live-stroke"
+            points={liveStroke.map(([px, py]) => `${(px * w).toFixed(1)},${(py * h).toFixed(1)}`).join(" ")}
+            fill="none"
+            stroke="rgba(239, 68, 68, 0.55)"
+            strokeWidth={brushRadiusPx * 2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
       </svg>
 
       {cursorUv && !dragging && (
