@@ -130,24 +130,74 @@ fn install_macos_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+/// Resolves the catalog data directory with True Portable Mode support (`v0.58.0`):
+/// 1. `DARKKNIGHT_DATA_DIR` env var if set and non-empty.
+/// 2. `<exe_dir>/darkknight-data` if an adjacent `portable.flag` file or `darkknight-data/` dir exists.
+/// 3. Fallback to the OS standard application local data directory.
+pub fn resolve_catalog_data_dir(
+    exe_path: Option<&std::path::Path>,
+    default_dir: std::path::PathBuf,
+) -> std::path::PathBuf {
+    if let Ok(env_dir) = std::env::var("DARKKNIGHT_DATA_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    if let Some(exe_dir) = exe_path.and_then(|p| p.parent()) {
+        let portable_flag = exe_dir.join("portable.flag");
+        let portable_dir = exe_dir.join("darkknight-data");
+        if portable_flag.exists() || portable_dir.is_dir() {
+            return portable_dir;
+        }
+    }
+    default_dir
+}
+
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = app
+            let default_dir = app
                 .path()
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("darkknight"));
+            let exe_path = std::env::current_exe().ok();
+            let data_dir = resolve_catalog_data_dir(exe_path.as_deref(), default_dir);
             let db_path = data_dir.join("catalog.db");
             let cache_dir = data_dir.join("cache");
             let _ = std::fs::create_dir_all(&cache_dir);
             let _ = app.asset_protocol_scope().allow_directory(&cache_dir, true);
 
-            let service = CatalogService::new(db_path, cache_dir).map_err(std::io::Error::other)?;
+            let service =
+                Arc::new(CatalogService::new(db_path, cache_dir).map_err(std::io::Error::other)?);
 
-            app.manage(AppState(Arc::new(service)));
+            // OS "Open With" launch-argument support: import passed folder(s) or parent folder(s) asynchronously
+            let launch_folders: Vec<String> = std::env::args()
+                .skip(1)
+                .filter_map(|arg| {
+                    let p = std::path::PathBuf::from(arg);
+                    if p.is_dir() {
+                        Some(p.to_string_lossy().to_string())
+                    } else if p.is_file() {
+                        p.parent().map(|par| par.to_string_lossy().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !launch_folders.is_empty() {
+                let svc_bg = Arc::clone(&service);
+                std::thread::spawn(move || {
+                    for folder in launch_folders {
+                        let _ = svc_bg.import_folder(&folder);
+                    }
+                });
+            }
+
+            app.manage(AppState(service));
             app.manage(CloseFlushState::default());
 
             #[cfg(target_os = "macos")]

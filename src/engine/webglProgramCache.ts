@@ -90,6 +90,8 @@ function linkProgram(
  *       bit 5 (32) = ENABLE_3D_LUT (active 3D LUT texture)
  *       bit 6 (64) = ENABLE_HALATION (halationAmount > 0)
  */
+const MAX_PASS2_VARIANTS = 16;
+
 export class WebglProgramCache {
   private pass1Base: Pass1ProgramEntry | null = null;
   private pass1Spot: Pass1ProgramEntry | null = null;
@@ -214,7 +216,28 @@ export class WebglProgramCache {
       enableHalation
     );
     const cached = this.pass2Variants.get(key);
-    if (cached) return cached;
+    if (cached) {
+      // Refresh LRU position so active variants stay resident without GPU program churn
+      if (key !== 0) {
+        this.pass2Variants.delete(key);
+        this.pass2Variants.set(key, cached);
+      }
+      return cached;
+    }
+
+    // Evict oldest non-base variant if cache reached cap to bound GPU shader memory
+    if (this.pass2Variants.size >= MAX_PASS2_VARIANTS) {
+      for (const oldestKey of this.pass2Variants.keys()) {
+        if (oldestKey !== 0) {
+          const evicted = this.pass2Variants.get(oldestKey);
+          this.pass2Variants.delete(oldestKey);
+          if (evicted && !(typeof gl.isContextLost === "function" && gl.isContextLost())) {
+            gl.deleteProgram(evicted.program);
+          }
+          break;
+        }
+      }
+    }
 
     const program = linkProgram(
       gl,

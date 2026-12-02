@@ -98,7 +98,7 @@ impl CatalogService {
                     .map(imaging::normalize_path)
                     .unwrap_or_else(|| normalized_root.clone());
 
-                Some(PhotoRecord {
+                let mut record = PhotoRecord {
                     id: Uuid::new_v4().to_string(),
                     file_path: canonical_file_path,
                     file_name,
@@ -121,7 +121,29 @@ impl CatalogService {
                     iptc: None,
                     stack_id: None,
                     stack_order: 0,
-                })
+                };
+                // v0.58.0: Auto-ingest adjacent `.xmp` sidecar on folder import when present
+                let xmp_path = crate::xmp::sidecar_path_for_photo(&record.file_path);
+                if xmp_path.is_file() {
+                    if let Ok(parsed) = crate::xmp::read_and_parse_xmp_sidecar(&record, None) {
+                        if let Some(r) = parsed.rating {
+                            record.rating = r;
+                        }
+                        if let Some(cl) = parsed.color_label {
+                            record.color_label = cl;
+                        }
+                        if let Some(ed) = parsed.edits {
+                            record.edits = ed;
+                        }
+                        if let Some(iptc) = parsed.iptc {
+                            record.iptc = Some(iptc);
+                        }
+                        if parsed.has_keywords_section {
+                            record.keywords = parsed.keywords;
+                        }
+                    }
+                }
+                Some(record)
             })
             .collect();
 
@@ -134,7 +156,19 @@ impl CatalogService {
         }
 
         let attempted = records_to_insert.len();
+        let kw_by_id: std::collections::HashMap<String, Vec<String>> = records_to_insert
+            .iter()
+            .filter(|r| !r.keywords.is_empty())
+            .map(|r| (r.id.clone(), r.keywords.clone()))
+            .collect();
         let mut imported_photos = self.db.insert_photos_batch(&records_to_insert)?;
+        for photo in &mut imported_photos {
+            if let Some(kws) = kw_by_id.get(&photo.id) {
+                if let Ok(updated) = self.db.replace_photo_keywords(&photo.id, kws) {
+                    *photo = updated;
+                }
+            }
+        }
         skipped_count += attempted.saturating_sub(imported_photos.len());
 
         imported_photos.sort_by(|a, b| {

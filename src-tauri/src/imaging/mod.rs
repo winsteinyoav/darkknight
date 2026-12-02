@@ -20,6 +20,7 @@ pub mod frame_border;
 pub mod geometry;
 pub mod halation;
 pub mod hdr_export;
+pub mod hdr_raw;
 pub mod heif_native;
 pub mod lens;
 pub mod lens_hdr;

@@ -58,7 +58,11 @@ fn render_and_encode_photo(
         ExportFormat::Tiff32f | ExportFormat::UltraHdrJpeg | ExportFormat::HdrAvif
     ) {
         let (hdr_raw, sdr_raw, rw, rh) =
-            crate::imaging::hdr_export::render_linear_rec2020_hdr_f32(original, &photo.edits);
+            crate::imaging::hdr_raw::render_linear_rec2020_hdr_from_path(
+                source_path,
+                original,
+                &photo.edits,
+            );
         let (hdr_rec2020, mut sdr_rgb8, width, height) = if let Some(edge) = params.max_edge {
             if edge > 0 && rw.max(rh) > edge {
                 let (hdr_ds, nw, nh) =

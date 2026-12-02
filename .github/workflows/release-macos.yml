@@ -111,6 +111,16 @@ jobs:
               '  <key>LSMinimumSystemVersion</key><string>12.0</string>',
               '  <key>NSHighResolutionCapable</key><true/>',
               '  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>',
+              '  <key>CFBundleDocumentTypes</key><array><dict>',
+              '    <key>CFBundleTypeName</key><string>Photography Image</string>',
+              '    <key>CFBundleTypeRole</key><string>Editor</string>',
+              '    <key>CFBundleTypeExtensions</key><array>',
+              '      <string>cr3</string><string>cr2</string><string>dng</string><string>arw</string>',
+              '      <string>nef</string><string>raf</string><string>orf</string><string>rw2</string>',
+              '      <string>heic</string><string>heif</string><string>hif</string>',
+              '      <string>jpg</string><string>jpeg</string><string>png</string><string>tif</string><string>tiff</string><string>webp</string>',
+              '    </array>',
+              '  </dict></array>',
               '</dict></plist>',
             ].join('\n');
             fs.writeFileSync(process.env.PLIST_PATH, plist + '\n', 'utf8');

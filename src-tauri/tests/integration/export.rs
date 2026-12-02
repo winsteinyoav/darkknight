@@ -2087,3 +2087,65 @@ fn test_v055_heif_irot_ultrahdr_crop_exif_and_soft_delete_isolation() {
     let bak = svc.backup_catalog(&bak_path.to_string_lossy()).unwrap();
     assert_eq!(bak.photo_count, 1);
 }
+
+#[test]
+fn test_v058_portable_mode_and_auto_xmp_sidecar_import() {
+    use darkknight_lib::commands::CatalogService;
+    use darkknight_lib::models::ColorLabel;
+    use darkknight_lib::resolve_catalog_data_dir;
+
+    // 1. True Portable Mode detects adjacent `portable.flag`
+    let tmp = TempDir::new().unwrap();
+    let app_dir = tmp.path().join("portable_app");
+    fs::create_dir_all(&app_dir).unwrap();
+    let fake_exe = app_dir.join("DarkKnight.exe");
+    let default_dir = tmp.path().join("default_appdata");
+    assert_eq!(
+        resolve_catalog_data_dir(Some(&fake_exe), default_dir.clone()),
+        default_dir
+    );
+    fs::write(app_dir.join("portable.flag"), b"portable").unwrap();
+    assert_eq!(
+        resolve_catalog_data_dir(Some(&fake_exe), default_dir),
+        app_dir.join("darkknight-data")
+    );
+
+    // 2. Auto-XMP sidecar ingest on import_folder preserves rating, color label, edits & keywords
+    let src_dir = tmp.path().join("shoot");
+    fs::create_dir_all(&src_dir).unwrap();
+    let img_path = src_dir.join("frame_01.jpg");
+    let img = RgbImage::from_fn(32, 24, |x, y| Rgb([(x * 6) as u8, (y * 8) as u8, 120]));
+    img.save(&img_path).unwrap();
+
+    // First import into catalog A, set rating/edits/keywords, export `.xmp` sidecar
+    let svc_a = CatalogService::new(tmp.path().join("a.db"), tmp.path().join("ca")).unwrap();
+    let imp_a = svc_a.import_folder(&src_dir.to_string_lossy()).unwrap();
+    let pid = imp_a.photos[0].id.clone();
+    svc_a
+        .update_photo_metadata(
+            &pid,
+            darkknight_lib::models::PhotoMetadataPatch {
+                rating: Some(5),
+                flag: None,
+                color_label: Some(ColorLabel::Green),
+            },
+        )
+        .unwrap();
+    let mut ed = imp_a.photos[0].edits.clone();
+    ed.exposure = 1.25;
+    svc_a.update_photo_edits(&pid, ed).unwrap();
+    svc_a
+        .add_keywords(&pid, vec!["ashram".to_string(), "golden-hour".to_string()])
+        .unwrap();
+    svc_a.export_xmp_sidecar(&pid).unwrap();
+
+    // Fresh catalog B imports the same folder -> automatically ingests `.xmp` sidecar!
+    let svc_b = CatalogService::new(tmp.path().join("b.db"), tmp.path().join("cb")).unwrap();
+    let imp_b = svc_b.import_folder(&src_dir.to_string_lossy()).unwrap();
+    assert_eq!(imp_b.imported_count, 1);
+    let imported = &imp_b.photos[0];
+    assert_eq!(imported.rating, 5);
+    assert_eq!(imported.color_label, ColorLabel::Green);
+    assert!((imported.edits.exposure - 1.25).abs() < 0.05);
+    assert!(imported.keywords.iter().any(|k| k == "ashram"));
+}
