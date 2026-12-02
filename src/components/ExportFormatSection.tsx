@@ -52,6 +52,21 @@ const FORMAT_OPTIONS: ReadonlyArray<{
     label: "TIFF 16-bit",
     title: "Uncompressed 16-bit RGB TIFF with embedded sRGB ICC profile",
   },
+  {
+    value: "tiff32f",
+    label: "TIFF 32f HDR",
+    title: "32-bit IEEE float Linear Rec.2020 HDR TIFF (unclamped highlight headroom)",
+  },
+  {
+    value: "ultraHdrJpeg",
+    label: "Ultra HDR",
+    title: "ISO 21496-1 Gain-Map JPEG — SDR compatible, HDR on Chrome/macOS/iOS/Android",
+  },
+  {
+    value: "hdrAvif",
+    label: "HDR AVIF 10b",
+    title: "10-bit BT.2020 SMPTE ST 2084 PQ HDR AVIF",
+  },
 ];
 
 export function computeResizedDims(width: number, height: number, maxEdge: number | null) {
@@ -72,14 +87,19 @@ export const ExportFormatSection: React.FC<ExportFormatSectionProps> = ({
   outputSharpening, disabled, onFormatChange, onColorSpaceChange,
   onQualityChange, onOutputSharpeningChange,
 }) => {
-  const isLossy = format === "jpeg" || format === "webp" || format === "avif";
+  const isLossy =
+    format === "jpeg" ||
+    format === "webp" ||
+    format === "avif" ||
+    format === "ultraHdrJpeg" ||
+    format === "hdrAvif";
   const singleDims = computeResizedDims(primaryWidth, primaryHeight, effectiveMaxEdge);
   const validBatchThumbs = previewThumbs.filter((t) => Boolean(t.url?.trim()));
   const qualityLabel =
     format === "webp" ? "WebP Quality"
-    : format === "avif" ? "AVIF Quality"
-    : format === "jpeg" ? "JPEG Quality"
-    : format === "tiff16" ? "Bit Depth" : "Compression";
+    : format === "avif" || format === "hdrAvif" ? "AVIF Quality"
+    : format === "jpeg" || format === "ultraHdrJpeg" ? "JPEG Quality"
+    : format === "tiff16" || format === "tiff32f" ? "Bit Depth" : "Compression";
 
   return (
     <>

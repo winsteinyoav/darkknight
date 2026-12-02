@@ -52,7 +52,7 @@ macro_rules! impl_batch_export_builders {
 
 impl BatchExportConfig {
     impl_batch_export_builders!(
-        ctors: [jpeg, ExportFormat::Jpeg], [png, ExportFormat::Png], [webp, ExportFormat::Webp], [avif, ExportFormat::Avif], [tiff16, ExportFormat::Tiff16];
+        ctors: [jpeg, ExportFormat::Jpeg], [png, ExportFormat::Png], [webp, ExportFormat::Webp], [avif, ExportFormat::Avif], [tiff16, ExportFormat::Tiff16], [tiff32f, ExportFormat::Tiff32f], [ultrahdr_jpeg, ExportFormat::UltraHdrJpeg], [hdr_avif, ExportFormat::HdrAvif];
         opts: [with_output_sharpening, output_sharpening, OutputSharpeningOptions], [with_watermark, watermark, ExportWatermark], [with_border, border, ExportBorderOptions];
         vals: [with_color_space, color_space, ExportColorSpace], [with_include_exif, include_exif, bool]
     );

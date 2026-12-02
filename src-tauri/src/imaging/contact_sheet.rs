@@ -285,6 +285,17 @@ pub fn export_contact_sheet_to_file(
             encode_image_for_format(&dyn_img, ExportFormat::Avif, options.quality.clamp(1, 100))?
         }
         ExportFormat::Tiff16 => encode_image_for_format(&dyn_img, ExportFormat::Tiff16, 100)?,
+        ExportFormat::Tiff32f => encode_image_for_format(&dyn_img, ExportFormat::Tiff32f, 100)?,
+        ExportFormat::UltraHdrJpeg => encode_image_for_format(
+            &dyn_img,
+            ExportFormat::UltraHdrJpeg,
+            options.quality.clamp(1, 100),
+        )?,
+        ExportFormat::HdrAvif => encode_image_for_format(
+            &dyn_img,
+            ExportFormat::HdrAvif,
+            options.quality.clamp(1, 100),
+        )?,
     };
 
     write_bytes_atomically(dest_path, &encoded)?;

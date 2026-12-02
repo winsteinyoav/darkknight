@@ -191,8 +191,8 @@ export function getFormatExtension(
 ): "jpg" | "png" | "webp" | "avif" | "tif" {
   if (format === "png") return "png";
   if (format === "webp") return "webp";
-  if (format === "avif") return "avif";
-  if (format === "tiff16") return "tif";
+  if (format === "avif" || format === "hdrAvif") return "avif";
+  if (format === "tiff16" || format === "tiff32f") return "tif";
   return "jpg";
 }
 

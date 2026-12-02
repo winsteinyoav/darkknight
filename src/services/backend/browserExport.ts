@@ -19,8 +19,8 @@ import { BackendService, loadDemoGalleryModule, resolveDemoSpecId } from "./type
 function getExportExt(format: ExportFormat): string {
   if (format === "png") return "png";
   if (format === "webp") return "webp";
-  if (format === "avif") return "avif";
-  if (format === "tiff16") return "tif";
+  if (format === "avif" || format === "hdrAvif") return "avif";
+  if (format === "tiff16" || format === "tiff32f") return "tif";
   return "jpg";
 }
 

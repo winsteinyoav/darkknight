@@ -51,6 +51,45 @@ fn render_and_encode_photo(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     let original = open_dynamic_image_hdr(source_path)?;
 
+    // Next-Gen Linear Rec.2020 HDR Export path (v0.52.0):
+    // 32-bit Float TIFF, Ultra HDR Gain-Map JPEG (ISO 21496-1), and 10-bit BT.2020 PQ HDR AVIF
+    if matches!(
+        params.format,
+        ExportFormat::Tiff32f | ExportFormat::UltraHdrJpeg | ExportFormat::HdrAvif
+    ) {
+        let src_resized = if let Some(edge) = params.max_edge {
+            if edge > 0 && original.width().max(original.height()) > edge {
+                resize_down_only_owned(original, edge, FilterType::Lanczos3)
+            } else {
+                original
+            }
+        } else {
+            original
+        };
+        let (hdr_rec2020, sdr_rgb8, width, height) =
+            crate::imaging::hdr_export::render_linear_rec2020_hdr_f32(src_resized, &photo.edits);
+        let encoded = match params.format {
+            ExportFormat::Tiff32f => {
+                crate::imaging::hdr_export::encode_tiff32f_bytes(&hdr_rec2020, width, height)?
+            }
+            ExportFormat::UltraHdrJpeg => crate::imaging::hdr_export::encode_ultrahdr_jpeg_bytes(
+                &hdr_rec2020,
+                &sdr_rgb8,
+                width,
+                height,
+                params.quality.clamp(1, 100),
+            )?,
+            ExportFormat::HdrAvif => crate::imaging::hdr_export::encode_hdr_avif_10bit_bytes(
+                &hdr_rec2020,
+                width,
+                height,
+                params.quality.clamp(1, 100),
+            )?,
+            _ => unreachable!(),
+        };
+        return Ok((encoded, width, height));
+    }
+
     // End-to-end 16-bit / f32 HDR pipeline (v0.48.0):
     // Used for ALL Tiff16 exports AND all high-bit-depth sources (RAW .CR3/.DNG/.ARW/.NEF/.RAF/...
     // and 16-bit TIFF/PNG), ensuring ZERO 8-bit quantization until final JPEG/PNG/WebP encode!
@@ -138,7 +177,10 @@ fn render_and_encode_photo(
             }
             ExportFormat::Webp => encode_webp_bytes(&final_8bit)?,
             ExportFormat::Avif => encode_avif_bytes(&final_8bit, params.quality.clamp(1, 100))?,
-            ExportFormat::Tiff16 => unreachable!("Tiff16 handled above"),
+            ExportFormat::Tiff16
+            | ExportFormat::Tiff32f
+            | ExportFormat::UltraHdrJpeg
+            | ExportFormat::HdrAvif => unreachable!("HDR formats handled above"),
         };
         return Ok((encoded_bytes, width, height));
     }
@@ -187,7 +229,10 @@ fn render_and_encode_photo(
         }
         ExportFormat::Webp => encode_webp_bytes(&edited)?,
         ExportFormat::Avif => encode_avif_bytes(&edited, params.quality.clamp(1, 100))?,
-        ExportFormat::Tiff16 => unreachable!("Tiff16 handled above"),
+        ExportFormat::Tiff16
+        | ExportFormat::Tiff32f
+        | ExportFormat::UltraHdrJpeg
+        | ExportFormat::HdrAvif => unreachable!("HDR formats handled above"),
     };
     drop(edited);
     Ok((encoded_bytes, width, height))

@@ -100,6 +100,9 @@ export const VALID_EXPORT_FORMATS: ReadonlySet<string> = new Set([
   "webp",
   "avif",
   "tiff16",
+  "tiff32f",
+  "ultraHdrJpeg",
+  "hdrAvif",
 ]);
 
 export function clampNrValue(value: number | undefined | null): number {

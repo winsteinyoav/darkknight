@@ -20,11 +20,13 @@ import {
   createDefaultLut3d,
 } from "./editsLut3d";
 
-export type ProcessVersion = 1 | 2;
+export type ProcessVersion = 1 | 2 | 3;
 export type HdrFboMode = "rgba16f" | "rgba8";
 
 export function normalizeProcessVersion(input?: unknown): ProcessVersion {
-  return input === 1 ? 1 : 2;
+  if (input === 1) return 1;
+  if (input === 3) return 3;
+  return 2;
 }
 
 export type CameraProfile =

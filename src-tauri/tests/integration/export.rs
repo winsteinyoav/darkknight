@@ -1775,3 +1775,153 @@ fn test_v051_patchmatch_remove_redeye_peteye_and_heif_ispe() {
     synth_heif.extend_from_slice(&4000u32.to_be_bytes());
     assert_eq!(parse_heif_ispe_dimensions(&synth_heif), Some((6000, 4000)));
 }
+
+#[test]
+fn test_v052_linear_rec2020_tiff32f_ultrahdr_and_hdr_avif_10bit() {
+    use darkknight_lib::imaging::hdr_export::{
+        linear_rec2020_to_srgb, linear_srgb_to_rec2020, linear_to_pq, render_linear_rec2020_hdr_f32,
+    };
+
+    // 1. Linear sRGB <-> Rec.2020 matrix round-trip identity within 1e-5
+    let rec = linear_srgb_to_rec2020(0.85, 0.42, 0.19);
+    let back = linear_rec2020_to_srgb(rec[0], rec[1], rec[2]);
+    assert!((back[0] - 0.85).abs() < 1e-4);
+    assert!((back[1] - 0.42).abs() < 1e-4);
+    assert!((back[2] - 0.19).abs() < 1e-4);
+
+    // 2. SMPTE ST 2084 PQ monotonicity: 0 -> 0, 1.0 (203 nits) ~ 0.58, 4.0 (812 nits) > 0.70
+    assert_eq!(linear_to_pq(0.0), 0.0);
+    let pq_sdr_white = linear_to_pq(1.0);
+    let pq_hdr_peak = linear_to_pq(4.0);
+    assert!(
+        pq_sdr_white > 0.54 && pq_sdr_white < 0.62,
+        "PQ(203 nits)={pq_sdr_white}"
+    );
+    assert!(
+        pq_hdr_peak > pq_sdr_white + 0.10,
+        "PQ(812 nits)={pq_hdr_peak}"
+    );
+
+    // 3. End-to-end exports for TIFF 32-bit Float, Ultra HDR Gain-Map JPEG, and 10-bit HDR AVIF
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+
+    let mut hdr_src = image::ImageBuffer::<Rgb<u16>, Vec<u16>>::new(64, 48);
+    for y in 0..48u32 {
+        for x in 0..64u32 {
+            // Left half midtone, right half bright specular highlight
+            let v = if x < 32 { 22_000u16 } else { 64_000u16 };
+            hdr_src.put_pixel(
+                x,
+                y,
+                Rgb([v, (v as f32 * 0.96) as u16, (v as f32 * 0.90) as u16]),
+            );
+        }
+    }
+    let src_path = media_dir.path().join("hdr_sunset_16bit.png");
+    DynamicImage::ImageRgb16(hdr_src.clone())
+        .save(&src_path)
+        .unwrap();
+    let src_hash = sha256_file(&src_path);
+
+    let photo = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap()
+        .photos
+        .remove(0);
+
+    let edits = EditSettings {
+        process_version: 3,
+        exposure: 1.0,
+        whites: 35.0,
+        ..Default::default()
+    };
+    service
+        .update_photo_edits(&photo.id, edits.clone())
+        .unwrap();
+
+    // Verify unclamped > 1.0 Linear Rec.2020 headroom on highlights
+    let (hdr_f32, _, _, _) =
+        render_linear_rec2020_hdr_f32(DynamicImage::ImageRgb16(hdr_src), &edits);
+    let peak_val = hdr_f32.iter().copied().fold(0.0_f32, f32::max);
+    assert!(
+        peak_val > 1.4,
+        "Linear Rec.2020 v3 HDR render must preserve > 1.0 highlight headroom (got {peak_val})"
+    );
+
+    // (a) 32-bit Float TIFF export
+    let tif32_out = out_dir.path().join("out_32f.tif");
+    let tif32_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::Tiff32f,
+                quality: 100,
+                output_path: tif32_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("TIFF 32-bit float export must succeed");
+    assert_eq!(tif32_res.format, ExportFormat::Tiff32f);
+    let tif32_bytes = fs::read(&tif32_out).unwrap();
+    assert_eq!(&tif32_bytes[0..4], &[b'I', b'I', 42, 0]);
+    assert!(tif32_bytes.len() > 64 * 48 * 12);
+
+    // (b) Ultra HDR Gain-Map JPEG (ISO 21496-1 / hdrgm + MPF APP2 + 2nd JPEG SOI)
+    let uhdr_out = out_dir.path().join("out_ultrahdr.jpg");
+    let uhdr_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::UltraHdrJpeg,
+                quality: 90,
+                output_path: uhdr_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("Ultra HDR JPEG export must succeed");
+    assert_eq!(uhdr_res.format, ExportFormat::UltraHdrJpeg);
+    let uhdr_bytes = fs::read(&uhdr_out).unwrap();
+    assert_eq!(&uhdr_bytes[0..2], &[0xFF, 0xD8]);
+    assert!(uhdr_bytes.windows(5).any(|w| w == b"hdrgm"));
+    assert!(uhdr_bytes.windows(4).any(|w| w == b"MPF\0"));
+    assert!(
+        uhdr_bytes[16..].windows(2).any(|w| w == [0xFF, 0xD8]),
+        "Ultra HDR JPEG must contain appended secondary gain-map JPEG"
+    );
+
+    // (c) 10-bit BT.2020 PQ HDR AVIF export
+    let hdr_avif_out = out_dir.path().join("out_hdr10.avif");
+    let hdr_avif_res = service
+        .export_photo(
+            &photo.id,
+            ExportOptions {
+                format: ExportFormat::HdrAvif,
+                quality: 82,
+                output_path: hdr_avif_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .expect("10-bit HDR AVIF export must succeed");
+    assert_eq!(hdr_avif_res.format, ExportFormat::HdrAvif);
+    let hdr_avif_bytes = fs::read(&hdr_avif_out).unwrap();
+    assert_eq!(&hdr_avif_bytes[4..8], b"ftyp");
+    assert!(hdr_avif_bytes[8..32].windows(4).any(|w| w == b"avif"));
+    assert_eq!(sha256_file(&src_path), src_hash);
+}

@@ -243,7 +243,11 @@ impl EditSettings {
             nr_detail: clamp_finite_or(self.nr_detail, 0.0, 100.0, 50.0),
             nr_smoothness: clamp_finite_or(self.nr_smoothness, 0.0, 100.0, 50.0),
             nr_night_mode: self.nr_night_mode,
-            process_version: if self.process_version == 1 { 1 } else { 2 },
+            process_version: match self.process_version {
+                1 => 1,
+                3 => 3,
+                _ => 2,
+            },
             perspective_vertical: clamp_finite(self.perspective_vertical, -100.0, 100.0),
             perspective_horizontal: clamp_finite(self.perspective_horizontal, -100.0, 100.0),
             split_midtone_hue: clamp_finite(self.split_midtone_hue, 0.0, 360.0),

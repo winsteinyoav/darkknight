@@ -297,6 +297,9 @@ pub enum ExportFormat {
     Webp,
     Avif,
     Tiff16,
+    Tiff32f,
+    UltraHdrJpeg,
+    HdrAvif,
 }
 
 impl ExportFormat {
@@ -307,6 +310,9 @@ impl ExportFormat {
             ExportFormat::Webp => "webp",
             ExportFormat::Avif => "avif",
             ExportFormat::Tiff16 => "tiff16",
+            ExportFormat::Tiff32f => "tiff32f",
+            ExportFormat::UltraHdrJpeg => "ultraHdrJpeg",
+            ExportFormat::HdrAvif => "hdrAvif",
         }
     }
 
@@ -316,6 +322,9 @@ impl ExportFormat {
             "webp" => ExportFormat::Webp,
             "avif" => ExportFormat::Avif,
             "tiff16" | "tiff" | "tif" => ExportFormat::Tiff16,
+            "tiff32f" | "tiff32" => ExportFormat::Tiff32f,
+            "ultrahdrjpeg" | "ultrahdr" => ExportFormat::UltraHdrJpeg,
+            "hdravif" => ExportFormat::HdrAvif,
             _ => ExportFormat::Jpeg,
         }
     }

@@ -279,9 +279,9 @@ export function createTauriClient(
           ? "png"
           : format === "webp"
             ? "webp"
-            : format === "avif"
+            : format === "avif" || format === "hdrAvif"
               ? "avif"
-              : format === "tiff16"
+              : format === "tiff16" || format === "tiff32f"
                 ? "tif"
                 : "jpg";
       const base = defaultFileName.replace(/\.[^.]+$/, "");
@@ -292,17 +292,23 @@ export function createTauriClient(
             ? "WebP Image"
             : format === "avif"
               ? "AVIF Image"
-              : format === "tiff16"
-                ? "16-Bit TIFF Image"
-                : "JPEG Image";
+              : format === "hdrAvif"
+                ? "10-Bit HDR AVIF Image"
+                : format === "tiff16"
+                  ? "16-Bit TIFF Image"
+                  : format === "tiff32f"
+                    ? "32-Bit Float HDR TIFF"
+                    : format === "ultraHdrJpeg"
+                      ? "Ultra HDR Gain-Map JPEG"
+                      : "JPEG Image";
       const filterExts =
         format === "png"
           ? ["png"]
           : format === "webp"
             ? ["webp"]
-            : format === "avif"
+            : format === "avif" || format === "hdrAvif"
               ? ["avif"]
-              : format === "tiff16"
+              : format === "tiff16" || format === "tiff32f"
                 ? ["tif", "tiff"]
                 : ["jpg", "jpeg"];
       const chosen = await save({

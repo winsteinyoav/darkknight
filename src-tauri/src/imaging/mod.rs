@@ -19,6 +19,7 @@ pub(crate) mod focus_probes;
 pub mod frame_border;
 pub mod geometry;
 pub mod halation;
+pub mod hdr_export;
 pub mod heif_native;
 pub mod lens;
 pub mod lens_hdr;
@@ -368,6 +369,27 @@ pub fn encode_image_for_format(
             let rgb16 = img.to_rgb16();
             let (w, h) = rgb16.dimensions();
             metadata_inject::encode_tiff16_bytes(rgb16.as_raw(), w, h, None, None, false)
+        }
+        ExportFormat::Tiff32f => {
+            let (hdr_f32, _, w, h) = hdr_export::render_linear_rec2020_hdr_f32(
+                img.clone(),
+                &crate::models::EditSettings::default(),
+            );
+            hdr_export::encode_tiff32f_bytes(&hdr_f32, w, h)
+        }
+        ExportFormat::UltraHdrJpeg => {
+            let (hdr_f32, sdr, w, h) = hdr_export::render_linear_rec2020_hdr_f32(
+                img.clone(),
+                &crate::models::EditSettings::default(),
+            );
+            hdr_export::encode_ultrahdr_jpeg_bytes(&hdr_f32, &sdr, w, h, quality.clamp(1, 100))
+        }
+        ExportFormat::HdrAvif => {
+            let (hdr_f32, _, w, h) = hdr_export::render_linear_rec2020_hdr_f32(
+                img.clone(),
+                &crate::models::EditSettings::default(),
+            );
+            hdr_export::encode_hdr_avif_10bit_bytes(&hdr_f32, w, h, quality.clamp(1, 100))
         }
     }
 }

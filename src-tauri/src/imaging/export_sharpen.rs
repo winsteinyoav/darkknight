@@ -212,11 +212,11 @@ pub(crate) fn apply_watermark_rgb16(
 
 pub(crate) fn format_extension(format: ExportFormat) -> &'static str {
     match format {
-        ExportFormat::Jpeg => "jpg",
+        ExportFormat::Jpeg | ExportFormat::UltraHdrJpeg => "jpg",
         ExportFormat::Png => "png",
         ExportFormat::Webp => "webp",
-        ExportFormat::Avif => "avif",
-        ExportFormat::Tiff16 => "tif",
+        ExportFormat::Avif | ExportFormat::HdrAvif => "avif",
+        ExportFormat::Tiff16 | ExportFormat::Tiff32f => "tif",
     }
 }
 

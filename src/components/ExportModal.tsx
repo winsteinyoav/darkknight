@@ -45,7 +45,12 @@ export const ExportModal: React.FC = () => {
 
   if (!exportModalOpen || !selectedPhoto) return null;
 
-  const isLossy = format === "jpeg" || format === "webp" || format === "avif";
+  const isLossy =
+    format === "jpeg" ||
+    format === "webp" ||
+    format === "avif" ||
+    format === "ultraHdrJpeg" ||
+    format === "hdrAvif";
 
   const handleFormatChange = (nextFormat: ExportFormat) => {
     setFormat(nextFormat);
@@ -181,6 +186,33 @@ export const ExportModal: React.FC = () => {
                   onClick={() => handleFormatChange("tiff16")}
                 >
                   TIFF 16-bit
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-format-ultraHdrJpeg"
+                  className={`format-option-btn ${format === "ultraHdrJpeg" ? "is-active" : ""}`}
+                  onClick={() => handleFormatChange("ultraHdrJpeg")}
+                  title="ISO 21496-1 Ultra HDR Gain-Map JPEG"
+                >
+                  Ultra HDR
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-format-hdrAvif"
+                  className={`format-option-btn ${format === "hdrAvif" ? "is-active" : ""}`}
+                  onClick={() => handleFormatChange("hdrAvif")}
+                  title="10-bit BT.2020 SMPTE ST 2084 PQ HDR AVIF"
+                >
+                  HDR AVIF
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-format-tiff32f"
+                  className={`format-option-btn ${format === "tiff32f" ? "is-active" : ""}`}
+                  onClick={() => handleFormatChange("tiff32f")}
+                  title="32-bit IEEE Float Linear Rec.2020 HDR TIFF"
+                >
+                  TIFF 32f
                 </button>
               </div>
             </div>

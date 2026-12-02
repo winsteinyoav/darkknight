@@ -1,6 +1,6 @@
 [package]
 name = "darkknight"
-version = "0.51.0"
+version = "0.52.0"
 description = "DarkKnight — Non-destructive desktop darkroom photo editor and Rust catalog SDK"
 authors = ["DarkKnight Team"]
 edition = "2021"
@@ -30,6 +30,8 @@ tauri = { version = "2", optional = true, features = ["protocol-asset"] }
 tauri-plugin-dialog = { version = "2", optional = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp", "bmp", "gif", "rayon", "avif"] }
+rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+avif-serialize = "0.8"
 rawler = "0.7"
 kamadak-exif = "0.5"
 serde = { version = "1", features = ["derive"] }

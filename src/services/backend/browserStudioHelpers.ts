@@ -156,7 +156,10 @@ export function createBrowserStudioHelperMethods(
         input.format === "png" ||
         input.format === "webp" ||
         input.format === "avif" ||
-        input.format === "tiff16"
+        input.format === "tiff16" ||
+        input.format === "tiff32f" ||
+        input.format === "ultraHdrJpeg" ||
+        input.format === "hdrAvif"
           ? input.format
           : "jpeg";
       const quality =
