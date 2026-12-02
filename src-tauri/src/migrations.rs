@@ -11,7 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// - v4: Sprint 8 Saved Export Presets (`export_presets` + 4 canonical built-in presets)
 /// - v5: Deepening Sprint D16 IPTC Metadata (`photos.iptc_json TEXT`)
 /// - v6: Deepening Sprint D18 Smart Photo Stacks (`photos.stack_id TEXT`, `photos.stack_order INTEGER NOT NULL DEFAULT 0` + index)
-pub const CURRENT_SCHEMA_VERSION: i32 = 6;
+/// - v7: Sprint v0.50.0 Soft-Delete for Global Undo (`photos.deleted_at TEXT`)
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 /// Reads the current `PRAGMA user_version` from the SQLite connection.
 pub fn get_schema_version(conn: &Connection) -> Result<i32, String> {
@@ -69,6 +70,14 @@ fn ensure_stack_columns_v6(conn: &Connection) -> Result<(), String> {
     if !photos_has_column(conn, "stack_order")? {
         conn.execute_batch("ALTER TABLE photos ADD COLUMN stack_order INTEGER NOT NULL DEFAULT 0;")
             .map_err(|e| format!("Failed to add stack_order column in v6 migration: {}", e))?;
+    }
+    Ok(())
+}
+
+fn ensure_deleted_at_column_v7(conn: &Connection) -> Result<(), String> {
+    if !photos_has_column(conn, "deleted_at")? {
+        conn.execute_batch("ALTER TABLE photos ADD COLUMN deleted_at TEXT;")
+            .map_err(|e| format!("Failed to add deleted_at column in v7 migration: {}", e))?;
     }
     Ok(())
 }
@@ -140,7 +149,8 @@ fn create_full_v2_tables(conn: &Connection) -> Result<(), String> {
             copy_name TEXT,
             iptc_json TEXT,
             stack_id TEXT,
-            stack_order INTEGER NOT NULL DEFAULT 0
+            stack_order INTEGER NOT NULL DEFAULT 0,
+            deleted_at TEXT
         );
         ",
     )
@@ -398,7 +408,8 @@ fn rebuild_photos_table_v2(conn: &Connection) -> Result<(), String> {
             copy_name TEXT,
             iptc_json TEXT,
             stack_id TEXT,
-            stack_order INTEGER NOT NULL DEFAULT 0
+            stack_order INTEGER NOT NULL DEFAULT 0,
+            deleted_at TEXT
         );
         INSERT INTO photos_v2 (
             id, file_path, file_name, folder_path,
@@ -456,6 +467,7 @@ pub fn run_migrations(conn: &Connection, db_path: &Path) -> Result<i32, String> 
         ensure_auxiliary_tables(conn)?;
         ensure_iptc_column_v5(conn)?;
         ensure_stack_columns_v6(conn)?;
+        ensure_deleted_at_column_v7(conn)?;
         ensure_v2_indexes(conn)?;
         seed_builtin_smart_collections(conn)?;
         seed_builtin_export_presets(conn)?;
@@ -471,6 +483,7 @@ pub fn run_migrations(conn: &Connection, db_path: &Path) -> Result<i32, String> 
         }
         ensure_iptc_column_v5(conn)?;
         ensure_stack_columns_v6(conn)?;
+        ensure_deleted_at_column_v7(conn)?;
     } else {
         create_full_v2_tables(conn)?;
     }

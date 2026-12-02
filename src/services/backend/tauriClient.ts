@@ -251,6 +251,14 @@ export function createTauriClient(
       return invokeCmd<boolean>("delete_photo_from_catalog", { photoId });
     },
 
+    async restorePhotoToCatalog(photoId: string): Promise<PhotoRecord | null> {
+      if (isDemoOrDemoCopy(photoId)) {
+        return demoFallback.restorePhotoToCatalog?.(photoId) ?? null;
+      }
+      const restored = await invokeCmd<PhotoRecord | null>("restore_photo_to_catalog", { photoId });
+      return restored ? cloneRecord(restored) : null;
+    },
+
     async pickImportFolder(): Promise<string | null> {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({

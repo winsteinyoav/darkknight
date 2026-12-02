@@ -4,6 +4,7 @@ import {
   HslAdjustments, PhotoRecord, applyClipboardToEdits, clampEditSettings,
   cloneCurvePoints, cloneMaskLayers, cloneSpotRemovals, normalizeEditSettings,
 } from "../types/darkknight";
+import { pushGlobalUndo } from "../engine/globalUndoStack";
 import { PhotoHistory, pushHistory } from "../engine/historyStack";
 import { BackendService } from "../services/backend";
 import { ExtendedCopyGroupKey, StoreBridge, ToastMessage } from "./storeTypes";
@@ -230,6 +231,33 @@ export function createDevelopBatchSyncActions(deps: DevelopBatchSyncDeps) {
         `${totalSelected} setting${totalSelected === 1 ? "" : "s"} from ${source.fileName}`,
         "success"
       );
+      // Single atomic Global Undo entry reverts all N synced photos at once
+      const priorItems = targetSnapshots.map(({ photo }) => ({
+        photoId: photo.id,
+        edits: { ...photo.edits },
+      }));
+      const nextItems = items.map((it) => ({ photoId: it.photoId, edits: { ...it.edits } }));
+      pushGlobalUndo({
+        scope: "batch",
+        label: `Sync Settings (${syncedCount} photo${syncedCount === 1 ? "" : "s"})`,
+        photoIds: priorItems.map((it) => it.photoId),
+        undo: async () => {
+          const rev = await deps.backend.syncPhotoEditsBatch(priorItems);
+          for (const rec of rev.photos) {
+            deps.bridgeRef.current.clearPendingEditsForPhoto(rec.id);
+            deps.bridgeRef.current.patchLocalPhoto(rec);
+          }
+          void deps.bridgeRef.current.refreshSmartCollections();
+        },
+        redo: async () => {
+          const fwd = await deps.backend.syncPhotoEditsBatch(nextItems);
+          for (const rec of fwd.photos) {
+            deps.bridgeRef.current.clearPendingEditsForPhoto(rec.id);
+            deps.bridgeRef.current.patchLocalPhoto(rec);
+          }
+          void deps.bridgeRef.current.refreshSmartCollections();
+        },
+      });
       return syncedCount;
     } catch (err) {
       deps.showToast("Failed to sync settings", errMsg(err), "error");

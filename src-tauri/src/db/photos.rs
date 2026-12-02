@@ -91,7 +91,9 @@ impl CatalogDb {
     pub fn list_master_file_paths(&self) -> Result<HashSet<String>, String> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
-            .prepare("SELECT file_path FROM photos WHERE is_virtual_copy = 0")
+            .prepare(
+                "SELECT file_path FROM photos WHERE is_virtual_copy = 0 AND deleted_at IS NULL",
+            )
             .map_err(|e| format!("Failed to prepare master file_path scan: {}", e))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
@@ -107,7 +109,7 @@ impl CatalogDb {
         let conn = self.lock_conn()?;
         let exists: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM photos WHERE file_path = ?1 AND is_virtual_copy = 0 LIMIT 1",
+                "SELECT 1 FROM photos WHERE file_path = ?1 AND is_virtual_copy = 0 AND deleted_at IS NULL LIMIT 1",
                 params![file_path],
                 |row| row.get(0),
             )
@@ -120,6 +122,12 @@ impl CatalogDb {
     /// Returns `Ok(true)` if inserted, `Ok(false)` if skipped as duplicate.
     pub fn insert_photo_if_new(&self, photo: &PhotoRecord) -> Result<bool, String> {
         let conn = self.lock_conn()?;
+        if !photo.is_virtual_copy {
+            let _ = conn.execute(
+                "DELETE FROM photos WHERE file_path = ?1 AND is_virtual_copy = 0 AND deleted_at IS NOT NULL",
+                params![photo.file_path],
+            );
+        }
         let mut stmt = conn
             .prepare_cached(PHOTO_INSERT_OR_IGNORE_SQL)
             .map_err(|e| format!("Failed to prepare photo insert: {}", e))?;
@@ -137,7 +145,7 @@ impl CatalogDb {
     ) -> Result<Vec<PhotoRecord>, String> {
         let conn = self.lock_conn()?;
         let mut sql = format!("SELECT {} FROM photos", PHOTO_SELECT_COLS);
-        let mut conditions: Vec<String> = Vec::new();
+        let mut conditions: Vec<String> = vec!["deleted_at IS NULL".to_string()];
         let mut bound_values: Vec<Value> = Vec::new();
 
         if let Some(f) = filter {
@@ -324,15 +332,33 @@ impl CatalogDb {
         self.update_photo_edits(photo_id, &EditSettings::default())
     }
 
+    /// Soft-deletes a photo from the active catalog so Global Undo (`Ctrl/Cmd+Z`) can restore
+    /// the photo with all snapshots, collection memberships, keywords, and edits intact.
     pub fn delete_photo(&self, photo_id: &str) -> Result<bool, String> {
         let conn = self.lock_conn()?;
-        let deleted = conn
-            .execute("DELETE FROM photos WHERE id = ?1", params![photo_id])
+        let now = Utc::now().to_rfc3339();
+        let updated = conn
+            .execute(
+                "UPDATE photos SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now, photo_id],
+            )
             .map_err(|e| format!("Failed to delete photo '{}': {}", photo_id, e))?;
-        if deleted > 0 {
-            studio::prune_orphan_keywords(&conn)?;
+        Ok(updated > 0)
+    }
+
+    /// Restores a previously soft-deleted photo back into the active catalog.
+    pub fn restore_photo(&self, photo_id: &str) -> Result<Option<PhotoRecord>, String> {
+        let conn = self.lock_conn()?;
+        let restored = conn
+            .execute(
+                "UPDATE photos SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+                params![photo_id],
+            )
+            .map_err(|e| format!("Failed to restore photo '{}': {}", photo_id, e))?;
+        if restored == 0 {
+            return Ok(None);
         }
-        Ok(deleted > 0)
+        Self::get_photo_with_conn(&conn, photo_id)
     }
 
     pub fn create_virtual_copy(

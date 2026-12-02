@@ -196,6 +196,10 @@ impl CatalogService {
         Ok(deleted)
     }
 
+    pub fn restore_photo_to_catalog(&self, photo_id: &str) -> Result<Option<PhotoRecord>, String> {
+        self.db.restore_photo(photo_id)
+    }
+
     pub fn create_virtual_copy(
         &self,
         photo_id: &str,
@@ -310,6 +314,18 @@ pub async fn delete_photo_from_catalog(
 ) -> Result<bool, String> {
     run_blocking(state, "Delete photo", move |svc| {
         svc.delete_photo_from_catalog(&photo_id)
+    })
+    .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn restore_photo_to_catalog(
+    state: State<'_, AppState>,
+    photo_id: String,
+) -> Result<Option<PhotoRecord>, String> {
+    run_blocking(state, "Restore photo", move |svc| {
+        svc.restore_photo_to_catalog(&photo_id)
     })
     .await
 }

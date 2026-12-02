@@ -1317,13 +1317,13 @@ fn test_d18_ac2_shift_capture_time_batch_leap_year_midnight_and_exif_export() {
 
 #[test]
 fn test_d18_ac3_photo_stacks_sqlite_v6_unstack_and_auto_stack_burst() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+    const { assert!(CURRENT_SCHEMA_VERSION >= 6) };
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("catalog.db");
     let cache_dir = tmp.path().join("cache");
 
     let db = CatalogDb::open(&db_path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 6);
+    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
 
     let make_rec = |id: &str, cap: &str| PhotoRecord {
         id: id.to_string(),
@@ -1986,4 +1986,75 @@ fn test_v044_catalog_service_merge_hdr_bracket_end_to_end() {
     assert!(thumb.data_url.starts_with("data:image/jpeg;base64,"));
     assert_eq!((thumb.width, thumb.height), (w, h));
     assert!(thumbnail_cache_path(svc.cache_dir(), &merged.id).is_file());
+}
+
+#[test]
+fn test_v050_soft_delete_and_restore_preserves_collections_keywords_and_snapshots() {
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let img_path = media_dir.path().join("undo_me.png");
+    DynamicImage::ImageRgb8(create_colorful_rgb_image(120, 80))
+        .save(&img_path)
+        .unwrap();
+
+    let photo = service
+        .import_folder(media_dir.path().to_str().unwrap())
+        .unwrap()
+        .photos
+        .remove(0);
+
+    // Attach edits, snapshot, keyword, and collection membership
+    service
+        .update_photo_edits(
+            &photo.id,
+            EditSettings {
+                exposure: 1.25,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    service
+        .create_snapshot(darkknight_lib::models::CreateSnapshotInput {
+            photo_id: photo.id.clone(),
+            name: "Before Undo".to_string(),
+            edits: EditSettings {
+                exposure: 1.25,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    service
+        .add_keywords(&photo.id, vec!["keeper".to_string()])
+        .unwrap();
+    let col = service
+        .create_collection(CreateCollectionInput {
+            name: "Selects".to_string(),
+        })
+        .unwrap();
+    service
+        .add_to_collection(CollectionPhotosInput {
+            collection_id: col.id.clone(),
+            photo_ids: vec![photo.id.clone()],
+        })
+        .unwrap();
+
+    // Soft-delete removes photo from active lists, collections, and keywords
+    assert!(service.delete_photo_from_catalog(&photo.id).unwrap());
+    assert!(!service.delete_photo_from_catalog(&photo.id).unwrap());
+    assert!(service.list_photos(None).unwrap().is_empty());
+    assert_eq!(service.list_collections().unwrap()[0].photo_count, 0);
+    assert!(service.list_keywords().unwrap().is_empty());
+
+    // Restore brings back photo with edits, snapshot, keyword, and collection membership intact!
+    let restored = service
+        .restore_photo_to_catalog(&photo.id)
+        .unwrap()
+        .expect("soft-deleted photo must restore cleanly");
+    assert_eq!(restored.id, photo.id);
+    assert!((restored.edits.exposure - 1.25).abs() < 1e-6);
+    assert_eq!(restored.keywords, vec!["keeper".to_string()]);
+    assert_eq!(service.list_photos(None).unwrap().len(), 1);
+    assert_eq!(service.list_snapshots(&photo.id).unwrap().len(), 1);
+    assert_eq!(service.list_collections().unwrap()[0].photo_count, 1);
+    assert_eq!(service.list_keywords().unwrap()[0].photo_count, 1);
 }

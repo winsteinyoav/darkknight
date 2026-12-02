@@ -24,6 +24,7 @@ export type BrowserPhotoMutationMethods = Pick<
   | "syncPhotoEditsBatch"
   | "resetPhotoEdits"
   | "deletePhotoFromCatalog"
+  | "restorePhotoToCatalog"
   | "createVirtualCopy"
   | "shiftCaptureTimeBatch"
   | "stackPhotos"
@@ -49,6 +50,15 @@ function cleanupSingletonStacks(catalog: PhotoRecord[]): void {
 export function createBrowserPhotoMutationMethods(
   state: BrowserBackendState
 ): BrowserPhotoMutationMethods {
+  const softDeleted = new Map<
+    string,
+    {
+      photo: PhotoRecord;
+      snapshots: typeof state.snapshots;
+      collectionIds: string[];
+    }
+  >();
+
   return {
     async updatePhotoMetadata(
       photoId: string,
@@ -153,28 +163,57 @@ export function createBrowserPhotoMutationMethods(
       await state.ensureInitialized();
       const idx = state.catalog.findIndex((p) => p.id === photoId);
       if (idx === -1) return false;
-      state.catalog.splice(idx, 1);
+      const [removedPhoto] = state.catalog.splice(idx, 1);
       cleanupSingletonStacks(state.catalog);
 
+      const removedSnaps = state.snapshots.filter((s) => s.photoId === photoId);
       const prevSnapCount = state.snapshots.length;
       state.snapshots = state.snapshots.filter((s) => s.photoId !== photoId);
       if (state.snapshots.length !== prevSnapCount) state.persistSnapshots();
 
+      const removedColIds: string[] = [];
       let colChanged = false;
       for (const colId of Object.keys(state.collectionPhotos)) {
         const filtered = state.collectionPhotos[colId].filter((id) => id !== photoId);
         if (filtered.length !== state.collectionPhotos[colId].length) {
           state.collectionPhotos[colId] = filtered;
+          removedColIds.push(colId);
           colChanged = true;
         }
       }
       if (colChanged) state.persistCollections();
 
-      if (!state.catalog.some((p) => p.parentPhotoId === photoId)) {
-        await state.deleteImportedMediaAsync(photoId);
-      }
+      softDeleted.set(photoId, {
+        photo: cloneRecord(removedPhoto),
+        snapshots: removedSnaps.map((s) => ({ ...s, edits: { ...s.edits } })),
+        collectionIds: removedColIds,
+      });
+
       state.persist();
       return true;
+    },
+
+    async restorePhotoToCatalog(photoId: string): Promise<PhotoRecord | null> {
+      await state.ensureInitialized();
+      const entry = softDeleted.get(photoId);
+      if (!entry) return null;
+      softDeleted.delete(photoId);
+      if (!state.catalog.some((p) => p.id === photoId)) {
+        state.catalog.unshift(cloneRecord(entry.photo));
+      }
+      if (entry.snapshots.length > 0) {
+        state.snapshots.push(...entry.snapshots);
+        state.persistSnapshots();
+      }
+      if (entry.collectionIds.length > 0) {
+        for (const colId of entry.collectionIds) {
+          const list = state.collectionPhotos[colId];
+          if (list && !list.includes(photoId)) list.push(photoId);
+        }
+        state.persistCollections();
+      }
+      state.persist();
+      return cloneRecord(entry.photo);
     },
 
     async createVirtualCopy(

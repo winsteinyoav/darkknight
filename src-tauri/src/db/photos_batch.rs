@@ -68,10 +68,18 @@ impl CatalogDb {
             .map_err(|e| format!("Failed to begin batch insert transaction: {}", e))?;
         let mut inserted = Vec::with_capacity(photos.len());
         {
+            let mut purge_stmt = tx
+                .prepare_cached(
+                    "DELETE FROM photos WHERE file_path = ?1 AND is_virtual_copy = 0 AND deleted_at IS NOT NULL",
+                )
+                .map_err(|e| format!("Failed to prepare soft-delete purge: {}", e))?;
             let mut stmt = tx
                 .prepare_cached(PHOTO_INSERT_OR_IGNORE_SQL)
                 .map_err(|e| format!("Failed to prepare batch photo insert: {}", e))?;
             for photo in photos {
+                if !photo.is_virtual_copy {
+                    let _ = purge_stmt.execute(params![photo.file_path]);
+                }
                 if execute_photo_insert(&mut stmt, photo)? > 0 {
                     inserted.push(photo.clone());
                 }

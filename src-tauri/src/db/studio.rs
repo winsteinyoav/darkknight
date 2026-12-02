@@ -15,6 +15,7 @@ impl CatalogDb {
                 "SELECT k.id, k.name, COUNT(pk.photo_id) AS photo_count \
                  FROM keywords k \
                  INNER JOIN photo_keywords pk ON k.id = pk.keyword_id \
+                 INNER JOIN photos p ON p.id = pk.photo_id AND p.deleted_at IS NULL \
                  GROUP BY k.id, k.name \
                  HAVING COUNT(pk.photo_id) > 0 \
                  ORDER BY photo_count DESC, k.name ASC",

@@ -14,9 +14,10 @@ impl CatalogDb {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT c.id, c.name, COUNT(cp.photo_id) AS photo_count, c.created_at \
+                "SELECT c.id, c.name, COUNT(p.id) AS photo_count, c.created_at \
                  FROM collections c \
                  LEFT JOIN collection_photos cp ON c.id = cp.collection_id \
+                 LEFT JOIN photos p ON p.id = cp.photo_id AND p.deleted_at IS NULL \
                  GROUP BY c.id, c.name, c.created_at \
                  ORDER BY c.name ASC",
             )
@@ -285,9 +286,10 @@ impl CatalogDb {
         collection_id: &str,
     ) -> Result<Option<CollectionRecord>, String> {
         conn.query_row(
-            "SELECT c.id, c.name, COUNT(cp.photo_id) AS photo_count, c.created_at \
+            "SELECT c.id, c.name, COUNT(p.id) AS photo_count, c.created_at \
              FROM collections c \
              LEFT JOIN collection_photos cp ON c.id = cp.collection_id \
+             LEFT JOIN photos p ON p.id = cp.photo_id AND p.deleted_at IS NULL \
              WHERE c.id = ?1 \
              GROUP BY c.id, c.name, c.created_at",
             params![collection_id],

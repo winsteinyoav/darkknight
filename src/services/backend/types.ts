@@ -60,6 +60,7 @@ export interface BackendService {
   resetPhotoEdits(photoId: string): Promise<PhotoRecord>;
   exportPhoto(photoId: string, options: ExportOptions): Promise<ExportResult>;
   deletePhotoFromCatalog(photoId: string): Promise<boolean>;
+  restorePhotoToCatalog?(photoId: string): Promise<PhotoRecord | null>;
   pickImportFolder(): Promise<string | null>;
   pickExportPath(defaultFileName: string, format: ExportFormat): Promise<string | null>;
   pickExportDirectory(): Promise<string | null>;

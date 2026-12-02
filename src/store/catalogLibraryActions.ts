@@ -17,6 +17,7 @@ import {
   catalogActionErrMsg,
   createCatalogImportExportActions,
 } from "./catalogImportExportActions";
+import { pushGlobalUndo } from "../engine/globalUndoStack";
 
 export interface CatalogLibraryActionDeps {
   backend: BackendService;
@@ -170,6 +171,27 @@ export function createCatalogLibraryActions(deps: CatalogLibraryActionDeps) {
         `${updated.photoCount} total in collection`,
         "success"
       );
+      const colName = updated.name;
+      const undoIds = [...ids];
+      pushGlobalUndo({
+        scope: "library",
+        label: `Add ${undoIds.length} to "${colName}"`,
+        photoIds: undoIds,
+        undo: async () => {
+          await backend.removeFromCollection({ collectionId, photoIds: undoIds });
+          await refreshCollections();
+          if (filtersRef.current.collectionId === collectionId) {
+            await refreshCatalog(filtersRef.current);
+          }
+        },
+        redo: async () => {
+          await backend.addToCollection({ collectionId, photoIds: undoIds });
+          await refreshCollections();
+          if (filtersRef.current.collectionId === collectionId) {
+            await refreshCatalog(filtersRef.current);
+          }
+        },
+      });
       return updated;
     } catch (err) {
       showToast("Failed to add to collection", catalogActionErrMsg(err), "error");
@@ -196,6 +218,27 @@ export function createCatalogLibraryActions(deps: CatalogLibraryActionDeps) {
         undefined,
         "info"
       );
+      const colName = updated.name;
+      const undoIds = [...photoIds];
+      pushGlobalUndo({
+        scope: "library",
+        label: `Remove ${undoIds.length} from "${colName}"`,
+        photoIds: undoIds,
+        undo: async () => {
+          await backend.addToCollection({ collectionId, photoIds: undoIds });
+          await refreshCollections();
+          if (filtersRef.current.collectionId === collectionId) {
+            await refreshCatalog(filtersRef.current);
+          }
+        },
+        redo: async () => {
+          await backend.removeFromCollection({ collectionId, photoIds: undoIds });
+          await refreshCollections();
+          if (filtersRef.current.collectionId === collectionId) {
+            await refreshCatalog(filtersRef.current);
+          }
+        },
+      });
       return updated;
     } catch (err) {
       showToast(
@@ -235,11 +278,42 @@ export function createCatalogLibraryActions(deps: CatalogLibraryActionDeps) {
           (id) => id !== targetId
         );
         setSurveyPhotoIds(surveyPhotoIdsRef.current);
+        const removedName = list[idx]?.fileName ?? "photo";
         showToast(
           "Removed from catalog",
-          "Original file on disk was not modified or deleted.",
+          "Original file on disk was not modified. Press Ctrl/Cmd+Z to undo.",
           "info"
         );
+        if (typeof backend.restorePhotoToCatalog === "function") {
+          pushGlobalUndo({
+            scope: "library",
+            label: `Remove ${removedName}`,
+            photoIds: [targetId],
+            undo: async () => {
+              const restored = await backend.restorePhotoToCatalog?.(targetId);
+              if (restored) {
+                await Promise.all([
+                  refreshCatalog(filtersRef.current, targetId),
+                  refreshCollections(),
+                  refreshKeywords(),
+                  refreshSmartCollections(),
+                ]);
+              }
+            },
+            redo: async () => {
+              const delAgain = await backend.deletePhotoFromCatalog(targetId);
+              if (delAgain) {
+                cache.evict(targetId);
+                await Promise.all([
+                  refreshCatalog(filtersRef.current, nextCandidate),
+                  refreshCollections(),
+                  refreshKeywords(),
+                  refreshSmartCollections(),
+                ]);
+              }
+            },
+          });
+        }
       }
     } catch (err) {
       setRemoveModalPhotoIdRaw(null);
@@ -269,6 +343,25 @@ export function createCatalogLibraryActions(deps: CatalogLibraryActionDeps) {
         tasks.push(refreshCatalog(filtersRef.current, id));
       }
       await Promise.all(tasks);
+      const addedTags = [...cleaned];
+      pushGlobalUndo({
+        scope: "library",
+        label: `Add keyword "${addedTags[0]}"`,
+        photoIds: [id],
+        undo: async () => {
+          let latest = updated;
+          for (const tag of addedTags) {
+            latest = await backend.removeKeyword(id, tag);
+          }
+          patchLocalPhoto(latest);
+          await Promise.all([refreshKeywords(), refreshSmartCollections()]);
+        },
+        redo: async () => {
+          const again = await backend.addKeywords(id, addedTags);
+          patchLocalPhoto(again);
+          await Promise.all([refreshKeywords(), refreshSmartCollections()]);
+        },
+      });
       return updated;
     } catch (err) {
       showToast("Failed to add keywords", catalogActionErrMsg(err), "error");
@@ -293,6 +386,21 @@ export function createCatalogLibraryActions(deps: CatalogLibraryActionDeps) {
         tasks.push(refreshCatalog(filtersRef.current, id));
       }
       await Promise.all(tasks);
+      pushGlobalUndo({
+        scope: "library",
+        label: `Remove keyword "${keyword}"`,
+        photoIds: [id],
+        undo: async () => {
+          const restored = await backend.addKeywords(id, [keyword]);
+          patchLocalPhoto(restored);
+          await Promise.all([refreshKeywords(), refreshSmartCollections()]);
+        },
+        redo: async () => {
+          const again = await backend.removeKeyword(id, keyword);
+          patchLocalPhoto(again);
+          await Promise.all([refreshKeywords(), refreshSmartCollections()]);
+        },
+      });
       return updated;
     } catch (err) {
       showToast("Failed to remove keyword", catalogActionErrMsg(err), "error");

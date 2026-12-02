@@ -137,10 +137,11 @@ impl CatalogDb {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, photo_id, name, edits_json, created_at \
-                 FROM snapshots \
-                 WHERE photo_id = ?1 \
-                 ORDER BY created_at DESC, rowid DESC",
+                "SELECT s.id, s.photo_id, s.name, s.edits_json, s.created_at \
+                 FROM snapshots s \
+                 INNER JOIN photos p ON p.id = s.photo_id AND p.deleted_at IS NULL \
+                 WHERE s.photo_id = ?1 \
+                 ORDER BY s.created_at DESC, s.rowid DESC",
             )
             .map_err(|e| format!("Failed to prepare list_snapshots query: {}", e))?;
 

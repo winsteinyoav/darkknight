@@ -9,6 +9,7 @@ import {
   PhotoRecord,
 } from "../types/darkknight";
 import { BackendService } from "../services/backend";
+import { pushGlobalUndo } from "../engine/globalUndoStack";
 import {
   SelectionModifiers,
   computeNextSelection,
@@ -269,16 +270,51 @@ export function createCatalogSelectionActions(
     setCompareCandidateId(nextCandidate);
   };
 
+  const applyMetadataUpdate = async (photoId: string, patch: PhotoMetadataPatch) => {
+    const updated = await backend.updatePhotoMetadata(photoId, patch);
+    patchLocalPhoto(updated);
+    const tasks: Promise<unknown>[] = [refreshSmartCollections()];
+    if (checkHasActiveFilters(filtersRef.current)) {
+      const preferId = selectedPhotoIdRef.current ?? photoId;
+      tasks.push(refreshCatalog(filtersRef.current, preferId));
+    }
+    await Promise.all(tasks);
+  };
+
   const updateMetadata = async (photoId: string, patch: PhotoMetadataPatch) => {
-    try {
-      const updated = await backend.updatePhotoMetadata(photoId, patch);
-      patchLocalPhoto(updated);
-      const tasks: Promise<unknown>[] = [refreshSmartCollections()];
-      if (checkHasActiveFilters(filtersRef.current)) {
-        const preferId = selectedPhotoIdRef.current ?? photoId;
-        tasks.push(refreshCatalog(filtersRef.current, preferId));
+    const before = findPhotoById(photoId);
+    const prevPatch: PhotoMetadataPatch = {};
+    if (before) {
+      if (patch.rating !== undefined && patch.rating !== before.rating) prevPatch.rating = before.rating;
+      if (patch.flag !== undefined && patch.flag !== before.flag) prevPatch.flag = before.flag;
+      if (patch.colorLabel !== undefined && patch.colorLabel !== before.colorLabel) {
+        prevPatch.colorLabel = before.colorLabel;
       }
-      await Promise.all(tasks);
+    }
+    try {
+      await applyMetadataUpdate(photoId, patch);
+      if (before && Object.keys(prevPatch).length > 0) {
+        const label =
+          patch.flag !== undefined
+            ? `${patch.flag === "pick" ? "Pick" : patch.flag === "reject" ? "Reject" : "Unflag"} ${before.fileName}`
+            : patch.rating !== undefined
+              ? `Rate ${patch.rating}★ ${before.fileName}`
+              : `Label ${patch.colorLabel} ${before.fileName}`;
+        pushGlobalUndo({
+          scope: "library",
+          label,
+          photoIds: [photoId],
+          undo: async () => {
+            await applyMetadataUpdate(photoId, prevPatch);
+            // Snap back selection (crucial after CapsLock Auto-Advance culling!)
+            selectPhoto(photoId);
+          },
+          redo: async () => {
+            await applyMetadataUpdate(photoId, patch);
+            selectPhoto(photoId);
+          },
+        });
+      }
     } catch (err) {
       console.error("Failed to update metadata:", err);
     }

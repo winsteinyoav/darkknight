@@ -1,6 +1,7 @@
 import React from "react";
 import { ListPhotosFilter, PhotoRecord } from "../types/darkknight";
 import { BackendService } from "../services/backend";
+import { pushGlobalUndo } from "../engine/globalUndoStack";
 import {
   IptcMetadataLocal,
   PhotoWithStack,
@@ -75,13 +76,19 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
           meta: IptcMetadataLocal
         ) => Promise<PhotoRecord[]>;
       };
+      const sourceList =
+        allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
+      const beforeIptcById = new Map(
+        sourceList
+          .filter((p) => uniqueIds.includes(p.id))
+          .map((p) => [p.id, p.iptc ?? { title: null, caption: null, creator: null, copyright: null }])
+      );
+
       let updated: PhotoRecord[];
       if (typeof iptcBackend.updatePhotoIptcBatch === "function") {
         updated = await iptcBackend.updatePhotoIptcBatch(uniqueIds, cleanIptc);
       } else {
         const idSet = new Set(uniqueIds);
-        const sourceList =
-          allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
         updated = sourceList
           .filter((p) => idSet.has(p.id))
           .map((p) => ({ ...p, iptc: cleanIptc }) as PhotoRecord);
@@ -98,6 +105,29 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
             "success"
           );
         }
+        const undoEntries = Array.from(beforeIptcById.entries());
+        const redoIds = [...uniqueIds];
+        pushGlobalUndo({
+          scope: "batch",
+          label: `IPTC Metadata (${updated.length} photo${updated.length === 1 ? "" : "s"})`,
+          photoIds: redoIds,
+          undo: async () => {
+            const restored: PhotoRecord[] = [];
+            for (const [pid, prevMeta] of undoEntries) {
+              if (typeof iptcBackend.updatePhotoIptcBatch === "function") {
+                const res = await iptcBackend.updatePhotoIptcBatch([pid], prevMeta);
+                restored.push(...res);
+              }
+            }
+            if (restored.length > 0) patchLocalPhotos(restored);
+          },
+          redo: async () => {
+            if (typeof iptcBackend.updatePhotoIptcBatch === "function") {
+              const res = await iptcBackend.updatePhotoIptcBatch(redoIds, cleanIptc);
+              if (res.length > 0) patchLocalPhotos(res);
+            }
+          },
+        });
       }
       return updated;
     } catch (err) {
@@ -152,6 +182,30 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
         detail,
         "success"
       );
+      if (cleanOffset !== 0 && res.updatedCount > 0 && typeof fn === "function") {
+        const undoIds = [...uniqueIds];
+        pushGlobalUndo({
+          scope: "batch",
+          label: `Shift Capture Time (${detail})`,
+          photoIds: undoIds,
+          undo: async () => {
+            const raw =
+              fn.length >= 2
+                ? await fn(undoIds, -cleanOffset)
+                : await fn({ photoIds: undoIds, offsetSeconds: -cleanOffset });
+            const rev = Array.isArray(raw) ? { updatedCount: raw.length, photos: raw } : raw;
+            patchLocalPhotos(rev.photos);
+          },
+          redo: async () => {
+            const raw =
+              fn.length >= 2
+                ? await fn(undoIds, cleanOffset)
+                : await fn({ photoIds: undoIds, offsetSeconds: cleanOffset });
+            const fwd = Array.isArray(raw) ? { updatedCount: raw.length, photos: raw } : raw;
+            patchLocalPhotos(fwd.photos);
+          },
+        });
+      }
       return res;
     } catch (err) {
       showToast(

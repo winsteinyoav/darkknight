@@ -1,5 +1,11 @@
 import type { DarkKnightContextValue } from "../store/useDarkKnightStore";
 import type { EditSettings } from "../types/darkknight";
+import {
+  peekGlobalRedo,
+  peekGlobalUndo,
+  redoGlobal,
+  undoGlobal,
+} from "../engine/globalUndoStack";
 import { isBrushMask, stepBrushRadius } from "./brushPaintHelper";
 
 const RANGE_PASSTHROUGH_KEYS = new Set([
@@ -44,7 +50,7 @@ export type ShortcutDispatchContext = Pick<
   | "toggleClippingOverlays" | "toggleSoftProofMode" | "selectRelativePhoto"
   | "openExportModal" | "openCopySettingsModal" | "openSyncSettingsModal"
   | "openEnhanceModal" | "applyAutoEnhance" | "pasteSettings" | "undo" | "redo"
-> & Partial<Pick<DarkKnightContextValue, "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected">>;
+> & Partial<Pick<DarkKnightContextValue, "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected" | "showToast">>;
 
 function isBrushMaskActive(ctx: ShortcutDispatchContext): boolean {
   const masks = ctx.selectedPhoto?.edits?.masks;
@@ -83,11 +89,31 @@ export function handleModifiedShortcut(
     return true;
   }
   if ((e.shiftKey && lower === "z") || (!e.shiftKey && lower === "y")) {
-    if (ctx.activeModule === "develop" && ctx.selectedPhotoId) { e.preventDefault(); ctx.redo(); }
+    e.preventDefault();
+    const topRedo = peekGlobalRedo();
+    if (ctx.activeModule === "develop" && ctx.selectedPhotoId && (!topRedo || topRedo.scope === "develop")) {
+      ctx.redo();
+    } else if (topRedo) {
+      void redoGlobal().then((res) => {
+        if (res) ctx.showToast?.(`Redid: ${res.label}`, undefined, "info");
+      });
+    } else if (ctx.activeModule === "develop" && ctx.selectedPhotoId) {
+      ctx.redo();
+    }
     return true;
   }
   if (!e.shiftKey && lower === "z") {
-    if (ctx.activeModule === "develop" && ctx.selectedPhotoId) { e.preventDefault(); ctx.undo(); }
+    e.preventDefault();
+    const topUndo = peekGlobalUndo();
+    if (ctx.activeModule === "develop" && ctx.selectedPhotoId && (!topUndo || topUndo.scope === "develop")) {
+      ctx.undo();
+    } else if (topUndo) {
+      void undoGlobal().then((res) => {
+        if (res) ctx.showToast?.(`Undid: ${res.label}`, undefined, "info");
+      });
+    } else if (ctx.activeModule === "develop" && ctx.selectedPhotoId) {
+      ctx.undo();
+    }
     return true;
   }
   if (!e.shiftKey && !e.altKey && (key === "'" || e.code === "Quote")) {

@@ -265,7 +265,10 @@ impl CatalogDb {
         conn: &Connection,
         photo_id: &str,
     ) -> Result<Option<PhotoRecord>, String> {
-        let sql = format!("SELECT {} FROM photos WHERE id = ?1", PHOTO_SELECT_COLS);
+        let sql = format!(
+            "SELECT {} FROM photos WHERE id = ?1 AND deleted_at IS NULL",
+            PHOTO_SELECT_COLS
+        );
         let maybe_photo = conn
             .query_row(&sql, params![photo_id], row_to_photo_record)
             .optional()
@@ -281,7 +284,10 @@ impl CatalogDb {
     }
 
     pub(super) fn load_all_photos_with_conn(conn: &Connection) -> Result<Vec<PhotoRecord>, String> {
-        let sql = format!("SELECT {} FROM photos", PHOTO_SELECT_COLS);
+        let sql = format!(
+            "SELECT {} FROM photos WHERE deleted_at IS NULL",
+            PHOTO_SELECT_COLS
+        );
         let mut stmt = conn
             .prepare(&sql)
             .map_err(|e| format!("Failed to prepare full photo scan: {}", e))?;
