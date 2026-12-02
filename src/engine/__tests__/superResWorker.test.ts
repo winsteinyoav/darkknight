@@ -389,7 +389,8 @@ describe("ARCH-025 — Zero-Copy Transferable SuperRes Web Worker Client & < 50 
 
     await expect(handle.promise).rejects.toBeInstanceOf(SuperResCancelledError);
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(process.env.CI ? 250 : 50);
+    const isCi = Boolean((globalThis as { process?: { env?: { CI?: string } } }).process?.env?.CI);
+    expect(elapsedMs).toBeLessThan(isCi ? 250 : 50);
   });
 
   it("transfers ArrayBuffers zero-copy via Worker protocol, forwards progress 0 -> 100%, and terminates on done", async () => {
@@ -469,7 +470,8 @@ describe("ARCH-025 — Zero-Copy Transferable SuperRes Web Worker Client & < 50 
     await expect(handle.promise).rejects.toBeInstanceOf(SuperResCancelledError);
     const elapsedMs = performance.now() - t0;
     expect(terminated).toBe(true);
-    expect(elapsedMs).toBeLessThan(process.env.CI ? 250 : 50);
+    const isCi = Boolean((globalThis as { process?: { env?: { CI?: string } } }).process?.env?.CI);
+    expect(elapsedMs).toBeLessThan(isCi ? 250 : 50);
   });
 });
 

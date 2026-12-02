@@ -143,7 +143,8 @@ describe("ARCH-060: catalogMetadataFacets aggregator & browserCatalog filtering"
     const summary = computeMetadataFacets(photos);
     const elapsedMs = performance.now() - t0;
 
-    expect(elapsedMs).toBeLessThan(process.env.CI ? 30 : 3);
+    const isCi = Boolean((globalThis as { process?: { env?: { CI?: string } } }).process?.env?.CI);
+    expect(elapsedMs).toBeLessThan(isCi ? 30 : 3);
     expect(summary.cameras).toHaveLength(4);
     expect(summary.cameras[0].count).toBe(250);
     expect(summary.lenses).toHaveLength(4);

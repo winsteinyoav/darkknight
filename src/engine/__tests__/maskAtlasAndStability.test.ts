@@ -87,7 +87,8 @@ describe("v0.46.0: GPU 2D Mask Texture Atlas, AlphaMap Codec & Stable Pre-Mask A
     const t0 = performance.now();
     rasterizeMaskTileR8(mask, 1.5, tile);
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(process.env.CI ? 250 : 50);
+    const isCi = Boolean((globalThis as { process?: { env?: { CI?: string } } }).process?.env?.CI);
+    expect(elapsedMs).toBeLessThan(isCi ? 250 : 50);
 
     // Spot-check rasterized tile values against analytic capsule SDF
     for (const [u, v] of [
