@@ -39,6 +39,20 @@ describe("v0.46.0: GPU 2D Mask Texture Atlas, AlphaMap Codec & Stable Pre-Mask A
     expect(sampleDecodedAlphaMapBilinear(decoded, 0, 0)).toBeCloseTo(0, 2);
     expect(sampleDecodedAlphaMapBilinear(decoded, 1, 1)).toBeCloseTo(1, 2);
     expect(sampleDecodedAlphaMapBilinear(decoded, 0.5, 0.5)).toBeCloseTo(0.5, 1);
+
+    // Regression: two same-size masks with identical 0-corners MUST NEVER collide in string cache!
+    const maskA = new Uint8Array(64 * 48);
+    const maskB = new Uint8Array(64 * 48);
+    maskA[10 * 64 + 30] = 240;
+    maskB[35 * 64 + 20] = 220;
+    const encA = encodeMaskAlphaMap(maskA, 64, 48);
+    const encB = encodeMaskAlphaMap(maskB, 64, 48);
+    const decA = decodeMaskAlphaMap({ ...encA });
+    const decB = decodeMaskAlphaMap({ ...encB });
+    expect(decA!.pixels[10 * 64 + 30]).toBe(240);
+    expect(decA!.pixels[35 * 64 + 20]).toBe(0);
+    expect(decB!.pixels[35 * 64 + 20]).toBe(220);
+    expect(decB!.pixels[10 * 64 + 30]).toBe(0);
   });
 
   it("keeps 0 and 1 anchored under refineEdge while smoothly expanding/contracting mid-alphas", () => {

@@ -25,8 +25,8 @@ describe("AC-D15.3 / ARCH-064: Auto Mask Subject UI Integration", () => {
     vi.useFakeTimers();
     const fallback = createAutoSubjectMaskFromBuffer(null, 0);
     expect(fallback.name).toBe("Auto Subject");
-    expect(fallback.type).toBe("radial");
-    expect(fallback.feather).toBe(45);
+    expect(fallback.type).toBe("alphaMap");
+    expect(fallback.alphaMap).toBeDefined();
 
     const updateEditPatch = vi.fn();
     const onSelectMask = vi.fn();

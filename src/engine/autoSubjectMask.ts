@@ -1,222 +1,543 @@
 /**
- * Milestone Sprint D15 — One-Click `< 12 ms` Auto Mask Subject Detector (ARCH-064)
+ * v0.47.0 — Pixel-Accurate 2D Auto Subject v2 Segmentation Engine
  *
- * Pure TypeScript Frequency-Tuned CIE Lab color saliency + center-weighted
- * Gaussian prior + 2nd-moment elliptical fitting. Emits a 100% user-editable
- * `"Auto Subject"` Radial Gradient `MaskLayer` pre-intersected with detected
- * subject Color Range or Luminance Range.
+ * Replaces the legacy single-rim-median + radial-ellipse + single-hue heuristic with:
+ *   1. Multi-cluster 4-border CIE Lab background model (K=6 deterministic k-means,
+ *      keeping sky, ground, and side borders distinct instead of muddy-gray averaging!).
+ *   2. Fast 3-pass Minimum Barrier Distance (MBD, Zhang et al. ICCV 2015) geodesic
+ *      boundary-connectivity saliency (excluding bottom-center exit for portraits).
+ *   3. Local focus/sharpness cue (in-focus subject vs bokeh background) +
+ *      Fitzpatrick I–VI skin/portrait torso prior.
+ *   4. Iterative GrabCut-lite FG/BG Lab-cluster GMM refinement (3 iterations) +
+ *      Largest Coherent Component filtering + O(N) RGB Guided Filter matting!
  */
 
 import {
-  MAX_MASK_LAYERS, MaskIntersectConfig, MaskLayer,
-  clampMaskLayer, createDefaultMaskLayer,
+  MAX_MASK_LAYERS,
+  MaskLayer,
+  clampMaskLayer,
+  createDefaultMaskLayer,
 } from "../types/maskTypes";
 import {
   SourceAnalysisBuffer,
   getSourceAnalysisBuffer as readGlobalSourceBuffer,
 } from "../services/sourceAnalysisChannel";
+import { encodeMaskAlphaMap } from "./maskAtlasCache";
+import {
+  boxFilterMean,
+  clamp01,
+  filterSignificantComponents,
+  guidedFilterRgb,
+  quantizeAlphaToU8,
+  rgbaToLabPlanes,
+} from "./guidedFilter";
+import { detectAutoSkyDetailed } from "./autoSkyMask";
 
 export const AUTO_SUBJECT_OVERLAY_FLASH_MS = 2200;
 
-const SRGB_TO_LIN = new Float32Array(256);
-for (let i = 0; i < 256; i++) {
-  const c = i / 255;
-  SRGB_TO_LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-const LAB_LUT_SCALE = 4095;
-const LAB_F_LUT = new Float32Array(LAB_LUT_SCALE + 1);
-for (let i = 0; i <= LAB_LUT_SCALE; i++) {
-  const t = i / LAB_LUT_SCALE;
-  LAB_F_LUT[i] = t > 0.00885645 ? Math.cbrt(t) : 7.787037 * t + 0.13793103;
-}
-const HIST_BINS = 256, SHARED_HIST = new Uint32Array(HIST_BINS), DEG_TO_RAD = Math.PI / 180;
-const clamp = (v: number, lo: number, hi: number): number => (!Number.isFinite(v) ? lo : v < lo ? lo : v > hi ? hi : v);
-const round4 = (v: number): number => Math.round(v * 10000) / 10000;
-const labFLookup = (t: number): number => (t <= 0 ? LAB_F_LUT[0] : t >= 1 ? LAB_F_LUT[LAB_LUT_SCALE] : LAB_F_LUT[(t * LAB_LUT_SCALE) | 0]);
-const circularHueDist = (a: number, b: number): number => { const d = Math.abs(a - b); return d > 180 ? 360 - d : d; };
-
-function computeHue(r: number, g: number, b: number, maxC: number, delta: number): number {
-  const hue = maxC === r ? 60 * ((g - b) / delta + (g < b ? 6 : 0)) : maxC === g ? 60 * ((b - r) / delta + 2) : 60 * ((r - g) / delta + 4);
-  return hue < 0 ? hue + 360 : hue >= 360 ? hue - 360 : hue;
+export interface AutoSubjectDetectionResult {
+  mask: MaskLayer;
+  coverage: number;
+  centerX: number;
+  centerY: number;
 }
 
-function smooth3x3InPlace(buf: Float32Array, tmp: Float32Array, w: number, h: number): void {
-  for (let y = 0; y < h; y++) {
-    const r = y * w;
-    tmp[r] = (3 * buf[r] + buf[r + 1]) * 0.25;
-    for (let x = 1; x < w - 1; x++) tmp[r + x] = (buf[r + x - 1] + 2 * buf[r + x] + buf[r + x + 1]) * 0.25;
-    tmp[r + w - 1] = (buf[r + w - 2] + 3 * buf[r + w - 1]) * 0.25;
+interface LabCluster {
+  L: number;
+  a: number;
+  b: number;
+}
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const d = e1 - e0;
+  if (Math.abs(d) < 1e-9) return x < e0 ? 0 : 1;
+  const t = clamp01((x - e0) / d);
+  return t * t * (3 - 2 * t);
+}
+
+/** Deterministic farthest-point-seeded K-means in CIE Lab (5 iterations, < 1 ms). */
+function fitLabClusters(
+  indices: number[],
+  L: Float32Array,
+  a: Float32Array,
+  b: Float32Array,
+  k: number
+): LabCluster[] {
+  const m = indices.length;
+  if (m === 0) return [{ L: 50, a: 0, b: 0 }];
+  const kk = Math.min(k, m);
+  const centers: LabCluster[] = [];
+
+  // Deterministic farthest-point seeding
+  const firstIdx = indices[0];
+  centers.push({ L: L[firstIdx], a: a[firstIdx], b: b[firstIdx] });
+  const minDistSq = new Float32Array(m);
+  minDistSq.fill(1e12);
+
+  for (let c = 1; c < kk; c++) {
+    const prev = centers[c - 1];
+    let bestPos = 0;
+    let bestD = -1;
+    for (let j = 0; j < m; j++) {
+      const idx = indices[j];
+      const dL = L[idx] - prev.L;
+      const dA = a[idx] - prev.a;
+      const dB = b[idx] - prev.b;
+      const d2 = dL * dL + dA * dA + dB * dB;
+      if (d2 < minDistSq[j]) minDistSq[j] = d2;
+      if (minDistSq[j] > bestD) {
+        bestD = minDistSq[j];
+        bestPos = j;
+      }
+    }
+    const chosen = indices[bestPos];
+    centers.push({ L: L[chosen], a: a[chosen], b: b[chosen] });
   }
-  for (let x = 0; x < w; x++) {
-    buf[x] = (3 * tmp[x] + tmp[w + x]) * 0.25;
-    for (let y = 1; y < h - 1; y++) buf[y * w + x] = (tmp[(y - 1) * w + x] + 2 * tmp[y * w + x] + tmp[(y + 1) * w + x]) * 0.25;
-    const last = (h - 1) * w + x;
-    buf[last] = (tmp[(h - 2) * w + x] + 3 * tmp[last]) * 0.25;
-  }
-}
 
-function quantileHistogram(arr: Float32Array, count: number, minV: number, maxV: number, q: number): number {
-  const span = maxV - minV;
-  if (count <= 0 || span <= 1e-6) return minV;
-  SHARED_HIST.fill(0);
-  const invSpan = (HIST_BINS - 1) / span;
-  for (let i = 0; i < count; i++) {
-    const bin = ((arr[i] - minV) * invSpan) | 0;
-    SHARED_HIST[bin < 0 ? 0 : bin >= HIST_BINS ? HIST_BINS - 1 : bin]++;
-  }
-  const target = count * q;
-  for (let b = 0, acc = 0; b < HIST_BINS; b++) {
-    acc += SHARED_HIST[b];
-    if (acc >= target) return minV + ((b + 0.5) / HIST_BINS) * span;
-  }
-  return maxV;
-}
+  const sumL = new Float64Array(kk);
+  const sumA = new Float64Array(kk);
+  const sumB = new Float64Array(kk);
+  const counts = new Int32Array(kk);
 
-const FALLBACK_INTERSECT: MaskIntersectConfig = {
-  mode: "luminance", lumaMin: 0.25, lumaMax: 0.95, feather: 35,
-  colorHue: 210, colorRange: 36, colorSatMin: 0.12,
-};
-
-function buildSubjectLayer(
-  cx: number, cy: number, rx: number, ry: number,
-  intersect: MaskIntersectConfig, existingMaskCount: number
-): MaskLayer {
-  const base = createDefaultMaskLayer("radial", existingMaskCount);
-  return clampMaskLayer({
-    ...base, name: "Auto Subject", type: "radial", enabled: true, inverted: false,
-    centerX: round4(clamp(cx, 0.2, 0.8)), centerY: round4(clamp(cy, 0.2, 0.8)),
-    radiusX: round4(clamp(rx, 0.14, 0.44)), radiusY: round4(clamp(ry, 0.14, 0.44)),
-    feather: 45, intersect,
-  }, existingMaskCount);
-}
-
-let cachedCap = 0;
-let bufL = new Float32Array(0), bufA = new Float32Array(0), bufB = new Float32Array(0), bufS = new Float32Array(0);
-let rimL = new Float32Array(0), rimA = new Float32Array(0), rimB = new Float32Array(0);
-let rimSat = new Float32Array(0), rimLum = new Float32Array(0);
-
-function ensureScratch(totalPx: number): void {
-  if (totalPx <= cachedCap) return;
-  cachedCap = totalPx;
-  bufL = new Float32Array(totalPx); bufA = new Float32Array(totalPx); bufB = new Float32Array(totalPx); bufS = new Float32Array(totalPx);
-  rimL = new Float32Array(totalPx); rimA = new Float32Array(totalPx); rimB = new Float32Array(totalPx);
-  rimSat = new Float32Array(totalPx); rimLum = new Float32Array(totalPx);
-}
-
-/** Detects the primary foreground subject on a 2D RGBA8 buffer in `< 12 ms`. */
-export function detectAutoSubjectMask(
-  rgba: Uint8ClampedArray, width: number, height: number, existingMaskCount = 0
-): MaskLayer {
-  const w = Math.floor(width), h = Math.floor(height);
-  if (w < 4 || h < 4 || rgba.length < w * h * 4) {
-    return buildSubjectLayer(0.5, 0.5, 0.28, 0.32, FALLBACK_INTERSECT, existingMaskCount);
-  }
-  const totalPx = w * h;
-  ensureScratch(totalPx);
-  const rimX = Math.max(1, Math.round(w * 0.1)), rimY = Math.max(1, Math.round(h * 0.1));
-  let rimCount = 0, bgSin = 0, bgCos = 0, bgHueW = 0;
-
-  for (let y = 0; y < h; y++) {
-    const isRimY = y < rimY || y >= h - rimY, row = y * w;
-    for (let x = 0; x < w; x++) {
-      const idx = row + x, off = idx << 2, r8 = rgba[off], g8 = rgba[off + 1], b8 = rgba[off + 2];
-      const rLin = SRGB_TO_LIN[r8], gLin = SRGB_TO_LIN[g8], bLin = SRGB_TO_LIN[b8];
-      const fx = labFLookup(0.433953 * rLin + 0.376219 * gLin + 0.189828 * bLin);
-      const fy = labFLookup(0.212673 * rLin + 0.715152 * gLin + 0.072175 * bLin);
-      const fz = labFLookup(0.017756 * rLin + 0.109468 * gLin + 0.872775 * bLin);
-      const L = 116 * fy - 16, a = 500 * (fx - fy), b = 200 * (fy - fz);
-      bufL[idx] = L; bufA[idx] = a; bufB[idx] = b;
-      if (isRimY || x < rimX || x >= w - rimX) {
-        rimL[rimCount] = L; rimA[rimCount] = a; rimB[rimCount] = b;
-        const maxC = r8 > g8 ? (r8 > b8 ? r8 : b8) : g8 > b8 ? g8 : b8;
-        const minC = r8 < g8 ? (r8 < b8 ? r8 : b8) : g8 < b8 ? g8 : b8;
-        const delta = maxC - minC, sat = maxC > 0 ? delta / maxC : 0;
-        rimSat[rimCount] = sat; rimLum[rimCount] = (0.2126 * r8 + 0.7152 * g8 + 0.0722 * b8) / 255;
-        if (sat > 0.04 && delta > 0) {
-          const rad = computeHue(r8, g8, b8, maxC, delta) * DEG_TO_RAD;
-          bgSin += Math.sin(rad) * sat; bgCos += Math.cos(rad) * sat; bgHueW += sat;
+  for (let iter = 0; iter < 5; iter++) {
+    sumL.fill(0);
+    sumA.fill(0);
+    sumB.fill(0);
+    counts.fill(0);
+    for (let j = 0; j < m; j++) {
+      const idx = indices[j];
+      const pL = L[idx];
+      const pA = a[idx];
+      const pB = b[idx];
+      let bestC = 0;
+      let bestD = 1e12;
+      for (let c = 0; c < kk; c++) {
+        const dL = pL - centers[c].L;
+        const dA = pA - centers[c].a;
+        const dB = pB - centers[c].b;
+        const d2 = dL * dL + dA * dA + dB * dB;
+        if (d2 < bestD) {
+          bestD = d2;
+          bestC = c;
         }
-        rimCount++;
+      }
+      sumL[bestC] += pL;
+      sumA[bestC] += pA;
+      sumB[bestC] += pB;
+      counts[bestC]++;
+    }
+    for (let c = 0; c < kk; c++) {
+      if (counts[c] > 0) {
+        centers[c].L = sumL[c] / counts[c];
+        centers[c].a = sumA[c] / counts[c];
+        centers[c].b = sumB[c] / counts[c];
+      }
+    }
+  }
+  return centers;
+}
+
+function minClusterDistSq(
+  pL: number,
+  pA: number,
+  pB: number,
+  clusters: readonly LabCluster[]
+): number {
+  let best = 1e12;
+  for (let c = 0; c < clusters.length; c++) {
+    const dL = pL - clusters[c].L;
+    const dA = pA - clusters[c].a;
+    const dB = pB - clusters[c].b;
+    const d2 = dL * dL + 1.25 * dA * dA + 1.25 * dB * dB;
+    if (d2 < best) best = d2;
+  }
+  return best;
+}
+
+/** Fast 3-pass Minimum Barrier Distance (Zhang et al. ICCV 2015) from top/left/right + bottom corners. */
+function computeMinimumBarrierDistance(
+  L: Float32Array,
+  a: Float32Array,
+  b: Float32Array,
+  w: number,
+  h: number
+): Float32Array {
+  const n = w * h;
+  const D = new Float32Array(n);
+  const uL = new Float32Array(n);
+  const lL = new Float32Array(n);
+  const uA = new Float32Array(n);
+  const lA = new Float32Array(n);
+  const uB = new Float32Array(n);
+  const lB = new Float32Array(n);
+
+  D.fill(1e6);
+  const bcMinX = Math.floor(w * 0.22);
+  const bcMaxX = Math.ceil(w * 0.78);
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = row + x;
+      uL[i] = lL[i] = L[i];
+      uA[i] = lA[i] = a[i];
+      uB[i] = lB[i] = b[i];
+      const isTopOrSide = y === 0 || x === 0 || x === w - 1;
+      const isBottomCorner = y === h - 1 && (x < bcMinX || x > bcMaxX);
+      if (isTopOrSide || isBottomCorner) {
+        D[i] = 0;
       }
     }
   }
 
-  const lBg = quantileHistogram(rimL, rimCount, 0, 100, 0.5), aBg = quantileHistogram(rimA, rimCount, -128, 128, 0.5), bBg = quantileHistogram(rimB, rimCount, -128, 128, 0.5);
-  const bgSat = quantileHistogram(rimSat, rimCount, 0, 1, 0.5), bgLum = quantileHistogram(rimLum, rimCount, 0, 1, 0.5);
-  const bgHue = bgHueW > 1e-5 ? (((Math.atan2(bgSin, bgCos) * 180) / Math.PI) + 360) % 360 : 0;
-
-  smooth3x3InPlace(bufL, bufS, w, h); smooth3x3InPlace(bufA, bufS, w, h); smooth3x3InPlace(bufB, bufS, w, h);
-
-  const priorX = new Float32Array(w);
-  for (let x = 0; x < w; x++) { const du = ((x + 0.5) / w - 0.5) / 0.42; priorX[x] = du * du; }
-  let sumS = 0, minS = Infinity, maxS = -Infinity;
-  for (let y = 0; y < h; y++) {
-    const dv = ((y + 0.5) / h - 0.5) / 0.45, py = dv * dv, row = y * w;
-    for (let x = 0; x < w; x++) {
-      const idx = row + x, dL = bufL[idx] - lBg, dA = bufA[idx] - aBg, dB = bufB[idx] - bBg;
-      const sVal = Math.sqrt(dL * dL + 1.4 * dA * dA + 1.4 * dB * dB) * (0.35 + 0.65 * Math.exp(-(priorX[x] + py)));
-      bufS[idx] = sVal; sumS += sVal;
-      if (sVal < minS) minS = sVal;
-      if (sVal > maxS) maxS = sVal;
+  const relax = (i: number, nb: number) => {
+    const nuL = uL[nb] > L[i] ? uL[nb] : L[i];
+    const nlL = lL[nb] < L[i] ? lL[nb] : L[i];
+    const nuA = uA[nb] > a[i] ? uA[nb] : a[i];
+    const nlA = lA[nb] < a[i] ? lA[nb] : a[i];
+    const nuB = uB[nb] > b[i] ? uB[nb] : b[i];
+    const nlB = lB[nb] < b[i] ? lB[nb] : b[i];
+    const cost = (nuL - nlL) + 1.15 * (nuA - nlA) + 1.15 * (nuB - nlB);
+    if (cost < D[i]) {
+      D[i] = cost;
+      uL[i] = nuL;
+      lL[i] = nlL;
+      uA[i] = nuA;
+      lA[i] = nlA;
+      uB[i] = nuB;
+      lB[i] = nlB;
     }
-  }
-  if (maxS - minS < 1e-3) return buildSubjectLayer(0.5, 0.5, 0.28, 0.32, FALLBACK_INTERSECT, existingMaskCount);
+  };
 
-  const threshold = Math.max(quantileHistogram(bufS, totalPx, minS, maxS, 0.75), (sumS / totalPx) * 1.15);
-  let sumW = 0, sumU = 0, sumV = 0, fgSin = 0, fgCos = 0, fgHueW = 0, sumSat = 0, sumLum = 0, sumLumSq = 0;
-  for (let y = 0; y < h; y++) {
-    const v = (y + 0.5) / h, row = y * w;
-    for (let x = 0; x < w; x++) {
-      const idx = row + x, wt = bufS[idx];
-      if (wt <= threshold) continue;
-      sumW += wt; sumU += wt * ((x + 0.5) / w); sumV += wt * v;
-      const off = idx << 2, r8 = rgba[off], g8 = rgba[off + 1], b8 = rgba[off + 2];
-      const maxC = r8 > g8 ? (r8 > b8 ? r8 : b8) : g8 > b8 ? g8 : b8;
-      const minC = r8 < g8 ? (r8 < b8 ? r8 : b8) : g8 < b8 ? g8 : b8;
-      const delta = maxC - minC, sat = maxC > 0 ? delta / maxC : 0;
-      const lum = (0.2126 * r8 + 0.7152 * g8 + 0.0722 * b8) / 255;
-      sumSat += wt * sat; sumLum += wt * lum; sumLumSq += wt * lum * lum;
-      if (sat > 0.05 && delta > 0) {
-        const rad = computeHue(r8, g8, b8, maxC, delta) * DEG_TO_RAD, hw = wt * sat;
-        fgSin += Math.sin(rad) * hw; fgCos += Math.cos(rad) * hw; fgHueW += hw;
+  for (let pass = 0; pass < 3; pass++) {
+    const fwd = pass % 2 === 0;
+    const yStart = fwd ? 0 : h - 1;
+    const yEnd = fwd ? h : -1;
+    const yStep = fwd ? 1 : -1;
+    const xStart = fwd ? 0 : w - 1;
+    const xEnd = fwd ? w : -1;
+    const xStep = fwd ? 1 : -1;
+
+    for (let y = yStart; y !== yEnd; y += yStep) {
+      const row = y * w;
+      const py = y - yStep;
+      const hasPy = py >= 0 && py < h;
+      for (let x = xStart; x !== xEnd; x += xStep) {
+        const i = row + x;
+        const px = x - xStep;
+        if (px >= 0 && px < w) relax(i, row + px);
+        if (hasPy) relax(i, py * w + x);
       }
     }
   }
-  if (sumW <= 1e-5) return buildSubjectLayer(0.5, 0.5, 0.28, 0.32, FALLBACK_INTERSECT, existingMaskCount);
 
-  const cx = sumU / sumW, cy = sumV / sumW;
-  let varX = 0, varY = 0;
+  return D;
+}
+
+function normalizeMapRobust(arr: Float32Array): Float32Array {
+  const n = arr.length;
+  let maxV = 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const v = arr[i];
+    if (v > maxV) maxV = v;
+    sum += v;
+  }
+  const out = new Float32Array(n);
+  if (maxV <= 1e-5) return out;
+  // Cap denominator at min(maxV, 3.2 * mean) so single specular glints don't crush normal subjects
+  const cap = Math.max(1e-4, Math.min(maxV, (sum / n) * 3.4));
+  const inv = 1 / cap;
+  for (let i = 0; i < n; i++) out[i] = clamp01(arr[i] * inv);
+  return out;
+}
+
+function buildFallbackSubjectAlphaMap(): Uint8Array {
+  const w = 64;
+  const h = 48;
+  const out = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
-    const dv = (y + 0.5) / h - cy, dv2 = dv * dv, row = y * w;
+    const dv = ((y + 0.5) / h - 0.5) / 0.34;
     for (let x = 0; x < w; x++) {
-      const wt = bufS[row + x];
-      if (wt <= threshold) continue;
-      const du = (x + 0.5) / w - cx;
-      varX += wt * du * du; varY += wt * dv2;
+      const du = ((x + 0.5) / w - 0.5) / 0.28;
+      const d = Math.sqrt(du * du + dv * dv);
+      out[y * w + x] = Math.round((1 - smoothstep(0.55, 1.0, d)) * 255);
+    }
+  }
+  return out;
+}
+
+function buildSubjectMaskLayer(
+  alphaU8: Uint8Array,
+  w: number,
+  h: number,
+  cx: number,
+  cy: number,
+  existingMaskCount: number
+): MaskLayer {
+  const base = createDefaultMaskLayer("alphaMap", existingMaskCount);
+  return clampMaskLayer(
+    {
+      ...base,
+      name: "Auto Subject",
+      type: "alphaMap",
+      enabled: true,
+      inverted: false,
+      centerX: Math.round(clamp01(cx) * 10000) / 10000,
+      centerY: Math.round(clamp01(cy) * 10000) / 10000,
+      density: 100,
+      refineEdge: 0,
+      alphaMap: encodeMaskAlphaMap(alphaU8, w, h),
+      brushStrokes: [],
+    },
+    existingMaskCount
+  );
+}
+
+/**
+ * Pixel-accurate 2D Auto Subject v2 detector (`< 20 ms` on 160x120):
+ * combines 4-border K-means contrast, Minimum Barrier Distance, focus/sharpness depth,
+ * Fitzpatrick I-VI skin/torso prior, iterative GrabCut-lite GMM refinement, and RGB Guided Filter.
+ */
+export function detectAutoSubjectDetailed(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  existingMaskCount = 0
+): AutoSubjectDetectionResult {
+  const w = Math.floor(width);
+  const h = Math.floor(height);
+  if (w < 8 || h < 8 || rgba.length < w * h * 4) {
+    return {
+      mask: buildSubjectMaskLayer(buildFallbackSubjectAlphaMap(), 64, 48, 0.5, 0.5, existingMaskCount),
+      coverage: 0.24,
+      centerX: 0.5,
+      centerY: 0.5,
+    };
+  }
+
+  const n = w * h;
+  const { L, a, b } = rgbaToLabPlanes(rgba, w, h);
+
+  // 0. Run Sky Veto: any top-connected sky pocket is ALWAYS background, even when framed by trees!
+  const skyResult = detectAutoSkyDetailed(rgba, w, h, 0);
+  const skyAlpha = skyResult.detected ? skyResult.alphaFloat : null;
+
+  // 1. Sample 4-border background pixels + sky pixels (skipping bottom-center where standing portraits exit)
+  const borderIndices: number[] = [];
+  const rimX = Math.max(2, Math.round(w * 0.06));
+  const rimY = Math.max(2, Math.round(h * 0.06));
+  const bcMinX = Math.floor(w * 0.22);
+  const bcMaxX = Math.ceil(w * 0.78);
+  const stride = Math.max(1, Math.floor(Math.sqrt(n / 6000)));
+  for (let y = 0; y < h; y += stride) {
+    const row = y * w;
+    for (let x = 0; x < w; x += stride) {
+      const idx = row + x;
+      const isTopOrSide = y < rimY || x < rimX || x >= w - rimX;
+      const isBottomCorner = y >= h - rimY && (x < bcMinX || x > bcMaxX);
+      const isSky = skyAlpha !== null && skyAlpha[idx] >= 0.55;
+      if (isTopOrSide || isBottomCorner || isSky) {
+        borderIndices.push(idx);
+      }
+    }
+  }
+  let bgClusters = fitLabClusters(borderIndices, L, a, b, 6);
+
+  // 2. Cue A: Multi-cluster background color distance
+  const bgDistMap = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    bgDistMap[i] = Math.sqrt(minClusterDistSq(L[i], a[i], b[i], bgClusters));
+  }
+  const bgContrast = normalizeMapRobust(bgDistMap);
+
+  // 3. Cue B: Minimum Barrier Geodesic Distance from boundary
+  const mbdRaw = computeMinimumBarrierDistance(L, a, b, w, h);
+  const mbdNorm = normalizeMapRobust(mbdRaw);
+
+  // 4. Cue C: Local sharpness / in-focus depth cue (high-frequency Laplacian energy)
+  const edgeEnergy = new Float32Array(n);
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const i = row + x;
+      const lap = Math.abs(
+        4 * L[i] - L[i - 1] - L[i + 1] - L[i - w] - L[i + w]
+      );
+      edgeEnergy[i] = lap;
+    }
+  }
+  const sharpSmooth = normalizeMapRobust(boxFilterMean(edgeEnergy, w, h, 4));
+
+  // 5. Cue D: Fitzpatrick I-VI portrait skin & orientation-agnostic portrait cluster boost
+  const skinPrior = new Float32Array(n);
+  let skinCount = 0;
+  let skinSumX = 0;
+  let skinSumY = 0;
+  for (let y = rimY; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = rimX; x < w - rimX; x++) {
+      const i = row + x;
+      if (skyAlpha && skyAlpha[i] > 0.4) continue;
+      const o = i << 2;
+      const r = rgba[o];
+      const g = rgba[o + 1];
+      const bl = rgba[o + 2];
+      const yVal = 0.299 * r + 0.587 * g + 0.114 * bl;
+      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * bl;
+      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * bl;
+      if (yVal > 42 && yVal < 238 && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 176 && r > g && r > bl) {
+        skinPrior[i] = 1;
+        skinCount++;
+        skinSumX += (x + 0.5) / w;
+        skinSumY += (y + 0.5) / h;
+      }
+    }
+  }
+  const hasPortrait = skinCount >= Math.max(14, Math.floor(n * 0.008)) && skinCount < n * 0.42;
+  const portraitBoost = new Float32Array(n);
+  if (hasPortrait) {
+    const sx = skinSumX / skinCount;
+    const sy = skinSumY / skinCount;
+    const smoothSkin = boxFilterMean(skinPrior, w, h, 3);
+    for (let y = 0; y < h; y++) {
+      const v = (y + 0.5) / h;
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const u = (x + 0.5) / w;
+        const dx = (u - sx) / 0.26;
+        const dy = v >= sy ? (v - sy) / 0.48 : (sy - v) / 0.26;
+        const col = Math.exp(-0.5 * (dx * dx + dy * dy));
+        portraitBoost[row + x] = Math.max(smoothSkin[row + x], col * 0.52);
+      }
     }
   }
 
-  const subjSat = sumSat / sumW, subjLum = sumLum / sumW;
-  const subjLumStd = Math.sqrt(Math.max(0, sumLumSq / sumW - subjLum * subjLum));
-  const subjHue = fgHueW > 1e-5 ? (((Math.atan2(fgSin, fgCos) * 180) / Math.PI) + 360) % 360 : 210;
-  const distinctChromatic = subjSat >= 0.16 && (bgSat < 0.12 || circularHueDist(subjHue, bgHue) >= 25);
-  const spread = Math.max(0.18, subjLumStd * 1.8), mid = 0.5 * (subjLum + bgLum);
-  const lumaMin = subjLum >= bgLum ? round4(clamp(Math.max(mid, subjLum - spread), 0.05, 0.88)) : round4(clamp(Math.min(mid - 0.12, subjLum - spread), 0.0, 0.82));
-  const lumaMax = subjLum >= bgLum ? round4(clamp(Math.max(lumaMin + 0.12, subjLum + spread), 0.18, 1.0)) : round4(clamp(Math.min(mid, subjLum + spread), 0.12, 0.95));
+  // 6. Fuse initial foreground prior with center/portrait prior AND strong Sky Veto!
+  const prior = new Float32Array(n);
+  let maxPrior = 0;
+  for (let y = 0; y < h; y++) {
+    const dv = ((y + 0.5) / h - 0.52) / 0.48;
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = row + x;
+      const skyVeto = skyAlpha ? 1.0 - 0.94 * skyAlpha[i] : 1.0;
+      const du = ((x + 0.5) / w - 0.5) / 0.46;
+      const spatial = 0.35 + 0.65 * Math.exp(-0.5 * (du * du + dv * dv));
+      const base =
+        0.44 * mbdNorm[i] +
+        0.34 * bgContrast[i] +
+        0.22 * sharpSmooth[i] * (0.35 + 0.65 * Math.max(bgContrast[i], mbdNorm[i]));
+      const faceLift = hasPortrait ? 0.44 * portraitBoost[i] * (0.45 + 0.55 * sharpSmooth[i]) : 0;
+      const val = clamp01((base * spatial + faceLift) * skyVeto);
+      prior[i] = val;
+      if (val > maxPrior) maxPrior = val;
+    }
+  }
 
-  const intersect: MaskIntersectConfig = distinctChromatic
-    ? { mode: "colorRange", colorHue: ((Math.round(subjHue) % 360) + 360) % 360, colorRange: 36, colorSatMin: round4(clamp(subjSat * 0.4, 0.08, 0.35)), feather: 45, lumaMin: 0.25, lumaMax: 1.0 }
-    : { mode: "luminance", lumaMin, lumaMax, feather: 35, colorHue: 210, colorRange: 36, colorSatMin: 0.15 };
+  if (maxPrior < 0.08) {
+    return {
+      mask: buildSubjectMaskLayer(buildFallbackSubjectAlphaMap(), 64, 48, 0.5, 0.5, existingMaskCount),
+      coverage: 0.24,
+      centerX: 0.5,
+      centerY: 0.5,
+    };
+  }
+  const invMax = 1 / maxPrior;
+  for (let i = 0; i < n; i++) prior[i] = clamp01(prior[i] * invMax);
 
-  return buildSubjectLayer(cx, cy, 2 * Math.sqrt(varX / sumW), 2 * Math.sqrt(varY / sumW), intersect, existingMaskCount);
+  // 7. Iterative GrabCut-lite FG/BG Lab-cluster GMM refinement (3 iterations)
+  let prob = boxFilterMean(prior, w, h, 2);
+  const invSigma2 = 1 / (2 * 22 * 22); // Lab variance sigma ~= 22
+
+  for (let iter = 0; iter < 3; iter++) {
+    const fgIdx: number[] = [];
+    const bgIdx: number[] = [];
+    for (let i = 0; i < n; i += stride) {
+      if (prob[i] >= 0.54) fgIdx.push(i);
+      else if (prob[i] <= 0.20) bgIdx.push(i);
+    }
+    if (fgIdx.length < 8 || bgIdx.length < 12) break;
+
+    const fgClusters = fitLabClusters(fgIdx, L, a, b, 4);
+    bgClusters = fitLabClusters(bgIdx, L, a, b, 6);
+
+    const nextProb = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const dFg = minClusterDistSq(L[i], a[i], b[i], fgClusters);
+      const dBg = minClusterDistSq(L[i], a[i], b[i], bgClusters);
+      // Posterior from FG vs BG Lab distances + soft structural prior
+      const colorLogOdds = (dBg - dFg) * invSigma2;
+      const colorPost = 1 / (1 + Math.exp(-Math.max(-6, Math.min(6, colorLogOdds))));
+      // Protect border-connected background & sky from leaking back into FG
+      const skyVeto = skyAlpha ? 1.0 - 0.96 * skyAlpha[i] : 1.0;
+      const bgClamp = smoothstep(0.06, 0.26, mbdNorm[i] + 0.35 * prior[i]);
+      nextProb[i] = clamp01((0.55 * colorPost + 0.45 * prior[i]) * (0.15 + 0.85 * bgClamp) * skyVeto);
+    }
+    prob = boxFilterMean(nextProb, w, h, 2);
+  }
+
+  // 8. Retain primary coherent foreground component(s) (eliminates stray random spots!)
+  const cleanCoarse = filterSignificantComponents(prob, w, h, 0.45, 0.18);
+
+  // 9. Edge-preserving RGB Guided Filter for crisp hair/shoulder/object silhouettes
+  const guided = guidedFilterRgb(rgba, cleanCoarse, w, h, 4, 0.003);
+
+  let sumW = 0;
+  let sumU = 0;
+  let sumV = 0;
+  let fgPx = 0;
+  for (let y = 0; y < h; y++) {
+    const v = (y + 0.5) / h;
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = row + x;
+      const aVal = smoothstep(0.16, 0.72, guided[i]);
+      guided[i] = aVal;
+      if (aVal > 0.05) {
+        sumW += aVal;
+        sumU += aVal * ((x + 0.5) / w);
+        sumV += aVal * v;
+        if (aVal >= 0.5) fgPx++;
+      }
+    }
+  }
+
+  const cx = sumW > 1e-4 ? sumU / sumW : 0.5;
+  const cy = sumW > 1e-4 ? sumV / sumW : 0.5;
+  const coverage = fgPx / n;
+  const alphaU8 =
+    coverage >= 0.01 ? quantizeAlphaToU8(guided) : buildFallbackSubjectAlphaMap();
+  const outW = coverage >= 0.01 ? w : 64;
+  const outH = coverage >= 0.01 ? h : 48;
+
+  return {
+    mask: buildSubjectMaskLayer(alphaU8, outW, outH, cx, cy, existingMaskCount),
+    coverage,
+    centerX: cx,
+    centerY: cy,
+  };
+}
+
+/** Detects the primary foreground subject on a 2D RGBA8 buffer and returns an `"Auto Subject"` `MaskLayer`. */
+export function detectAutoSubjectMask(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  existingMaskCount = 0
+): MaskLayer {
+  return detectAutoSubjectDetailed(rgba, width, height, existingMaskCount).mask;
 }
 
 /** Builds an Auto Subject mask from the cached source analysis buffer (or clean fallback). */
-export function createAutoSubjectMaskFromBuffer(buffer: SourceAnalysisBuffer | null, existingMaskCount = 0): MaskLayer {
-  if (buffer && buffer.data && buffer.width >= 4 && buffer.height >= 4) {
+export function createAutoSubjectMaskFromBuffer(
+  buffer: SourceAnalysisBuffer | null,
+  existingMaskCount = 0
+): MaskLayer {
+  if (buffer && buffer.data && buffer.width >= 8 && buffer.height >= 8) {
     return detectAutoSubjectMask(buffer.data, buffer.width, buffer.height, existingMaskCount);
   }
-  return buildSubjectLayer(0.5, 0.5, 0.28, 0.32, FALLBACK_INTERSECT, existingMaskCount);
+  return buildSubjectMaskLayer(buildFallbackSubjectAlphaMap(), 64, 48, 0.5, 0.5, existingMaskCount);
 }
 
 export interface AutoSubjectClickDeps {
@@ -231,16 +552,23 @@ export interface AutoSubjectClickDeps {
   onToggleOverlay: () => void;
   flashTimerRef: { current: ReturnType<typeof setTimeout> | null };
   overlayVisibleRef: { current: boolean };
+  onNotify?: (message: string, detail?: string, type?: "info" | "success" | "error") => void;
 }
 
 /** Orchestrates one-click `Auto Subject`: commits 1 History step & flashes Ruby-Red overlay. */
 export function runAutoSubjectMaskClick(deps: AutoSubjectClickDeps): MaskLayer | null {
   if (deps.disabled || deps.masks.length >= MAX_MASK_LAYERS) return null;
-  const subjectMask = createAutoSubjectMaskFromBuffer(deps.getBuffer() ?? readGlobalSourceBuffer(), deps.masks.length);
+  const subjectMask = createAutoSubjectMaskFromBuffer(
+    deps.getBuffer() ?? readGlobalSourceBuffer(),
+    deps.masks.length
+  );
   deps.updateEditPatch({ masks: [...deps.masks, subjectMask] }, "Add Auto Subject Mask", true);
   deps.onSelectMask(subjectMask.id);
   if (!deps.maskMode) deps.toggleMaskMode?.();
-  if (deps.flashTimerRef.current) { clearTimeout(deps.flashTimerRef.current); deps.flashTimerRef.current = null; }
+  if (deps.flashTimerRef.current) {
+    clearTimeout(deps.flashTimerRef.current);
+    deps.flashTimerRef.current = null;
+  }
   if (!deps.showMaskOverlay) {
     deps.onToggleOverlay();
     deps.flashTimerRef.current = setTimeout(() => {

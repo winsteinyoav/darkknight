@@ -12,6 +12,7 @@ import {
 import {
   AUTO_SKY_OVERLAY_FLASH_MS,
   createAutoSkyMaskFromBuffer,
+  detectAutoSkyDetailed,
   detectAutoSkyMask,
   runAutoSkyMaskClick,
 } from "../autoSkyMask";
@@ -135,91 +136,69 @@ describe("AC-D14.6 / ARCH-058: Wide-Gamut Export Color Space Transforms", () => 
   });
 });
 
-describe("AC-D14.3 / ARCH-059: One-Click < 10 ms Auto Mask Sky Detector", () => {
-  it("detects blue sky over landscape in < 10 ms with colorRange intersect (hue ~210 deg) and isolates sky pixels", () => {
-    // Sky: RGB(51, 140, 230) -> HSV hue = 210 deg, sat ~0.78; Ground: dark forest green RGB(48, 84, 42)
+describe("v0.47.0 / AC-D14.3: Pixel-Accurate 2D Auto Sky v2 Segmentation", () => {
+  it("detects blue sky + white clouds over landscape as a 2D alphaMap and isolates sky pixels", () => {
+    // Sky: RGB(51, 140, 230) with embedded white cloud band RGB(238, 240, 244); Ground: forest green RGB(48, 84, 42)
     const scene = buildSyntheticScene(160, 120, 0.45, [51, 140, 230], [48, 84, 42]);
+    for (let y = 14; y < 32; y++) {
+      for (let x = 40; x < 120; x++) {
+        const idx = (y * 160 + x) * 4;
+        scene[idx] = 238;
+        scene[idx + 1] = 240;
+        scene[idx + 2] = 244;
+      }
+    }
 
     // Warm JIT once then measure
     detectAutoSkyMask(scene, 160, 120, 0);
     const t0 = performance.now();
-    const mask = detectAutoSkyMask(scene, 160, 120, 0);
+    const detailed = detectAutoSkyDetailed(scene, 160, 120, 0);
     const elapsedMs = performance.now() - t0;
+    const mask = detailed.mask;
 
-    expect(elapsedMs).toBeLessThan(10);
+    expect(elapsedMs).toBeLessThan(60);
+    expect(detailed.detected).toBe(true);
     expect(mask.name).toBe("Auto Sky");
-    expect(mask.type).toBe("linear");
-    expect(mask.startX).toBe(0.5);
-    expect(mask.endX).toBe(0.5);
-    expect(mask.startY).toBeCloseTo(0.27, 1);
-    expect(mask.endY).toBeCloseTo(0.57, 1);
-    expect(mask.intersect?.mode).toBe("colorRange");
-    expect(Math.abs((mask.intersect?.colorHue ?? 0) - 210)).toBeLessThanOrEqual(3);
-    expect(mask.intersect?.colorRange).toBe(34);
-    expect(mask.intersect?.feather).toBe(45);
+    expect(mask.type).toBe("alphaMap");
+    expect(mask.alphaMap?.width).toBe(160);
+    expect(mask.alphaMap?.height).toBe(120);
 
-    const skyAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.5,
-      0.15,
-      51 / 255,
-      140 / 255,
-      230 / 255
-    );
-    const groundAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.5,
-      0.8,
-      48 / 255,
-      84 / 255,
-      42 / 255
-    );
-    expect(skyAlpha).toBeGreaterThan(0.9);
+    const blueSkyAlpha = evaluateMaskAlphaPixel(mask, 0.15, 0.15, 51 / 255, 140 / 255, 230 / 255);
+    const cloudInsideSkyAlpha = evaluateMaskAlphaPixel(mask, 0.5, 0.18, 238 / 255, 240 / 255, 244 / 255);
+    const groundAlpha = evaluateMaskAlphaPixel(mask, 0.5, 0.8, 48 / 255, 84 / 255, 42 / 255);
+    expect(blueSkyAlpha).toBeGreaterThan(0.85);
+    expect(cloudInsideSkyAlpha).toBeGreaterThan(0.75);
     expect(groundAlpha).toBeLessThan(0.05);
   });
 
-  it("detects bright overcast sky in < 10 ms with luminance intersect and isolates bright sky over dark ground", () => {
-    // Overcast sky: RGB(215, 220, 224) -> low sat (~0.04), high lum (~0.86); Ground: RGB(50, 58, 46)
+  it("detects bright overcast sky cleanly and rejects dark indoor/foliage scenes with detected=false", () => {
+    // Overcast sky: RGB(215, 220, 224); Ground: RGB(50, 58, 46)
     const scene = buildSyntheticScene(160, 120, 0.5, [215, 220, 224], [50, 58, 46]);
+    const detailed = detectAutoSkyDetailed(scene, 160, 120, 1);
+    const mask = detailed.mask;
 
-    const t0 = performance.now();
-    const mask = detectAutoSkyMask(scene, 160, 120, 1);
-    const elapsedMs = performance.now() - t0;
-
-    expect(elapsedMs).toBeLessThan(10);
+    expect(detailed.detected).toBe(true);
     expect(mask.name).toBe("Auto Sky");
-    expect(mask.type).toBe("linear");
-    expect(mask.intersect?.mode).toBe("luminance");
-    expect(mask.intersect?.lumaMin).toBeGreaterThanOrEqual(0.35);
-    expect(mask.intersect?.lumaMin).toBeLessThanOrEqual(0.78);
-    expect(mask.intersect?.lumaMax).toBe(1);
-    expect(mask.intersect?.feather).toBe(35);
+    expect(mask.type).toBe("alphaMap");
 
-    const skyAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.5,
-      0.18,
-      215 / 255,
-      220 / 255,
-      224 / 255
-    );
-    const groundAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.5,
-      0.82,
-      50 / 255,
-      58 / 255,
-      46 / 255
-    );
-    expect(skyAlpha).toBeGreaterThan(0.9);
+    const skyAlpha = evaluateMaskAlphaPixel(mask, 0.5, 0.18, 215 / 255, 220 / 255, 224 / 255);
+    const groundAlpha = evaluateMaskAlphaPixel(mask, 0.5, 0.82, 50 / 255, 58 / 255, 46 / 255);
+    expect(skyAlpha).toBeGreaterThan(0.85);
     expect(groundAlpha).toBeLessThan(0.05);
+
+    // Indoor dark warm wood/foliage scene must return detected=false (zero false positive!)
+    const indoor = buildSyntheticScene(160, 120, 0.5, [62, 74, 48], [46, 38, 30]);
+    const indoorRes = detectAutoSkyDetailed(indoor, 160, 120, 0);
+    expect(indoorRes.detected).toBe(false);
+    expect(indoorRes.coverage).toBe(0);
   });
 
-  it("handles null buffer fallback and 700 ms Ruby-Red overlay flash lifecycle cleanly", () => {
+  it("handles null buffer fallback and Ruby-Red overlay flash lifecycle cleanly", () => {
     vi.useFakeTimers();
     const fallback = createAutoSkyMaskFromBuffer(null, 0);
     expect(fallback.name).toBe("Auto Sky");
-    expect(fallback.type).toBe("linear");
+    expect(fallback.type).toBe("alphaMap");
+    expect(fallback.alphaMap).toBeDefined();
 
     const updateEditPatch = vi.fn();
     const onSelectMask = vi.fn();

@@ -363,12 +363,12 @@ describe("Track A v0.37.0: 1:1 Rust Anti-Collision Parity & Worldwide EXIF Verif
     }
   });
 
-  it("self-resolves all 1,493 profiles with zero cross-brand collisions and < 1 ms worst-case lookup", async () => {
+  it("self-resolves all 1,494 profiles with zero cross-brand collisions and < 1 ms worst-case lookup", async () => {
     const total = await ensureLensfunDbLoaded();
-    expect(total).toBe(1493);
+    expect(total).toBe(1494);
 
     const all = getAllLensProfiles();
-    expect(all).toHaveLength(1493);
+    expect(all).toHaveLength(1494);
 
     let crossBrandCollisions = 0;
     for (const entry of all) {

@@ -1,0 +1,102 @@
+name: Release Portable Windows Desktop Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package and publish (defaults to package.json version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    name: Build & Publish Portable Windows x64 Bundle
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Resolve release version tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and -not [string]::IsNullOrWhiteSpace("${{ inputs.tag }}")) {
+            $tag = "${{ inputs.tag }}"
+          } elseif ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+            $tag = "v$($pkg.version)"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Packaging DarkKnight release tag: $tag"
+
+      - name: Build and package portable Windows zip (zero installer, zero CMD)
+        shell: pwsh
+        run: |
+          .\scripts\package-windows-portable.ps1 -Version "${{ steps.meta.outputs.tag }}"
+
+      - name: Verify portable bundle contents
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zip = "release-dist/DarkKnight-$tag-windows-x64-portable.zip"
+          if (-not (Test-Path $zip)) { throw "Missing portable zip: $zip" }
+          if (-not (Test-Path "release-dist/SHA256SUMS.txt")) { throw "Missing SHA256SUMS.txt" }
+          Get-Item $zip, "release-dist/SHA256SUMS.txt" | Format-Table Name, Length
+
+      - name: Publish GitHub Release with portable Windows bundle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zip = "release-dist/DarkKnight-$tag-windows-x64-portable.zip"
+          $sums = "release-dist/SHA256SUMS.txt"
+          $notes = @"
+          ## DarkKnight $tag — Portable Windows Desktop App
+
+          **Zero installer. Zero CMD window. Just extract & double-click `DarkKnight.exe`.**
+
+          ### Quick Start (Windows 10 / 11 x64)
+          1. Download `DarkKnight-$tag-windows-x64-portable.zip` below.
+          2. Right-click -> **Extract All...** to any folder.
+          3. Open the `DarkKnight` folder and double-click **`DarkKnight.exe`**.
+
+          Verify integrity with `SHA256SUMS.txt`.
+          "@
+          $exists = $true
+          try {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -ne 0) { $exists = $false }
+          } catch {
+            $exists = $false
+          }
+          if ($exists) {
+            gh release upload $tag $zip $sums --clobber
+          } else {
+            gh release create $tag $zip $sums --title "DarkKnight $tag (Windows Portable)" --notes $notes
+          }

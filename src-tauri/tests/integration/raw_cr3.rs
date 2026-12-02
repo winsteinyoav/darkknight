@@ -994,7 +994,7 @@ fn test_d11_ac2_canon_eos_r50_mccamy_as_shot_kelvin() {
 fn test_d15_ac1_shared_12_lens_profile_db_and_focal_interpolation() {
     // 1. Parse all 12 canonical profiles from JSON and validate structure + sorted focal points.
     let parsed = parse_lens_profiles_json(BUILTIN_LENS_PROFILES_JSON).unwrap();
-    assert_eq!(parsed.len(), 18);
+    assert_eq!(parsed.len(), 19);
     assert_eq!(parsed, builtin_lens_profiles());
 
     let expected_ids = [
@@ -1016,7 +1016,16 @@ fn test_d15_ac1_shared_12_lens_profile_db_and_focal_interpolation() {
         "canon-rf-100-400",
         "sigma-rfs-18-50-28",
         "sony-fe-35-14-gm",
+        "sigma-dg-dn-28-105-28-art",
     ];
+    let sigma_art = match_lens_profile(&parsed, "SIGMA 28-105mm F2.8 DG DN | Art 024", Some(28.0))
+        .expect("SIGMA 28-105mm F2.8 DG DN | Art must match");
+    assert_eq!(sigma_art.profile_id, "sigma-dg-dn-28-105-28-art");
+    assert_eq!(sigma_art.lens_distortion, -36.0);
+    let sigma_art_105 = match_lens_profile(&parsed, "28-105mm F2.8 DG DN", Some(105.0))
+        .expect("28-105mm F2.8 DG DN must match at 105mm");
+    assert_eq!(sigma_art_105.profile_id, "sigma-dg-dn-28-105-28-art");
+    assert_eq!(sigma_art_105.lens_distortion, 16.0);
     for (entry, expected_id) in parsed.iter().zip(expected_ids.iter()) {
         assert_eq!(entry.id, *expected_id);
         assert!(!entry.display_name.trim().is_empty());

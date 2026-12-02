@@ -222,31 +222,28 @@ test.describe("DarkKnight Milestone D15 (v0.25.0) — Auto Mask Subject, 12-Lens
       .locator('[data-testid^="history-item-"]')
       .count();
 
-    // 1. Click Auto Mask Subject -> creates editable "Auto Subject" radial+intersect mask & logs 1 History step
+    // 1. Click Auto Mask Subject -> creates 2D alphaMap "Auto Subject" mask with AI refinement controls & logs 1 History step
     await page.getByTestId("btn-auto-mask-subject").click();
 
     const maskLayers = page.locator('[data-testid^="mask-layer-"]');
     await expect(maskLayers).toHaveCount(1);
     await expect(maskLayers.first()).toContainText(/Auto Subject/i);
 
-    const intersectSelect = page.getByTestId("select-mask-intersect-mode");
-    await intersectSelect.scrollIntoViewIfNeeded();
-    await expect(intersectSelect).toBeVisible();
-    const intersectMode = await intersectSelect.inputValue();
-    expect(
-      intersectMode,
-      `Expected Auto Subject intersection mode to be "colorRange" or "luminance", got "${intersectMode}"`
-    ).toMatch(/^(colorRange|luminance)$/);
+    const aiControls = page.getByTestId("mask-alphamap-controls");
+    await aiControls.scrollIntoViewIfNeeded();
+    await expect(aiControls).toBeVisible();
+    await expect(page.getByTestId("slider-mask-density")).toBeVisible();
+    await expect(page.getByTestId("slider-mask-refineEdge")).toBeVisible();
 
     await expect(page.locator('[data-testid^="history-item-"]')).toHaveCount(
       historyBefore + 1
     );
 
-    // Wait for the temporary 700ms Ruby-Red overlay flash to finish before sampling pixels
+    // Wait for the temporary Ruby-Red overlay flash to finish before sampling pixels
     await expect(page.getByTestId("develop-canvas")).toHaveAttribute(
       "data-mask-overlay-auto",
       "false",
-      { timeout: 3_000 }
+      { timeout: 4_000 }
     );
     await waitFrames(page, 2);
 

@@ -31,6 +31,19 @@ const DECODED_OBJ_CACHE = new WeakMap<MaskAlphaMap, DecodedAlphaMap>();
 const DECODED_STR_CACHE = new Map<string, DecodedAlphaMap>();
 const MAX_DECODED_STR_CACHE = 16;
 
+function fnv1aHashStr(str: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 255);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+}
+
 function clamp01(v: number): number {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
@@ -77,7 +90,7 @@ export function decodeMaskAlphaMap(
   if (w < 2 || h < 2 || w > MAX_ALPHA_MAP_DIM || h > MAX_ALPHA_MAP_DIM) return null;
   const expected = w * h;
 
-  const cacheKey = `${w}x${h}:${alphaMap.data.length}:${alphaMap.data.slice(0, 32)}:${alphaMap.data.slice(-32)}`;
+  const cacheKey = `${w}x${h}:${alphaMap.data.length}:${fnv1aHashStr(alphaMap.data)}`;
   const strHit = DECODED_STR_CACHE.get(cacheKey);
   if (strHit) {
     DECODED_OBJ_CACHE.set(alphaMap, strHit);
@@ -154,7 +167,7 @@ function computeMaskAtlasSlotSignature(mask: MaskLayer, aspect: number): string 
   let sig = `${mask.type}|${aspectKey}|${mask.refineEdge ?? 0}|`;
   if (mask.alphaMap) {
     const d = mask.alphaMap.data;
-    sig += `A:${mask.alphaMap.width}x${mask.alphaMap.height}:${d.length}:${d.slice(0, 16)}:${d.slice(-16)}|`;
+    sig += `A:${mask.alphaMap.width}x${mask.alphaMap.height}:${d.length}:${fnv1aHashStr(d)}|`;
   }
   const strokes = mask.brushStrokes;
   if (Array.isArray(strokes) && strokes.length > 0) {

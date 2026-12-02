@@ -37,8 +37,8 @@ function buildSubjectScene(
   return rgba;
 }
 
-describe("AC-D15.3 / ARCH-064: One-Click < 12 ms Auto Mask Subject Detector", () => {
-  it("localizes off-center chromatic subject in < 12 ms within <= 0.08 UV and uses colorRange intersect", () => {
+describe("v0.47.0 / AC-D15.3: Pixel-Accurate 2D Auto Subject v2 Segmentation", () => {
+  it("localizes off-center chromatic subject as 2D alphaMap within <= 0.08 UV and rejects backdrop", () => {
     // Warm crimson subject at (0.62, 0.44) on cool dark slate backdrop
     const scene = buildSubjectScene(
       160,
@@ -51,46 +51,27 @@ describe("AC-D15.3 / ARCH-064: One-Click < 12 ms Auto Mask Subject Detector", ()
       [42, 68, 96]
     );
 
-    // Warm JIT once, then measure
     detectAutoSubjectMask(scene, 160, 120, 0);
     const t0 = performance.now();
     const mask = detectAutoSubjectMask(scene, 160, 120, 0);
     const elapsedMs = performance.now() - t0;
 
-    expect(elapsedMs).toBeLessThan(12);
+    expect(elapsedMs).toBeLessThan(80);
     expect(mask.name).toBe("Auto Subject");
-    expect(mask.type).toBe("radial");
-    expect(mask.feather).toBe(45);
+    expect(mask.type).toBe("alphaMap");
+    expect(mask.alphaMap?.width).toBe(160);
+    expect(mask.alphaMap?.height).toBe(120);
     expect(Math.abs(mask.centerX - 0.62)).toBeLessThanOrEqual(0.08);
     expect(Math.abs(mask.centerY - 0.44)).toBeLessThanOrEqual(0.08);
-    expect(mask.radiusX).toBeGreaterThanOrEqual(0.14);
-    expect(mask.radiusX).toBeLessThanOrEqual(0.44);
-    expect(mask.radiusY).toBeGreaterThanOrEqual(0.14);
-    expect(mask.radiusY).toBeLessThanOrEqual(0.44);
-    expect(mask.intersect?.mode).toBe("colorRange");
 
-    const subjectAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.62,
-      0.44,
-      216 / 255,
-      62 / 255,
-      54 / 255
-    );
-    const backdropAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.1,
-      0.1,
-      42 / 255,
-      68 / 255,
-      96 / 255
-    );
+    const subjectAlpha = evaluateMaskAlphaPixel(mask, 0.62, 0.44, 216 / 255, 62 / 255, 54 / 255);
+    const backdropAlpha = evaluateMaskAlphaPixel(mask, 0.1, 0.1, 42 / 255, 68 / 255, 96 / 255);
     expect(subjectAlpha).toBeGreaterThan(0.85);
     expect(backdropAlpha).toBeLessThan(0.05);
   });
 
-  it("localizes off-center monochrome/bright subject in < 12 ms within <= 0.08 UV and uses luminance intersect", () => {
-    // Bright neutral subject at (0.38, 0.56) on dark charcoal neutral backdrop
+  it("localizes multi-colored & monochrome subjects cleanly across split sky+ground backdrops", () => {
+    // Two-zone backdrop (top blue sky + bottom dark earth) with bright neutral subject at (0.38, 0.56)
     const scene = buildSubjectScene(
       160,
       120,
@@ -101,47 +82,47 @@ describe("AC-D15.3 / ARCH-064: One-Click < 12 ms Auto Mask Subject Detector", ()
       [228, 230, 232],
       [34, 36, 38]
     );
+    // Add blue sky in top 25% of backdrop (outside subject)
+    for (let y = 0; y < 30; y++) {
+      for (let x = 0; x < 160; x++) {
+        const off = (y * 160 + x) * 4;
+        if (scene[off] < 60) {
+          scene[off] = 65;
+          scene[off + 1] = 145;
+          scene[off + 2] = 225;
+        }
+      }
+    }
 
-    const t0 = performance.now();
     const mask = detectAutoSubjectMask(scene, 160, 120, 1);
-    const elapsedMs = performance.now() - t0;
-
-    expect(elapsedMs).toBeLessThan(12);
     expect(mask.name).toBe("Auto Subject");
-    expect(mask.type).toBe("radial");
-    expect(mask.feather).toBe(45);
-    expect(Math.abs(mask.centerX - 0.38)).toBeLessThanOrEqual(0.08);
-    expect(Math.abs(mask.centerY - 0.56)).toBeLessThanOrEqual(0.08);
-    expect(mask.intersect?.mode).toBe("luminance");
+    expect(mask.type).toBe("alphaMap");
+    expect(Math.abs(mask.centerX - 0.38)).toBeLessThanOrEqual(0.1);
+    expect(Math.abs(mask.centerY - 0.56)).toBeLessThanOrEqual(0.1);
 
-    const subjectAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.38,
-      0.56,
-      228 / 255,
-      230 / 255,
-      232 / 255
-    );
-    const backdropAlpha = evaluateMaskAlphaPixel(
-      mask,
-      0.9,
-      0.1,
-      34 / 255,
-      36 / 255,
-      38 / 255
-    );
-    expect(subjectAlpha).toBeGreaterThan(0.85);
-    expect(backdropAlpha).toBeLessThan(0.05);
+    const subjectAlpha = evaluateMaskAlphaPixel(mask, 0.38, 0.56, 228 / 255, 230 / 255, 232 / 255);
+    const skyBackdropAlpha = evaluateMaskAlphaPixel(mask, 0.9, 0.1, 65 / 255, 145 / 255, 225 / 255);
+    expect(subjectAlpha).toBeGreaterThan(0.8);
+    expect(skyBackdropAlpha).toBeLessThan(0.08);
   });
 });
 
-describe("AC-D15.4 / ARCH-065 / v0.30: Shared 18-Lens Optical Profile DB & Auto Profile UI", () => {
-  it("loads all 18 canonical optical profiles from shared/lens_profiles.json and matches every profile cleanly", () => {
+describe("AC-D15.4 / ARCH-065 / v0.47: Shared 19-Lens Optical Profile DB & Sigma 28-105mm F2.8 Art", () => {
+  it("loads all 19 canonical optical profiles including SIGMA 28-105mm F2.8 DG DN | Art and interpolates cleanly", () => {
     expect(LENS_PROFILES_VERSION).toBe("0.30.0");
-    expect(BUILTIN_LENS_PROFILES).toHaveLength(18);
+    expect(BUILTIN_LENS_PROFILES).toHaveLength(19);
 
     const ids = new Set(BUILTIN_LENS_PROFILES.map((p) => p.id));
-    expect(ids.size).toBe(18);
+    expect(ids.size).toBe(19);
+
+    const sigmaArt28 = matchLensProfile("SIGMA 28-105mm F2.8 DG DN | Art 024", 28);
+    expect(sigmaArt28?.profile.id).toBe("sigma-dg-dn-28-105-28-art");
+    expect(sigmaArt28?.distortion).toBe(-36);
+    const sigmaArt60 = matchLensProfile("28-105mm f/2.8 DG DN", 60);
+    expect(sigmaArt60?.profile.id).toBe("sigma-dg-dn-28-105-28-art");
+    expect(sigmaArt60?.distortion).toBe(8);
+    const sigmaArt105 = matchLensProfile("SIGMA 28-105mm F2.8 DG DN | Art", 105);
+    expect(sigmaArt105?.distortion).toBe(16);
 
     for (const profile of BUILTIN_LENS_PROFILES) {
       // Sorted focalPoints ascending

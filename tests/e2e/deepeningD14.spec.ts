@@ -237,31 +237,28 @@ test.describe("DarkKnight Deepening Sprint D14 — Auto Mask Sky, Point Curve Fi
       .locator('[data-testid^="history-item-"]')
       .count();
 
-    // 1. Click Auto Mask Sky -> creates editable "Auto Sky" mask with range intersection & logs 1 History step
+    // 1. Click Auto Mask Sky -> creates 2D alphaMap "Auto Sky" mask with AI refinement controls & logs 1 History step
     await page.getByTestId("btn-auto-mask-sky").click();
 
     const maskLayers = page.locator('[data-testid^="mask-layer-"]');
     await expect(maskLayers).toHaveCount(1);
     await expect(maskLayers.first()).toContainText(/Auto Sky/i);
 
-    const intersectSelect = page.getByTestId("select-mask-intersect-mode");
-    await intersectSelect.scrollIntoViewIfNeeded();
-    await expect(intersectSelect).toBeVisible();
-    const intersectMode = await intersectSelect.inputValue();
-    expect(
-      intersectMode,
-      `Expected Auto Sky intersection mode to be "colorRange" or "luminance", got "${intersectMode}"`
-    ).toMatch(/^(colorRange|luminance)$/);
+    const aiControls = page.getByTestId("mask-alphamap-controls");
+    await aiControls.scrollIntoViewIfNeeded();
+    await expect(aiControls).toBeVisible();
+    await expect(page.getByTestId("slider-mask-density")).toBeVisible();
+    await expect(page.getByTestId("slider-mask-refineEdge")).toBeVisible();
 
     await expect(page.locator('[data-testid^="history-item-"]')).toHaveCount(
       historyBefore + 1
     );
 
-    // Wait for the temporary 700ms Ruby-Red overlay flash to finish before sampling pixels
+    // Wait for the temporary Ruby-Red overlay flash to finish before sampling pixels
     await expect(page.getByTestId("develop-canvas")).toHaveAttribute(
       "data-mask-overlay-auto",
       "false",
-      { timeout: 3_000 }
+      { timeout: 4_000 }
     );
     await waitFrames(page, 2);
 

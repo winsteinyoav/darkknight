@@ -293,9 +293,22 @@ export class DevelopRenderer {
       const { data, width, height } = this.sourceAnalysisCache;
       return { data, width, height };
     }
-    const sampled = sampleAnalysisBuffer(
+    let sampled = sampleAnalysisBuffer(
       this.lastImageSource, this.sourceImageData, this.imageWidth, this.imageHeight, capW, capH
     );
+    if (!sampled && this.gl && !this.isContextLost() && this.hasHistReadback) {
+      // Zero-taint WebGL2 fallback: read upright top-down RGBA from Histogram FBO readback
+      const buf = this.fboManager.getHistReadbackBuffer();
+      const fw = HISTOGRAM_FBO_WIDTH;
+      const fh = HISTOGRAM_FBO_HEIGHT;
+      const flipped = new Uint8ClampedArray(fw * fh * 4);
+      const rowBytes = fw * 4;
+      for (let y = 0; y < fh; y++) {
+        const srcOff = (fh - 1 - y) * rowBytes;
+        flipped.set(buf.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+      }
+      sampled = { data: flipped, width: fw, height: fh };
+    }
     if (!sampled) return null;
     this.sourceAnalysisCache = { ...sampled, maxW: capW, maxH: capH };
     return sampled;

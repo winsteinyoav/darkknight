@@ -555,8 +555,8 @@ mod tests {
     }
 
     #[test]
-    fn test_all_1493_profiles_zero_cross_brand_self_collisions() {
-        assert_eq!(total_builtin_lens_profile_count(), 1493);
+    fn test_all_1494_profiles_zero_cross_brand_self_collisions() {
+        assert_eq!(total_builtin_lens_profile_count(), 1494);
         for item in builtin_indexed_cached()
             .iter()
             .chain(lensfun_indexed_profiles())

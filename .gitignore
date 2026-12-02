@@ -8,6 +8,7 @@ src-tauri/gen/
 # Build outputs
 dist/
 dist-ssr/
+release-dist/
 *.local
 
 # Test & coverage outputs

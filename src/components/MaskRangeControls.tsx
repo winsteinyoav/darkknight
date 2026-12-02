@@ -308,6 +308,37 @@ export const MaskRangeControls: React.FC<MaskRangeControlsProps> = ({
         </div>
       )}
 
+      {activeMask.type === "alphaMap" && (
+        <div className="mask-geometry-block" data-testid="mask-alphamap-controls">
+          <div className="mask-sub-header">AI Mask Refinement</div>
+          <MaskSliderRow
+            id="dk-slider-mask-density" testKey="density" label="Density"
+            value={activeMask.density ?? 100} displayValue={`${Math.round(activeMask.density ?? 100)}%`}
+            min={0} max={100} step={1} disabled={disabled}
+            modified={Math.abs((activeMask.density ?? 100) - 100) > 1e-4}
+            commitLabel="Mask Density" onCommit={onCommit}
+            onChange={(density) => onChangeGeometry(activeMask.id, { density })}
+            onReset={() => {
+              onChangeGeometry(activeMask.id, { density: 100 });
+              onCommit("Reset Mask Density");
+            }}
+          />
+          <MaskSliderRow
+            id="dk-slider-mask-refineEdge" testKey="refineEdge" label="Refine Edge"
+            value={activeMask.refineEdge ?? 0}
+            displayValue={(activeMask.refineEdge ?? 0) > 0 ? `+${Math.round(activeMask.refineEdge ?? 0)}` : String(Math.round(activeMask.refineEdge ?? 0))}
+            min={-100} max={100} step={1} disabled={disabled} isBipolar
+            modified={Math.abs(activeMask.refineEdge ?? 0) > 1e-4}
+            commitLabel="Mask Refine Edge" onCommit={onCommit}
+            onChange={(refineEdge) => onChangeGeometry(activeMask.id, { refineEdge })}
+            onReset={() => {
+              onChangeGeometry(activeMask.id, { refineEdge: 0 });
+              onCommit("Reset Mask Refine Edge");
+            }}
+          />
+        </div>
+      )}
+
       {isBrushMask(activeMask) && (
         <div className="mask-geometry-block mask-brush-controls">
           <div className="mask-brush-header">

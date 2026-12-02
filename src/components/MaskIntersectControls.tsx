@@ -24,7 +24,13 @@ const clampRange = (v: unknown, min: number, max: number, fb: number): number =>
   typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
 
 export function supportsMaskIntersect(mask: MaskLayer | null | undefined): boolean {
-  return Boolean(mask && (mask.type === "linear" || mask.type === "radial" || isBrushMask(mask)));
+  return Boolean(
+    mask &&
+      (mask.type === "linear" ||
+        mask.type === "radial" ||
+        mask.type === "alphaMap" ||
+        isBrushMask(mask))
+  );
 }
 
 export function normalizeMaskIntersect(mask: MaskLayer): MaskIntersectConfigLocal {

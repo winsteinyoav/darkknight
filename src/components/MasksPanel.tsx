@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { useDevelop } from "../store/DevelopContext";
 import { useOptionalViewport } from "../store/ViewportContext";
+import { useUi } from "../store/UiContext";
 import { runAutoSkyMaskClick } from "../engine/autoSkyMask";
 import { runAutoSubjectMaskClick } from "../engine/autoSubjectMask";
 import {
@@ -50,11 +51,14 @@ interface AutoMaskBtnsProps {
 
 const ConnectedAutoMaskButtons: React.FC<AutoMaskBtnsProps> = (props) => {
   const { updateEditPatch, selectedPhoto } = useDevelop();
+  const { showToast } = useUi();
   const isDisabled = props.disabled || props.masks.length >= MAX_MASK_LAYERS;
   const makeDeps = () => ({
     ...props,
     getBuffer: () => props.getBuffer(selectedPhoto?.id),
     updateEditPatch,
+    onNotify: (msg: string, detail?: string, type?: "info" | "success" | "error") =>
+      showToast(msg, detail, type),
   });
   return (
     <>
@@ -62,7 +66,7 @@ const ConnectedAutoMaskButtons: React.FC<AutoMaskBtnsProps> = (props) => {
         type="button" data-testid="btn-auto-mask-sky" className="masks-add-btn masks-auto-sky-btn"
         style={{ width: "100%", justifyContent: "center" }}
         disabled={isDisabled} onClick={() => runAutoSkyMaskClick(makeDeps())}
-        title="One-click Auto Mask Sky (2D horizon + sky chromaticity detector)"
+        title="One-click Auto Mask Sky (2D geodesic + RGB guided-filter matte)"
       >
         <CloudSun size={12} /><span>Auto Sky</span>
       </button>
@@ -70,7 +74,7 @@ const ConnectedAutoMaskButtons: React.FC<AutoMaskBtnsProps> = (props) => {
         type="button" data-testid="btn-auto-mask-subject" className="masks-add-btn masks-auto-subject-btn"
         style={{ width: "100%", justifyContent: "center" }}
         disabled={isDisabled} onClick={() => runAutoSubjectMaskClick(makeDeps())}
-        title="One-click Auto Mask Subject (Frequency-Tuned Lab saliency detector)"
+        title="One-click Auto Mask Subject (2D MBD + GrabCut-lite + guided-filter matte)"
       >
         <Focus size={12} /><span>Auto Subject</span>
       </button>
@@ -256,13 +260,18 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
                         rowClassName="mask-slider-row"
                         trackClass={spec.trackClass}
                         isBipolar={spec.min < 0}
-                        onChange={(nextVal) =>
+                        onChange={(nextVal) => {
+                          if (flashTimerRef.current) {
+                            clearTimeout(flashTimerRef.current);
+                            flashTimerRef.current = null;
+                            if (overlayVisibleRef.current) onToggleOverlay();
+                          }
                           onChangeAdjustment(
                             activeMask.id,
                             spec.key,
                             clampMaskAdjustmentValue(spec.key, nextVal)
-                          )
-                        }
+                          );
+                        }}
                         onCommit={onCommit}
                         onReset={() =>
                           resetSingleLocalSlider(activeMask.id, spec.key, spec.label)
