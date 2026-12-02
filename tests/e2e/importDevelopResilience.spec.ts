@@ -1190,7 +1190,8 @@ test.describe("DarkKnight v0.28.1 QA Escapee Gate — Real Binary Import, Zero-B
     await page.getByLabel("Close export modal").click();
     await expect(page.getByTestId("export-modal")).toHaveCount(0);
 
-    // 7. Contact Sheet Modal
+    // 7. Contact Sheet Modal (via Command Palette)
+    await page.getByTestId("btn-open-command-palette").click();
     await page.getByTestId("btn-open-contact-sheet").click();
     await expect(page.getByTestId("contact-sheet-modal")).toBeVisible({ timeout: 10_000 });
     await waitFrames(page, 3);
@@ -1198,7 +1199,8 @@ test.describe("DarkKnight v0.28.1 QA Escapee Gate — Real Binary Import, Zero-B
     await page.getByTestId("btn-close-contact-sheet").click();
     await expect(page.getByTestId("contact-sheet-modal")).toHaveCount(0);
 
-    // 8. Duplicate Review Modal
+    // 8. Duplicate Review Modal (via Command Palette)
+    await page.getByTestId("btn-open-command-palette").click();
     await page.getByTestId("btn-open-duplicate-review").click();
     await expect(page.getByTestId("duplicate-review-modal")).toBeVisible({ timeout: 10_000 });
     await page.getByTestId("btn-run-duplicate-scan").click();

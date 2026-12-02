@@ -99,8 +99,8 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
     onToggleMaskColorPicker ?? viewportCtx?.toggleMaskColorPicker;
 
   useEffect(() => {
-    if (activeMaskId) setIsOpen(true);
-  }, [activeMaskId]);
+    if (activeMaskId || viewportCtx?.maskMode) setIsOpen(true);
+  }, [activeMaskId, viewportCtx?.maskMode]);
   useEffect(() => () => { if (flashTimerRef.current) clearTimeout(flashTimerRef.current); }, []);
 
   const activeMask = masks.find((layer) => layer.id === activeMaskId) ?? null;

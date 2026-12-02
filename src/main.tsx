@@ -28,6 +28,7 @@ import "./styles/sprint21-brush-nav.css";
 import "./styles/sprint22-tat.css";
 import "./styles/sprint23-bw-split.css";
 import "./styles/sprint24-facets-gamut.css";
+import "./styles/obsidianBorderless.css";
 import { App } from "./App";
 
 if (

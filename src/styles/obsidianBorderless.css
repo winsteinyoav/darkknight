@@ -1,0 +1,355 @@
+/* ============================================================================
+   v0.60.0 — Matte Obsidian Borderless Darkroom Theme & Command Palette
+   Zero harsh white or bright-gray borders; calm tonal surface separation.
+   ============================================================================ */
+
+/* 1. Kill harsh white/bright-gray borders across panels, bars, cards & controls */
+.top-bar,
+.filter-bar,
+.side-panel,
+.side-panel-left,
+.side-panel-right,
+.filmstrip,
+.develop-toolbar,
+.develop-reset-footer,
+.panel-section,
+.accordion-section,
+.color-accordion-section,
+.masks-panel-section,
+.raw-profile-panel,
+.histogram-section {
+  border-color: transparent !important;
+}
+
+.top-bar {
+  background: #121216;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.45);
+}
+
+.filter-bar {
+  background: #111115;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+}
+
+.side-panel,
+.side-panel-left,
+.side-panel-right {
+  background: var(--bg-panel);
+}
+
+.filmstrip {
+  background: #111115;
+  box-shadow: 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+/* Soft tonal cards — zero borders on unselected photos */
+.photo-card,
+.photo-card-frame,
+.filmstrip-item,
+.empty-card,
+.compare-pane,
+.survey-card {
+  border-color: transparent !important;
+}
+
+.photo-card {
+  background: #141418;
+  border-radius: 7px;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+
+.photo-card:hover {
+  background: #1a1a20;
+}
+
+.photo-card.is-selected,
+.photo-card.is-primary-selected {
+  background: #1a1d26;
+  box-shadow: 0 0 0 1.5px rgba(76, 139, 245, 0.72);
+}
+
+.filmstrip-item {
+  background: #17171c;
+  border-radius: 5px;
+}
+
+.filmstrip-item.is-selected,
+.filmstrip-item.is-primary-selected {
+  box-shadow: 0 0 0 1.5px rgba(76, 139, 245, 0.78);
+}
+
+/* Calm borderless buttons, selects, pills, inputs & sliders */
+.dk-btn-secondary,
+.dk-btn-subtle,
+.dk-btn-ghost,
+.dk-text-input,
+.raw-profile-select,
+.export-preset-select,
+.format-option-btn,
+.masks-add-btn,
+.filter-pill,
+.filter-search-input,
+.develop-toolbar-btn,
+.auto-enhance-amount-row,
+.copy-source-bar,
+.mask-overlay-row,
+.sidebar-collapse-tab,
+.lens-profile-select,
+.spot-mode-btn {
+  border-color: transparent !important;
+}
+
+.dk-btn-secondary,
+.dk-btn-subtle,
+.format-option-btn,
+.masks-add-btn {
+  background: var(--bg-elevated);
+}
+
+.dk-btn-secondary:hover:not(:disabled),
+.dk-btn-subtle:hover:not(:disabled),
+.format-option-btn:hover:not(:disabled),
+.masks-add-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.format-option-btn.is-active,
+.dk-btn-primary {
+  box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.45);
+}
+
+/* Soften range thumbs & focus outlines — zero blinding #ffffff rings */
+input[type="range"]::-webkit-slider-thumb {
+  background: #b8bcc8 !important;
+  border-color: #0e0e11 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+}
+
+input[type="range"]:hover::-webkit-slider-thumb {
+  background: #d8dce6 !important;
+}
+
+:focus-visible {
+  outline: 1.5px solid rgba(76, 139, 245, 0.72) !important;
+  outline-offset: 1px !important;
+}
+
+/* Calm quiet accordions separated by gentle rhythm instead of box lines */
+.accordion-section,
+.color-accordion-section,
+.masks-panel-section {
+  margin-bottom: 2px;
+}
+
+.accordion-header,
+.color-accordion-header,
+.masks-accordion-header {
+  border-radius: 5px;
+  margin: 0 6px;
+  padding-left: 8px;
+  padding-right: 8px;
+  transition: background 120ms ease;
+}
+
+.accordion-header:hover,
+.color-accordion-header:hover,
+.masks-accordion-header:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.panel-section-header {
+  color: var(--text-secondary);
+}
+
+/* Modals, toasts & popovers: obsidian elevation + deep shadow instead of bright borders */
+.modal-card,
+.dk-toast {
+  background: #16161b;
+  border: 1px solid rgba(255, 255, 255, 0.05) !important;
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.75);
+}
+
+.modal-header,
+.modal-footer {
+  border-color: rgba(255, 255, 255, 0.04) !important;
+}
+
+.empty-card {
+  background: #141418;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  border-radius: 12px;
+}
+
+/* Soften bright borders on Develop canvas chrome & overlays */
+.develop-stage,
+.develop-canvas-wrap,
+.histogram-box,
+.navigator-preview-box,
+.detail-loupe-box {
+  border-color: transparent !important;
+}
+
+.develop-toolbar-floating,
+.spot-hud {
+  background: rgba(18, 18, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+/* Soften white borders inside crop/comparison/loupe overlays so they remain legible without glare */
+.crop-handle,
+.split-divider-handle,
+.detail-loupe-reticle {
+  border-color: rgba(216, 216, 224, 0.7) !important;
+}
+
+/* 2. Calm Minimal TopBar & Command Palette (Ctrl+K / "⋯") */
+.top-bar-more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: none;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.top-bar-more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.top-bar-kbd {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 1px 5px;
+  border-radius: 4px;
+  letter-spacing: 0.02em;
+}
+
+.cmd-palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: rgba(6, 6, 8, 0.66);
+  backdrop-filter: blur(5px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: min(16vh, 130px);
+}
+
+.cmd-palette-card {
+  width: min(460px, calc(100vw - 32px));
+  background: #16161b;
+  border-radius: 12px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.8);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.cmd-palette-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #1a1a20;
+}
+
+.cmd-palette-search-icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.cmd-palette-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none !important;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.cmd-palette-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.cmd-palette-list {
+  padding: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmd-palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.cmd-palette-item:hover:not(:disabled),
+.cmd-palette-item.is-focused:not(:disabled) {
+  background: var(--bg-elevated);
+}
+
+.cmd-palette-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cmd-palette-item-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cmd-palette-item-icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.cmd-palette-item-label {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.cmd-palette-item-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.cmd-palette-shortcut {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 2px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.cmd-palette-empty {
+  padding: 18px 14px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12px;
+}

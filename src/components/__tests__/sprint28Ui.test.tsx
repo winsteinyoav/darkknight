@@ -146,6 +146,7 @@ describe("ARCH-075: Capture Date-Time Shift Modal (Relative & Exact Modes)", () 
     const orig1 = Date.parse(capturedPhotos[1].capturedAt ?? capturedPhotos[1].importedAt);
 
     fireEvent.click(screen.getByTestId("probe-select-two"));
+    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
     fireEvent.click(screen.getByTestId("btn-open-date-shift"));
 
     const dialog = await screen.findByTestId("date-shift-modal");
@@ -192,6 +193,7 @@ describe("ARCH-075: Capture Date-Time Shift Modal (Relative & Exact Modes)", () 
 
     await waitFor(() => expect(capturedPhotos.length).toBeGreaterThanOrEqual(1));
 
+    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
     fireEvent.click(screen.getByTestId("btn-open-date-shift"));
     await screen.findByTestId("date-shift-modal");
 

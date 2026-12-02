@@ -378,7 +378,8 @@ describe("Sprint D10 Milestone — Catalog Backup, Restore & Batch XMP (ARCH-043
       );
     });
 
-    // Open modal via TopBar button
+    // Open modal via TopBar Command Palette (v0.60.0)
+    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
     fireEvent.click(screen.getByTestId("btn-open-catalog-backup"));
     expect(screen.getByTestId("catalog-backup-modal")).toBeTruthy();
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderPlus, Sparkles, Upload } from "lucide-react";
+import { FolderPlus, Upload } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
 import type { PhotoWithStack } from "../store/storeTypes";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
@@ -204,7 +204,6 @@ export const LibraryGrid: React.FC = () => {
     clearFilters,
     importFolderFlow,
     importBrowserFiles,
-    loadDemoGallery,
     ensureThumbnail,
     selectPhoto,
     setRating,
@@ -424,11 +423,10 @@ export const LibraryGrid: React.FC = () => {
       >
         {dropzoneOverlay}
         <div className="empty-card">
-          <h2 className="empty-title">Welcome to DarkKnight</h2>
+          <h2 className="empty-title">DarkKnight</h2>
           <p className="empty-subtitle">
-            Import a local folder of photographs, drop Canon .CR3 RAW files here,
-            or explore the built-in Demo Sample Gallery to start non-destructive
-            culling and Develop editing.
+            Import a folder or drop RAW, HEIC, and JPEG photographs here to
+            begin non-destructive culling and Develop editing.
           </p>
           <div className="empty-actions">
             <button
@@ -449,14 +447,6 @@ export const LibraryGrid: React.FC = () => {
             >
               <FolderPlus size={15} />
               <span>{isDesktop ? "Import Folder" : "Import Photos"}</span>
-            </button>
-            <button
-              type="button"
-              className="dk-btn dk-btn-secondary"
-              onClick={() => void loadDemoGallery()}
-            >
-              <Sparkles size={15} />
-              <span>Load Demo Gallery</span>
             </button>
           </div>
         </div>

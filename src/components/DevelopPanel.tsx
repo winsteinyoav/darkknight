@@ -374,6 +374,7 @@ export const DevelopPanel: React.FC = React.memo(() => {
 
         <Lut3dPanel
           edits={edits} photoName={selectedPhoto?.fileName ?? null} disabled={disabled}
+          defaultOpen={false}
           onPatch={(patch, label, commit) => updateEditPatch(patch as Partial<EditSettings>, label, commit)}
           onCommit={handlePanelCommit} onNotify={showToast}
         />
@@ -394,7 +395,7 @@ export const DevelopPanel: React.FC = React.memo(() => {
 
         <MasksPanel
           masks={edits.masks} activeMaskId={activeMaskId} showMaskOverlay={showMaskOverlay}
-          disabled={disabled} onAddMask={addMask} onSelectMask={setActiveMaskId}
+          disabled={disabled} defaultOpen={false} onAddMask={addMask} onSelectMask={setActiveMaskId}
           onToggleOverlay={toggleMaskOverlay} onToggleEnabled={toggleMaskEnabled}
           onToggleInverted={toggleMaskInverted} onDuplicateMask={duplicateMask}
           onDeleteMask={deleteMask} onChangeGeometry={(id, patch) => updateMask(id, patch, false)}

@@ -28,7 +28,7 @@ export const HistorySnapshotsPanel: React.FC = () => {
     jumpToHistory,
   } = useDevelop();
 
-  const [snapshotsOpen, setSnapshotsOpen] = useState(true);
+  const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [creatingSnapshot, setCreatingSnapshot] = useState(false);
   const [snapshotName, setSnapshotName] = useState("");

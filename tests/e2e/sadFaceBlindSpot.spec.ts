@@ -554,7 +554,8 @@ test.describe("DarkKnight v0.35.0 Adversarial Sad-Face Blind-Spot Shield (Real C
     ).toBeVisible({ timeout: 10_000 });
     await assertZeroBrokenImagesInDom(page);
 
-    // 3. Contact Sheet Modal — BOTH Light (white sheet) AND Dark themes!
+    // 3. Contact Sheet Modal — BOTH Light (white sheet) AND Dark themes! (via Command Palette)
+    await page.getByTestId("btn-open-command-palette").click();
     await page.getByTestId("btn-open-contact-sheet").click();
     await expect(page.getByTestId("contact-sheet-modal")).toBeVisible();
     await expect(page.locator(".cs-sheet-preview.is-light")).toBeVisible();
@@ -572,7 +573,8 @@ test.describe("DarkKnight v0.35.0 Adversarial Sad-Face Blind-Spot Shield (Real C
     await page.getByTestId("btn-close-contact-sheet").click();
     await expect(page.getByTestId("contact-sheet-modal")).toBeHidden();
 
-    // 4. Duplicate Review Modal
+    // 4. Duplicate Review Modal (via Command Palette)
+    await page.getByTestId("btn-open-command-palette").click();
     await page.getByTestId("btn-open-duplicate-review").click();
     await expect(page.getByTestId("duplicate-review-modal")).toBeVisible();
     await page.getByTestId("btn-run-duplicate-scan").click();

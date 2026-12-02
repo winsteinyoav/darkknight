@@ -308,6 +308,7 @@ describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () =
 
     await waitForProviderHydration();
 
+    fireEvent.click(await screen.findByTestId("btn-open-command-palette"));
     fireEvent.click(await screen.findByTestId("btn-open-duplicate-review"));
     const modal = await screen.findByTestId("duplicate-review-modal");
     expect(modal.getAttribute("role")).toBe("dialog");
@@ -369,6 +370,7 @@ describe("ARCH-072: Lazy ContactSheetModal & Export Toast Flow", () => {
 
     await waitForProviderHydration();
 
+    fireEvent.click(await screen.findByTestId("btn-open-command-palette"));
     fireEvent.click(await screen.findByTestId("btn-open-contact-sheet"));
     const modal = await screen.findByTestId("contact-sheet-modal");
     expect(modal.getAttribute("role")).toBe("dialog");

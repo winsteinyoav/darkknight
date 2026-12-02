@@ -1,15 +1,16 @@
 :root {
-  --bg-canvas: #1a1a1a;
-  --bg-panel: #242424;
-  --bg-elevated: #2e2e2e;
-  --bg-hover: #383838;
-  --border-subtle: #3a3a3a;
-  --text-primary: #e0e0e0;
-  --text-secondary: #9a9a9a;
+  color-scheme: dark;
+  --bg-canvas: #0e0e11;
+  --bg-panel: #141418;
+  --bg-elevated: #1c1c22;
+  --bg-hover: #25252d;
+  --border-subtle: rgba(255, 255, 255, 0.045);
+  --text-primary: #d8d8de;
+  --text-secondary: #83838e;
   --accent: #4c8bf5;
   --accent-hover: #6099f7;
-  --flag-pick: #e0e0e0;
-  --flag-reject: #8a8a8a;
+  --flag-pick: #d8d8de;
+  --flag-reject: #6e6e78;
   --danger: #d94a4a;
   --danger-hover: #e55c5c;
   --success: #4caf6e;
@@ -20,8 +21,8 @@
   --label-blue: #4a89dc;
   --label-purple: #9b59b6;
 
-  --focus-ring-width: 2px;
-  --focus-ring-offset: 2px;
+  --focus-ring-width: 1.5px;
+  --focus-ring-offset: 1px;
 }
 
 *,
@@ -86,11 +87,11 @@ select {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #3d3d3d;
+  background: #24242c;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #525252;
+  background: #33333e;
 }
 

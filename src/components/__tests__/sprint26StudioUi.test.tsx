@@ -119,23 +119,18 @@ describe("ARCH-069: Lights Out Mode (L / Shift+L / Escape / TopBar)", () => {
     );
 
     const shell = await screen.findByTestId("app-shell");
-    const btn = screen.getByTestId("btn-lights-out");
 
     expect(shell.getAttribute("data-lights-out")).toBe("normal");
-    expect(btn.getAttribute("aria-pressed")).toBe("false");
 
     // Forward cycle via L key
     fireEvent.keyDown(window, { key: "l" });
     expect(shell.getAttribute("data-lights-out")).toBe("dimmed");
-    expect(btn.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.keyDown(window, { key: "l" });
     expect(shell.getAttribute("data-lights-out")).toBe("black");
-    expect(btn.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.keyDown(window, { key: "l" });
     expect(shell.getAttribute("data-lights-out")).toBe("normal");
-    expect(btn.getAttribute("aria-pressed")).toBe("false");
 
     // Backward cycle via Shift+L
     fireEvent.keyDown(window, { key: "L", shiftKey: true });
@@ -148,8 +143,9 @@ describe("ARCH-069: Lights Out Mode (L / Shift+L / Escape / TopBar)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(shell.getAttribute("data-lights-out")).toBe("normal");
 
-    // Clicking TopBar Lights Out button cycles forward
-    fireEvent.click(btn);
+    // Clicking Lights Out inside Command Palette (v0.60.0) cycles forward
+    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
+    fireEvent.click(screen.getByTestId("btn-lights-out"));
     expect(shell.getAttribute("data-lights-out")).toBe("dimmed");
 
     // Opening ShortcutsModal shows L & Shift+L docs, and Escape closes modal BEFORE Lights Out
