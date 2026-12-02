@@ -1,6 +1,7 @@
 import React from "react";
 import { Layers } from "lucide-react";
 import type { BatchExportFormat } from "../types/studioExport";
+import { isRawFormat } from "../types/darkknight";
 import type {
   OutputSharpenAmount,
   OutputSharpenTarget,
@@ -94,6 +95,8 @@ export const ExportFormatSection: React.FC<ExportFormatSectionProps> = ({
     format === "ultraHdrJpeg" ||
     format === "hdrAvif";
   const singleDims = computeResizedDims(primaryWidth, primaryHeight, effectiveMaxEdge);
+  const primaryExt = primaryFileName.split(".").pop() ?? "";
+  const isRawSource = isRawFormat(primaryExt);
   const validBatchThumbs = previewThumbs.filter((t) => Boolean(t.url?.trim()));
   const qualityLabel =
     format === "webp" ? "WebP Quality"
@@ -181,7 +184,13 @@ export const ExportFormatSection: React.FC<ExportFormatSectionProps> = ({
         <label htmlFor="export-color-space-select" className="form-label">Color Space</label>
         {format === "tiff32f" || format === "ultraHdrJpeg" || format === "hdrAvif" ? (
           <div className="export-target-note" data-testid="hdr-colorspace-note">
-            Linear Rec.2020 (HDR){format === "ultraHdrJpeg" ? " + sRGB SDR Base" : format === "hdrAvif" ? " · SMPTE ST 2084 PQ 10-bit" : " · 32-bit IEEE Float"}
+            Linear Rec.2020 (HDR)
+            {format === "ultraHdrJpeg"
+              ? " + sRGB SDR Base"
+              : format === "hdrAvif"
+                ? " · SMPTE ST 2084 PQ 10-bit"
+                : " · 32-bit IEEE Float"}
+            {isRawSource ? " · Sensor RAW HDR" : " · Synthetic HDR (8-bit source)"}
           </div>
         ) : (
           <select

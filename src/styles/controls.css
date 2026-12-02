@@ -188,12 +188,14 @@
   border-color: var(--accent);
 }
 
-/* Toast Notification */
+/* Toast Notification — bottom-center above filmstrip so right-inspector Culling buttons stay unobstructed */
 .dk-toast {
   position: fixed;
-  right: 18px;
-  bottom: 112px;
-  max-width: 380px;
+  left: 50%;
+  right: auto;
+  bottom: 108px;
+  transform: translateX(-50%);
+  max-width: min(420px, calc(100vw - 32px));
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-left: 3px solid var(--accent);

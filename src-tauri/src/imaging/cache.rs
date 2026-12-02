@@ -280,6 +280,12 @@ fn open_thumbnail_source_image(source_path: &Path) -> Result<DynamicImage, Strin
     if let Some(embedded) = raw::decode_worldwide_raw_preview_image(source_path) {
         return Ok(embedded);
     }
+    if crate::imaging::heif_native::is_heif_path(source_path) {
+        return crate::imaging::heif_native::decode_heif_thumbnail_native(
+            source_path,
+            THUMBNAIL_MAX_EDGE,
+        );
+    }
     open_dynamic_image(source_path)
 }
 

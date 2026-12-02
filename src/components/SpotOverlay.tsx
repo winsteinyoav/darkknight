@@ -254,18 +254,39 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
           if (Array.isArray(spot.points) && spot.points.length >= 2) {
             const isActive = spot.id === activeSpotId;
             const strokeW = Math.max(8, spot.radius * h * 2);
+            const innerW = Math.max(2, strokeW - 3.5);
+            const maskId = `spot-hollow-mask-${spot.id}`;
             const ptsAttr = spot.points.map(([px, py]) => `${(px * w).toFixed(1)},${(py * h).toFixed(1)}`).join(" ");
             return (
-              <polyline
-                key={`stroke-${spot.id}`}
-                data-testid={`spot-stroke-${spot.id}`}
-                points={ptsAttr}
-                fill="none"
-                stroke={isActive ? "rgba(76, 139, 245, 0.55)" : "rgba(255, 255, 255, 0.35)"}
-                strokeWidth={strokeW}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
+              <g key={`stroke-${spot.id}`} data-testid={`spot-stroke-${spot.id}`}>
+                <mask id={maskId}>
+                  <polyline
+                    points={ptsAttr}
+                    fill="none"
+                    stroke="white"
+                    strokeWidth={strokeW}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <polyline
+                    points={ptsAttr}
+                    fill="none"
+                    stroke="black"
+                    strokeWidth={innerW}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </mask>
+                <polyline
+                  points={ptsAttr}
+                  fill="none"
+                  stroke={isActive ? "rgba(76, 139, 245, 0.92)" : "rgba(255, 255, 255, 0.68)"}
+                  strokeWidth={strokeW}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  mask={`url(#${maskId})`}
+                />
+              </g>
             );
           }
           if (spot.mode !== "heal" && spot.mode !== "clone") return null;
@@ -337,6 +358,8 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
           dragging?.spotId === spot.id && dragging.part === "source";
 
         const hasManualSource = spot.mode === "heal" || spot.mode === "clone";
+        const hasFreehandStroke = Array.isArray(spot.points) && spot.points.length >= 2;
+        const targetDiameter = hasFreehandStroke ? 14 : diameter;
         return (
           <React.Fragment key={spot.id}>
             {hasManualSource && (
@@ -372,8 +395,8 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
               style={{
                 left: `${spot.targetX * 100}%`,
                 top: `${spot.targetY * 100}%`,
-                width: `${diameter}px`,
-                height: `${diameter}px`,
+                width: `${targetDiameter}px`,
+                height: `${targetDiameter}px`,
               }}
               onPointerDown={beginRingDrag(spot, "target")}
               title={`Drag ${spot.mode} target spot (Del to delete)`}
@@ -391,9 +414,17 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
           {formatSpotModeLabel(spotToolDefaults.mode)}
         </span>
         <span className="spot-hud-sep">•</span>
-        <span>Click to place</span>
-        <span className="spot-hud-sep">•</span>
-        <span>Drag rings</span>
+        {spotToolDefaults.mode === "remove" ? (
+          <span>Click or drag to remove</span>
+        ) : spotToolDefaults.mode === "redeye" || spotToolDefaults.mode === "peteye" ? (
+          <span>Click pupil to fix</span>
+        ) : (
+          <>
+            <span>Click to place</span>
+            <span className="spot-hud-sep">•</span>
+            <span>Drag rings</span>
+          </>
+        )}
         <span className="spot-hud-sep">•</span>
         <span>Del remove</span>
         <span className="spot-hud-sep">•</span>

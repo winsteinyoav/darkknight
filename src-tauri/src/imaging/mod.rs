@@ -271,6 +271,9 @@ pub fn open_analysis_image(path: &Path) -> Result<DynamicImage, String> {
     if let Some(preview) = raw::decode_worldwide_raw_preview_image(path) {
         return Ok(preview);
     }
+    if heif_native::is_heif_path(path) {
+        return heif_native::decode_heif_thumbnail_native(path, 512);
+    }
     open_dynamic_image(path)
 }
 

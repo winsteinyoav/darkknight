@@ -196,7 +196,7 @@
   background: rgba(76, 139, 245, 0.14);
 }
 
-/* Folded-corner Virtual Copy badge & RAW badge on Grid cards */
+/* Folded-corner Virtual Copy badge on Grid cards (RAW badge styled in sprint09-cr3.css) */
 .photo-card-vc-badge {
   position: absolute;
   bottom: 0;
@@ -212,21 +212,6 @@
   border-top-right-radius: 4px;
   box-shadow: 1px -1px 4px rgba(0, 0, 0, 0.45);
   line-height: 1.1;
-  pointer-events: none;
-}
-
-.photo-card-raw-badge {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: rgba(20, 20, 20, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #e5c07b;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
   pointer-events: none;
 }
 

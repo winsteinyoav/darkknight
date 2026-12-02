@@ -1,14 +1,14 @@
-//! OS-native HEIC / HEIF / `.HIF` decoder (`v0.51.0`).
+//! OS-native HEIC / HEIF / `.HIF` decoder (`v0.51.0` / accelerated `v0.59.0`).
 //!
 //! Zero C++ `libheif` FFI build dependency and zero `unsafe`:
-//! - Fast pure-Rust ISOBMFF `ispe` box parser for O(1) dimension detection on all platforms.
-//! - macOS: built-in `sips` (Apple ImageIO / HW HEVC decoder).
-//! - Windows: built-in Windows Imaging Component (WIC) via hidden (`CREATE_NO_WINDOW`) PowerShell.
+//! - Fast pure-Rust ISOBMFF `ispe` + `irot` box parser for O(1) upright dimension detection.
+//! - macOS: built-in `sips` (Apple ImageIO / HW HEVC decoder), with `-Z` fast thumbnail decode.
+//! - Windows: pool of persistent hidden (`CREATE_NO_WINDOW`) PowerShell WIC workers writing
+//!   uncompressed BMP (eliminating per-photo PowerShell + .NET cold starts and 12MP PNG deflate).
 //! - Linux: `heif-convert` if available on `PATH`.
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use image::{DynamicImage, ImageReader};
 use uuid::Uuid;
@@ -91,24 +91,43 @@ pub fn read_heif_dimensions(path: &Path) -> Result<(u32, u32), String> {
 }
 
 pub fn decode_heif_native(path: &Path) -> Result<DynamicImage, String> {
-    let tmp_png = std::env::temp_dir().join(format!("dk_heif_{}.png", Uuid::new_v4()));
-    let res = transcode_heif_to_png(path, &tmp_png);
+    decode_heif_with_max_edge(path, 0)
+}
+
+/// Fast downscaled HEIF decoder for thumbnails, previews, and perceptual-hash analysis.
+pub fn decode_heif_thumbnail_native(path: &Path, max_edge: u32) -> Result<DynamicImage, String> {
+    decode_heif_with_max_edge(path, max_edge.max(64))
+}
+
+fn decode_heif_with_max_edge(path: &Path, max_edge: u32) -> Result<DynamicImage, String> {
+    #[cfg(target_os = "windows")]
+    let ext = "bmp";
+    #[cfg(not(target_os = "windows"))]
+    let ext = "png";
+
+    let tmp_out = std::env::temp_dir().join(format!("dk_heif_{}.{}", Uuid::new_v4(), ext));
+    let res = transcode_heif_native(path, &tmp_out, max_edge);
     let decoded = match res {
-        Ok(()) => ImageReader::open(&tmp_png)
-            .map_err(|e| format!("Failed to open decoded HEIF PNG: {}", e))?
+        Ok(()) => ImageReader::open(&tmp_out)
+            .map_err(|e| format!("Failed to open decoded HEIF temp file: {}", e))?
             .with_guessed_format()
-            .map_err(|e| format!("Failed to detect decoded HEIF PNG format: {}", e))?
+            .map_err(|e| format!("Failed to detect decoded HEIF temp format: {}", e))?
             .decode()
             .map_err(|e| format!("Failed to decode HEIF pixels: {}", e)),
         Err(err) => Err(err),
     };
-    let _ = fs::remove_file(&tmp_png);
+    let _ = fs::remove_file(&tmp_out);
     decoded
 }
 
 #[cfg(target_os = "macos")]
-fn transcode_heif_to_png(src: &Path, dst_png: &Path) -> Result<(), String> {
-    let status = Command::new("sips")
+fn transcode_heif_native(src: &Path, dst_png: &Path, max_edge: u32) -> Result<(), String> {
+    use std::process::Command;
+    let mut cmd = Command::new("sips");
+    if max_edge > 0 {
+        cmd.args(["-Z", &max_edge.to_string()]);
+    }
+    let status = cmd
         .args(["-s", "format", "png"])
         .arg(src)
         .arg("--out")
@@ -126,63 +145,210 @@ fn transcode_heif_to_png(src: &Path, dst_png: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn transcode_heif_to_png(src: &Path, dst_png: &Path) -> Result<(), String> {
+mod win_wic_pool {
+    use std::io::{BufRead, BufReader, BufWriter, Write};
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use std::path::Path;
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
 
-    // Uses Windows built-in PresentationCore / WIC BitmapDecoder (hardware HEVC when installed).
-    // Paths are passed via environment variables so `-Command` never fails to bind `param(...)`
-    // and special characters/spaces in file paths require zero shell escaping.
-    let script = r#"
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const POOL_SIZE: usize = 3;
+
+    struct WicWorker {
+        child: Child,
+        stdin: BufWriter<ChildStdin>,
+        stdout: BufReader<ChildStdout>,
+    }
+
+    impl Drop for WicWorker {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    impl WicWorker {
+        fn spawn() -> Result<Self, String> {
+            // Persistent hidden PowerShell WIC worker: loads PresentationCore ONCE, loops on
+            // tab-delimited `<max_edge>\t<src>\t<dst>` commands, writes uncompressed BMP, and
+            // exits automatically when parent stdin closes (zero zombie processes).
+            let script = r#"
 $ErrorActionPreference = 'Stop'
-$Src = $env:DK_HEIF_SRC
-$Dst = $env:DK_HEIF_DST
-if ([string]::IsNullOrWhiteSpace($Src) -or [string]::IsNullOrWhiteSpace($Dst)) {
-  throw 'Missing DK_HEIF_SRC or DK_HEIF_DST'
-}
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName PresentationCore
-$stream = [System.IO.File]::OpenRead($Src)
-try {
-  $decoder = [System.Windows.Media.Imaging.BitmapDecoder]::Create(
-    $stream,
-    [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
-    [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
-  )
-  $encoder = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
-  $encoder.Frames.Add($decoder.Frames[0])
-  $out = [System.IO.File]::Create($Dst)
-  try { $encoder.Save($out) } finally { $out.Dispose() }
-} finally {
-  $stream.Dispose()
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  if ($line -eq 'EXIT') { break }
+  $parts = $line -split "`t", 3
+  if ($parts.Length -lt 3) {
+    [Console]::Out.WriteLine('ERR:Invalid command')
+    [Console]::Out.Flush()
+    continue
+  }
+  $maxEdge = [int]$parts[0]
+  $src = $parts[1]
+  $dst = $parts[2]
+  try {
+    $stream = [System.IO.File]::OpenRead($src)
+    try {
+      $decoder = [System.Windows.Media.Imaging.BitmapDecoder]::Create(
+        $stream,
+        [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
+        [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+      )
+      $frame = $decoder.Frames[0]
+      $source = $frame
+      if ($maxEdge -gt 0) {
+        $longest = [Math]::Max($frame.PixelWidth, $frame.PixelHeight)
+        if ($longest -gt $maxEdge) {
+          $scale = [double]$maxEdge / [double]$longest
+          $xform = New-Object System.Windows.Media.ScaleTransform($scale, $scale)
+          $source = New-Object System.Windows.Media.Imaging.TransformedBitmap($frame, $xform)
+        }
+      }
+      $encoder = New-Object System.Windows.Media.Imaging.BmpBitmapEncoder
+      $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($source))
+      $out = [System.IO.File]::Create($dst)
+      try { $encoder.Save($out) } finally { $out.Dispose() }
+    } finally {
+      $stream.Dispose()
+    }
+    [Console]::Out.WriteLine('OK')
+    [Console]::Out.Flush()
+  } catch {
+    $msg = ($_.Exception.Message -replace '[\r\n]+', ' ')
+    [Console]::Out.WriteLine('ERR:' + $msg)
+    [Console]::Out.Flush()
+  }
 }
 "#;
-    let output = Command::new("powershell.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .env("DK_HEIF_SRC", src)
-        .env("DK_HEIF_DST", dst_png)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .output()
-        .map_err(|e| format!("Windows WIC HEIF decoder failed to launch: {}", e))?;
+            let mut child = Command::new("powershell.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    script,
+                ])
+                .spawn()
+                .map_err(|e| format!("Windows WIC HEIF worker failed to launch: {}", e))?;
 
-    if !output.status.success() {
-        return Err(format!(
-            "Windows WIC could not decode HEIF '{}' (ensure Microsoft HEIF Image Extensions are installed): {}",
-            src.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "Windows WIC worker stdin unavailable".to_string())?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Windows WIC worker stdout unavailable".to_string())?;
+
+            let mut worker = Self {
+                child,
+                stdin: BufWriter::new(stdin),
+                stdout: BufReader::new(stdout),
+            };
+            let mut ready = String::new();
+            worker
+                .stdout
+                .read_line(&mut ready)
+                .map_err(|e| format!("Windows WIC worker handshake failed: {}", e))?;
+            if ready.trim() != "READY" {
+                return Err(format!(
+                    "Windows WIC worker unexpected handshake: '{}'",
+                    ready.trim()
+                ));
+            }
+            Ok(worker)
+        }
+
+        fn transcode(&mut self, src: &Path, dst_bmp: &Path, max_edge: u32) -> Result<(), String> {
+            let src_s = src.to_string_lossy();
+            let dst_s = dst_bmp.to_string_lossy();
+            if src_s.contains('\t') || src_s.contains('\n') || src_s.contains('\r') {
+                return Err("Unsupported control character in HEIF path".to_string());
+            }
+            writeln!(self.stdin, "{}\t{}\t{}", max_edge, src_s, dst_s)
+                .and_then(|()| self.stdin.flush())
+                .map_err(|e| format!("WIC worker write failed: {}", e))?;
+
+            let mut reply = String::new();
+            let n = self
+                .stdout
+                .read_line(&mut reply)
+                .map_err(|e| format!("WIC worker read failed: {}", e))?;
+            if n == 0 {
+                return Err("WIC worker terminated unexpectedly".to_string());
+            }
+            let trimmed = reply.trim();
+            if trimmed == "OK" {
+                Ok(())
+            } else if let Some(err) = trimmed.strip_prefix("ERR:") {
+                Err(format!(
+                    "Windows WIC could not decode HEIF '{}' (ensure Microsoft HEIF Image Extensions are installed): {}",
+                    src.display(),
+                    err
+                ))
+            } else {
+                Err(format!("Windows WIC unexpected reply: '{}'", trimmed))
+            }
+        }
     }
-    Ok(())
+
+    fn worker_pool() -> &'static Vec<Mutex<Option<WicWorker>>> {
+        static POOL: OnceLock<Vec<Mutex<Option<WicWorker>>>> = OnceLock::new();
+        POOL.get_or_init(|| (0..POOL_SIZE).map(|_| Mutex::new(None)).collect())
+    }
+
+    static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn transcode_via_pool(
+        src: &Path,
+        dst_bmp: &Path,
+        max_edge: u32,
+    ) -> Result<(), String> {
+        let pool = worker_pool();
+        let slot_idx = NEXT_SLOT.fetch_add(1, Ordering::Relaxed) % pool.len();
+        let mut guard = pool[slot_idx]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(WicWorker::spawn()?);
+            }
+            if let Some(worker) = guard.as_mut() {
+                match worker.transcode(src, dst_bmp, max_edge) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if attempt == 0 && e.starts_with("WIC worker") => {
+                        // Broken pipe / crashed worker: respawn once and retry.
+                        *guard = None;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Err(format!("Windows WIC worker failed for '{}'", src.display()))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn transcode_heif_native(src: &Path, dst_bmp: &Path, max_edge: u32) -> Result<(), String> {
+    win_wic_pool::transcode_via_pool(src, dst_bmp, max_edge)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn transcode_heif_to_png(src: &Path, dst_png: &Path) -> Result<(), String> {
+fn transcode_heif_native(src: &Path, dst_png: &Path, _max_edge: u32) -> Result<(), String> {
+    use std::process::Command;
     let output = Command::new("heif-convert")
         .arg(src)
         .arg(dst_png)

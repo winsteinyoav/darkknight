@@ -18,6 +18,8 @@
 
 .photo-card-raw-badge {
   position: absolute;
+  top: auto;
+  right: auto;
   bottom: 6px;
   left: 6px;
   padding: 1px 5px;

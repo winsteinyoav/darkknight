@@ -444,9 +444,9 @@ pub fn scan_catalog_duplicates_and_integrity(
             }
             let thumb = thumbnail_cache_path(cache_dir, &photo.id);
             let img = if is_cache_entry_fresh(&thumb, src) {
-                open_dynamic_image(&thumb).or_else(|_| open_dynamic_image(src))
+                open_dynamic_image(&thumb).or_else(|_| crate::imaging::open_analysis_image(src))
             } else {
-                open_dynamic_image(src)
+                crate::imaging::open_analysis_image(src)
             };
             (idx, true, img.ok().map(|d| compute_dhash_image(&d)))
         })

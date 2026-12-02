@@ -268,7 +268,8 @@ fn build_mpf_app2_segment(
 }
 
 /// Resizes a Linear Rec.2020 `f32` RGB buffer down to `max_edge` on its longest side
-/// using bilinear sampling (preserves unclamped `> 1.0` HDR values without clamping).
+/// using separable area-averaged filtering (prevents aliasing at large downscale ratios while
+/// preserving unclamped `> 1.0` HDR values without clipping).
 pub fn resize_hdr_f32_down_only(
     hdr_rec2020: Vec<f32>,
     width: u32,
@@ -283,33 +284,72 @@ pub fn resize_hdr_f32_down_only(
     let nw = ((width as f64) * scale).round().max(1.0) as u32;
     let nh = ((height as f64) * scale).round().max(1.0) as u32;
     let (sw, sh, dw, dh) = (width as usize, height as usize, nw as usize, nh as usize);
+
+    // Pass 1: Horizontal area-box resample (sw x sh -> dw x sh)
+    let x_ratio = (sw as f32) / (dw as f32);
+    let mut tmp = vec![0.0_f32; dw * sh * 3];
+    tmp.par_chunks_exact_mut(dw * 3)
+        .enumerate()
+        .for_each(|(sy, dst_row)| {
+            let src_row = &hdr_rec2020[sy * sw * 3..(sy + 1) * sw * 3];
+            for dx in 0..dw {
+                let x_start = dx as f32 * x_ratio;
+                let x_end = ((dx + 1) as f32 * x_ratio).min(sw as f32);
+                let ix0 = (x_start.floor() as usize).min(sw - 1);
+                let ix1 = ((x_end.ceil() as usize).saturating_sub(1)).clamp(ix0, sw - 1);
+                let mut acc = [0.0_f32; 3];
+                let mut w_sum = 0.0_f32;
+                for sx in ix0..=ix1 {
+                    let lo = (sx as f32).max(x_start);
+                    let hi = ((sx + 1) as f32).min(x_end);
+                    let wt = (hi - lo).max(0.0);
+                    if wt > 0.0 {
+                        let s = sx * 3;
+                        acc[0] += src_row[s] * wt;
+                        acc[1] += src_row[s + 1] * wt;
+                        acc[2] += src_row[s + 2] * wt;
+                        w_sum += wt;
+                    }
+                }
+                let inv = if w_sum > 0.0 { 1.0 / w_sum } else { 1.0 };
+                let o = dx * 3;
+                dst_row[o] = acc[0] * inv;
+                dst_row[o + 1] = acc[1] * inv;
+                dst_row[o + 2] = acc[2] * inv;
+            }
+        });
+
+    // Pass 2: Vertical area-box resample (dw x sh -> dw x dh)
+    let y_ratio = (sh as f32) / (dh as f32);
     let mut out = vec![0.0_f32; dw * dh * 3];
     out.par_chunks_exact_mut(dw * 3)
         .enumerate()
-        .for_each(|(dy, row)| {
-            let fy = ((dy as f32 + 0.5) * (sh as f32) / (dh as f32) - 0.5)
-                .clamp(0.0, (sh.saturating_sub(1)) as f32);
-            let y0 = fy.floor() as usize;
-            let y1 = (y0 + 1).min(sh.saturating_sub(1));
-            let wy = fy - y0 as f32;
-            for dx in 0..dw {
-                let fx = ((dx as f32 + 0.5) * (sw as f32) / (dw as f32) - 0.5)
-                    .clamp(0.0, (sw.saturating_sub(1)) as f32);
-                let x0 = fx.floor() as usize;
-                let x1 = (x0 + 1).min(sw.saturating_sub(1));
-                let wx = fx - x0 as f32;
-                let i00 = (y0 * sw + x0) * 3;
-                let i10 = (y0 * sw + x1) * 3;
-                let i01 = (y1 * sw + x0) * 3;
-                let i11 = (y1 * sw + x1) * 3;
-                let o = dx * 3;
-                for c in 0..3 {
-                    let top = hdr_rec2020[i00 + c] * (1.0 - wx) + hdr_rec2020[i10 + c] * wx;
-                    let bot = hdr_rec2020[i01 + c] * (1.0 - wx) + hdr_rec2020[i11 + c] * wx;
-                    row[o + c] = top * (1.0 - wy) + bot * wy;
+        .for_each(|(dy, dst_row)| {
+            let y_start = dy as f32 * y_ratio;
+            let y_end = ((dy + 1) as f32 * y_ratio).min(sh as f32);
+            let iy0 = (y_start.floor() as usize).min(sh - 1);
+            let iy1 = ((y_end.ceil() as usize).saturating_sub(1)).clamp(iy0, sh - 1);
+            let mut w_sum = 0.0_f32;
+            for sy in iy0..=iy1 {
+                let lo = (sy as f32).max(y_start);
+                let hi = ((sy + 1) as f32).min(y_end);
+                let wt = (hi - lo).max(0.0);
+                if wt > 0.0 {
+                    let src_row = &tmp[sy * dw * 3..(sy + 1) * dw * 3];
+                    for i in 0..dw * 3 {
+                        dst_row[i] += src_row[i] * wt;
+                    }
+                    w_sum += wt;
+                }
+            }
+            if w_sum > 0.0 {
+                let inv = 1.0 / w_sum;
+                for v in dst_row.iter_mut() {
+                    *v *= inv;
                 }
             }
         });
+
     (out, nw, nh)
 }
 
@@ -364,11 +404,31 @@ pub fn encode_ultrahdr_jpeg_bytes_with_base(
     }
     let span = (max_log - min_log).max(1e-4);
 
-    // 2. Quantize normalized gain map to 8-bit grayscale & encode as secondary JPEG
-    let mut gain_gray = GrayImage::new(width, height);
-    for (dst, &lg) in gain_gray.as_mut().iter_mut().zip(log_ratios.iter()) {
-        *dst = (((lg - min_log) / span).clamp(0.0, 1.0) * 255.0).round() as u8;
-    }
+    // 2. Quantize normalized gain map at 1/2 resolution (ISO 21496-1 / Ultra HDR best practice:
+    //    4x smaller, smoother transitions, 4x faster secondary JPEG encode)
+    let gw = width.div_ceil(2).max(1);
+    let gh = height.div_ceil(2).max(1);
+    let (w_u, h_u, gw_u, gh_u) = (width as usize, height as usize, gw as usize, gh as usize);
+    let mut gain_buf = vec![0u8; gw_u * gh_u];
+    gain_buf
+        .par_chunks_exact_mut(gw_u)
+        .enumerate()
+        .for_each(|(gy, row)| {
+            let y0 = (gy * 2).min(h_u - 1);
+            let y1 = (y0 + 1).min(h_u - 1);
+            for (gx, dst) in row.iter_mut().enumerate() {
+                let x0 = (gx * 2).min(w_u - 1);
+                let x1 = (x0 + 1).min(w_u - 1);
+                let avg = 0.25
+                    * (log_ratios[y0 * w_u + x0]
+                        + log_ratios[y0 * w_u + x1]
+                        + log_ratios[y1 * w_u + x0]
+                        + log_ratios[y1 * w_u + x1]);
+                *dst = (((avg - min_log) / span).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        });
+    let gain_gray = GrayImage::from_raw(gw, gh, gain_buf)
+        .ok_or_else(|| "Failed to allocate Ultra HDR gain map".to_string())?;
     let gain_rgb = DynamicImage::ImageLuma8(gain_gray).into_rgb8();
     let gain_jpeg = encode_jpeg_bytes(&DynamicImage::ImageRgb8(gain_rgb), 85)?;
 
@@ -427,11 +487,13 @@ pub fn encode_hdr_avif_10bit_bytes(
         return Err("HDR AVIF buffer size mismatch".to_string());
     }
 
-    let mut enc_cfg = EncoderConfig::with_speed_preset(6);
+    // Standard Main10 4:2:0 PQ BT.2020 at speed preset 9: universally hardware-decoded
+    // across Apple/Windows/Android/Chrome and ~5x faster than Cs444 speed 6.
+    let mut enc_cfg = EncoderConfig::with_speed_preset(9);
     enc_cfg.width = w;
     enc_cfg.height = h;
     enc_cfg.bit_depth = 10;
-    enc_cfg.chroma_sampling = ChromaSampling::Cs444;
+    enc_cfg.chroma_sampling = ChromaSampling::Cs420;
     enc_cfg.still_picture = true;
     enc_cfg.min_quantizer = ((100 - quality.clamp(1, 100)) as u32 * 255 / 100).min(255) as u8;
     enc_cfg.quantizer = (enc_cfg.min_quantizer as usize).max(16);
@@ -450,36 +512,61 @@ pub fn encode_hdr_avif_10bit_bytes(
         .new_context()
         .map_err(|e| format!("Failed to initialize 10-bit HDR AVIF encoder: {:?}", e))?;
 
-    // Parallel Linear Rec.2020 -> PQ [0, 1] -> Full-Range 10-bit BT.2020 NCL YCbCr raw byte planes
+    // Parallel Linear Rec.2020 -> PQ [0, 1] -> Full-Range 10-bit BT.2020 NCL 4:2:0 YCbCr planes
+    let cw = w.div_ceil(2);
+    let ch = h.div_ceil(2);
     let mut y_bytes = vec![0u8; w * h * 2];
-    let mut u_bytes = vec![0u8; w * h * 2];
-    let mut v_bytes = vec![0u8; w * h * 2];
+    let mut u_bytes = vec![0u8; cw * ch * 2];
+    let mut v_bytes = vec![0u8; cw * ch * 2];
     const KR: f32 = 0.2627;
     const KG: f32 = 0.6780;
     const KB: f32 = 0.0593;
 
     y_bytes
         .par_chunks_exact_mut(2)
-        .zip(u_bytes.par_chunks_exact_mut(2))
-        .zip(v_bytes.par_chunks_exact_mut(2))
         .enumerate()
-        .for_each(|(i, ((yb, ub), vb))| {
+        .for_each(|(i, yb)| {
             let o = i * 3;
             let pr = linear_to_pq(hdr_rec2020[o]);
             let pg = linear_to_pq(hdr_rec2020[o + 1]);
             let pb = linear_to_pq(hdr_rec2020[o + 2]);
             let y = (KR * pr + KG * pg + KB * pb).clamp(0.0, 1.0);
-            let cb = ((pb - y) / (2.0 * (1.0 - KB))).clamp(-0.5, 0.5) + 0.5;
-            let cr = ((pr - y) / (2.0 * (1.0 - KR))).clamp(-0.5, 0.5) + 0.5;
             yb.copy_from_slice(&((y * 1023.0).round() as u16).to_ne_bytes());
-            ub.copy_from_slice(&((cb * 1023.0).round() as u16).to_ne_bytes());
-            vb.copy_from_slice(&((cr * 1023.0).round() as u16).to_ne_bytes());
+        });
+
+    u_bytes
+        .par_chunks_exact_mut(cw * 2)
+        .zip(v_bytes.par_chunks_exact_mut(cw * 2))
+        .enumerate()
+        .for_each(|(cy, (u_row, v_row))| {
+            let y0 = (cy * 2).min(h - 1);
+            let y1 = (y0 + 1).min(h - 1);
+            for cx in 0..cw {
+                let x0 = (cx * 2).min(w - 1);
+                let x1 = (x0 + 1).min(w - 1);
+                let mut cb_sum = 0.0_f32;
+                let mut cr_sum = 0.0_f32;
+                for &(px, py) in &[(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                    let o = (py * w + px) * 3;
+                    let pr = linear_to_pq(hdr_rec2020[o]);
+                    let pg = linear_to_pq(hdr_rec2020[o + 1]);
+                    let pb = linear_to_pq(hdr_rec2020[o + 2]);
+                    let y = (KR * pr + KG * pg + KB * pb).clamp(0.0, 1.0);
+                    cb_sum += ((pb - y) / (2.0 * (1.0 - KB))).clamp(-0.5, 0.5) + 0.5;
+                    cr_sum += ((pr - y) / (2.0 * (1.0 - KR))).clamp(-0.5, 0.5) + 0.5;
+                }
+                let o2 = cx * 2;
+                u_row[o2..o2 + 2]
+                    .copy_from_slice(&(((cb_sum * 0.25) * 1023.0).round() as u16).to_ne_bytes());
+                v_row[o2..o2 + 2]
+                    .copy_from_slice(&(((cr_sum * 0.25) * 1023.0).round() as u16).to_ne_bytes());
+            }
         });
 
     let mut frame = ctx.new_frame();
     frame.planes[0].copy_from_raw_u8(&y_bytes, w * 2, 2);
-    frame.planes[1].copy_from_raw_u8(&u_bytes, w * 2, 2);
-    frame.planes[2].copy_from_raw_u8(&v_bytes, w * 2, 2);
+    frame.planes[1].copy_from_raw_u8(&u_bytes, cw * 2, 2);
+    frame.planes[2].copy_from_raw_u8(&v_bytes, cw * 2, 2);
 
     ctx.send_frame(frame)
         .map_err(|e| format!("Failed to send frame to HDR AVIF encoder: {:?}", e))?;
@@ -500,8 +587,8 @@ pub fn encode_hdr_avif_10bit_bytes(
         .set_transfer_characteristics(avif_const::TransferCharacteristics::Smpte2084)
         .set_matrix_coefficients(avif_const::MatrixCoefficients::Bt2020Ncl)
         .set_full_color_range(true)
-        .set_chroma_subsampling((false, false))
-        .set_seq_profile(1);
+        .set_chroma_subsampling((true, true))
+        .set_seq_profile(0);
 
     Ok(aviffy.to_vec(&packet.data, None, width, height, 10))
 }

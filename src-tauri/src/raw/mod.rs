@@ -105,7 +105,7 @@ fn extract_xyz_to_cam_3x3(raw: &RawImage) -> Option<[[f32; 3]; 3]> {
 /// Selects the calibrated `Camera RGB -> Linear sRGB` matrix for a decoded `RawImage`.
 /// Automatically applies the canonical Canon EOS R50 DNG `ColorMatrix2` + Bradford D50->D65
 /// matrix when `model` or `clean_model` contains `"EOS R50"`.
-fn compute_cam_to_srgb_matrix(raw: &RawImage) -> [[f32; 3]; 3] {
+pub(crate) fn compute_cam_to_srgb_matrix(raw: &RawImage) -> [[f32; 3]; 3] {
     if is_canon_eos_r50_model(&raw.model) || is_canon_eos_r50_model(&raw.clean_model) {
         return compute_canon_eos_r50_cam_to_srgb();
     }
@@ -114,7 +114,7 @@ fn compute_cam_to_srgb_matrix(raw: &RawImage) -> [[f32; 3]; 3] {
         .unwrap_or(IDENTITY_3X3)
 }
 
-fn compute_wb_coeffs(raw: &RawImage) -> [f32; 4] {
+pub(crate) fn compute_wb_coeffs(raw: &RawImage) -> [f32; 4] {
     if raw.wb_coeffs[1].is_finite()
         && raw.wb_coeffs[1] > 0.0
         && ((raw.wb_coeffs[0].is_finite() && raw.wb_coeffs[0] > 0.0)
@@ -226,7 +226,7 @@ pub fn read_raw_as_shot_kelvin_bytes(bytes: &[u8]) -> Option<u32> {
     compute_raw_image_as_shot_kelvin(&raw)
 }
 
-fn resolve_crop_rect(raw: &RawImage) -> Option<(u32, u32, u32, u32)> {
+pub(crate) fn resolve_crop_rect(raw: &RawImage) -> Option<(u32, u32, u32, u32)> {
     let rect = raw.crop_area.or(raw.active_area)?;
     if rect.d.w == 0 || rect.d.h == 0 {
         return None;
@@ -257,6 +257,17 @@ fn compute_cropped_dimensions(raw: &RawImage) -> (u32, u32) {
         | Orientation::Transverse => (ch, cw),
         _ => (cw, ch),
     }
+}
+
+pub(crate) fn resolve_raw_orientation(path: &Path, raw: &RawImage) -> Orientation {
+    let is_cr3 = raw_format_for_path(path) == Some("cr3");
+    if is_cr3 && matches!(raw.orientation, Orientation::Normal | Orientation::Unknown) {
+        let meta = cr3::parse_cr3_metadata_from_path(path);
+        if meta.is_cr3 && meta.orientation > 1 {
+            return Orientation::from_u16(meta.orientation);
+        }
+    }
+    raw.orientation
 }
 
 fn apply_raw_orientation(img: DynamicImage, orientation: Orientation) -> DynamicImage {
@@ -448,18 +459,7 @@ fn decode_raw_image_inner(path: &Path, high_bit_depth: bool) -> Result<DynamicIm
         }
     }
 
-    let orientation =
-        if is_cr3 && matches!(raw.orientation, Orientation::Normal | Orientation::Unknown) {
-            let meta = cr3::parse_cr3_metadata_from_path(path);
-            if meta.is_cr3 && meta.orientation > 1 {
-                Orientation::from_u16(meta.orientation)
-            } else {
-                raw.orientation
-            }
-        } else {
-            raw.orientation
-        };
-
+    let orientation = resolve_raw_orientation(path, &raw);
     Ok(apply_raw_orientation(dyn_img, orientation))
 }
 
