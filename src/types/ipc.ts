@@ -250,13 +250,39 @@ export interface DkCatalogBackupFile {
 
 export type DuplicateGroupKind = "duplicate" | "burst";
 
+export type QualityTagSeverity = "positive" | "neutral" | "warn" | "danger";
+
+export interface PhotoQualityTag {
+  id: string;
+  label: string;
+  severity: QualityTagSeverity;
+  detail?: string;
+}
+
+export interface DuplicatePhotoAssessment {
+  photoId: string;
+  qualityScore: number;
+  sharpnessScore: number;
+  exposureScore: number;
+  noiseScore: number;
+  motionBlurScore: number;
+  blownHighlightsPct: number;
+  crushedShadowsPct: number;
+  focusVerdict: string;
+  exposureVerdict: string;
+  isRaw: boolean;
+  tags: PhotoQualityTag[];
+}
+
 export interface DuplicateGroup {
   id: string;
   kind: DuplicateGroupKind;
   photoIds: string[];
   bestPhotoId: string;
   maxHammingDistance: number;
+  maxHamming?: number;
   similarityPct: number;
+  assessments?: DuplicatePhotoAssessment[];
 }
 
 export interface CatalogScanReport {

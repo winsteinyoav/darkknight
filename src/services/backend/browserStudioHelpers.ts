@@ -9,6 +9,9 @@ import { fuseExposureBracketRgba } from "../../engine/exposureFusion";
 import {
   PerceptualHashEntry, clusterPhotoDuplicates, computeDHash64, deterministicFallbackHash64,
 } from "../../engine/perceptualHash";
+import {
+  assessPhotoQualityTs, sortAndAnnotateDuplicateGroupTs,
+} from "../../engine/photoQualityScore";
 import { isJsdomEnv, loadImageFromDataUrl } from "../../engine/previewImageCache";
 import {
   decodeDataUrlToSmallRgba, exportContactSheetBrowser, triggerBrowserDownload,
@@ -392,7 +395,28 @@ export function createBrowserStudioHelperMethods(
         });
       }
 
-      const groups = clusterPhotoDuplicates(entries, maxHamming);
+      const rawGroups = clusterPhotoDuplicates(entries, maxHamming);
+      const photoById = new Map(state.catalog.map((p) => [p.id, p]));
+      const assessedById = new Map<string, ReturnType<typeof assessPhotoQualityTs>>();
+      for (const g of rawGroups) {
+        for (const pid of g.photoIds) {
+          if (assessedById.has(pid)) continue;
+          const photo = photoById.get(pid);
+          if (!photo) continue;
+          const fp = (photo.filePath ?? "").trim();
+          const imp =
+            (await state.getImportedMediaAsync(pid)) ??
+            (photo.parentPhotoId ? await state.getImportedMediaAsync(photo.parentPhotoId) : null);
+          const url = imp
+            ? imp.previewDataUrl || imp.thumbnailDataUrl
+            : fp.startsWith("demo://")
+              ? renderDemoImage(resolveDemoSpecId(photo), "thumbnail").dataUrl
+              : "";
+          const dec = url ? await decodeDataUrlToSmallRgba(url, 160) : null;
+          assessedById.set(pid, assessPhotoQualityTs(photo, dec));
+        }
+      }
+      const groups = rawGroups.map((g) => sortAndAnnotateDuplicateGroupTs(g, photoById, assessedById));
       const duplicateGroupCount = groups.filter((g) => g.kind === "duplicate").length;
       const burstGroupCount = groups.filter((g) => g.kind === "burst").length;
       const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;

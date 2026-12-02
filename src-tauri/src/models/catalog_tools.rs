@@ -9,7 +9,43 @@ pub enum DuplicateGroupKind {
     Burst,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QualityTagSeverity {
+    Positive,
+    Neutral,
+    Warn,
+    Danger,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoQualityTag {
+    pub id: String,
+    pub label: String,
+    pub severity: QualityTagSeverity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicatePhotoAssessment {
+    pub photo_id: String,
+    pub quality_score: u8,
+    pub sharpness_score: u8,
+    pub exposure_score: u8,
+    pub noise_score: u8,
+    pub motion_blur_score: u8,
+    pub blown_highlights_pct: f32,
+    pub crushed_shadows_pct: f32,
+    pub focus_verdict: String,
+    pub exposure_verdict: String,
+    pub is_raw: bool,
+    pub tags: Vec<PhotoQualityTag>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DuplicateGroup {
     pub id: String,
@@ -18,9 +54,11 @@ pub struct DuplicateGroup {
     pub best_photo_id: String,
     pub similarity_pct: u8,
     pub max_hamming: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assessments: Vec<DuplicatePhotoAssessment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogScanReport {
     pub scanned_count: usize,

@@ -7,6 +7,7 @@ pub mod color_space;
 pub mod contact_sheet;
 pub mod cr3;
 pub mod cr3_boxes;
+pub mod cull_quality;
 pub mod dehaze_dcp;
 pub mod denoise;
 pub mod exif;

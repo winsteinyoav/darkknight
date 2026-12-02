@@ -321,14 +321,15 @@ describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () =
     expect(screen.getByTestId("duplicate-scan-summary").textContent).toContain("1 duplicate group");
     expect(screen.getByTestId("offline-integrity-count").getAttribute("data-offline-count")).toBe("1");
 
-    fireEvent.click(screen.getByTestId("btn-keep-best-group-g1"));
+    fireEvent.click(screen.getByTestId(`btn-throw-${dupId}`));
+    fireEvent.click(screen.getByTestId("btn-apply-group-g1"));
 
     await waitFor(() => {
       const flags = screen.getByTestId("photo-flags-debug").textContent ?? "";
       expect(flags).toContain(`${dupId}:reject`);
-      expect(flags).toContain(`${keepId}:none`);
+      expect(flags).toContain(`${keepId}:pick`);
     });
-    expect(screen.getByTestId("status-toast").textContent).toContain("Kept best frame");
+    expect(screen.getByTestId("status-toast").textContent).toContain("Culling decisions applied");
     await act(async () => {
       await Promise.resolve();
     });

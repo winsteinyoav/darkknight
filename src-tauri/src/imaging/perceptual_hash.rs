@@ -412,6 +412,7 @@ pub fn cluster_dhashes(entries: &[(&PhotoRecord, u64)], max_hamming: u32) -> Vec
             best_photo_id: select_best_photo_id(entries, &indices),
             similarity_pct: similarity_pct_from_hamming(group_max),
             max_hamming: group_max,
+            assessments: Vec::new(),
         });
     }
     groups.sort_by(|a, b| {
@@ -460,7 +461,53 @@ pub fn scan_catalog_duplicates_and_integrity(
             hashed_entries.push((&photos[idx], hash));
         }
     }
-    let groups = cluster_dhashes(&hashed_entries, max_hamming);
+    let mut groups = cluster_dhashes(&hashed_entries, max_hamming);
+
+    // Phase 2 (v0.61.0): Run high-resolution quality & defect analysis ONLY on photos that
+    // landed in duplicate/burst groups (parallel via Rayon, using preview cache or O(1) embedded previews).
+    if !groups.is_empty() {
+        use std::collections::{HashMap, HashSet};
+        let photo_by_id: HashMap<&str, &PhotoRecord> =
+            photos.iter().map(|p| (p.id.as_str(), p)).collect();
+        let mut unique_ids: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for g in &groups {
+            for pid in &g.photo_ids {
+                if seen.insert(pid.as_str()) {
+                    unique_ids.push(pid.as_str());
+                }
+            }
+        }
+        let assessed: HashMap<String, crate::models::catalog_tools::DuplicatePhotoAssessment> =
+            unique_ids
+                .par_iter()
+                .filter_map(|&pid| {
+                    let photo = *photo_by_id.get(pid)?;
+                    let src = Path::new(&photo.file_path);
+                    let (prev_jpg, prev_png) =
+                        crate::imaging::cache::preview_cache_paths(cache_dir, &photo.id);
+                    let img = if is_cache_entry_fresh(&prev_jpg, src) {
+                        open_dynamic_image(&prev_jpg)
+                            .or_else(|_| crate::imaging::open_analysis_image(src))
+                    } else if is_cache_entry_fresh(&prev_png, src) {
+                        open_dynamic_image(&prev_png)
+                            .or_else(|_| crate::imaging::open_analysis_image(src))
+                    } else {
+                        crate::imaging::open_analysis_image(src)
+                    }
+                    .ok()?;
+                    Some((
+                        photo.id.clone(),
+                        crate::imaging::cull_quality::assess_photo_quality(photo, &img),
+                    ))
+                })
+                .collect();
+
+        for g in &mut groups {
+            crate::imaging::cull_quality::sort_and_annotate_group(g, &photo_by_id, &assessed);
+        }
+    }
+
     let dup_cnt = groups
         .iter()
         .filter(|g| g.kind == DuplicateGroupKind::Duplicate)
