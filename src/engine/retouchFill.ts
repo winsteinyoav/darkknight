@@ -7,7 +7,7 @@
 
 import type { SpotRemoval } from "../types/editsCurveSpot";
 
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const clamp01 = (v: number): number => (!Number.isFinite(v) ? 0 : v < 0 ? 0 : v > 1 ? 1 : v);
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
 const smoothstep = (e0: number, e1: number, x: number): number => {
   const t = clamp01((x - e0) / Math.max(e1 - e0, 1e-6));
@@ -57,10 +57,21 @@ export function findSmartSpotSource(
   ty: number,
   radius = 0.028
 ): { sourceX: number; sourceY: number } {
+  const safeTx = Number.isFinite(tx) ? clamp01(tx) : 0.5;
+  const safeTy = Number.isFinite(ty) ? clamp01(ty) : 0.5;
+  const safeRadius = Number.isFinite(radius) ? Math.max(0.002, Math.min(0.45, radius)) : 0.028;
+  let bestX = clamp01(safeTx + 0.07 <= 0.95 ? safeTx + 0.07 : safeTx - 0.07);
+  let bestY = clamp01(safeTy - 0.03 >= 0.05 ? safeTy - 0.03 : safeTy + 0.03);
+  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+    return {
+      sourceX: Math.round(bestX * 10_000) / 10_000,
+      sourceY: Math.round(bestY * 10_000) / 10_000,
+    };
+  }
   const aspect = width / Math.max(height, 1);
-  const rx = (radius * 1.15) / Math.max(aspect, 1e-4);
-  const ry = radius * 1.15;
-  const ringStep = Math.max(0.055, radius * 2.4);
+  const rx = (safeRadius * 1.15) / Math.max(aspect, 1e-4);
+  const ry = safeRadius * 1.15;
+  const ringStep = Math.max(0.055, safeRadius * 2.4);
 
   const sampleRgb = (u: number, v: number): [number, number, number] => {
     const px = Math.min(width - 1, Math.max(0, Math.round(clamp01(u) * (width - 1))));
@@ -73,16 +84,14 @@ export function findSmartSpotSource(
     [1, 0], [0.707, 0.707], [0, 1], [-0.707, 0.707],
     [-1, 0], [-0.707, -0.707], [0, -1], [0.707, -0.707],
   ];
-  const tgtRim = dirs.map(([dx, dy]) => sampleRgb(tx + dx * rx, ty + dy * ry));
+  const tgtRim = dirs.map(([dx, dy]) => sampleRgb(safeTx + dx * rx, safeTy + dy * ry));
 
-  let bestX = clamp01(tx + 0.07 <= 0.95 ? tx + 0.07 : tx - 0.07);
-  let bestY = clamp01(ty - 0.03 >= 0.05 ? ty - 0.03 : ty + 0.03);
   let bestScore = Infinity;
 
   for (let i = 0; i < 16; i++) {
     const angle = (i / 16) * Math.PI * 2;
-    const cx = tx + (Math.cos(angle) * ringStep) / Math.max(aspect, 1e-4);
-    const cy = ty + Math.sin(angle) * ringStep;
+    const cx = safeTx + (Math.cos(angle) * ringStep) / Math.max(aspect, 1e-4);
+    const cy = safeTy + Math.sin(angle) * ringStep;
     if (cx < 0.04 || cx > 0.96 || cy < 0.04 || cy > 0.96) continue;
 
     let rimSsd = 0;
@@ -115,6 +124,11 @@ export function applyRedEyeRgba(
   height: number,
   spot: SpotRemoval
 ): void {
+  if (
+    width <= 0 || height <= 0 || rgba.length < width * height * 4 ||
+    !Number.isFinite(spot.radius) || spot.radius <= 0 ||
+    !Number.isFinite(spot.targetX) || !Number.isFinite(spot.targetY)
+  ) return;
   const aspect = width / Math.max(height, 1);
   const radius = spot.radius;
   const ru = radius / Math.max(aspect, 1e-4);
@@ -160,6 +174,11 @@ export function applyPetEyeRgba(
   height: number,
   spot: SpotRemoval
 ): void {
+  if (
+    width <= 0 || height <= 0 || rgba.length < width * height * 4 ||
+    !Number.isFinite(spot.radius) || spot.radius <= 0 ||
+    !Number.isFinite(spot.targetX) || !Number.isFinite(spot.targetY)
+  ) return;
   const aspect = width / Math.max(height, 1);
   const radius = spot.radius;
   const ru = radius / Math.max(aspect, 1e-4);
@@ -217,7 +236,11 @@ export function applyContentAwareFillRgba(
   height: number,
   spot: SpotRemoval
 ): void {
-  if (width < 8 || height < 8) return;
+  if (
+    width < 8 || height < 8 || rgba.length < width * height * 4 ||
+    !Number.isFinite(spot.radius) || spot.radius <= 0 ||
+    !Number.isFinite(spot.targetX) || !Number.isFinite(spot.targetY)
+  ) return;
   const aspect = width / Math.max(height, 1);
   const radius = spot.radius;
   const ru = radius / Math.max(aspect, 1e-4);

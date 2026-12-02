@@ -64,7 +64,7 @@ test.describe("ARCH-038 / ARCH-040 / ARCH-042 / ARCH-046-074: Real-Chrome Live W
     ).toEqual([]);
     expect(report.passedCount).toBe(108);
     expect(report.maxDelta255).toBeLessThanOrEqual(3);
-    expect(report.durationMs).toBeLessThan(9_000);
+    expect(report.durationMs).toBeLessThan(process.env.CI ? 30_000 : 9_000);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

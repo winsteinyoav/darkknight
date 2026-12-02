@@ -1925,3 +1925,68 @@ fn test_v052_linear_rec2020_tiff32f_ultrahdr_and_hdr_avif_10bit() {
     assert!(hdr_avif_bytes[8..32].windows(4).any(|w| w == b"avif"));
     assert_eq!(sha256_file(&src_path), src_hash);
 }
+
+#[test]
+fn test_v053_stabilization_fuzz_hdr_retouch_and_heif_degenerate_inputs() {
+    use darkknight_lib::imaging::hdr_export::{
+        encode_hdr_avif_10bit_bytes, encode_tiff32f_bytes, encode_ultrahdr_jpeg_bytes,
+    };
+    use darkknight_lib::imaging::heif_native::parse_heif_ispe_dimensions;
+    use darkknight_lib::imaging::retouch::{
+        apply_content_aware_fill_f32, apply_peteye_f32, apply_redeye_f32, apply_spots_in_place_f32,
+    };
+    use darkknight_lib::models::{SpotMode, SpotRemoval};
+
+    // 1. Degenerate HDR encode calls fail gracefully with Err (never panic)
+    assert!(encode_tiff32f_bytes(&[], 0, 0).is_err());
+    assert!(encode_tiff32f_bytes(&[0.5; 3], 4, 4).is_err());
+    let empty_rgb = RgbImage::new(0, 0);
+    assert!(encode_ultrahdr_jpeg_bytes(&[], &empty_rgb, 0, 0, 90).is_err());
+    assert!(encode_hdr_avif_10bit_bytes(&[], 0, 0, 80).is_err());
+
+    // 2. Corrupt/truncated HEIF headers return None safely
+    assert_eq!(parse_heif_ispe_dimensions(&[]), None);
+    assert_eq!(parse_heif_ispe_dimensions(b"not-a-heif-file-at-all"), None);
+    assert_eq!(parse_heif_ispe_dimensions(b"\0\0\0\x10ftypheic\0\0"), None);
+
+    // 3. NaN/Inf/degenerate SpotRemoval params across all 5 modes never panic or emit NaN
+    let wild_spots: Vec<SpotRemoval> = [
+        SpotMode::Heal,
+        SpotMode::Clone,
+        SpotMode::Remove,
+        SpotMode::Redeye,
+        SpotMode::Peteye,
+    ]
+    .into_iter()
+    .map(|mode| SpotRemoval {
+        id: "wild".to_string(),
+        mode,
+        target_x: f64::NAN,
+        target_y: f64::INFINITY,
+        source_x: f64::NEG_INFINITY,
+        source_y: 99.0,
+        radius: -1.0,
+        feather: f64::NAN,
+        opacity: f64::INFINITY,
+        points: Some(vec![[f64::NAN, 0.5], [2.0, -3.0]]),
+        seed: Some(0),
+        eye_darken: Some(f64::NAN),
+        eye_catchlight: Some(true),
+    })
+    .collect();
+
+    for &(w, h) in &[(0usize, 0usize), (1, 1), (4, 4), (16, 16)] {
+        let mut buf = vec![0.5_f32; w * h * 3];
+        apply_spots_in_place_f32(&mut buf, w, h, &wild_spots);
+        for s in &wild_spots {
+            let clamped = s.clamped();
+            apply_content_aware_fill_f32(&mut buf, w, h, &clamped);
+            apply_redeye_f32(&mut buf, w, h, &clamped);
+            apply_peteye_f32(&mut buf, w, h, &clamped);
+        }
+        assert!(
+            buf.iter().all(|v| v.is_finite()),
+            "Degenerate ({w}x{h}) retouch output must never contain NaN/Inf"
+        );
+    }
+}

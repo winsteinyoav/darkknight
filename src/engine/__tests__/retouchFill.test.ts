@@ -134,4 +134,31 @@ describe("v0.51.0: Non-Generative PatchMatch Fill, Red-Eye, Pet-Eye & Smart Auto
     expect(sourceX).toBeLessThan(0.54);
     expect(rgba[(sy * w + sx) * 4]).toBeGreaterThan(180); // Picks clean light donor, never dark wall
   });
+
+  it("v0.53.0 stabilization fuzz: handles 0x0, 1x1, 3x3 buffers and NaN/Infinity spot parameters without throwing", () => {
+    const wildSpot = clampSpotRemoval({
+      id: "",
+      mode: "remove",
+      targetX: Number.NaN,
+      targetY: Number.POSITIVE_INFINITY,
+      sourceX: Number.NEGATIVE_INFINITY,
+      sourceY: 999,
+      radius: -5,
+      feather: Number.NaN,
+      opacity: 0,
+      seed: Number.NaN,
+      eyeDarken: Number.POSITIVE_INFINITY,
+    });
+    for (const [w, h] of [[0, 0], [1, 1], [3, 3], [8, 8]] as const) {
+      const buf = new Uint8ClampedArray(w * h * 4).fill(128);
+      expect(() => applyContentAwareFillRgba(buf, w, h, wildSpot)).not.toThrow();
+      expect(() => applyRedEyeRgba(buf, w, h, { ...wildSpot, mode: "redeye" })).not.toThrow();
+      expect(() => applyPetEyeRgba(buf, w, h, { ...wildSpot, mode: "peteye" })).not.toThrow();
+      if (w > 0 && h > 0) {
+        const src = findSmartSpotSource(buf, w, h, Number.NaN, Number.POSITIVE_INFINITY, -1);
+        expect(Number.isFinite(src.sourceX)).toBe(true);
+        expect(Number.isFinite(src.sourceY)).toBe(true);
+      }
+    }
+  });
 });

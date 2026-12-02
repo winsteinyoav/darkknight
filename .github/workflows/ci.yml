@@ -147,6 +147,7 @@ jobs:
                   "--disable-gpu-sandbox",
                   "--use-gl=angle",
                   "--use-angle=swiftshader",
+                  "--enable-unsafe-swiftshader",
                   "--enable-webgl",
                   "--ignore-gpu-blocklist",
                 ],
