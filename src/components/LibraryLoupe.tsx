@@ -25,6 +25,10 @@ import {
   useMediaCache,
   useUi,
 } from "../store/useDarkKnightStore";
+import {
+  computeZoomTransformStyle,
+  useZoomPanViewport,
+} from "./useZoomPanViewport";
 
 export const LibraryLoupe: React.FC = () => {
   const {
@@ -50,6 +54,8 @@ export const LibraryLoupe: React.FC = () => {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [retryCounter, setRetryCounter] = useState(0);
   const [loupeReady, setLoupeReady] = useState(false);
+  const { zoom, pan, isDragging, setZoom, createHandlers } = useZoomPanViewport("fit");
+  const zoomHandlers = createHandlers();
 
   useEffect(() => {
     setPreviewError(null);
@@ -205,7 +211,14 @@ export const LibraryLoupe: React.FC = () => {
 
   return (
     <div className="loupe-stage" data-testid="library-loupe">
-      <div className="loupe-canvas-wrap" style={{ position: "relative" }}>
+      <div
+        className="loupe-canvas-wrap"
+        style={{ position: "relative", overflow: "hidden" }}
+        data-zoom={String(zoom)}
+        data-pan-x={String(pan.x)}
+        data-pan-y={String(pan.y)}
+        {...zoomHandlers}
+      >
         <button
           type="button"
           className="stage-nav-arrow stage-nav-left"
@@ -220,6 +233,7 @@ export const LibraryLoupe: React.FC = () => {
           ref={canvasRef}
           className="stage-canvas"
           data-dpr={String(dpr)}
+          style={computeZoomTransformStyle(zoom, pan, isDragging)}
           aria-label={selectedPhoto.fileName}
         />
 
@@ -349,6 +363,36 @@ export const LibraryLoupe: React.FC = () => {
         </div>
 
         <div className="toolbar-spacer" />
+
+        <div className="toolbar-group">
+          <button
+            type="button"
+            data-testid="btn-loupe-zoom-fit"
+            className={`dk-btn dk-btn-ghost dk-btn-sm ${zoom === "fit" ? "is-active" : ""}`}
+            onClick={() => setZoom("fit")}
+            title="Fit photo in view"
+          >
+            Fit
+          </button>
+          <button
+            type="button"
+            data-testid="btn-loupe-zoom-100"
+            className={`dk-btn dk-btn-ghost dk-btn-sm ${zoom === 1 ? "is-active" : ""}`}
+            onClick={() => setZoom(1)}
+            title="Zoom 1:1 (click photo to toggle)"
+          >
+            1:1
+          </button>
+          <button
+            type="button"
+            data-testid="btn-loupe-zoom-200"
+            className={`dk-btn dk-btn-ghost dk-btn-sm ${zoom === 2 ? "is-active" : ""}`}
+            onClick={() => setZoom(2)}
+            title="Zoom 2:1 close-up"
+          >
+            2:1
+          </button>
+        </div>
 
         <span className="stage-counter tabular-nums">
           {currentIdx >= 0 ? `${currentIdx + 1} of ${photos.length}` : "—"}

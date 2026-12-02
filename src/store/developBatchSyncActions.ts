@@ -1,9 +1,12 @@
 import React from "react";
 import {
   BatchEditUpdateItem, CopyGroupKey, EditClipboard, EditSettingKey, EditSettings,
-  HslAdjustments, PhotoRecord, applyClipboardToEdits, clampEditSettings,
-  cloneCurvePoints, cloneMaskLayers, cloneSpotRemovals, normalizeEditSettings,
+  HslAdjustments, MaskLayer, PhotoRecord, applyClipboardToEdits, clampEditSettings,
+  cloneBwMix, cloneCurvePoints, cloneLut3d, cloneMaskLayers, cloneSpotRemovals,
+  normalizeEditSettings,
 } from "../types/darkknight";
+import { detectAutoSkyMask } from "../engine/autoSkyMask";
+import { detectAutoSubjectMask } from "../engine/autoSubjectMask";
 import { pushGlobalUndo } from "../engine/globalUndoStack";
 import { PhotoHistory, pushHistory } from "../engine/historyStack";
 import { BackendService } from "../services/backend";
@@ -51,15 +54,35 @@ export function buildSprint1To8ClipboardEdits(
         break;
       case "hsl":
         partial.hsl = cloneHslSnapshot(src.hsl);
+        partial.bwEnabled = src.bwEnabled;
+        partial.bwMix = cloneBwMix(src.bwMix);
+        partial.cameraProfile = src.cameraProfile;
         break;
       case "effects":
-        Object.assign(partial, { clarity: src.clarity, dehaze: src.dehaze, vignette: src.vignette });
+        Object.assign(partial, {
+          texture: src.texture,
+          clarity: src.clarity,
+          dehaze: src.dehaze,
+          vignette: src.vignette,
+          halationAmount: src.halationAmount,
+          halationThreshold: src.halationThreshold,
+          halationSpread: src.halationSpread,
+          lut3d: cloneLut3d(src.lut3d),
+        });
         break;
       case "colorGrading":
         Object.assign(partial, {
-          splitHighlightHue: src.splitHighlightHue, splitHighlightSat: src.splitHighlightSat,
-          splitShadowHue: src.splitShadowHue, splitShadowSat: src.splitShadowSat,
+          splitHighlightHue: src.splitHighlightHue,
+          splitHighlightSat: src.splitHighlightSat,
+          splitMidtoneHue: src.splitMidtoneHue,
+          splitMidtoneSat: src.splitMidtoneSat,
+          splitShadowHue: src.splitShadowHue,
+          splitShadowSat: src.splitShadowSat,
           splitBalance: src.splitBalance,
+          splitShadowLum: src.splitShadowLum,
+          splitMidtoneLum: src.splitMidtoneLum,
+          splitHighlightLum: src.splitHighlightLum,
+          splitBlending: src.splitBlending,
         });
         break;
       case "calibration":
@@ -94,6 +117,8 @@ export function buildSprint1To8ClipboardEdits(
         Object.assign(partial, {
           cropX: src.cropX, cropY: src.cropY, cropW: src.cropW, cropH: src.cropH,
           straighten: src.straighten, rotation: src.rotation, flipH: src.flipH, flipV: src.flipV,
+          perspectiveVertical: src.perspectiveVertical,
+          perspectiveHorizontal: src.perspectiveHorizontal,
         });
         break;
       case "spots":
@@ -182,6 +207,77 @@ export interface DevelopBatchSyncDeps {
   ) => void;
 }
 
+function isAiSkyMask(m: MaskLayer): boolean {
+  return m.type === "alphaMap" && /\bsky\b/i.test(m.name);
+}
+
+function isAiSubjectMask(m: MaskLayer): boolean {
+  return m.type === "alphaMap" && /\bsubject\b/i.test(m.name);
+}
+
+async function sampleTargetPhotoRgba(
+  backend: BackendService,
+  photoId: string
+): Promise<{ data: Uint8ClampedArray; width: number; height: number } | null> {
+  if (typeof document === "undefined" || typeof Image === "undefined") return null;
+  try {
+    const preview = await backend.getPhotoPreview(photoId);
+    const url = preview?.dataUrl?.trim();
+    if (!url) return null;
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = "anonymous";
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("preview decode failed"));
+      el.src = url;
+    });
+    const tw = 160;
+    const th = Math.max(60, Math.min(160, Math.round((img.naturalHeight / Math.max(1, img.naturalWidth)) * tw)));
+    const canvas = document.createElement("canvas");
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, tw, th);
+    const id = ctx.getImageData(0, 0, tw, th);
+    return { data: id.data, width: tw, height: th };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Recomputes AI Sky / AI Subject alpha-maps per target frame when syncing masks,
+ * preserving each synced mask's local adjustments, density, invert, and intersect.
+ */
+export async function recomputeAiMasksForTarget(
+  masks: readonly MaskLayer[],
+  rgba: { data: Uint8ClampedArray; width: number; height: number }
+): Promise<MaskLayer[]> {
+  return masks.map((m, idx) => {
+    if (isAiSkyMask(m)) {
+      const fresh = detectAutoSkyMask(rgba.data, rgba.width, rgba.height, idx);
+      return {
+        ...m,
+        alphaMap: fresh.alphaMap,
+        startX: fresh.startX, startY: fresh.startY, endX: fresh.endX, endY: fresh.endY,
+        brushStrokes: [],
+      };
+    }
+    if (isAiSubjectMask(m)) {
+      const fresh = detectAutoSubjectMask(rgba.data, rgba.width, rgba.height, idx);
+      return {
+        ...m,
+        alphaMap: fresh.alphaMap,
+        centerX: fresh.centerX, centerY: fresh.centerY,
+        radiusX: fresh.radiusX, radiusY: fresh.radiusY,
+        brushStrokes: [],
+      };
+    }
+    return m;
+  });
+}
+
 export function createDevelopBatchSyncActions(deps: DevelopBatchSyncDeps) {
   const syncSettingsToSelectedPhotos = async (
     selectedKeys: EditSettingKey[],
@@ -211,6 +307,21 @@ export function createDevelopBatchSyncActions(deps: DevelopBatchSyncDeps) {
     await deps.flushPendingEdits(source.id);
     for (const targetPhoto of targetPhotos) deps.ensurePhotoHistorySync(targetPhoto);
     const { items, targetSnapshots } = buildSyncedPhotoEdits(source, targetPhotos, selectedKeys, selectedGroups);
+
+    // v0.56.0: Recompute AI Sky / AI Subject alpha maps per target photo instead of cloning source pixels
+    const hasAiMasks =
+      selectedGroups.includes("masks") &&
+      source.edits.masks.some((m) => isAiSkyMask(m) || isAiSubjectMask(m));
+    if (hasAiMasks) {
+      for (let i = 0; i < items.length; i++) {
+        const rgba = await sampleTargetPhotoRgba(deps.backend, items[i].photoId);
+        if (rgba) {
+          const recomputed = await recomputeAiMasksForTarget(items[i].edits.masks, rgba);
+          items[i].edits = normalizeEditSettings({ ...items[i].edits, masks: recomputed });
+          targetSnapshots[i].nextEdits = items[i].edits;
+        }
+      }
+    }
 
     try {
       const res = await deps.backend.syncPhotoEditsBatch(items);

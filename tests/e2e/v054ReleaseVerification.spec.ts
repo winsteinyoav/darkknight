@@ -122,6 +122,18 @@ test.describe("DarkKnight v0.49–v0.54 Feature Release Verification (Live Chrom
       await btn.click();
       await expect(btn).toHaveClass(/is-active/);
     }
+    await page.keyboard.press("Escape");
+
+    // v0.56.0: Compare View synchronized 1:1 / 2:1 Zoom & Lock Pan
+    await page.keyboard.press("c");
+    await expect(page.getByTestId("library-compare")).toBeVisible();
+    await page.getByTestId("btn-compare-zoom-100").click();
+    await expect(page.locator('[data-testid="compare-select-pane"] .compare-canvas-stage')).toHaveAttribute("data-zoom", "1");
+    await expect(page.locator('[data-testid="compare-candidate-pane"] .compare-canvas-stage')).toHaveAttribute("data-zoom", "1");
+    await page.getByTestId("btn-compare-zoom-200").click();
+    await expect(page.locator('[data-testid="compare-select-pane"] .compare-canvas-stage')).toHaveAttribute("data-zoom", "2");
+    await page.getByTestId("btn-compare-lock-pan").click();
+    await page.getByTestId("btn-compare-zoom-fit").click();
 
     expect(errors).toEqual([]);
   });

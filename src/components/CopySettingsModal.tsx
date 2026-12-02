@@ -7,13 +7,17 @@ import {
   SliderSpec,
   SpotRemoval,
   formatEditValue,
+  hasBwMixEdits,
   hasCalibrationEdits,
   hasColorGradingEdits,
   hasCropEdits,
   hasDetailGrainEdits,
+  hasHalationEdits,
   hasHslEdits,
   hasLensCorrectionsEdits,
+  hasLut3dEdits,
   hasNoiseReductionEdits,
+  hasPerspectiveEdits,
   hasPointCurveEdits,
 } from "../types/darkknight";
 import { MaskLayer } from "../types/maskTypes";
@@ -142,14 +146,21 @@ export function isCopyGroupModified(
     case "pointCurves":
       return hasPointCurveEdits(edits);
     case "hsl":
-      return hasHslEdits(edits.hsl);
+      return (
+        hasHslEdits(edits.hsl) ||
+        edits.bwEnabled ||
+        hasBwMixEdits(edits.bwMix) ||
+        edits.cameraProfile !== "standard"
+      );
     case "effects": {
       const tex = (edits as EditSettings & { texture?: number }).texture ?? 0;
       return (
         Math.abs(tex) > 1e-4 ||
         Math.abs(edits.clarity) > 1e-4 ||
         Math.abs(edits.dehaze) > 1e-4 ||
-        Math.abs(edits.vignette) > 1e-4
+        Math.abs(edits.vignette) > 1e-4 ||
+        hasHalationEdits(edits) ||
+        hasLut3dEdits(edits.lut3d)
       );
     }
     case "colorGrading":
@@ -163,7 +174,7 @@ export function isCopyGroupModified(
     case "lensCorrections":
       return hasLensCorrectionsEdits(edits);
     case "cropTransform":
-      return hasCropEdits(edits);
+      return hasCropEdits(edits) || hasPerspectiveEdits(edits);
     case "spots":
       return getSpotCount(edits) > 0;
     case "masks":

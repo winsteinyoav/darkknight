@@ -449,5 +449,65 @@ describe("Deepening Sprint D6 — Multi-Photo Batch Develop Sync & Modular Panel
       expect(screen.getByTestId("export-watermark-toggle")).toBeTruthy();
       expect(screen.getByTestId("btn-confirm-export")).toBeTruthy();
     });
+
+    it("v0.56.0: Full-parity Batch Sync copies texture/B&W/LUT/halation/perspective/midtones and recomputes AI Sky per target frame", async () => {
+      const { buildSprint1To8ClipboardEdits, recomputeAiMasksForTarget } = await import(
+        "../../store/developBatchSyncActions"
+      );
+      const { createDefaultEditSettings } = await import("../../types/darkknight");
+      const { detectAutoSkyMask } = await import("../../engine/autoSkyMask");
+
+      const src = createDefaultEditSettings();
+      src.texture = 35;
+      src.bwEnabled = true;
+      src.bwMix.red = 42;
+      src.cameraProfile = "portrait";
+      src.halationAmount = 55;
+      src.perspectiveVertical = -18;
+      src.splitMidtoneHue = 210;
+      src.splitMidtoneSat = 28;
+      src.splitBlending = 72;
+      src.lut3d = { id: "kodak-2383", name: "Kodak 2383", intensity: 80 };
+
+      const clip = buildSprint1To8ClipboardEdits(
+        src,
+        [],
+        ["hsl", "effects", "colorGrading", "cropTransform"]
+      );
+      expect(clip.texture).toBe(35);
+      expect(clip.bwEnabled).toBe(true);
+      expect(clip.bwMix?.red).toBe(42);
+      expect(clip.cameraProfile).toBe("portrait");
+      expect(clip.halationAmount).toBe(55);
+      expect(clip.perspectiveVertical).toBe(-18);
+      expect(clip.splitMidtoneSat).toBe(28);
+      expect(clip.splitBlending).toBe(72);
+      expect(clip.lut3d?.id).toBe("kodak-2383");
+
+      // Recompute Auto Sky on a target photo with a lower horizon than Photo A
+      const makeSky = (horizonFrac: number) => {
+        const w = 160;
+        const h = 120;
+        const data = new Uint8ClampedArray(w * h * 4);
+        for (let y = 0; y < h; y++) {
+          const isSky = y < h * horizonFrac;
+          for (let x = 0; x < w; x++) {
+            const o = (y * w + x) * 4;
+            data[o] = isSky ? 110 : 40;
+            data[o + 1] = isSky ? 165 : 55;
+            data[o + 2] = isSky ? 235 : 35;
+            data[o + 3] = 255;
+          }
+        }
+        return { data, width: w, height: h };
+      };
+      const imgA = makeSky(0.3);
+      const imgB = makeSky(0.65);
+      const skyA = detectAutoSkyMask(imgA.data, imgA.width, imgA.height, 0);
+      skyA.adjustments.exposure = -1.2;
+      const syncedForB = await recomputeAiMasksForTarget([skyA], imgB);
+      expect(syncedForB[0].adjustments.exposure).toBe(-1.2);
+      expect(syncedForB[0].alphaMap?.data).not.toBe(skyA.alphaMap?.data);
+    });
   });
 });
