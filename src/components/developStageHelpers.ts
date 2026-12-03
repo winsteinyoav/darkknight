@@ -207,6 +207,7 @@ export function computeDevelopFrameLayout(input: DevelopFrameLayoutInput): {
     ? getOutputDimensions(input.sourceDims.width, input.sourceDims.height, input.effectiveEdits, !input.cropMode)
     : { ...input.sourceDims, rotWidth: input.sourceDims.width, rotHeight: input.sourceDims.height };
   const true1to1 = computeTrue1to1CssSize(dims.width, dims.height, input.dpr);
+  const ar = Number((Math.max(1, dims.width) / Math.max(1, dims.height)).toFixed(6));
   const frameStyle: React.CSSProperties = !input.hasSelectedPhoto
     ? { display: "none" }
     : input.isZoomed
@@ -216,7 +217,11 @@ export function computeDevelopFrameLayout(input: DevelopFrameLayoutInput): {
           height: `${Math.round(true1to1.cssHeight * Number(input.zoomLevel))}px`,
           transform: `translate(${input.panOffset.x}px, ${input.panOffset.y}px)`,
         }
-      : { display: "inline-flex" };
+      : {
+          display: "inline-flex",
+          width: `min(100cqw, calc(100cqh * ${ar}))`,
+          height: `min(100cqh, calc(100cqw / ${ar}))`,
+        };
   const viewportCursorClass =
     input.hasSelectedPhoto && !input.cropMode
       ? input.isZoomed

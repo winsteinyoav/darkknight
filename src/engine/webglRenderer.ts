@@ -92,6 +92,9 @@ export class DevelopRenderer {
       if (mounted) {
         this.fallbackCanvas = mounted.canvas;
         this.fallbackCtx2d = mounted.ctx;
+        // Hide the lost WebGL2 canvas surface (prevents pure-white filler bars on Windows WebView2)
+        // while keeping opacity:0 so pointer/click/eyedropper events still target this.canvas.
+        if (this.canvas.style) this.canvas.style.opacity = "0";
       }
     }
     this.prepareCpuFallbackFromLastImage();
@@ -108,6 +111,7 @@ export class DevelopRenderer {
     if (this.gl && this.mode === "webgl2") {
       unmountSiblingFallbackCanvas2d(this.fallbackCanvas);
       this.fallbackCanvas = this.fallbackCtx2d = null;
+      if (this.canvas.style) this.canvas.style.opacity = "";
       this.onModeChange?.("webgl2");
       if (this.lastImageSource) {
         this.setImage(this.lastImageSource, this.lastMaxDimension, this.sourceHistogram ?? undefined);
@@ -547,6 +551,7 @@ export class DevelopRenderer {
 
     this.clearGlHandleRefs(false);
     unmountSiblingFallbackCanvas2d(this.fallbackCanvas);
+    if (this.canvas.style) this.canvas.style.opacity = "";
     this.fallbackCanvas = this.fallbackCtx2d = this.ctx2d = null;
     this.sourceImageData = this.sourceSampleImageData = this.destImageData = null;
     this.sourceAnalysisCache = this.unclipped2dBuffer = this.sourceHistogram = null;
