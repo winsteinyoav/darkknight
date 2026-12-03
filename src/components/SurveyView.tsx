@@ -138,7 +138,10 @@ const SurveyCard: React.FC<SurveyCardProps> = ({
         isWinner ? "is-winner" : ""
       } ${photo.flag === "reject" ? "is-rejected" : ""}`}
       onClick={onSelect}
-      onDoubleClick={onDevelop}
+      onDoubleClick={(e) => {
+        if ((e.target as HTMLElement)?.closest("button")) return;
+        onDevelop();
+      }}
     >
       <button
         type="button"

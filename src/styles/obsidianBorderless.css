@@ -353,3 +353,55 @@ input[type="range"]:hover::-webkit-slider-thumb {
   color: var(--text-secondary);
   font-size: 12px;
 }
+
+/* 3. Bottom Background Caching & Buffering Progress Indicator (v0.62.0) */
+.dk-cache-status-pill {
+  position: fixed;
+  bottom: 102px;
+  right: 16px;
+  z-index: 1350;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(18, 18, 24, 0.92);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  color: #d4d4de;
+  font-size: 11px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.dk-cache-status-pill.is-done {
+  color: #86efac;
+}
+
+.dk-cache-spin {
+  animation: dk-cache-rotate 1s linear infinite;
+  color: #93c5fd;
+  flex-shrink: 0;
+}
+
+@keyframes dk-cache-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.dk-cache-progress-track {
+  width: 52px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.dk-cache-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #60a5fa;
+  transition: width 180ms ease;
+}

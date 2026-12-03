@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   CopyCheck,
@@ -9,7 +9,6 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type { PhotoRecord } from "../types/darkknight";
 import type {
   CatalogScanReport,
   DuplicateGroup,
@@ -18,11 +17,11 @@ import type {
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import {
+  type CullAutoStagePreset,
   type CullDecision,
-  DEFAULT_ABSOLUTE_THRESHOLD,
   DEFAULT_RELATIVE_DELTA,
-  type QualityThresholdMode,
   assessPhotoQualityTs,
+  buildFallbackScanReport,
   computeDefaultCullDecision,
   resolveCullDecision,
   sortAndAnnotateDuplicateGroupTs,
@@ -40,50 +39,11 @@ type BackendWithDuplicateScan = {
   ) => Promise<CatalogScanReport>;
 };
 
-function buildFallbackScanReport(allPhotos: PhotoRecord[]): CatalogScanReport {
-  const started = typeof performance !== "undefined" ? performance.now() : Date.now();
-  const buckets = new Map<string, PhotoRecord[]>();
-  const offlinePhotoIds: string[] = [];
-
-  for (const photo of allPhotos) {
-    if (photo.filePath.startsWith("missing://")) offlinePhotoIds.push(photo.id);
-    const key = photo.parentPhotoId ?? photo.filePath;
-    const list = buckets.get(key);
-    if (list) list.push(photo);
-    else buckets.set(key, [photo]);
-  }
-
-  const photoById = new Map(allPhotos.map((p) => [p.id, p]));
-  const assessedById = new Map<string, DuplicatePhotoAssessment>();
-  const groups: DuplicateGroup[] = [];
-  let idx = 1;
-  for (const members of buckets.values()) {
-    if (members.length < 2) continue;
-    for (const m of members) {
-      if (!assessedById.has(m.id)) assessedById.set(m.id, assessPhotoQualityTs(m, null));
-    }
-    const baseGroup: DuplicateGroup = {
-      id: `grp-${idx++}`,
-      kind: "duplicate",
-      photoIds: members.map((m) => m.id),
-      bestPhotoId: members[0].id,
-      similarityPct: 100,
-      maxHammingDistance: 0,
-    };
-    groups.push(sortAndAnnotateDuplicateGroupTs(baseGroup, photoById, assessedById));
-  }
-
-  const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - started;
-  return {
-    scannedCount: allPhotos.length,
-    duplicateGroupCount: groups.length,
-    burstGroupCount: 0,
-    offlineCount: offlinePhotoIds.length,
-    offlinePhotoIds,
-    groups,
-    durationMs: Math.max(1, Math.round(elapsed)),
-  };
-}
+const GROUPING_LABELS: Record<number, string> = {
+  4: "Strict (Duplicates)",
+  10: "Balanced (Bursts)",
+  14: "Loose (Sequences)",
+};
 
 export const DuplicateReviewModal: React.FC = () => {
   const { duplicateModalOpen, closeDuplicateModal, showToast } = useUi();
@@ -91,10 +51,11 @@ export const DuplicateReviewModal: React.FC = () => {
   const { backend, cache } = useStoreInternals();
 
   const [maxHamming, setMaxHamming] = useState<number>(10);
-  const [thresholdMode, setThresholdMode] = useState<QualityThresholdMode>("absolute");
-  const [absoluteThreshold, setAbsoluteThreshold] = useState<number>(DEFAULT_ABSOLUTE_THRESHOLD);
+  const [stagePreset, setStagePreset] = useState<CullAutoStagePreset>("acceptable");
   const [relativeDelta, setRelativeDelta] = useState<number>(DEFAULT_RELATIVE_DELTA);
   const [manualDecisions, setManualDecisions] = useState<Record<string, CullDecision>>({});
+  const [hasUnappliedOverrides, setHasUnappliedOverrides] = useState(false);
+  const [confirmExitOpen, setConfirmExitOpen] = useState(false);
   const [appliedGroups, setAppliedGroups] = useState<
     Record<string, { kept: number; thrown: number }>
   >({});
@@ -107,6 +68,8 @@ export const DuplicateReviewModal: React.FC = () => {
   const [busyScope, setBusyScope] = useState<string | null>(null);
   const [report, setReport] = useState<CatalogScanReport | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const backdropMouseDownRef = useRef(false);
+  const fullscreenClosedAtRef = useRef(0);
 
   const photoById = useMemo(() => new Map(allPhotos.map((p) => [p.id, p])), [allPhotos]);
 
@@ -127,30 +90,38 @@ export const DuplicateReviewModal: React.FC = () => {
     return map;
   }, [report, photoById]);
 
-  const activeThreshold =
-    thresholdMode === "absolute" ? absoluteThreshold : relativeDelta;
-
   const getDecision = useCallback(
     (group: DuplicateGroup, photoId: string, rank: number): CullDecision => {
       const topId = group.photoIds[0];
       const topScore = assessmentById.get(topId)?.qualityScore ?? 100;
-      const score = assessmentById.get(photoId)?.qualityScore ?? 0;
+      const ass = assessmentById.get(photoId);
+      const score = ass?.qualityScore ?? 0;
+      const hasDangerDefect = Boolean(ass?.tags.some((t) => t.severity === "danger"));
       const existingFlag = photoById.get(photoId)?.flag;
       const def = computeDefaultCullDecision({
         rank,
         qualityScore: score,
         groupBestScore: topScore,
         existingFlag,
-        mode: thresholdMode,
-        threshold: activeThreshold,
+        hasDangerDefect,
+        preset: stagePreset,
+        threshold: relativeDelta,
       });
       return resolveCullDecision(photoId, def, manualDecisions);
     },
-    [assessmentById, photoById, thresholdMode, activeThreshold, manualDecisions]
+    [assessmentById, photoById, stagePreset, relativeDelta, manualDecisions]
   );
 
   const setPhotoDecision = useCallback((photoId: string, decision: CullDecision) => {
     setManualDecisions((prev) => ({ ...prev, [photoId]: decision }));
+    setHasUnappliedOverrides(true);
+    setConfirmExitOpen(false);
+  }, []);
+
+  const setBatchDecisions = useCallback((updates: Readonly<Record<string, CullDecision>>) => {
+    setManualDecisions((prev) => ({ ...prev, ...updates }));
+    setHasUnappliedOverrides(true);
+    setConfirmExitOpen(false);
   }, []);
 
   const cyclePhotoDecision = useCallback(
@@ -163,17 +134,32 @@ export const DuplicateReviewModal: React.FC = () => {
     [getDecision, setPhotoDecision]
   );
 
+  const requestClose = useCallback(() => {
+    if (isScanning || busyScope) return;
+    if (hasUnappliedOverrides && Object.keys(manualDecisions).length > 0 && report && report.groups.length > 0) {
+      setConfirmExitOpen(true);
+      return;
+    }
+    setConfirmExitOpen(false);
+    closeDuplicateModal();
+  }, [isScanning, busyScope, hasUnappliedOverrides, manualDecisions, report, closeDuplicateModal]);
+
   useEffect(() => {
     if (!duplicateModalOpen || fullscreenTarget) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isScanning && !busyScope) {
+      if (e.key === "Escape" && !e.repeat && !isScanning && !busyScope) {
+        if (performance.now() - fullscreenClosedAtRef.current < 260) return;
         e.preventDefault();
-        closeDuplicateModal();
+        if (confirmExitOpen) {
+          setConfirmExitOpen(false);
+          return;
+        }
+        requestClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [duplicateModalOpen, fullscreenTarget, isScanning, busyScope, closeDuplicateModal]);
+  }, [duplicateModalOpen, fullscreenTarget, isScanning, busyScope, confirmExitOpen, requestClose]);
 
   const handleRunScan = useCallback(async () => {
     if (isScanning) return;
@@ -181,7 +167,10 @@ export const DuplicateReviewModal: React.FC = () => {
     setErrorText(null);
     setAppliedGroups({});
     setManualDecisions({});
+    setHasUnappliedOverrides(false);
+    setConfirmExitOpen(false);
     setFullscreenTarget(null);
+    window.dispatchEvent(new Event("dk-cache-poll"));
     try {
       const scanFn = (backend as unknown as BackendWithDuplicateScan)
         .scanCatalogDuplicatesAndIntegrity;
@@ -215,7 +204,7 @@ export const DuplicateReviewModal: React.FC = () => {
   }, [isScanning, backend, maxHamming, allPhotos, photoById, ensureThumbnail, showToast]);
 
   const applyGroupsDecisions = useCallback(
-    async (targetGroups: readonly DuplicateGroup[], scopeKey: string) => {
+    async (targetGroups: readonly DuplicateGroup[], scopeKey: string, closeAfter = false) => {
       if (busyScope || targetGroups.length === 0) return;
       setBusyScope(scopeKey);
       try {
@@ -239,11 +228,27 @@ export const DuplicateReviewModal: React.FC = () => {
           nextApplied[group.id] = { kept, thrown };
         }
         setAppliedGroups((prev) => ({ ...prev, ...nextApplied }));
+        if (scopeKey === "__all__") {
+          setManualDecisions({});
+          setHasUnappliedOverrides(false);
+          setConfirmExitOpen(false);
+        } else {
+          const appliedIds = new Set(targetGroups.flatMap((g) => g.photoIds));
+          setManualDecisions((prev) => {
+            const next: Record<string, CullDecision> = {};
+            for (const [k, v] of Object.entries(prev)) {
+              if (!appliedIds.has(k)) next[k] = v;
+            }
+            if (Object.keys(next).length === 0) setHasUnappliedOverrides(false);
+            return next;
+          });
+        }
         showToast(
           "Culling decisions applied",
           `Kept ${totalKept} photo${totalKept === 1 ? "" : "s"} (Pick) · Threw away ${totalThrown} (Reject). Original files stay untouched on disk.`,
           "success"
         );
+        if (closeAfter) closeDuplicateModal();
       } catch (err) {
         showToast(
           "Could not apply culling decisions",
@@ -254,7 +259,7 @@ export const DuplicateReviewModal: React.FC = () => {
         setBusyScope(null);
       }
     },
-    [busyScope, getDecision, setFlag, showToast]
+    [busyScope, getDecision, setFlag, showToast, closeDuplicateModal]
   );
 
   const stagedTotals = useMemo(() => {
@@ -287,9 +292,14 @@ export const DuplicateReviewModal: React.FC = () => {
     <>
       <div
         className="modal-backdrop"
+        onMouseDown={(e) => {
+          backdropMouseDownRef.current = e.target === e.currentTarget;
+        }}
         onClick={(e) => {
-          if (e.target === e.currentTarget && !isBusy && !fullscreenTarget) {
-            closeDuplicateModal();
+          const startedOnBackdrop = backdropMouseDownRef.current;
+          backdropMouseDownRef.current = false;
+          if (startedOnBackdrop && e.target === e.currentTarget && !isBusy && !fullscreenTarget) {
+            requestClose();
           }
         }}
       >
@@ -309,7 +319,7 @@ export const DuplicateReviewModal: React.FC = () => {
               type="button"
               data-testid="btn-close-duplicate-review"
               className="modal-close-btn"
-              onClick={closeDuplicateModal}
+              onClick={requestClose}
               disabled={isBusy}
               aria-label="Close duplicate review modal"
             >
@@ -320,17 +330,17 @@ export const DuplicateReviewModal: React.FC = () => {
           <div className="modal-body">
             <div className="dup-controls-bar">
               <label className="dup-sensitivity-field">
-                <span className="form-label">Match Threshold</span>
+                <span className="form-label">Grouping</span>
                 <select
                   className="dup-select"
                   value={maxHamming}
                   disabled={isBusy}
                   onChange={(e) => setMaxHamming(Number(e.target.value))}
-                  aria-label="Perceptual hash Hamming distance threshold"
+                  aria-label="Duplicate and burst grouping sensitivity"
                 >
-                  <option value={4}>Exact / Near Duplicates (Hamming ≤ 4)</option>
-                  <option value={10}>Duplicates + Bursts (Hamming ≤ 10)</option>
-                  <option value={14}>Loose Burst Sequence (Hamming ≤ 14)</option>
+                  <option value={4}>Strict (Duplicates)</option>
+                  <option value={10}>Balanced (Bursts)</option>
+                  <option value={14}>Loose (Sequences)</option>
                 </select>
               </label>
               <button
@@ -347,57 +357,70 @@ export const DuplicateReviewModal: React.FC = () => {
 
             {hasGroups && (
               <div className="dup-threshold-bar" data-testid="dup-threshold-bar">
-                <div className="dup-threshold-mode-group" role="group" aria-label="Acceptable quality mode">
+                <span className="dup-preset-label">Auto-Stage</span>
+                <div className="dup-threshold-mode-group" role="group" aria-label="Auto-stage culling preset">
                   <button
                     type="button"
-                    data-testid="dup-threshold-mode-absolute"
-                    className={`dup-mode-pill ${thresholdMode === "absolute" ? "is-active" : ""}`}
-                    onClick={() => setThresholdMode("absolute")}
+                    data-testid="dup-preset-best1"
+                    className={`dup-mode-pill ${stagePreset === "best1" ? "is-active" : ""}`}
+                    onClick={() => setStagePreset("best1")}
                   >
-                    Score ≥ {absoluteThreshold}%
+                    Best 1
                   </button>
                   <button
                     type="button"
-                    data-testid="dup-threshold-mode-relative"
-                    className={`dup-mode-pill ${thresholdMode === "relative" ? "is-active" : ""}`}
-                    onClick={() => setThresholdMode("relative")}
+                    data-testid="dup-preset-acceptable"
+                    className={`dup-mode-pill ${stagePreset === "acceptable" ? "is-active" : ""}`}
+                    onClick={() => setStagePreset("acceptable")}
                   >
-                    Within {relativeDelta}% of Best
+                    Acceptable (Within {relativeDelta}%)
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="dup-preset-defects"
+                    className={`dup-mode-pill ${stagePreset === "defects" ? "is-active" : ""}`}
+                    onClick={() => setStagePreset("defects")}
+                  >
+                    Clear Defects
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="dup-preset-manual"
+                    className={`dup-mode-pill ${stagePreset === "manual" ? "is-active" : ""}`}
+                    onClick={() => setStagePreset("manual")}
+                  >
+                    Manual
                   </button>
                 </div>
 
-                <label className="dup-threshold-slider-wrap">
-                  <span className="dup-threshold-label">
-                    {thresholdMode === "absolute"
-                      ? "Auto-Keep Acceptable"
-                      : "Max Drop from Top"}
-                  </span>
-                  <input
-                    type="range"
-                    data-testid="dup-quality-threshold-slider"
-                    className="dk-range dup-threshold-slider"
-                    min={thresholdMode === "absolute" ? 50 : 5}
-                    max={thresholdMode === "absolute" ? 98 : 25}
-                    step={1}
-                    value={activeThreshold}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (thresholdMode === "absolute") setAbsoluteThreshold(val);
-                      else setRelativeDelta(val);
-                    }}
-                  />
-                  <span className="dup-threshold-val tabular-nums">
-                    {thresholdMode === "absolute" ? `≥ ${activeThreshold}%` : `-${activeThreshold}%`}
-                  </span>
-                </label>
+                {stagePreset === "acceptable" && (
+                  <label className="dup-threshold-slider-wrap">
+                    <span className="dup-threshold-label">Max drop</span>
+                    <input
+                      type="range"
+                      data-testid="dup-quality-threshold-slider"
+                      className="dk-range dup-threshold-slider"
+                      min={2}
+                      max={20}
+                      step={1}
+                      value={relativeDelta}
+                      onChange={(e) => setRelativeDelta(Number(e.target.value))}
+                    />
+                    <span className="dup-threshold-val tabular-nums">-{relativeDelta}%</span>
+                  </label>
+                )}
 
                 {manualOverrideCount > 0 && (
                   <button
                     type="button"
                     data-testid="btn-reset-cull-overrides"
                     className="dk-btn dk-btn-ghost dup-reset-overrides-btn"
-                    onClick={() => setManualDecisions({})}
-                    title="Reset manual Keep/Throw overrides back to threshold defaults"
+                    onClick={() => {
+                      setManualDecisions({});
+                      setHasUnappliedOverrides(false);
+                      setConfirmExitOpen(false);
+                    }}
+                    title="Reset manual Keep/Throw overrides back to preset defaults"
                   >
                     <RotateCcw size={11} />
                     <span>Reset ({manualOverrideCount})</span>
@@ -414,7 +437,7 @@ export const DuplicateReviewModal: React.FC = () => {
               >
                 {report
                   ? `Scanned ${report.scannedCount} photos in ${report.durationMs} ms · ${report.duplicateGroupCount} duplicate group${report.duplicateGroupCount === 1 ? "" : "s"}, ${report.burstGroupCount} burst group${report.burstGroupCount === 1 ? "" : "s"}`
-                  : `Ready to scan ${allPhotos.length} catalog photo${allPhotos.length === 1 ? "" : "s"}, rank by technical quality, and flag defects.`}
+                  : `Ready to scan ${allPhotos.length} catalog photo${allPhotos.length === 1 ? "" : "s"}, rank within each burst, and surface verified defects.`}
               </div>
               <span
                 data-testid="offline-integrity-count"
@@ -440,7 +463,10 @@ export const DuplicateReviewModal: React.FC = () => {
             {report && report.groups.length === 0 && (
               <div className="dup-empty-state">
                 <Sparkles size={16} />
-                <span>No duplicate or burst clusters found at Hamming ≤ {maxHamming}.</span>
+                <span>
+                  No duplicate or burst clusters found in{" "}
+                  {GROUPING_LABELS[maxHamming] ?? "current grouping"}.
+                </span>
               </div>
             )}
 
@@ -470,49 +496,90 @@ export const DuplicateReviewModal: React.FC = () => {
           </div>
 
           <div className="modal-footer dup-cull-footer">
-            <span className="dup-footer-note tabular-nums" data-testid="dup-staged-summary">
-              {hasGroups
-                ? `Staged: ${stagedTotals.keep} Keep (Pick) · ${stagedTotals.throwCnt} Throw (Reject)${stagedTotals.undecided > 0 ? ` · ${stagedTotals.undecided} Skip` : ""} — original files stay untouched.`
-                : "Non-destructive: Throw Away sets the Reject flag only — original files are never deleted."}
-            </span>
-            <div className="dup-footer-actions">
-              {hasGroups && report && (
-                <>
+            {confirmExitOpen && report ? (
+              <div className="dup-exit-guard" data-testid="dup-exit-guard" role="alert">
+                <span>
+                  You have {manualOverrideCount} unapplied culling decision
+                  {manualOverrideCount === 1 ? "" : "s"}. Apply before closing?
+                </span>
+                <div className="dup-exit-guard-actions">
                   <button
                     type="button"
-                    data-testid="btn-review-all-fullscreen"
-                    className="dk-btn dk-btn-secondary"
-                    disabled={isBusy}
-                    onClick={() => openFullscreen(0, 0)}
-                  >
-                    <Maximize2 size={13} />
-                    <span>Review All Fullscreen</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-apply-all-decisions"
+                    data-testid="dup-exit-apply"
                     className="dk-btn dk-btn-primary"
                     disabled={isBusy}
-                    onClick={() => void applyGroupsDecisions(report.groups, "__all__")}
+                    onClick={() => void applyGroupsDecisions(report.groups, "__all__", true)}
                   >
-                    <CheckCircle2 size={13} />
-                    <span>
-                      {busyScope === "__all__"
-                        ? "Applying..."
-                        : `Apply All (${stagedTotals.keep + stagedTotals.throwCnt})`}
-                    </span>
+                    Apply All &amp; Close
                   </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="dk-btn dk-btn-ghost"
-                onClick={closeDuplicateModal}
-                disabled={isBusy}
-              >
-                Done
-              </button>
-            </div>
+                  <button
+                    type="button"
+                    data-testid="dup-exit-discard"
+                    className="dk-btn dk-btn-secondary"
+                    onClick={() => {
+                      setConfirmExitOpen(false);
+                      setHasUnappliedOverrides(false);
+                      closeDuplicateModal();
+                    }}
+                  >
+                    Discard
+                  </button>
+                  <button
+                    type="button"
+                    className="dk-btn dk-btn-ghost"
+                    onClick={() => setConfirmExitOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <span className="dup-footer-note tabular-nums" data-testid="dup-staged-summary">
+                  {hasGroups
+                    ? `Staged: ${stagedTotals.keep} Keep · ${stagedTotals.throwCnt} Throw${stagedTotals.undecided > 0 ? ` · ${stagedTotals.undecided} Skip` : ""} — original files stay untouched.`
+                    : "Non-destructive: Throw sets the Reject flag only — original files are never deleted."}
+                </span>
+                <div className="dup-footer-actions">
+                  {hasGroups && report && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="btn-review-all-fullscreen"
+                        className="dk-btn dk-btn-secondary"
+                        disabled={isBusy}
+                        onClick={() => openFullscreen(0, 0)}
+                      >
+                        <Maximize2 size={13} />
+                        <span>Review All Fullscreen</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="btn-apply-all-decisions"
+                        className="dk-btn dk-btn-primary"
+                        disabled={isBusy}
+                        onClick={() => void applyGroupsDecisions(report.groups, "__all__")}
+                      >
+                        <CheckCircle2 size={13} />
+                        <span>
+                          {busyScope === "__all__"
+                            ? "Applying..."
+                            : `Apply All (${stagedTotals.keep + stagedTotals.throwCnt})`}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="dk-btn dk-btn-ghost"
+                    onClick={requestClose}
+                    disabled={isBusy}
+                  >
+                    Done
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -526,12 +593,16 @@ export const DuplicateReviewModal: React.FC = () => {
           assessmentById={assessmentById}
           getDecision={getDecision}
           onSetDecision={setPhotoDecision}
+          onBatchDecisions={setBatchDecisions}
           onApplyGroup={(grp) => applyGroupsDecisions([grp], grp.id)}
           isBusy={isBusy}
           cache={cache}
           ensureThumbnail={ensureThumbnail}
           ensurePreview={ensurePreview}
-          onClose={() => setFullscreenTarget(null)}
+          onClose={() => {
+            fullscreenClosedAtRef.current = performance.now();
+            setFullscreenTarget(null);
+          }}
         />
       )}
     </>

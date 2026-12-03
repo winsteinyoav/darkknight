@@ -409,5 +409,11 @@ export function createTauriClient(
         })
       );
     },
+
+    async getBackgroundCacheStatus() {
+      return invokeCmd<import("../../types/ipc").BackgroundCacheStatus>(
+        "get_background_cache_status"
+      );
+    },
   };
 }

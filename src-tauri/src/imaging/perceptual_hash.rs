@@ -2,13 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Instant;
 
 use image::DynamicImage;
-use rayon::prelude::*;
 
-use crate::imaging::cache::{is_cache_entry_fresh, thumbnail_cache_path};
-use crate::imaging::open_dynamic_image;
+pub use crate::imaging::cull_scan::{
+    preindex_photos_dhash_background, scan_catalog_duplicates_and_integrity_cached,
+};
 use crate::models::{CatalogScanReport, DuplicateGroup, DuplicateGroupKind, Flag, PhotoRecord};
 
 pub const DUPLICATE_HAMMING_THRESHOLD: u32 = 4;
@@ -427,98 +426,12 @@ pub fn cluster_dhashes(entries: &[(&PhotoRecord, u64)], max_hamming: u32) -> Vec
     groups
 }
 
-/// Scans catalog photos in parallel (`rayon`) for offline files and duplicate/burst clusters.
+/// Scans catalog photos in parallel (`rayon`) for offline files and duplicate/burst clusters,
+/// without SQLite persistence (used by headless/test callers).
 pub fn scan_catalog_duplicates_and_integrity(
     photos: &[PhotoRecord],
     cache_dir: &Path,
     max_hamming_distance: Option<u32>,
 ) -> CatalogScanReport {
-    let started = Instant::now();
-    let max_hamming = max_hamming_distance.unwrap_or(DEFAULT_MAX_HAMMING).min(64);
-    let scanned: Vec<(usize, bool, Option<u64>)> = photos
-        .par_iter()
-        .enumerate()
-        .map(|(idx, photo)| {
-            let src = Path::new(&photo.file_path);
-            if !src.exists() {
-                return (idx, false, None);
-            }
-            let thumb = thumbnail_cache_path(cache_dir, &photo.id);
-            let img = if is_cache_entry_fresh(&thumb, src) {
-                open_dynamic_image(&thumb).or_else(|_| crate::imaging::open_analysis_image(src))
-            } else {
-                crate::imaging::open_analysis_image(src)
-            };
-            (idx, true, img.ok().map(|d| compute_dhash_image(&d)))
-        })
-        .collect();
-    let mut offline_photo_ids = Vec::new();
-    let mut hashed_entries: Vec<(&PhotoRecord, u64)> = Vec::with_capacity(photos.len());
-    for (idx, exists, maybe_hash) in scanned {
-        if !exists {
-            offline_photo_ids.push(photos[idx].id.clone());
-        } else if let Some(hash) = maybe_hash {
-            hashed_entries.push((&photos[idx], hash));
-        }
-    }
-    let mut groups = cluster_dhashes(&hashed_entries, max_hamming);
-
-    // Phase 2 (v0.61.0): Run high-resolution quality & defect analysis ONLY on photos that
-    // landed in duplicate/burst groups (parallel via Rayon, using preview cache or O(1) embedded previews).
-    if !groups.is_empty() {
-        use std::collections::{HashMap, HashSet};
-        let photo_by_id: HashMap<&str, &PhotoRecord> =
-            photos.iter().map(|p| (p.id.as_str(), p)).collect();
-        let mut unique_ids: Vec<&str> = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for g in &groups {
-            for pid in &g.photo_ids {
-                if seen.insert(pid.as_str()) {
-                    unique_ids.push(pid.as_str());
-                }
-            }
-        }
-        let assessed: HashMap<String, crate::models::catalog_tools::DuplicatePhotoAssessment> =
-            unique_ids
-                .par_iter()
-                .filter_map(|&pid| {
-                    let photo = *photo_by_id.get(pid)?;
-                    let src = Path::new(&photo.file_path);
-                    let (prev_jpg, prev_png) =
-                        crate::imaging::cache::preview_cache_paths(cache_dir, &photo.id);
-                    let img = if is_cache_entry_fresh(&prev_jpg, src) {
-                        open_dynamic_image(&prev_jpg)
-                            .or_else(|_| crate::imaging::open_analysis_image(src))
-                    } else if is_cache_entry_fresh(&prev_png, src) {
-                        open_dynamic_image(&prev_png)
-                            .or_else(|_| crate::imaging::open_analysis_image(src))
-                    } else {
-                        crate::imaging::open_analysis_image(src)
-                    }
-                    .ok()?;
-                    Some((
-                        photo.id.clone(),
-                        crate::imaging::cull_quality::assess_photo_quality(photo, &img),
-                    ))
-                })
-                .collect();
-
-        for g in &mut groups {
-            crate::imaging::cull_quality::sort_and_annotate_group(g, &photo_by_id, &assessed);
-        }
-    }
-
-    let dup_cnt = groups
-        .iter()
-        .filter(|g| g.kind == DuplicateGroupKind::Duplicate)
-        .count();
-    CatalogScanReport {
-        scanned_count: photos.len(),
-        duplicate_group_count: dup_cnt,
-        burst_group_count: groups.len() - dup_cnt,
-        offline_count: offline_photo_ids.len(),
-        offline_photo_ids,
-        groups,
-        duration_ms: started.elapsed().as_millis() as u64,
-    }
+    scan_catalog_duplicates_and_integrity_cached(photos, cache_dir, max_hamming_distance, None)
 }

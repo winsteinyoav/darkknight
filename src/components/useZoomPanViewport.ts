@@ -11,6 +11,7 @@ export interface ZoomPanHandlers {
   onPointerDown: (e: React.PointerEvent<HTMLElement>) => void;
   onPointerMove: (e: React.PointerEvent<HTMLElement>) => void;
   onPointerUp: (e: React.PointerEvent<HTMLElement>) => void;
+  onPointerCancel: (e: React.PointerEvent<HTMLElement>) => void;
   onClick: (e: React.MouseEvent<HTMLElement>) => void;
   onWheel: (e: React.WheelEvent<HTMLElement>) => void;
 }
@@ -82,6 +83,7 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
     (onPanDelta?: (dx: number, dy: number) => void): ZoomPanHandlers => ({
       onPointerDown: (e) => {
         if (zoom === "fit" || e.button !== 0) return;
+        if ((e.target as HTMLElement)?.closest("button")) return;
         e.currentTarget.setPointerCapture?.(e.pointerId);
         dragRef.current = {
           pointerId: e.pointerId,
@@ -113,6 +115,13 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
         setTimeout(() => {
           if (dragRef.current === d) dragRef.current = null;
         }, 0);
+      },
+      onPointerCancel: (e) => {
+        const d = dragRef.current;
+        if (!d || d.pointerId !== e.pointerId) return;
+        e.currentTarget.releasePointerCapture?.(e.pointerId);
+        dragRef.current = null;
+        setIsDragging(false);
       },
       onClick: (e) => {
         if ((e.target as HTMLElement)?.closest("button")) return;

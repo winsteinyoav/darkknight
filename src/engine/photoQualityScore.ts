@@ -1,6 +1,7 @@
 import type { PhotoRecord } from "../types/darkknight";
 import { isRawFormat } from "../types/darkknight";
 import type {
+  CatalogScanReport,
   DuplicateGroup,
   DuplicatePhotoAssessment,
   PhotoQualityTag,
@@ -9,9 +10,10 @@ import type {
 
 export type CullDecision = "keep" | "throw" | "undecided";
 export type QualityThresholdMode = "absolute" | "relative";
+export type CullAutoStagePreset = "best1" | "acceptable" | "defects" | "manual";
 
 export const DEFAULT_ABSOLUTE_THRESHOLD = 80;
-export const DEFAULT_RELATIVE_DELTA = 10;
+export const DEFAULT_RELATIVE_DELTA = 8;
 
 export function parseShutterSeconds(raw?: string | null): number | null {
   if (!raw) return null;
@@ -30,12 +32,12 @@ export function parseShutterSeconds(raw?: string | null): number | null {
 
 function isoCleanliness(iso: number): number {
   if (iso <= 400) return 100;
-  if (iso <= 800) return 92;
-  if (iso <= 1600) return 82;
-  if (iso <= 3200) return 68;
-  if (iso <= 6400) return 48;
-  if (iso <= 12800) return 28;
-  return 12;
+  if (iso <= 800) return 94;
+  if (iso <= 1600) return 85;
+  if (iso <= 3200) return 72;
+  if (iso <= 6400) return 52;
+  if (iso <= 12800) return 32;
+  return 16;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -49,8 +51,10 @@ function isPhotoRaw(photo: PhotoRecord): boolean {
 }
 
 /**
- * Pure-TS quality scorer & defect tagger for browser-mode duplicate scans and fallback
- * assessments when backend assessments are unavailable.
+ * Pure-TS quality scorer & precision-first defect tagger (`v0.62.0`) for browser-mode
+ * duplicate scans and fallback assessments when backend assessments are unavailable.
+ * Mirrors Rust `cull_quality.rs`: silence on clean daylight frames, EXIF ISO sanity gating,
+ * and corroborated defect tags only.
  */
 export function assessPhotoQualityTs(
   photo: PhotoRecord,
@@ -60,10 +64,12 @@ export function assessPhotoQualityTs(
   let sharpness = 72;
   let blownPct = 0;
   let crushedPct = 0;
-  let noiseEst = 14;
+  let noiseEst = 6;
+  let chromaNoiseEst = 4;
+  let noiseConfidence = 0;
   let motionScore = 10;
 
-  if (decoded && decoded.width >= 4 && decoded.height >= 4) {
+  if (decoded && decoded.width >= 8 && decoded.height >= 8) {
     const { rgba, width: w, height: h } = decoded;
     const n = w * h;
     const luma = new Float32Array(n);
@@ -86,8 +92,8 @@ export function assessPhotoQualityTs(
     let lapCount = 0;
     let gxSum = 0;
     let gySum = 0;
-    let flatNoiseSum = 0;
-    let flatNoiseCount = 0;
+    const flatY: number[] = [];
+    const flatC: number[] = [];
 
     for (let y = 1; y < h - 1; y++) {
       const row = y * w;
@@ -103,34 +109,49 @@ export function assessPhotoQualityTs(
         );
         lapSum += lap;
         lapCount++;
-        if (gx + gy < 18) {
-          flatNoiseSum += lap;
-          flatNoiseCount++;
+        if (gx < 10 && gy < 10 && c > 12 && c < 245) {
+          flatY.push(lap);
+          if (x + 2 < w) {
+            const o1 = i * 4;
+            const o2 = (i + 2) * 4;
+            const dcb = Math.abs((rgba[o1 + 2] - rgba[o1 + 1]) - (rgba[o2 + 2] - rgba[o2 + 1]));
+            const dcr = Math.abs((rgba[o1] - rgba[o1 + 1]) - (rgba[o2] - rgba[o2 + 1]));
+            flatC.push(0.5 * (dcb + dcr));
+          }
         }
       }
     }
     const meanLap = lapCount > 0 ? lapSum / lapCount : 12;
     sharpness = clamp(meanLap * 3.4, 5, 100);
-    const meanFlat = flatNoiseCount > 0 ? flatNoiseSum / flatNoiseCount : 4;
-    noiseEst = clamp(meanFlat * 4.5, 4, 95);
-    const ratio =
-      Math.max(gxSum, gySum) / Math.max(1e-3, Math.min(gxSum, gySum));
+    noiseConfidence = clamp(flatY.length / Math.max(24, n * 0.08), 0, 1);
+    if (flatY.length >= 16) {
+      flatY.sort((a, b) => a - b);
+      const medY = flatY[Math.floor(flatY.length / 2)];
+      noiseEst = clamp(medY * 1.4, 2, 95);
+    }
+    if (flatC.length >= 16) {
+      flatC.sort((a, b) => a - b);
+      const medC = flatC[Math.floor(flatC.length / 2)];
+      chromaNoiseEst = clamp(medC * 1.8, 2, 95);
+    }
+    const ratio = Math.max(gxSum, gySum) / Math.max(1e-3, Math.min(gxSum, gySum));
     motionScore =
       ratio > 1.75 && sharpness < 55
         ? clamp((ratio - 1.5) * 45 + (55 - sharpness), 0, 100)
         : clamp((ratio - 1.4) * 15, 0, 45);
   } else {
-    // Metadata-only fallback when pixels are not decoded
     const mp = (photo.width * photo.height) / 1_000_000;
     sharpness = clamp(66 + Math.min(18, mp * 0.7) + photo.rating * 2.5, 35, 95);
   }
 
+  const shutterSecs = parseShutterSeconds(photo.exif?.shutterSpeed);
+  const fastShutter = shutterSecs !== null && shutterSecs <= 1 / 250 + 1e-6;
   const focusVerdict =
-    motionScore >= 60
+    motionScore >= 65 && !fastShutter
       ? "motionBlurred"
-      : sharpness < 30
+      : sharpness < 28
         ? "blurry"
-        : sharpness < 48
+        : sharpness < 46
           ? "soft"
           : sharpness >= 68
             ? "sharp"
@@ -139,12 +160,12 @@ export function assessPhotoQualityTs(
     focusVerdict === "sharp"
       ? 100
       : focusVerdict === "acceptable"
-        ? 80
+        ? 82
         : focusVerdict === "soft"
-          ? 45
+          ? 52
           : focusVerdict === "blurry"
-            ? 15
-            : 10;
+            ? 18
+            : 12;
 
   const exposureVerdict =
     blownPct >= 14
@@ -160,32 +181,45 @@ export function assessPhotoQualityTs(
     100
   );
 
-  const cleanImg = clamp(100 - noiseEst, 0, 100);
   const iso = photo.exif?.iso ?? null;
+  const isoClean = iso && iso > 0 ? isoCleanliness(iso) : 92;
+  const measuredClean = clamp(100 - Math.max(noiseEst, chromaNoiseEst) * 1.15, 0, 100);
+  const pixelWeight = clamp(noiseConfidence * 0.65, 0, 0.65);
   const noiseScore =
-    iso && iso > 0 ? 0.6 * cleanImg + 0.4 * isoCleanliness(iso) : cleanImg;
+    iso !== null && iso <= 400
+      ? Math.max(92, (1 - pixelWeight) * isoClean + pixelWeight * measuredClean)
+      : (1 - pixelWeight) * isoClean + pixelWeight * measuredClean;
+
   const fidelityScore = isRaw
     ? 100
     : photo.format.toLowerCase() === "tiff"
       ? 80
       : photo.format.toLowerCase() === "png"
         ? 65
-        : 50;
+        : 55;
 
   let quality =
-    0.46 * (0.7 * sharpness + 0.3 * focusScore) +
+    0.48 * (0.72 * sharpness + 0.28 * focusScore) +
     0.28 * exposureScore +
     0.18 * noiseScore +
-    0.08 * fidelityScore;
+    0.06 * fidelityScore;
 
   if (focusVerdict === "motionBlurred") quality = Math.min(quality, 58);
   else if (focusVerdict === "blurry") quality = Math.min(quality, 52);
   if (exposureVerdict === "overexposed" && blownPct >= 20) {
     quality = Math.min(quality, 64);
   }
-  if (noiseEst >= 34 || (iso !== null && iso >= 6400)) {
-    quality = Math.min(quality, 76);
-  }
+  const isoHigh = iso !== null && iso >= 3200;
+  const isoVeryHigh = iso !== null && iso >= 6400;
+  const confirmedHeavyNoise =
+    (isoVeryHigh && noiseConfidence >= 0.4 && noiseEst >= 20) ||
+    ((iso === null || iso >= 1600) && noiseConfidence >= 0.65 && noiseEst >= 26 && chromaNoiseEst >= 14);
+  const confirmedModNoise =
+    !confirmedHeavyNoise &&
+    ((isoHigh && noiseConfidence >= 0.4 && noiseEst >= 14) ||
+      ((iso === null || iso >= 800) && noiseConfidence >= 0.6 && noiseEst >= 20 && chromaNoiseEst >= 10));
+
+  if (confirmedHeavyNoise || isoVeryHigh) quality = Math.min(quality, 76);
 
   const tags: PhotoQualityTag[] = [];
   const pushTag = (
@@ -196,39 +230,36 @@ export function assessPhotoQualityTs(
   ) => tags.push({ id, label, severity, detail });
 
   if (focusVerdict === "motionBlurred") {
-    pushTag("motion_blur", "Motion Blur", "danger", `Motion blur score ${Math.round(motionScore)}/100`);
+    pushTag("motion_blur", "Motion Blur", "danger", `Directional blur (${Math.round(motionScore)}/100)`);
   } else if (focusVerdict === "blurry") {
-    pushTag("blurry", "Blurry", "danger", `Sharpness ${Math.round(sharpness)}/100`);
-  } else if (focusVerdict === "soft") {
-    pushTag("soft_focus", "Soft Focus", "warn", `Sharpness ${Math.round(sharpness)}/100`);
-  } else if (focusVerdict === "sharp" && noiseEst < 26 && (iso ?? 0) < 3200) {
-    pushTag("sharp", "Sharp", "positive", `Crisp focus (${Math.round(sharpness)}/100)`);
+    pushTag("blurry", "Blurry", "danger", `Out of focus (${Math.round(sharpness)}/100)`);
   }
 
-  if (blownPct >= 12) {
+  if (blownPct >= 14) {
     pushTag("blown_highlights", "Blown Highlights", "danger", `Clipped highlights: ${blownPct.toFixed(1)}%`);
   }
-  if (crushedPct >= 25) {
+  if (crushedPct >= 28) {
     pushTag("crushed_shadows", "Crushed Shadows", "warn", `Crushed shadows: ${crushedPct.toFixed(1)}%`);
   }
-  if (iso && iso >= 1600) {
-    pushTag("high_iso", `High ISO ${iso}`, iso >= 3200 ? "danger" : "warn", `Captured at ISO ${iso}`);
-  }
-  if (noiseEst >= 22) {
-    const heavy = noiseEst >= 34;
+  if (confirmedHeavyNoise) {
     pushTag(
       "noisy",
-      heavy ? "Heavy Noise" : "Noisy",
-      heavy ? "danger" : "warn",
-      `Measured noise: ${Math.round(noiseEst)}/100`
+      "Heavy Noise",
+      "danger",
+      `Verified noise (luma ${Math.round(noiseEst)}, chroma ${Math.round(chromaNoiseEst)})`
     );
+  } else if (confirmedModNoise) {
+    pushTag(
+      "noisy",
+      "Noisy",
+      "warn",
+      `Visible grain (luma ${Math.round(noiseEst)}, chroma ${Math.round(chromaNoiseEst)})`
+    );
+  } else if (iso !== null && iso >= 6400) {
+    pushTag("high_iso", `High ISO ${iso}`, "warn", `Captured at ISO ${iso}`);
   }
-  const shutterSecs = parseShutterSeconds(photo.exif?.shutterSpeed);
-  if (shutterSecs !== null && shutterSecs >= 1 / 30 - 1e-4 && motionScore >= 35) {
+  if (shutterSecs !== null && shutterSecs >= 1 / 30 - 1e-4 && motionScore >= 40) {
     pushTag("slow_shutter", `Slow Shutter (${photo.exif?.shutterSpeed})`, "warn");
-  }
-  if (isRaw) {
-    pushTag("raw", photo.format.toUpperCase(), "neutral", "Camera RAW master");
   }
 
   return {
@@ -243,6 +274,8 @@ export function assessPhotoQualityTs(
     focusVerdict,
     exposureVerdict,
     isRaw,
+    sensorVerified: false,
+    relativeNote: null,
     tags,
   };
 }
@@ -255,12 +288,30 @@ export function sortAndAnnotateDuplicateGroupTs(
   const flagRank = (f?: PhotoRecord["flag"]) =>
     f === "pick" ? 2 : f === "reject" ? 0 : 1;
 
+  const sharpVals = group.photoIds
+    .map((pid) => assessmentsById.get(pid)?.sharpnessScore ?? 0)
+    .sort((a, b) => a - b);
+  const maxSharp = sharpVals[sharpVals.length - 1] ?? 0;
+  const medSharp = sharpVals[Math.floor(sharpVals.length / 2)] ?? 0;
+  const hasRaw = group.photoIds.some((pid) => assessmentsById.get(pid)?.isRaw);
+  const hasNonRaw = group.photoIds.some((pid) => !(assessmentsById.get(pid)?.isRaw ?? false));
+  const mixedRawJpeg = hasRaw && hasNonRaw;
+
+  const rankKey = (pid: string): number => {
+    const a = assessmentsById.get(pid);
+    if (!a) return 0;
+    const sharpRel = clamp(a.sharpnessScore - medSharp, -25, 25);
+    const rawBonus = mixedRawJpeg && a.isRaw ? 4 : 0;
+    return a.qualityScore * 2 + sharpRel + rawBonus;
+  };
+
   const sortedIds = group.photoIds.slice().sort((a, b) => {
     const aa = assessmentsById.get(a);
     const ab = assessmentsById.get(b);
     const pa = photoById.get(a);
     const pb = photoById.get(b);
     return (
+      (rankKey(b) - rankKey(a)) ||
       ((ab?.qualityScore ?? 0) - (aa?.qualityScore ?? 0)) ||
       ((ab?.sharpnessScore ?? 0) - (aa?.sharpnessScore ?? 0)) ||
       (Number(ab?.isRaw ?? false) - Number(aa?.isRaw ?? false)) ||
@@ -272,24 +323,81 @@ export function sortAndAnnotateDuplicateGroupTs(
     );
   });
 
+  const runnerUp = sortedIds[1] ? assessmentsById.get(sortedIds[1]) : undefined;
   const orderedAssessments: DuplicatePhotoAssessment[] = [];
+
   for (let i = 0; i < sortedIds.length; i++) {
     const pid = sortedIds[i];
     const base = assessmentsById.get(pid);
     if (!base) continue;
-    const tags =
-      i === 0 && !base.tags.some((t) => t.id === "top_pick")
-        ? [
-            {
-              id: "top_pick",
-              label: "Top Pick",
-              severity: "positive" as const,
-              detail: "Highest technical quality in this group",
-            },
-            ...base.tags,
-          ]
-        : base.tags.slice();
-    orderedAssessments.push({ ...base, tags });
+    const tags = base.tags.filter(
+      (t) => !["top_pick", "sharpest", "softer", "raw_master"].includes(t.id)
+    );
+    let relativeNote: string | null = null;
+    const viable =
+      base.qualityScore >= 55 &&
+      base.focusVerdict !== "blurry" &&
+      base.focusVerdict !== "motionBlurred";
+
+    if (i === 0 && viable) {
+      const leadQ = runnerUp ? base.qualityScore - runnerUp.qualityScore : 10;
+      const leadSharp = runnerUp ? base.sharpnessScore - runnerUp.sharpnessScore : 0;
+      const isTie =
+        Boolean(runnerUp) &&
+        Math.abs(leadQ) <= 2 &&
+        Math.abs(leadSharp) <= 4 &&
+        !(mixedRawJpeg && base.isRaw);
+
+      if (isTie) {
+        relativeNote = "Close tie — pick expression";
+        tags.unshift({
+          id: "top_pick",
+          label: "Best",
+          severity: "positive",
+          detail: "Tied for highest technical quality in this group",
+        });
+      } else if (leadSharp >= 5 && base.sharpnessScore >= 58) {
+        relativeNote = `+${leadSharp} sharper than #2`;
+        tags.unshift({
+          id: "sharpest",
+          label: "Sharpest",
+          severity: "positive",
+          detail: `Clearly sharpest frame in group (+${leadSharp} vs #2)`,
+        });
+      } else {
+        relativeNote = "Best in group";
+        tags.unshift({
+          id: "top_pick",
+          label: "Best",
+          severity: "positive",
+          detail: "Highest technical quality in this group",
+        });
+      }
+    } else if (i > 0 && maxSharp >= 45) {
+      const drop = maxSharp - base.sharpnessScore;
+      if (drop >= 12) {
+        relativeNote = `-${drop} softer than Best`;
+        if (!tags.some((t) => t.id === "blurry" || t.id === "motion_blur")) {
+          tags.push({
+            id: "softer",
+            label: "Softer",
+            severity: "warn",
+            detail: `Sharpness ${base.sharpnessScore} vs group best ${maxSharp}`,
+          });
+        }
+      }
+    }
+
+    if (mixedRawJpeg && base.isRaw) {
+      tags.push({
+        id: "raw_master",
+        label: "RAW",
+        severity: "neutral",
+        detail: "Camera RAW master (paired with JPEG in group)",
+      });
+    }
+
+    orderedAssessments.push({ ...base, relativeNote, tags });
   }
 
   return {
@@ -301,20 +409,50 @@ export function sortAndAnnotateDuplicateGroupTs(
 }
 
 /**
- * Computes DarkKnight's default staged Keep/Throw recommendation for a photo inside a quality-sorted
- * duplicate/burst group: keeps rank #1 AND any photo meeting the user's acceptable quality threshold
- * (or already flagged Pick).
+ * Computes DarkKnight's default staged Keep/Throw/Skip recommendation for a photo inside
+ * a quality-sorted duplicate/burst group (`v0.62.0`).
  */
 export function computeDefaultCullDecision(params: {
   rank: number;
   qualityScore: number;
   groupBestScore: number;
   existingFlag?: PhotoRecord["flag"];
-  mode: QualityThresholdMode;
-  threshold: number;
+  hasDangerDefect?: boolean;
+  preset?: CullAutoStagePreset;
+  mode?: QualityThresholdMode;
+  threshold?: number;
 }): CullDecision {
-  const { rank, qualityScore, groupBestScore, existingFlag, mode, threshold } = params;
-  if (rank === 0 || existingFlag === "pick") return "keep";
+  const {
+    rank,
+    qualityScore,
+    groupBestScore,
+    existingFlag,
+    hasDangerDefect = false,
+    preset,
+    mode = "relative",
+    threshold = DEFAULT_RELATIVE_DELTA,
+  } = params;
+
+  if (existingFlag === "pick") return "keep";
+  if (existingFlag === "reject") return "throw";
+
+  if (preset === "manual") {
+    return "undecided";
+  }
+  if (preset === "defects") {
+    return hasDangerDefect ? "throw" : "undecided";
+  }
+  if (preset === "best1") {
+    return rank === 0 ? "keep" : "throw";
+  }
+  if (preset === "acceptable") {
+    if (rank === 0) return "keep";
+    if (hasDangerDefect) return "throw";
+    return qualityScore >= groupBestScore - threshold ? "keep" : "throw";
+  }
+
+  // Legacy mode compatibility
+  if (rank === 0) return "keep";
   if (mode === "absolute") {
     return qualityScore >= threshold ? "keep" : "throw";
   }
@@ -347,4 +485,49 @@ export function formatExifTelemetry(photo?: PhotoRecord | null): string {
   if (e?.shutterSpeed) parts.push(e.shutterSpeed);
   if (e?.iso) parts.push(`ISO ${e.iso}`);
   return parts.join(" · ");
+}
+
+export function buildFallbackScanReport(allPhotos: PhotoRecord[]): CatalogScanReport {
+  const started = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const buckets = new Map<string, PhotoRecord[]>();
+  const offlinePhotoIds: string[] = [];
+
+  for (const photo of allPhotos) {
+    if (photo.filePath.startsWith("missing://")) offlinePhotoIds.push(photo.id);
+    const key = photo.parentPhotoId ?? photo.filePath;
+    const list = buckets.get(key);
+    if (list) list.push(photo);
+    else buckets.set(key, [photo]);
+  }
+
+  const photoById = new Map(allPhotos.map((p) => [p.id, p]));
+  const assessedById = new Map<string, DuplicatePhotoAssessment>();
+  const groups: DuplicateGroup[] = [];
+  let idx = 1;
+  for (const members of buckets.values()) {
+    if (members.length < 2) continue;
+    for (const m of members) {
+      if (!assessedById.has(m.id)) assessedById.set(m.id, assessPhotoQualityTs(m, null));
+    }
+    const baseGroup: DuplicateGroup = {
+      id: `grp-${idx++}`,
+      kind: "duplicate",
+      photoIds: members.map((m) => m.id),
+      bestPhotoId: members[0].id,
+      similarityPct: 100,
+      maxHammingDistance: 0,
+    };
+    groups.push(sortAndAnnotateDuplicateGroupTs(baseGroup, photoById, assessedById));
+  }
+
+  const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - started;
+  return {
+    scannedCount: allPhotos.length,
+    duplicateGroupCount: groups.length,
+    burstGroupCount: 0,
+    offlineCount: offlinePhotoIds.length,
+    offlinePhotoIds,
+    groups,
+    durationMs: Math.max(1, Math.round(elapsed)),
+  };
 }

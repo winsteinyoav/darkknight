@@ -306,12 +306,22 @@ export function createCatalogSelectionActions(
           photoIds: [photoId],
           undo: async () => {
             await applyMetadataUpdate(photoId, prevPatch);
-            // Snap back selection (crucial after CapsLock Auto-Advance culling!)
-            selectPhoto(photoId);
+            // In Compare View, keep the locked Select photo intact when undoing a Candidate flag
+            if (compareCandidateIdRef.current && selectedPhotoIdRef.current !== photoId) {
+              compareCandidateIdRef.current = photoId;
+              setCompareCandidateId(photoId);
+            } else {
+              selectPhoto(photoId);
+            }
           },
           redo: async () => {
             await applyMetadataUpdate(photoId, patch);
-            selectPhoto(photoId);
+            if (compareCandidateIdRef.current && selectedPhotoIdRef.current !== photoId) {
+              compareCandidateIdRef.current = photoId;
+              setCompareCandidateId(photoId);
+            } else {
+              selectPhoto(photoId);
+            }
           },
         });
       }

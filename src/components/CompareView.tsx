@@ -29,6 +29,7 @@ export const CompareView: React.FC = () => {
     swapComparePhotos,
     makeCandidateSelect,
     setFlag,
+    clearFilters,
   } = useCatalog();
 
   const {
@@ -78,8 +79,25 @@ export const CompareView: React.FC = () => {
     return (
       <div className="compare-stage workspace-empty" data-testid="library-compare">
         <p className="empty-subtitle">
-          Select a photo in Library to start side-by-side comparison.
+          No matching photos visible in Compare view (your active filter may have hidden flagged photos).
         </p>
+        <div className="toolbar-group" style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className="dk-btn dk-btn-secondary dk-btn-sm"
+            onClick={() => void clearFilters()}
+          >
+            Clear Filters
+          </button>
+          <button
+            type="button"
+            className="dk-btn dk-btn-primary dk-btn-sm"
+            onClick={() => setLibraryView("grid")}
+          >
+            <Grid size={13} />
+            <span>Return to Grid</span>
+          </button>
+        </div>
       </div>
     );
   }

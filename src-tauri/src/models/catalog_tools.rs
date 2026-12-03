@@ -42,6 +42,10 @@ pub struct DuplicatePhotoAssessment {
     pub focus_verdict: String,
     pub exposure_verdict: String,
     pub is_raw: bool,
+    #[serde(default)]
+    pub sensor_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_note: Option<String>,
     pub tags: Vec<PhotoQualityTag>,
 }
 

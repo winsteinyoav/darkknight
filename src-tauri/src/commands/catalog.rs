@@ -180,6 +180,14 @@ impl CatalogService {
                 .then_with(|| a.file_name.cmp(&b.file_name))
         });
 
+        if !imported_photos.is_empty() {
+            imaging::perceptual_hash::preindex_photos_dhash_background(
+                self.db.db_path().to_path_buf(),
+                self.cache_dir.clone(),
+                imported_photos.clone(),
+            );
+        }
+
         Ok(ImportFolderResult {
             imported_count: imported_photos.len(),
             skipped_count,
@@ -255,11 +263,14 @@ impl CatalogService {
         max_hamming_distance: Option<u32>,
     ) -> Result<CatalogScanReport, String> {
         let photos = self.db.list_photos(None)?;
-        Ok(imaging::scan_catalog_duplicates_and_integrity(
-            &photos,
-            &self.cache_dir,
-            max_hamming_distance,
-        ))
+        Ok(
+            imaging::perceptual_hash::scan_catalog_duplicates_and_integrity_cached(
+                &photos,
+                &self.cache_dir,
+                max_hamming_distance,
+                Some(&self.db),
+            ),
+        )
     }
 
     pub fn shift_capture_time_batch(
@@ -400,6 +411,12 @@ pub async fn scan_catalog_duplicates_and_integrity(
         svc.scan_catalog_duplicates_and_integrity(max_hamming_distance)
     })
     .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn get_background_cache_status() -> crate::imaging::cull_scan::BackgroundCacheStatus {
+    crate::imaging::cull_scan::get_background_cache_status()
 }
 
 #[cfg(feature = "desktop")]

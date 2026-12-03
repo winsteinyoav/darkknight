@@ -127,6 +127,8 @@ export interface BackendService {
   autoStackByCaptureTime(thresholdSeconds?: number | null): Promise<AutoStackResult>;
   // v0.43.0: Multi-Scale Exposure Fusion HDR Merge
   mergeHdrBracket(photoIds: string[], align?: boolean): Promise<PhotoRecord>;
+  // v0.62.0: Live post-import background SQLite cache progress
+  getBackgroundCacheStatus?: () => Promise<import("../../types/ipc").BackgroundCacheStatus>;
 }
 
 export interface BrowserBackendOptions {

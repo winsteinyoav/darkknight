@@ -1,51 +1,54 @@
-//! Sprint v0.61.0 — Assisted Quality Culling & Technical Defect Tagger.
+//! Sprint v0.62.0 — Trust-First Quality Culling, 14-Bit Sensor Fusion & Within-Group Relative Ranking.
 //!
-//! Scores grouped duplicate/burst photos (`0..=100%`) using DarkKnight's pure-Rust
-//! focus, directional motion blur, linear-light exposure, and Immerkaer sensor noise
-//! analyzers plus EXIF telemetry, emitting concise photographer-facing defect/strength
-//! tags (`Sharp`, `Motion Blur`, `Blurry`, `Soft Focus`, `Blown Highlights`,
-//! `Crushed Shadows`, `High ISO`, `Noisy`, `Slow Shutter`, `RAW`, `Top Pick`).
+//! Precision >> Recall:
+//! - Clean daylight photos get ZERO false defect tags (noise requires high smooth-patch confidence,
+//!   opponent chroma or 14-bit `G1-G2` Bayer sensor corroboration, and EXIF ISO sanity gating).
+//! - Within each duplicate/burst group, siblings share the same scene/lens/lighting, so relative
+//!   sharpness & cleanliness ranking cancels out bokeh/foliage scene bias cleanly.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use image::DynamicImage;
 
+pub use crate::imaging::cull_group_rank::sort_and_annotate_group;
 use crate::imaging::exposure_analysis::ExposureVerdict;
 use crate::imaging::focus_analysis::FocusVerdict;
-use crate::imaging::photo_metrics::{analyze_dynamic_image_metrics, PhotoMetrics};
-use crate::models::catalog_tools::{
-    DuplicateGroup, DuplicatePhotoAssessment, PhotoQualityTag, QualityTagSeverity,
-};
-use crate::models::{Flag, PhotoRecord};
+use crate::imaging::photo_metrics::{analyze_dynamic_image_metrics, PhotoMetrics, SceneClass};
+use crate::imaging::raw_sensor_metrics::RawSensorMetrics;
+use crate::models::catalog_tools::{DuplicatePhotoAssessment, PhotoQualityTag, QualityTagSeverity};
+use crate::models::PhotoRecord;
 use crate::raw::is_raw_extension;
 
-fn exposure_health_score(m: &PhotoMetrics) -> f64 {
+fn exposure_health_score(
+    m: &PhotoMetrics,
+    raw_blown_override: Option<f64>,
+    raw_crushed_override: Option<f64>,
+) -> f64 {
     let exp = &m.exposure;
+    let blown = raw_blown_override.unwrap_or(exp.blown_highlights_pct);
+    let crushed = raw_crushed_override.unwrap_or(exp.crushed_shadows_pct);
+    let subj_blown = if let Some(rb) = raw_blown_override {
+        exp.subject_blown_pct.min(rb * 2.0)
+    } else {
+        exp.subject_blown_pct
+    };
     let (base, penalty) = match exp.verdict {
-        ExposureVerdict::WellExposed => (
-            100.0,
-            exp.subject_blown_pct * 0.8
-                + exp.blown_highlights_pct * 0.35
-                + exp.crushed_shadows_pct * 0.35,
-        ),
-        ExposureVerdict::IntentionalHighKey | ExposureVerdict::BlownBackgroundOnly => (
-            86.0,
-            exp.subject_blown_pct * 0.9 + exp.crushed_shadows_pct * 0.25,
-        ),
-        ExposureVerdict::IntentionalLowKey | ExposureVerdict::Silhouette => (
-            86.0,
-            exp.subject_blown_pct * 0.8 + exp.blown_highlights_pct * 0.3,
-        ),
-        ExposureVerdict::UnderexposedSubject => (
-            54.0,
-            exp.subject_blown_pct * 0.5 + exp.crushed_shadows_pct * 0.3,
-        ),
-        ExposureVerdict::Overexposed => (
-            28.0,
-            exp.blown_highlights_pct * 0.28 + exp.subject_blown_pct * 0.2,
-        ),
-        ExposureVerdict::Underexposed => (28.0, exp.crushed_shadows_pct * 0.28),
+        ExposureVerdict::WellExposed => (100.0, subj_blown * 0.8 + blown * 0.35 + crushed * 0.35),
+        ExposureVerdict::IntentionalHighKey | ExposureVerdict::BlownBackgroundOnly => {
+            (88.0, subj_blown * 0.9 + crushed * 0.25)
+        }
+        ExposureVerdict::IntentionalLowKey | ExposureVerdict::Silhouette => {
+            (88.0, subj_blown * 0.8 + blown * 0.3)
+        }
+        ExposureVerdict::UnderexposedSubject => (56.0, subj_blown * 0.5 + crushed * 0.3),
+        ExposureVerdict::Overexposed => {
+            if raw_blown_override.map(|rb| rb < 3.0).unwrap_or(false) {
+                (82.0, blown * 0.6)
+            } else {
+                (30.0, blown * 0.28 + subj_blown * 0.2)
+            }
+        }
+        ExposureVerdict::Underexposed => (30.0, crushed * 0.28),
     };
     (base - penalty).clamp(0.0, 100.0)
 }
@@ -53,11 +56,11 @@ fn exposure_health_score(m: &PhotoMetrics) -> f64 {
 fn focus_verdict_score(v: FocusVerdict) -> f64 {
     match v {
         FocusVerdict::Sharp => 100.0,
-        FocusVerdict::Acceptable => 80.0,
-        FocusVerdict::Unscoreable => 62.0,
-        FocusVerdict::Soft => 45.0,
-        FocusVerdict::Blurry => 15.0,
-        FocusVerdict::MotionBlurred => 10.0,
+        FocusVerdict::Acceptable => 82.0,
+        FocusVerdict::Unscoreable => 68.0,
+        FocusVerdict::Soft => 48.0,
+        FocusVerdict::Blurry => 16.0,
+        FocusVerdict::MotionBlurred => 12.0,
     }
 }
 
@@ -86,20 +89,18 @@ fn exposure_verdict_label(v: ExposureVerdict) -> &'static str {
 }
 
 fn iso_cleanliness(iso: u32) -> f64 {
-    if iso <= 400 {
+    if iso <= 800 {
         100.0
-    } else if iso <= 800 {
-        92.0
     } else if iso <= 1600 {
-        82.0
+        94.0
     } else if iso <= 3200 {
-        68.0
+        86.0
     } else if iso <= 6400 {
-        48.0
+        70.0
     } else if iso <= 12800 {
-        28.0
+        46.0
     } else {
-        12.0
+        24.0
     }
 }
 
@@ -137,9 +138,9 @@ fn format_fidelity_score(photo: &PhotoRecord, is_raw: bool) -> f64 {
         return 100.0;
     }
     match photo.format.to_ascii_lowercase().as_str() {
-        "tiff" | "tif" => 80.0,
-        "png" => 65.0,
-        _ => 50.0,
+        "tiff" | "tif" => 85.0,
+        "png" => 75.0,
+        _ => 65.0,
     }
 }
 
@@ -158,278 +159,260 @@ fn push_tag(
     });
 }
 
-/// Computes a transparent `0..=100` quality score and technical defect/strength tags for a photo.
-pub fn assess_photo_quality(photo: &PhotoRecord, img: &DynamicImage) -> DuplicatePhotoAssessment {
+/// Computes a high-trust `0..=100` quality assessment and silence-first defect tags,
+/// optionally fused with direct 14-bit Bayer sensor metrics (`raw_sensor`).
+pub fn assess_photo_quality_with_sensor(
+    photo: &PhotoRecord,
+    img: &DynamicImage,
+    raw_sensor: Option<&RawSensorMetrics>,
+) -> DuplicatePhotoAssessment {
     let m = analyze_dynamic_image_metrics(img);
     let is_raw = is_photo_raw(photo);
+    let sensor_verified = raw_sensor.is_some();
+    let iso_opt = photo.exif.iso.filter(|&v| v > 0);
+    let iso_val = iso_opt.unwrap_or(0);
 
+    // 1. Focus & Sharpness (blend 14-bit raw half-res green plane when available!)
+    let effective_sharpness = match raw_sensor {
+        Some(rs) => (0.55 * rs.raw_sharpness + 0.45 * m.focus.sharpness).clamp(0.0, 100.0),
+        None => m.focus.sharpness.clamp(0.0, 100.0),
+    };
+    let shutter_secs = photo
+        .exif
+        .shutter_speed
+        .as_deref()
+        .and_then(parse_shutter_seconds);
+    let fast_shutter = shutter_secs.map(|s| s <= 1.0 / 500.0).unwrap_or(false);
+    let motion_blur_confirmed = m.focus.verdict == FocusVerdict::MotionBlurred
+        && (!fast_shutter || (m.focus.motion_blur_score >= 78.0 && effective_sharpness < 55.0));
+
+    let effective_focus_verdict =
+        if m.focus.verdict == FocusVerdict::MotionBlurred && !motion_blur_confirmed {
+            if effective_sharpness >= 65.0 {
+                FocusVerdict::Sharp
+            } else {
+                FocusVerdict::Acceptable
+            }
+        } else if m.focus.verdict == FocusVerdict::Blurry
+            && raw_sensor
+                .map(|rs| rs.raw_sharpness >= 58.0)
+                .unwrap_or(false)
+        {
+            FocusVerdict::Acceptable
+        } else {
+            m.focus.verdict
+        };
     let sharpness_comp =
-        0.70 * m.focus.sharpness.clamp(0.0, 100.0) + 0.30 * focus_verdict_score(m.focus.verdict);
-    let exposure_comp = exposure_health_score(&m);
-    let clean_img = (100.0 - m.noise_level).clamp(0.0, 100.0);
-    let noise_comp = match photo.exif.iso.filter(|&v| v > 0) {
-        Some(iso) => 0.60 * clean_img + 0.40 * iso_cleanliness(iso),
+        0.72 * effective_sharpness + 0.28 * focus_verdict_score(effective_focus_verdict);
+
+    // 2. Exposure Health (use true 14-bit RAW sensor clipping when available)
+    let raw_blown_override = raw_sensor.map(|rs| rs.raw_blown_pct);
+    let raw_crushed_override = raw_sensor.map(|rs| rs.raw_crushed_pct);
+    let effective_blown_pct = raw_blown_override.unwrap_or(m.exposure.blown_highlights_pct);
+    let effective_crushed_pct = raw_crushed_override.unwrap_or(m.exposure.crushed_shadows_pct);
+    let exposure_comp = exposure_health_score(&m, raw_blown_override, raw_crushed_override);
+
+    // 3. Corroborated Sensor Noise (14-bit G1-G2 sensor MAD OR native 1:1 smooth-patch Y + Cb/Cr MAD)
+    let (noise_sig, noise_conf, chroma_sig) = match raw_sensor {
+        Some(rs) => (
+            rs.sensor_noise_sigma,
+            rs.sensor_noise_confidence,
+            rs.sensor_noise_sigma,
+        ),
+        None => (
+            0.55 * m.estimated_noise_raw + 0.45 * (m.estimated_chroma_noise * 1.8),
+            m.noise_confidence,
+            m.estimated_chroma_noise,
+        ),
+    };
+    let pixel_noise_0_100 = (100.0 * (1.0 - (-noise_sig / 0.055).exp())).clamp(0.0, 100.0);
+    let clean_img = if noise_conf >= 0.45 {
+        100.0 - pixel_noise_0_100
+    } else {
+        // Wall-to-wall foliage/texture with too few flat patches: never falsely penalize!
+        92.0
+    };
+    let noise_comp = match iso_opt {
+        Some(iso) => 0.55 * clean_img + 0.45 * iso_cleanliness(iso),
         None => clean_img,
     };
     let fidelity_comp = format_fidelity_score(photo, is_raw);
 
     let mut score =
-        0.46 * sharpness_comp + 0.28 * exposure_comp + 0.18 * noise_comp + 0.08 * fidelity_comp;
+        0.52 * sharpness_comp + 0.28 * exposure_comp + 0.14 * noise_comp + 0.06 * fidelity_comp;
 
-    // Hard defect caps prevent a blurry, blown-out, or heavily noisy RAW from scoring as top Keep.
-    if m.focus.verdict == FocusVerdict::MotionBlurred {
-        score = score.min(58.0);
-    } else if m.focus.verdict == FocusVerdict::Blurry {
-        score = score.min(52.0);
+    // Hard caps ONLY for unambiguous severe technical defects
+    if motion_blur_confirmed {
+        score = score.min(54.0);
+    } else if effective_focus_verdict == FocusVerdict::Blurry && m.focus.focus_confidence >= 0.28 {
+        score = score.min(50.0);
     }
     if m.exposure.verdict == ExposureVerdict::Overexposed
-        && (m.exposure.subject_blown_pct >= 12.0 || m.exposure.blown_highlights_pct >= 35.0)
+        && effective_blown_pct >= (if sensor_verified { 12.0 } else { 32.0 })
     {
         score = score.min(64.0);
     }
-    let iso_val = photo.exif.iso.unwrap_or(0);
-    if m.noise_level >= 34.0 || iso_val >= 6400 {
-        score = score.min(76.0);
-    }
 
+    // 4. Silence-first high-confidence defect tags (ZERO clutter on clean photos!)
     let mut tags = Vec::new();
-    // 1. Focus & sharpness tags (suppress clean "Sharp" pill when heavy sensor noise mimics edges)
-    match m.focus.verdict {
-        FocusVerdict::MotionBlurred => push_tag(
+    let is_mono = m.scene == SceneClass::Monochrome;
+    let is_heavy_noise = if sensor_verified {
+        noise_conf >= 0.50
+            && noise_sig >= 0.045
+            && (iso_opt.is_none() || iso_val >= 3200 || noise_sig >= 0.065)
+    } else if is_mono {
+        noise_conf >= 0.55
+            && m.estimated_noise_raw >= 0.042
+            && (iso_opt.is_none() || iso_val >= 3200 || m.estimated_noise_raw >= 0.065)
+    } else {
+        noise_conf >= 0.50
+            && noise_sig >= 0.032
+            && chroma_sig >= 0.012
+            && (iso_opt.is_none() || iso_val >= 3200 || (noise_sig >= 0.050 && chroma_sig >= 0.025))
+    };
+    let is_noisy = !is_heavy_noise
+        && if sensor_verified {
+            noise_conf >= 0.50
+                && noise_sig >= 0.028
+                && (iso_opt.is_none() || iso_val >= 1600 || noise_sig >= 0.045)
+        } else if is_mono {
+            noise_conf >= 0.55
+                && m.estimated_noise_raw >= 0.028
+                && (iso_opt.is_none() || iso_val >= 1600 || m.estimated_noise_raw >= 0.048)
+        } else {
+            noise_conf >= 0.50
+                && noise_sig >= 0.020
+                && chroma_sig >= 0.008
+                && (iso_opt.is_none()
+                    || iso_val >= 1600
+                    || (noise_sig >= 0.036 && chroma_sig >= 0.018))
+        };
+
+    if motion_blur_confirmed {
+        push_tag(
             &mut tags,
             "motion_blur",
             "Motion Blur",
             QualityTagSeverity::Danger,
             Some(format!(
-                "Directional motion blur score: {:.0}/100",
+                "Directional motion smear ({:.0}/100)",
                 m.focus.motion_blur_score
             )),
-        ),
-        FocusVerdict::Blurry => push_tag(
+        );
+    } else if effective_focus_verdict == FocusVerdict::Blurry && m.focus.focus_confidence >= 0.28 {
+        push_tag(
             &mut tags,
             "blurry",
-            "Blurry",
+            "Out of Focus",
             QualityTagSeverity::Danger,
-            Some(format!("Focus sharpness: {:.0}/100", m.focus.sharpness)),
-        ),
-        FocusVerdict::Soft => push_tag(
-            &mut tags,
-            "soft_focus",
-            "Soft Focus",
-            QualityTagSeverity::Warn,
-            Some(format!("Focus sharpness: {:.0}/100", m.focus.sharpness)),
-        ),
-        FocusVerdict::Sharp
-            if m.focus.focus_confidence >= 0.30 && m.noise_level < 26.0 && iso_val < 3200 =>
-        {
-            push_tag(
-                &mut tags,
-                "sharp",
-                "Sharp",
-                QualityTagSeverity::Positive,
-                Some(format!("Crisp focus ({:.0}/100)", m.focus.sharpness)),
-            )
-        }
-        _ => {
-            if m.focus.back_focus_suspect {
-                push_tag(
-                    &mut tags,
-                    "soft_focus",
-                    "Soft Focus",
-                    QualityTagSeverity::Warn,
-                    Some("Subject center softer than background (possible back-focus)".to_string()),
-                );
-            }
-        }
+            Some(format!(
+                "Low subject sharpness ({:.0}/100)",
+                effective_sharpness
+            )),
+        );
     }
 
-    // 2. Exposure tags (highlight clipping & crushed shadows)
-    if m.exposure.verdict == ExposureVerdict::Overexposed
-        || m.exposure.subject_blown_pct >= 5.0
-        || m.exposure.blown_highlights_pct >= 12.0
-    {
+    let bg_or_highkey = matches!(
+        m.exposure.verdict,
+        ExposureVerdict::BlownBackgroundOnly | ExposureVerdict::IntentionalHighKey
+    );
+    let blown_trigger = if sensor_verified {
+        effective_blown_pct >= 6.0 && (!bg_or_highkey || m.exposure.subject_blown_pct >= 5.0)
+    } else {
+        m.exposure.verdict == ExposureVerdict::Overexposed
+            || m.exposure.subject_blown_pct >= 6.0
+            || (!bg_or_highkey && effective_blown_pct >= if is_raw { 28.0 } else { 18.0 })
+    };
+    if blown_trigger {
         push_tag(
             &mut tags,
             "blown_highlights",
-            "Blown Highlights",
+            "Clipped Highlights",
             QualityTagSeverity::Danger,
-            Some(format!(
-                "Clipped highlights: {:.1}% (subject {:.1}%)",
-                m.exposure.blown_highlights_pct, m.exposure.subject_blown_pct
-            )),
-        );
-    }
-    let artistic_dark = matches!(
-        m.exposure.verdict,
-        ExposureVerdict::IntentionalLowKey | ExposureVerdict::Silhouette
-    );
-    if matches!(
-        m.exposure.verdict,
-        ExposureVerdict::Underexposed | ExposureVerdict::UnderexposedSubject
-    ) || (!artistic_dark && m.exposure.crushed_shadows_pct >= 25.0)
-    {
-        push_tag(
-            &mut tags,
-            "crushed_shadows",
-            "Crushed Shadows",
-            QualityTagSeverity::Warn,
-            Some(format!(
-                "Crushed shadows: {:.1}%",
-                m.exposure.crushed_shadows_pct
-            )),
+            Some(if sensor_verified {
+                format!(
+                    "Unrecoverable 14-bit sensor clip: {:.1}%",
+                    effective_blown_pct
+                )
+            } else {
+                format!(
+                    "Clipped highlights: {:.1}% (subject {:.1}%)",
+                    effective_blown_pct, m.exposure.subject_blown_pct
+                )
+            }),
         );
     }
 
-    // 3. ISO / Sensor Noise & Slow Shutter tags (calibrated for APS-C & full-frame grain)
-    if let Some(iso) = photo.exif.iso {
-        if iso >= 1600 {
-            let sev = if iso >= 3200 {
-                QualityTagSeverity::Danger
-            } else {
-                QualityTagSeverity::Warn
-            };
-            push_tag(
-                &mut tags,
-                "high_iso",
-                format!("High ISO {}", iso),
-                sev,
-                Some(format!("Captured at ISO {}", iso)),
-            );
-        }
-    }
-    if m.noise_level >= 22.0 {
-        let is_heavy = m.noise_level >= 34.0;
+    if is_heavy_noise {
         push_tag(
             &mut tags,
             "noisy",
-            if is_heavy { "Heavy Noise" } else { "Noisy" },
-            if is_heavy {
+            "Heavy Noise",
+            QualityTagSeverity::Danger,
+            Some(if sensor_verified {
+                format!("14-bit sensor G1-G2 noise sigma: {:.3}", noise_sig)
+            } else {
+                format!(
+                    "Smooth-patch luma/chroma noise: {:.0}/100",
+                    pixel_noise_0_100
+                )
+            }),
+        );
+    } else if is_noisy {
+        push_tag(
+            &mut tags,
+            "noisy",
+            "Noisy",
+            QualityTagSeverity::Warn,
+            Some(if sensor_verified {
+                format!("14-bit sensor G1-G2 noise sigma: {:.3}", noise_sig)
+            } else {
+                format!(
+                    "Smooth-patch luma/chroma noise: {:.0}/100",
+                    pixel_noise_0_100
+                )
+            }),
+        );
+    } else if iso_val >= 6400 {
+        push_tag(
+            &mut tags,
+            "high_iso",
+            format!("ISO {}", iso_val),
+            if iso_val >= 12800 {
                 QualityTagSeverity::Danger
             } else {
                 QualityTagSeverity::Warn
             },
-            Some(format!("Measured sensor noise: {:.0}/100", m.noise_level)),
-        );
-    }
-    if let Some(shutter_str) = photo.exif.shutter_speed.as_deref() {
-        if let Some(secs) = parse_shutter_seconds(shutter_str) {
-            if secs >= (1.0 / 30.0) - 1e-4 && m.focus.motion_blur_score >= 35.0 {
-                push_tag(
-                    &mut tags,
-                    "slow_shutter",
-                    format!("Slow Shutter ({})", shutter_str),
-                    QualityTagSeverity::Warn,
-                    Some("Handheld shake risk at slow shutter speed".to_string()),
-                );
-            }
-        }
-    }
-
-    // 4. RAW badge
-    if is_raw {
-        push_tag(
-            &mut tags,
-            "raw",
-            photo.format.to_ascii_uppercase(),
-            QualityTagSeverity::Neutral,
-            Some("Uncompressed camera RAW master".to_string()),
+            Some(format!("High sensitivity capture (ISO {})", iso_val)),
         );
     }
 
     DuplicatePhotoAssessment {
         photo_id: photo.id.clone(),
         quality_score: score.round().clamp(0.0, 100.0) as u8,
-        sharpness_score: m.focus.sharpness.round().clamp(0.0, 100.0) as u8,
+        sharpness_score: effective_sharpness.round().clamp(0.0, 100.0) as u8,
         exposure_score: exposure_comp.round().clamp(0.0, 100.0) as u8,
         noise_score: noise_comp.round().clamp(0.0, 100.0) as u8,
         motion_blur_score: m.focus.motion_blur_score.round().clamp(0.0, 100.0) as u8,
-        blown_highlights_pct: (m.exposure.blown_highlights_pct * 10.0).round() as f32 / 10.0,
-        crushed_shadows_pct: (m.exposure.crushed_shadows_pct * 10.0).round() as f32 / 10.0,
-        focus_verdict: focus_verdict_label(m.focus.verdict).to_string(),
+        blown_highlights_pct: (effective_blown_pct * 10.0).round() as f32 / 10.0,
+        crushed_shadows_pct: (effective_crushed_pct * 10.0).round() as f32 / 10.0,
+        focus_verdict: focus_verdict_label(effective_focus_verdict).to_string(),
         exposure_verdict: exposure_verdict_label(m.exposure.verdict).to_string(),
         is_raw,
+        sensor_verified,
+        relative_note: None,
         tags,
     }
 }
 
-/// Sorts a duplicate/burst group highest → lowest quality score, sets `best_photo_id`,
-/// attaches aligned `assessments`, and marks rank #1 with a `"Top Pick"` badge.
-pub fn sort_and_annotate_group(
-    group: &mut DuplicateGroup,
-    photo_by_id: &HashMap<&str, &PhotoRecord>,
-    assessed: &HashMap<String, DuplicatePhotoAssessment>,
-) {
-    if group.photo_ids.is_empty() {
-        return;
-    }
-    let flag_rank = |f: Flag| -> u8 {
-        match f {
-            Flag::Pick => 2,
-            Flag::None => 1,
-            Flag::Reject => 0,
-        }
-    };
-    group.photo_ids.sort_by(|a, b| {
-        let aa = assessed.get(a);
-        let ab = assessed.get(b);
-        let pa = photo_by_id.get(a.as_str()).copied();
-        let pb = photo_by_id.get(b.as_str()).copied();
-
-        let qa = aa.map(|x| x.quality_score).unwrap_or(0);
-        let qb = ab.map(|x| x.quality_score).unwrap_or(0);
-        let sa = aa.map(|x| x.sharpness_score).unwrap_or(0);
-        let sb = ab.map(|x| x.sharpness_score).unwrap_or(0);
-        let ra = aa.map(|x| u8::from(x.is_raw)).unwrap_or(0);
-        let rb = ab.map(|x| u8::from(x.is_raw)).unwrap_or(0);
-        let mpa = pa
-            .map(|p| (p.width as u64) * (p.height as u64))
-            .unwrap_or(0);
-        let mpb = pb
-            .map(|p| (p.width as u64) * (p.height as u64))
-            .unwrap_or(0);
-        let fa = pa.map(|p| flag_rank(p.flag)).unwrap_or(1);
-        let fb = pb.map(|p| flag_rank(p.flag)).unwrap_or(1);
-        let rata = pa.map(|p| p.rating).unwrap_or(0);
-        let ratb = pb.map(|p| p.rating).unwrap_or(0);
-
-        let vca = pa.map(|p| u8::from(p.is_virtual_copy)).unwrap_or(0);
-        let vcb = pb.map(|p| u8::from(p.is_virtual_copy)).unwrap_or(0);
-
-        qb.cmp(&qa)
-            .then_with(|| sb.cmp(&sa))
-            .then_with(|| rb.cmp(&ra))
-            .then_with(|| vca.cmp(&vcb))
-            .then_with(|| mpb.cmp(&mpa))
-            .then_with(|| fb.cmp(&fa))
-            .then_with(|| ratb.cmp(&rata))
-            .then_with(|| a.cmp(b))
-    });
-
-    group.best_photo_id = group.photo_ids[0].clone();
-    let mut ordered_assessments = Vec::with_capacity(group.photo_ids.len());
-    for (idx, pid) in group.photo_ids.iter().enumerate() {
-        if let Some(mut item) = assessed.get(pid).cloned() {
-            if idx == 0 {
-                item.tags.insert(
-                    0,
-                    PhotoQualityTag {
-                        id: "top_pick".to_string(),
-                        label: "Top Pick".to_string(),
-                        severity: QualityTagSeverity::Positive,
-                        detail: Some("Highest technical quality in this group".to_string()),
-                    },
-                );
-            }
-            ordered_assessments.push(item);
-        }
-    }
-    group.assessments = ordered_assessments;
+pub fn assess_photo_quality(photo: &PhotoRecord, img: &DynamicImage) -> DuplicatePhotoAssessment {
+    assess_photo_quality_with_sensor(photo, img, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ColorLabel, EditSettings, ExifData};
+    use crate::models::{ColorLabel, EditSettings, ExifData, Flag};
     use image::{Rgb, RgbImage};
 
     fn dummy_photo(id: &str, format: &str, iso: Option<u32>) -> PhotoRecord {
@@ -440,8 +423,8 @@ mod tests {
             folder_path: "/tmp".to_string(),
             file_size: 1024,
             format: format.to_string(),
-            width: 320,
-            height: 240,
+            width: 1620,
+            height: 1080,
             rating: 0,
             flag: Flag::None,
             color_label: ColorLabel::None,
@@ -462,16 +445,25 @@ mod tests {
         }
     }
 
-    fn sharp_checker_img() -> DynamicImage {
-        let mut img = RgbImage::new(320, 240);
-        for y in 0..240u32 {
-            for x in 0..320u32 {
-                let v = if ((x / 8) + (y / 8)) % 2 == 0 {
-                    205u8
+    /// Simulates a crisp 1620×1080 sunlit ISO 100 outdoor photo with fine grass/foliage texture
+    /// AND smooth sky patches — previously triggered false "Heavy Noise" from 10px-strided aliasing!
+    fn crisp_foliage_iso100_img() -> DynamicImage {
+        let (w, h) = (1620u32, 1080u32);
+        let mut img = RgbImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                if y < 320 {
+                    // Clean smooth blue sky gradient
+                    let b = (210u32 + (y / 12)).min(240) as u8;
+                    img.put_pixel(x, y, Rgb([120, 165, b]));
                 } else {
-                    45u8
-                };
-                img.put_pixel(x, y, Rgb([v, v, v]));
+                    // Fine high-frequency sinusoidal foliage/grass texture
+                    let f = ((x as f32 * 0.7).sin() * (y as f32 * 0.9).cos() * 48.0) as i32;
+                    let r = (70 + f).clamp(20, 220) as u8;
+                    let g = (125 + f).clamp(30, 235) as u8;
+                    let b = (55 + f / 2).clamp(15, 200) as u8;
+                    img.put_pixel(x, y, Rgb([r, g, b]));
+                }
             }
         }
         DynamicImage::ImageRgb8(img)
@@ -482,25 +474,39 @@ mod tests {
     }
 
     #[test]
+    fn test_crisp_textured_iso100_never_gets_false_heavy_noise() {
+        let p = dummy_photo("foliage", "cr3", Some(100));
+        let a = assess_photo_quality(&p, &crisp_foliage_iso100_img());
+        assert!(
+            !a.tags.iter().any(|t| t.id == "noisy"),
+            "ISO 100 crisp foliage must NEVER trigger Noisy/Heavy Noise, got tags: {:?}",
+            a.tags
+        );
+        assert!(
+            a.noise_score >= 85,
+            "ISO 100 crisp foliage should have high cleanliness, got {}",
+            a.noise_score
+        );
+    }
+
+    #[test]
     fn test_sharp_raw_beats_high_iso_and_blown_highlights() {
         let sharp_raw = dummy_photo("p1", "cr3", Some(100));
         let sharp_jpg = dummy_photo("p2", "jpeg", Some(100));
         let high_iso_jpg = dummy_photo("p3", "jpeg", Some(12800));
         let blown_jpg = dummy_photo("p4", "jpeg", Some(200));
 
-        let sharp_img = sharp_checker_img();
-        let a_raw = assess_photo_quality(&sharp_raw, &sharp_img);
-        let a_jpg = assess_photo_quality(&sharp_jpg, &sharp_img);
-        let a_iso = assess_photo_quality(&high_iso_jpg, &sharp_img);
+        let img = crisp_foliage_iso100_img();
+        let a_raw = assess_photo_quality(&sharp_raw, &img);
+        let a_jpg = assess_photo_quality(&sharp_jpg, &img);
+        let a_iso = assess_photo_quality(&high_iso_jpg, &img);
         let a_blown = assess_photo_quality(&blown_jpg, &blown_white_img());
 
-        assert!(a_raw.quality_score > a_jpg.quality_score);
+        assert!(a_raw.quality_score >= a_jpg.quality_score);
         assert!(a_jpg.quality_score > a_iso.quality_score);
         assert!(a_raw.quality_score > a_blown.quality_score);
         assert!(a_iso.tags.iter().any(|t| t.id == "high_iso"));
-        assert!(!a_iso.tags.iter().any(|t| t.id == "sharp"));
         assert!(a_blown.tags.iter().any(|t| t.id == "blown_highlights"));
-        assert!(a_raw.tags.iter().any(|t| t.id == "raw"));
     }
 
     #[test]

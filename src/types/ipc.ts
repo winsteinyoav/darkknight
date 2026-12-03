@@ -271,6 +271,10 @@ export interface DuplicatePhotoAssessment {
   focusVerdict: string;
   exposureVerdict: string;
   isRaw: boolean;
+  /** True when noise, sharpness, and highlight clipping were verified directly on 14-bit raw Bayer data. */
+  sensorVerified?: boolean;
+  /** Concise within-group comparison note (e.g. "+7 sharper than #2", "Close tie — pick expression"). */
+  relativeNote?: string | null;
   tags: PhotoQualityTag[];
 }
 
@@ -293,6 +297,13 @@ export interface CatalogScanReport {
   offlinePhotoIds: string[];
   groups: DuplicateGroup[];
   durationMs: number;
+}
+
+export interface BackgroundCacheStatus {
+  active: boolean;
+  completed: number;
+  total: number;
+  label: string;
 }
 
 export type ContactSheetGrid = "2x2" | "3x3" | "4x4" | "5x5";

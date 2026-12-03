@@ -275,6 +275,7 @@ pub fn run() {
             commands::export_xmp_sidecars_batch,
             commands::update_photo_iptc_batch,
             commands::scan_catalog_duplicates_and_integrity,
+            commands::get_background_cache_status,
             commands::export_contact_sheet,
             commands::shift_capture_time_batch,
             commands::stack_photos,
@@ -287,6 +288,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {
+            crate::imaging::cull_scan::cancel_background_cache_worker();
             // Ensure Cmd+Q on macOS (or programmatic app exit) triggers the same
             // flush-before-close handshake as clicking the window close button.
             if let Some(window) = app_handle.get_webview_window("main") {

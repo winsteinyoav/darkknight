@@ -6,8 +6,15 @@ import { DarkKnightProvider, useCatalog } from "../../store/useDarkKnightStore";
 import { createBrowserBackend } from "../../services/backend";
 import { TopBar } from "../TopBar";
 import { DuplicateReviewModal } from "../DuplicateReviewModal";
+import { CacheStatusIndicator } from "../CacheStatusIndicator";
 import { Toast } from "../Toast";
+import { useKeyboardShortcuts } from "../KeyboardShortcuts";
 import type { CatalogScanReport } from "../../types/ipc";
+
+const ShortcutsHarness: React.FC = () => {
+  useKeyboardShortcuts();
+  return null;
+};
 
 class MemoryStorage implements Storage {
   private map = new Map<string, string>();
@@ -28,8 +35,8 @@ const FlagsProbe: React.FC = () => {
   );
 };
 
-describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => {
-  it("sorts by quality, auto-keeps acceptable threshold while preserving manual overrides, and supports fullscreen nitpick flow", async () => {
+describe("v0.62.0 Calm Assisted Quality Culling & 2-Up Fullscreen Review", () => {
+  it("supports calm presets, unobstructed fullscreen with 2-Up compare, Enter Pick & Next, group banner, and exit guard", async () => {
     const baseBackend = createBrowserBackend({ storage: new MemoryStorage() });
     const photos = await baseBackend.listPhotos();
     const [pA, pB, pC, pD, pE] = photos;
@@ -40,7 +47,7 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
       burstGroupCount: 1,
       offlineCount: 0,
       offlinePhotoIds: [],
-      durationMs: 18,
+      durationMs: 14,
       groups: [
         {
           id: "burst-1",
@@ -55,31 +62,32 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
               qualityScore: 94,
               sharpnessScore: 95,
               exposureScore: 92,
-              noiseScore: 90,
+              noiseScore: 96,
               motionBlurScore: 6,
               blownHighlightsPct: 0.2,
               crushedShadowsPct: 1.0,
               focusVerdict: "sharp",
               exposureVerdict: "wellExposed",
               isRaw: true,
-              tags: [
-                { id: "top_pick", label: "Top Pick", severity: "positive" },
-                { id: "sharp", label: "Sharp", severity: "positive" },
-              ],
+              sensorVerified: true,
+              relativeNote: "+13 sharper than #2",
+              tags: [{ id: "sharpest", label: "Sharpest", severity: "positive" }],
             },
             {
               photoId: pB.id,
-              qualityScore: 84,
+              qualityScore: 88,
               sharpnessScore: 82,
               exposureScore: 86,
-              noiseScore: 80,
+              noiseScore: 92,
               motionBlurScore: 14,
               blownHighlightsPct: 1.5,
               crushedShadowsPct: 2.0,
               focusVerdict: "acceptable",
               exposureVerdict: "wellExposed",
               isRaw: false,
-              tags: [{ id: "high_iso", label: "High ISO 3200", severity: "warn" }],
+              sensorVerified: false,
+              relativeNote: null,
+              tags: [],
             },
             {
               photoId: pC.id,
@@ -93,6 +101,8 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
               focusVerdict: "motionBlurred",
               exposureVerdict: "overexposed",
               isRaw: false,
+              sensorVerified: false,
+              relativeNote: "-73 softer than Best",
               tags: [
                 { id: "motion_blur", label: "Motion Blur", severity: "danger" },
                 { id: "blown_highlights", label: "Blown Highlights", severity: "danger" },
@@ -113,14 +123,15 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
               qualityScore: 91,
               sharpnessScore: 90,
               exposureScore: 90,
-              noiseScore: 92,
+              noiseScore: 94,
               motionBlurScore: 5,
               blownHighlightsPct: 0,
               crushedShadowsPct: 0,
               focusVerdict: "sharp",
               exposureVerdict: "wellExposed",
               isRaw: false,
-              tags: [{ id: "top_pick", label: "Top Pick", severity: "positive" }],
+              relativeNote: "Best in group",
+              tags: [{ id: "top_pick", label: "Best", severity: "positive" }],
             },
             {
               photoId: pE.id,
@@ -147,9 +158,11 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
 
     render(
       <DarkKnightProvider backend={customBackend}>
+        <ShortcutsHarness />
         <FlagsProbe />
         <TopBar />
         <DuplicateReviewModal />
+        <CacheStatusIndicator />
         <Toast />
       </DarkKnightProvider>
     );
@@ -165,59 +178,125 @@ describe("v0.61.0 Assisted Quality Culling & Fullscreen Nitpick Browser", () => 
 
     await screen.findByTestId("duplicate-group-burst-1");
 
-    // Default threshold >= 80%: pA (94%) Keep, pB (84%) Keep, pC (48%) Throw
+    // Default preset: Acceptable (Within 8% of Best): pA (94%) Keep, pB (88%, -6%) Keep, pC (48%) Throw
     expect(screen.getByTestId(`dup-photo-tile-${pA.id}`).getAttribute("data-decision")).toBe("keep");
     expect(screen.getByTestId(`dup-photo-tile-${pB.id}`).getAttribute("data-decision")).toBe("keep");
     expect(screen.getByTestId(`dup-photo-tile-${pC.id}`).getAttribute("data-decision")).toBe("throw");
 
-    // Raise Acceptable Quality threshold to 90% -> pB (84%) flips to Throw automatically
-    fireEvent.change(screen.getByTestId("dup-quality-threshold-slider"), { target: { value: "90" } });
+    // Tighten max drop slider to 3% -> pB (-6%) flips to Throw automatically
+    fireEvent.change(screen.getByTestId("dup-quality-threshold-slider"), { target: { value: "3" } });
     expect(screen.getByTestId(`dup-photo-tile-${pB.id}`).getAttribute("data-decision")).toBe("throw");
 
-    // Open Fullscreen Nitpick & Select Browser
+    // Clear Defects preset -> only pC (confirmed danger defects) is Throw; pA & pB undecided
+    fireEvent.click(screen.getByTestId("dup-preset-defects"));
+    expect(screen.getByTestId(`dup-photo-tile-${pA.id}`).getAttribute("data-decision")).toBe("undecided");
+    expect(screen.getByTestId(`dup-photo-tile-${pC.id}`).getAttribute("data-decision")).toBe("throw");
+
+    // Back to Best 1 preset -> pA Keep, pB & pC Throw
+    fireEvent.click(screen.getByTestId("dup-preset-best1"));
+    expect(screen.getByTestId(`dup-photo-tile-${pA.id}`).getAttribute("data-decision")).toBe("keep");
+    expect(screen.getByTestId(`dup-photo-tile-${pB.id}`).getAttribute("data-decision")).toBe("throw");
+
+    // Open Fullscreen Review (100% unobstructed by default: inspector hidden until 'I')
     fireEvent.click(screen.getByTestId("btn-fullscreen-group-burst-1"));
     expect(screen.getByTestId("dup-fullscreen-review")).toBeTruthy();
     expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("94%");
+    expect(screen.queryByTestId("dup-fs-inspector")).toBeNull();
 
-    // Lock 1:1 zoom, navigate right to pB (84%) & pC (48%) — zoom stays locked at "1"
+    // Press 'I' to open technical inspector and verify 14-bit RAW Verified badge
+    fireEvent.keyDown(window, { key: "i" });
+    expect(screen.getByTestId("dup-fs-inspector").textContent).toContain("14-bit RAW Verified");
+
+    // Toggle 2-Up Synced Compare ('C') -> Leader = pA (94%), Challenger auto-syncs to pB (88%)
+    fireEvent.keyDown(window, { key: "c" });
+    expect(screen.getByTestId("dup-fs-stage").getAttribute("data-compare-mode")).toBe("2up");
+    expect(screen.getByTestId("dup-fs-compare-split")).toBeTruthy();
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("88%");
+
+    // Critic 2 regression guard: ArrowRight in 2-Up advances Challenger pB -> pC (never swallowed!)
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("48%");
+    // ArrowLeft steps Challenger cleanly back to pB (88%) without ejecting groups
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("88%");
+
+    // Toggle back to 1-Up ('C') and step back to pA (94%)
+    fireEvent.keyDown(window, { key: "c" });
+    expect(screen.getByTestId("dup-fs-stage").getAttribute("data-compare-mode")).toBe("1up");
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("94%");
+
+    // Critic 2 regression guard: Ctrl+K must NOT trigger single-key Keep inside fullscreen
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+
+    // Lock 1:1 zoom, navigate right to pB (88%) — zoom stays locked at "1"
     fireEvent.keyDown(window, { key: "1" });
     expect(screen.getByTestId("dup-fs-stage").getAttribute("data-zoom")).toBe("1");
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("84%");
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("88%");
     expect(screen.getByTestId("dup-fs-stage").getAttribute("data-zoom")).toBe("1");
 
     // Manually mark pB Keep via 'K' hotkey inside fullscreen
     fireEvent.keyDown(window, { key: "k" });
     expect(screen.getByTestId("dup-fs-decision-bar").getAttribute("data-decision")).toBe("keep");
 
-    // Navigate to pC and confirm technical defect tags are visible
+    // Navigate to pC and confirm verified defect tags in top bar
     fireEvent.keyDown(window, { key: "ArrowRight" });
     const tagsText = screen.getByTestId("dup-fs-tags").textContent ?? "";
     expect(tagsText).toContain("Motion Blur");
     expect(tagsText).toContain("Blown Highlights");
 
-    // v0.61.1: Pressing ArrowRight on last frame of Group 1 seamlessly flows into Group 2 Frame 1 (and resets zoom to Fit)
+    // Continuous ArrowRight crosses into Group 2, resets zoom to Fit, and shows Group-Boundary Banner
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("91%");
     expect(screen.getByTestId("dup-fs-stage").getAttribute("data-zoom")).toBe("fit");
+    expect(screen.getByTestId("dup-fs-group-banner").textContent).toContain("Group 2 of 2");
 
-    // Pressing ArrowLeft flows right back to Group 1's last frame (pC, 48%)
-    fireEvent.keyDown(window, { key: "ArrowLeft" });
-    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("48%");
+    // Pressing Enter picks pD as Winner (pE -> Throw) and advances back to Group 1
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(screen.getByTestId("dup-fs-quality-score").textContent).toBe("94%");
 
-    // Esc closes fullscreen and returns to modal with pB manual Keep preserved
+    // Esc closes fullscreen and returns to modal (with KeyboardShortcuts mounted, modal stays open!)
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("dup-fullscreen-review")).toBeNull();
+    expect(screen.getByTestId("duplicate-review-modal")).toBeTruthy();
     expect(screen.getByTestId(`dup-photo-tile-${pB.id}`).getAttribute("data-decision")).toBe("keep");
 
-    // Apply All Decisions -> pA & pB become pick, pC becomes reject
-    fireEvent.click(screen.getByTestId("btn-apply-all-decisions"));
+    // Attempting to close with unapplied overrides opens inline Exit Guard instead of discarding silently
+    fireEvent.click(screen.getByTestId("btn-close-duplicate-review"));
+    expect(screen.getByTestId("dup-exit-guard")).toBeTruthy();
+
+    // Apply All & Close commits pA & pB as pick, pC & pE as reject
+    fireEvent.click(screen.getByTestId("dup-exit-apply"));
     await waitFor(() => {
       const flags = screen.getByTestId("flags-probe").textContent ?? "";
       expect(flags).toContain(`${pA.id}:pick`);
       expect(flags).toContain(`${pB.id}:pick`);
       expect(flags).toContain(`${pC.id}:reject`);
+      expect(flags).toContain(`${pD.id}:pick`);
+      expect(flags).toContain(`${pE.id}:reject`);
     });
+  });
+
+  it("displays bottom Caching X / Y progress indicator during background SQLite indexing", async () => {
+    const baseBackend = createBrowserBackend({ storage: new MemoryStorage() });
+    const customBackend = Object.assign(Object.create(Object.getPrototypeOf(baseBackend)), baseBackend, {
+      getBackgroundCacheStatus: vi.fn(async () => ({
+        active: true,
+        completed: 120,
+        total: 420,
+        label: "Caching catalog",
+      })),
+    });
+
+    render(
+      <DarkKnightProvider backend={customBackend}>
+        <CacheStatusIndicator />
+      </DarkKnightProvider>
+    );
+
+    const pill = await screen.findByTestId("cache-status-indicator");
+    expect(pill.textContent).toContain("Caching 120 / 420");
   });
 });

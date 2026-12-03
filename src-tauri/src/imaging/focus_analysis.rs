@@ -163,7 +163,7 @@ fn estimate_unclipped_noise(buf: &YCbCrBuf, yb: &[f64]) -> (f64, f64) {
             let g_o =
                 (buf.y[m + x + 1] - buf.y[m + x - 1]).abs() + (buf.y[d + x] - buf.y[u + x]).abs();
             let g_b = (yb[m + x + 1] - yb[m + x - 1]).abs() + (yb[d + x] - yb[u + x]).abs();
-            if g_o >= 0.12 && g_b >= 0.08 {
+            if g_o >= 0.12 || g_b >= 0.08 {
                 continue;
             }
             let ti = ty * TILE_GRID + ((x * TILE_GRID) / w).min(TILE_GRID - 1);

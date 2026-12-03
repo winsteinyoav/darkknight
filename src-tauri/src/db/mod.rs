@@ -1,3 +1,4 @@
+mod analysis_cache;
 mod backup;
 mod collections;
 mod datetime;
@@ -17,6 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use crate::migrations;
 use crate::models::{ColorLabel, EditSettings, ExifData, Flag, IptcMetadata, PhotoRecord};
 
+pub use analysis_cache::{file_mtime_and_size, CachedPhotoAnalysis, CULL_ANALYZER_VERSION};
 pub use datetime::{parse_timestamp_epoch_seconds, shift_timestamp_by_seconds};
 pub use presets::load_builtin_presets;
 
@@ -50,8 +52,8 @@ pub(super) fn open_verified_connection(db_path: &Path) -> Result<Connection, Str
     let verify_res = (|| -> Result<(), String> {
         conn.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
             PRAGMA busy_timeout = 5000;
+            PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
             ",
@@ -243,6 +245,29 @@ impl CatalogDb {
 
     pub fn db_path(&self) -> &Path {
         &self.db_path
+    }
+
+    /// Lightweight secondary connection for background workers (`v0.62.0`).
+    /// Sets `busy_timeout = 5000` first and NEVER runs startup recovery, quarantine,
+    /// migrations, or preset seeding so transient `SQLITE_BUSY` can never touch the live DB file.
+    pub fn open_worker(db_path: &Path) -> Result<Self, String> {
+        if !db_path.exists() {
+            return Err(format!("Catalog DB does not exist: {}", db_path.display()));
+        }
+        let conn = Connection::open(db_path)
+            .map_err(|e| format!("Failed to open worker SQLite connection: {}", e))?;
+        conn.execute_batch(
+            "
+            PRAGMA busy_timeout = 5000;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA foreign_keys = ON;
+            ",
+        )
+        .map_err(|e| format!("Failed to configure worker SQLite pragmas: {}", e))?;
+        Ok(Self {
+            db_path: db_path.to_path_buf(),
+            conn: Mutex::new(conn),
+        })
     }
 
     pub fn schema_version(&self) -> Result<i32, String> {

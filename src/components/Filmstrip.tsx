@@ -154,6 +154,7 @@ const FilmstripItem: React.FC<FilmstripItemProps> = React.memo(
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
+            e.stopPropagation();
             selectPhoto(photo.id);
           }
         }}

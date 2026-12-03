@@ -12,7 +12,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// - v5: Deepening Sprint D16 IPTC Metadata (`photos.iptc_json TEXT`)
 /// - v6: Deepening Sprint D18 Smart Photo Stacks (`photos.stack_id TEXT`, `photos.stack_order INTEGER NOT NULL DEFAULT 0` + index)
 /// - v7: Sprint v0.50.0 Soft-Delete for Global Undo (`photos.deleted_at TEXT`)
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+/// - v8: Sprint v0.62.0 Persistent SQLite Analysis Cache (`photo_analysis_cache` for dHash & sensor quality)
+pub const CURRENT_SCHEMA_VERSION: i32 = 8;
 
 /// Reads the current `PRAGMA user_version` from the SQLite connection.
 pub fn get_schema_version(conn: &Connection) -> Result<i32, String> {
@@ -228,6 +229,16 @@ fn ensure_auxiliary_tables(conn: &Connection) -> Result<(), String> {
             naming_template TEXT NOT NULL DEFAULT '{original}_edited',
             watermark_json TEXT,
             created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS photo_analysis_cache (
+            photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+            file_mtime INTEGER NOT NULL,
+            file_size INTEGER NOT NULL,
+            analyzer_version INTEGER NOT NULL,
+            dhash TEXT,
+            assessment_json TEXT,
+            updated_at TEXT NOT NULL
         );
         ",
     )

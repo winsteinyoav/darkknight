@@ -6,7 +6,6 @@ use crate::imaging::exposure_analysis::{
 };
 use crate::imaging::focus_analysis::{compute_focus_analysis_with_tiles, FocusAnalysis};
 
-const IMMERKAER_SCALE: f64 = 0.208_885_689_552_583_37; // sqrt(pi / 2) / 6
 const INV_255: f64 = 1.0 / 255.0;
 
 mod serde_u32_256 {
@@ -82,6 +81,10 @@ pub struct PhotoMetrics {
     pub p95: f64,
     pub p99: f64,
     pub estimated_noise_raw: f64,
+    #[serde(default)]
+    pub estimated_chroma_noise: f64,
+    #[serde(default)]
+    pub noise_confidence: f64,
     pub warm_fraction: f64,
     pub skin_fraction: f64,
     pub sky_fraction: f64,
@@ -110,27 +113,182 @@ fn find_bin_percentile(bins: &[u32; 256], total: u64, frac: f64) -> f64 {
     f64::from(u8::from(total > 0))
 }
 
-fn estimate_noise_immerkaer(g: &[f32], aw: usize, ah: usize) -> f64 {
-    let (mut acc, mut cnt) = ([0.0_f64; 3], [0usize; 3]);
-    for y in 1..ah.saturating_sub(1) {
-        let p = &g[(y - 1) * aw..];
-        let (u, r, d) = (p, &p[aw..], &p[2 * aw..]);
-        for x in 1..aw.saturating_sub(1) {
-            let grad = (r[x + 1] - r[x - 1]).abs() + (d[x] - u[x]).abs();
-            let c = u[x - 1] + u[x + 1] + d[x - 1] + d[x + 1];
-            let e = u[x] + d[x] + r[x - 1] + r[x + 1];
-            let b = usize::from(grad >= 0.10) + usize::from(grad >= 0.25);
-            acc[b] += (4.0 * r[x] - 2.0 * e + c).abs() as f64;
-            cnt[b] += 1;
+/// Native 1:1 multi-tile smooth-patch `(Y + 2px-stride Cb/Cr)` MAD noise estimator (`v0.62.0`).
+/// Samples up to 64 native `32×32` tiles directly from full-res `raw` RGB (zero decimation aliasing!),
+/// rejects textured pixels with a strict `||` flat-gradient gate, and takes the 20th-percentile
+/// smoothest tile so sharp foliage, grass, and fur at ISO 100 never masquerade as sensor noise.
+fn estimate_native_smooth_patch_noise(raw: &[u8], w: usize, h: usize) -> (f64, f64, f64) {
+    const MAD_TO_SIGMA: f64 = 1.4826 / 6.0;
+    const TILE_GRID: usize = 8;
+    const TILE_SZ: usize = 32;
+
+    if w < 6 || h < 6 || raw.len() < w * h * 3 {
+        return (0.0, 0.0, 0.0);
+    }
+
+    let tw = TILE_SZ.min(w);
+    let th = TILE_SZ.min(h);
+    let gx_cnt = if w >= TILE_SZ * 2 {
+        TILE_GRID.min(w / TILE_SZ)
+    } else {
+        1
+    };
+    let gy_cnt = if h >= TILE_SZ * 2 {
+        TILE_GRID.min(h / TILE_SZ)
+    } else {
+        1
+    };
+
+    let mut tile_y = vec![0.0_f32; tw * th];
+    let mut tile_cb = vec![0.0_f32; tw * th];
+    let mut tile_cr = vec![0.0_f32; tw * th];
+    let mut tile_yb = vec![0.0_f32; tw * th];
+    let mut ry_vals = Vec::with_capacity(tw * th);
+    let mut rc_vals = Vec::with_capacity(tw * th);
+    let mut valid_tiles: Vec<(f64, f64)> = Vec::with_capacity(gx_cnt * gy_cnt);
+
+    for gy in 0..gy_cnt {
+        let y0 = if gy_cnt == 1 {
+            0
+        } else {
+            ((gy * (h - th)) / (gy_cnt - 1)).min(h - th)
+        };
+        for gx in 0..gx_cnt {
+            let x0 = if gx_cnt == 1 {
+                0
+            } else {
+                ((gx * (w - tw)) / (gx_cnt - 1)).min(w - tw)
+            };
+
+            for dy in 0..th {
+                let row_src = (y0 + dy) * w + x0;
+                let row_dst = dy * tw;
+                for dx in 0..tw {
+                    let o = (row_src + dx) * 3;
+                    let r = raw[o] as f32 * (INV_255 as f32);
+                    let g = raw[o + 1] as f32 * (INV_255 as f32);
+                    let b = raw[o + 2] as f32 * (INV_255 as f32);
+                    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    tile_y[row_dst + dx] = y;
+                    tile_cb[row_dst + dx] = (b - y) * 0.5389;
+                    tile_cr[row_dst + dx] = (r - y) * 0.6350;
+                }
+            }
+
+            // 3x3 box-smoothed luma for rejecting structured micro-texture
+            for dy in 1..th.saturating_sub(1) {
+                let (u, m, d) = ((dy - 1) * tw, dy * tw, (dy + 1) * tw);
+                for dx in 1..tw.saturating_sub(1) {
+                    let s = tile_y[u + dx - 1]
+                        + tile_y[u + dx]
+                        + tile_y[u + dx + 1]
+                        + tile_y[m + dx - 1]
+                        + tile_y[m + dx]
+                        + tile_y[m + dx + 1]
+                        + tile_y[d + dx - 1]
+                        + tile_y[d + dx]
+                        + tile_y[d + dx + 1];
+                    tile_yb[m + dx] = s * (1.0 / 9.0);
+                }
+            }
+
+            ry_vals.clear();
+            rc_vals.clear();
+            for dy in 2..th.saturating_sub(2) {
+                let (u2, u1, m, d1, d2) = (
+                    (dy - 2) * tw,
+                    (dy - 1) * tw,
+                    dy * tw,
+                    (dy + 1) * tw,
+                    (dy + 2) * tw,
+                );
+                for dx in 2..tw.saturating_sub(2) {
+                    let yc = tile_y[m + dx];
+                    if yc <= 0.03 || yc >= 0.97 {
+                        continue;
+                    }
+                    let y_l = tile_y[m + dx - 1];
+                    let y_r = tile_y[m + dx + 1];
+                    let y_u = tile_y[u1 + dx];
+                    let y_d = tile_y[d1 + dx];
+                    if y_l <= 0.03
+                        || y_l >= 0.97
+                        || y_r <= 0.03
+                        || y_r >= 0.97
+                        || y_u <= 0.03
+                        || y_u >= 0.97
+                        || y_d <= 0.03
+                        || y_d >= 0.97
+                    {
+                        continue;
+                    }
+                    // Strict `||` flatness gate: reject BOTH sharp 1-px edges AND micro-texture
+                    let g_o = (y_r - y_l).abs() + (y_d - y_u).abs();
+                    let g_b = (tile_yb[m + dx + 1] - tile_yb[m + dx - 1]).abs()
+                        + (tile_yb[d1 + dx] - tile_yb[u1 + dx]).abs();
+                    if g_o >= 0.08 || g_b >= 0.035 {
+                        continue;
+                    }
+
+                    // 1-px Immerkaer luma residual
+                    let c_y = tile_y[u1 + dx - 1]
+                        + tile_y[u1 + dx + 1]
+                        + tile_y[d1 + dx - 1]
+                        + tile_y[d1 + dx + 1];
+                    let e_y = y_u + y_d + y_l + y_r;
+                    let ry = (4.0 * yc - 2.0 * e_y + c_y).abs() as f64;
+                    ry_vals.push(ry);
+
+                    // 2-px stride Immerkaer chroma residual (crosses JPEG 4:2:0/4:2:2 chroma blocks!)
+                    let cb_c = tile_cb[m + dx];
+                    let cb_e = tile_cb[u2 + dx]
+                        + tile_cb[d2 + dx]
+                        + tile_cb[m + dx - 2]
+                        + tile_cb[m + dx + 2];
+                    let cb_k = tile_cb[u2 + dx - 2]
+                        + tile_cb[u2 + dx + 2]
+                        + tile_cb[d2 + dx - 2]
+                        + tile_cb[d2 + dx + 2];
+                    let cr_c = tile_cr[m + dx];
+                    let cr_e = tile_cr[u2 + dx]
+                        + tile_cr[d2 + dx]
+                        + tile_cr[m + dx - 2]
+                        + tile_cr[m + dx + 2];
+                    let cr_k = tile_cr[u2 + dx - 2]
+                        + tile_cr[u2 + dx + 2]
+                        + tile_cr[d2 + dx - 2]
+                        + tile_cr[d2 + dx + 2];
+                    let rc = 0.5
+                        * ((4.0 * cb_c - 2.0 * cb_e + cb_k).abs() as f64
+                            + (4.0 * cr_c - 2.0 * cr_e + cr_k).abs() as f64);
+                    rc_vals.push(rc);
+                }
+            }
+
+            let min_flat = if tw >= 24 && th >= 24 { 40 } else { 8 };
+            if ry_vals.len() >= min_flat {
+                ry_vals.sort_by(|a, b| a.total_cmp(b));
+                rc_vals.sort_by(|a, b| a.total_cmp(b));
+                let sy = ry_vals[ry_vals.len() / 2] * MAD_TO_SIGMA;
+                let sc = rc_vals[rc_vals.len() / 2] * MAD_TO_SIGMA;
+                valid_tiles.push((sy, sc));
+            }
         }
     }
-    let all_n = cnt[0] + cnt[1] + cnt[2];
-    let mean = match () {
-        _ if (cnt[0] as f64) >= (all_n as f64 * 0.04).max(8.0) => acc[0] / cnt[0] as f64,
-        _ if cnt[0] + cnt[1] > 0 => (acc[0] + acc[1]) / (cnt[0] + cnt[1]) as f64,
-        _ => (acc[0] + acc[1] + acc[2]) / all_n.max(1) as f64,
-    };
-    IMMERKAER_SCALE * mean
+
+    if valid_tiles.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut y_tiles: Vec<f64> = valid_tiles.iter().map(|t| t.0).collect();
+    let mut c_tiles: Vec<f64> = valid_tiles.iter().map(|t| t.1).collect();
+    y_tiles.sort_by(|a, b| a.total_cmp(b));
+    c_tiles.sort_by(|a, b| a.total_cmp(b));
+    let p20 = ((y_tiles.len() - 1) * 20) / 100;
+    let sigma_y = y_tiles[p20];
+    let sigma_c = c_tiles[p20];
+    let expected_min_smooth = ((gx_cnt * gy_cnt) as f64 * 0.125).clamp(1.0, 8.0);
+    let conf = (valid_tiles.len() as f64 / expected_min_smooth).clamp(0.0, 1.0);
+    (sigma_y, sigma_c, conf)
 }
 
 fn classify_scene(
@@ -185,6 +343,8 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
         p95: 0.95,
         p99: 1.0,
         estimated_noise_raw: 0.0,
+        estimated_chroma_noise: 0.0,
+        noise_confidence: 0.0,
         warm_fraction: 0.0,
         skin_fraction: 0.0,
         sky_fraction: 0.0,
@@ -221,7 +381,7 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
     let (aw, ah) = (wu.div_ceil(sx).max(1), hu.div_ceil(sy).max(1));
     let (total, stride) = (aw * ah, if aw * ah > 4800 { 4 } else { 1 });
     let mut samples = Vec::with_capacity(total.div_ceil(stride));
-    let (mut grid, mut sat_bins) = (vec![0.0_f32; total], [0u32; 256]);
+    let mut sat_bins = [0u32; 256];
     let (mut sum_sat, mut hi_g, mut warm_c, mut skin_c) = (0.0, 0u64, 0u64, 0u64);
     let (mut sky_c, mut upper_c, mut day_sky_c, mut sun_fol_c) = (0u64, 0u64, 0u64, 0u64);
     let (mut sum6, mut all6, mut neu) = ([0.0; 3], [0.0; 3], [0.0; 3]);
@@ -235,7 +395,6 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
             let o = (row + (ax * sx).min(wu - 1)) * 3;
             let [r, g, b] = [raw[o], raw[o + 1], raw[o + 2]].map(|v| v as f64 * INV_255);
             let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            grid[idx] = lum as f32;
             if idx % stride == 0 {
                 samples.push([r as f32, g as f32, b as f32]);
             }
@@ -278,8 +437,12 @@ pub(crate) fn analyze_rgb_with_samples(img: &RgbImage) -> (PhotoMetrics, RgbSamp
         }
     }
 
-    m.estimated_noise_raw = estimate_noise_immerkaer(&grid, aw, ah);
-    m.noise_level = (100.0 * (1.0 - (-m.estimated_noise_raw / 0.05).exp())).clamp(0.0, 100.0);
+    let (sigma_y, sigma_c, noise_conf) = estimate_native_smooth_patch_noise(raw, wu, hu);
+    m.estimated_noise_raw = sigma_y;
+    m.estimated_chroma_noise = sigma_c;
+    m.noise_confidence = noise_conf;
+    let combined_noise = 0.55 * sigma_y + 0.45 * (sigma_c * 1.8);
+    m.noise_level = (100.0 * (1.0 - (-combined_noise / 0.05).exp())).clamp(0.0, 100.0);
     let denom = if sog_c > 0 { sog_c } else { total } as f64;
     let use_neu = (neu_c as f64 / total as f64) >= 0.05;
     for c in 0..3 {

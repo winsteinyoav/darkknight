@@ -103,7 +103,7 @@ export const DuplicateGroupCard: React.FC<DuplicateGroupCardProps> = React.memo(
               className="dk-btn dk-btn-secondary dup-fs-launch-btn"
               disabled={isBusy}
               onClick={() => onOpenFullscreen(groupIdx, 0)}
-              title="Open Fullscreen Nitpick & Select Browser for this group"
+              title="Open Fullscreen Review & 2-Up Compare for this group"
             >
               <Maximize2 size={12} />
               <span>Fullscreen Review</span>
@@ -133,7 +133,9 @@ export const DuplicateGroupCard: React.FC<DuplicateGroupCardProps> = React.memo(
             const ass = assessmentById.get(pid);
             const score = ass?.qualityScore ?? 0;
             const decision = getDecision(group, pid, pIdx);
-            const visibleTags = (ass?.tags ?? []).slice(0, 3);
+            // Calm v0.62.0: show at most 2 high-confidence pills (silence on clean siblings)
+            const visibleTags = (ass?.tags ?? []).slice(0, 2);
+            const relNote = ass?.relativeNote ?? null;
             return (
               <div
                 key={pid}
@@ -145,7 +147,7 @@ export const DuplicateGroupCard: React.FC<DuplicateGroupCardProps> = React.memo(
                 <div
                   className="dup-tile-thumb-wrap dup-tile-clickable"
                   onClick={() => onOpenFullscreen(groupIdx, pIdx)}
-                  title="Click to inspect fullscreen at 1:1 / 2:1"
+                  title="Click to inspect fullscreen at 1:1 / 2:1 or 2-Up Compare"
                 >
                   <DuplicateTileThumb
                     photoId={pid}
@@ -157,7 +159,7 @@ export const DuplicateGroupCard: React.FC<DuplicateGroupCardProps> = React.memo(
                     className={`dup-score-pill tabular-nums ${qualityToneClass(score)}`}
                     title={
                       ass
-                        ? `Quality ${score}% (Sharp ${ass.sharpnessScore} · Exp ${ass.exposureScore} · Clean ${ass.noiseScore})`
+                        ? `Quality ${score}% (Sharp ${ass.sharpnessScore} · Exp ${ass.exposureScore} · Clean ${ass.noiseScore}${ass.sensorVerified ? " · 14-bit RAW verified" : ""})`
                         : undefined
                     }
                   >
@@ -171,7 +173,7 @@ export const DuplicateGroupCard: React.FC<DuplicateGroupCardProps> = React.memo(
                       e.stopPropagation();
                       onCycleDecision(group, pid, pIdx);
                     }}
-                    title="Click to cycle Keep / Throw / Undecided"
+                    title="Click to cycle Keep / Throw / Skip"
                   >
                     {decision === "keep" ? (
                       <>
@@ -205,9 +207,16 @@ export const DuplicateGroupCard: React.FC<DuplicateGroupCardProps> = React.memo(
                   )}
                 </div>
                 <div className="dup-tile-footer">
-                  <span className="dup-tile-name truncate" title={photo?.fileName ?? pid}>
-                    {photo?.fileName ?? pid}
-                  </span>
+                  <div className="dup-tile-meta-col">
+                    <span className="dup-tile-name truncate" title={photo?.fileName ?? pid}>
+                      {photo?.fileName ?? pid}
+                    </span>
+                    {relNote && (
+                      <span className="dup-tile-rel-note" title={relNote}>
+                        {relNote}
+                      </span>
+                    )}
+                  </div>
                   <div className="dup-tile-quick-btns">
                     <button
                       type="button"

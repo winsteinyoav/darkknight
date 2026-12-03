@@ -21,6 +21,7 @@ import type { D14ExportColorSpace } from "./components/ExportPresetsBar";
 import type { ExportBorderOptionsLocal } from "./components/ExportBorderSection";
 import type { BatchExportOptions, ExportOptions } from "./types/darkknight";
 import { Toast } from "./components/Toast";
+import { CacheStatusIndicator } from "./components/CacheStatusIndicator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useKeyboardShortcuts } from "./components/KeyboardShortcuts";
 import { getBackend } from "./services/backend";
@@ -446,6 +447,7 @@ const DarkKnightWorkspace: React.FC = () => {
       <ExportModalHost />
       <SuperResolutionModalHost />
       <LazyDialogsHost />
+      <CacheStatusIndicator />
       <Toast />
     </div>
   );

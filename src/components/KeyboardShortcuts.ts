@@ -57,8 +57,8 @@ export function useKeyboardShortcuts(): void {
           return;
         }
         if (ctx.duplicateModalOpen) {
-          e.preventDefault();
-          ctx.closeDuplicateModal();
+          // DuplicateReviewModal & DuplicateFullscreenReview own Escape cleanly
+          // (so Esc exits Fullscreen -> Summary and respects the unapplied-decisions guard).
           return;
         }
         if (ctx.contactSheetModalOpen) {

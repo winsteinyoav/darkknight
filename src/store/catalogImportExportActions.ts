@@ -75,6 +75,9 @@ export function createCatalogImportExportActions(
       const folder = await backend.pickImportFolder();
       if (!folder) return;
       const res = await backend.importFolder(folder);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("dk-cache-poll"));
+      }
       await Promise.all([
         refreshCatalog(filtersRef.current, res.photos[0]?.id),
         refreshKeywords(),

@@ -11,6 +11,9 @@ export const TopBar: React.FC = () => {
     isDesktop,
     activeModule,
     lightsOutMode,
+    duplicateModalOpen,
+    exportModalOpen,
+    enhanceModalOpen,
     setActiveModule,
     cycleLightsOut,
     openExportModal,
@@ -27,6 +30,7 @@ export const TopBar: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (duplicateModalOpen || exportModalOpen || enhanceModalOpen) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -34,7 +38,7 @@ export const TopBar: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [duplicateModalOpen, exportModalOpen, enhanceModalOpen]);
 
   const handleImportClick = () => {
     if (isDesktop) {
