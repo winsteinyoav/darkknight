@@ -1,6 +1,6 @@
 [package]
 name = "darkknight"
-version = "0.62.1"
+version = "0.63.0"
 description = "DarkKnight — Non-destructive desktop darkroom photo editor and Rust catalog SDK"
 authors = ["DarkKnight Team"]
 edition = "2021"
@@ -41,9 +41,11 @@ chrono = { version = "0.4", features = ["serde"] }
 walkdir = "2"
 base64 = "0.22"
 rayon = "1.10"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 
 [dev-dependencies]
-sha2 = "0.10"
 tempfile = "3"
 
 # Fast dev & test profiles: compile heavy third-party imaging/RAW/SQLite crates

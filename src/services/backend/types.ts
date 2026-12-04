@@ -129,6 +129,29 @@ export interface BackendService {
   mergeHdrBracket(photoIds: string[], align?: boolean): Promise<PhotoRecord>;
   // v0.62.0: Live post-import background SQLite cache progress
   getBackgroundCacheStatus?: () => Promise<import("../../types/ipc").BackgroundCacheStatus>;
+  // v0.63.0: Google Drive Negative Vault & 1-Click Publish to Google Photos
+  getCloudSettings?: () => Promise<import("../../types/ipc").CloudVaultSettings>;
+  saveCloudSettings?: (
+    settings: import("../../types/ipc").CloudVaultSettings
+  ) => Promise<import("../../types/ipc").CloudVaultSettings>;
+  listPhotoPublishStates?: () => Promise<import("../../types/ipc").PhotoPublishStatusItem[]>;
+  getGooglePhotosAuthStatus?: () => Promise<import("../../types/ipc").GooglePhotosAuthStatus>;
+  saveGooglePhotosCredentials?: (
+    clientId: string,
+    clientSecret?: string | null
+  ) => Promise<import("../../types/ipc").GooglePhotosAuthStatus>;
+  connectGooglePhotos?: (
+    clientId: string,
+    clientSecret?: string | null
+  ) => Promise<import("../../types/ipc").GooglePhotosAuthStatus>;
+  disconnectGooglePhotos?: () => Promise<import("../../types/ipc").GooglePhotosAuthStatus>;
+  publishPhotosToGooglePhotos?: (
+    options: import("../../types/ipc").GooglePhotosPublishOptions
+  ) => Promise<import("../../types/ipc").GooglePhotosPublishResult>;
+  syncDriveVaultFolder?: () => Promise<ImportFolderResult>;
+  relinkExportedFile?: (filePath: string) => Promise<import("../../types/ipc").SmartRelinkResult>;
+  pickRelinkFile?: () => Promise<string | null>;
+  openGoogleUrl?: (url: string) => Promise<void>;
 }
 
 export interface BrowserBackendOptions {

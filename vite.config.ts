@@ -56,6 +56,8 @@ const MODAL_STUDIO_COMPONENTS = [
   "/src/components/ExportWatermarkSection.tsx",
   "/src/components/ExportWatermarkControls.tsx",
   "/src/components/ExportPresetsBar.tsx",
+  "/src/components/GooglePhotosPublishModal.tsx",
+  "/src/components/GooglePhotosSetupTab.tsx",
 ];
 
 export default defineConfig({

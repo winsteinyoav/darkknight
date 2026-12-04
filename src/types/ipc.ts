@@ -355,3 +355,78 @@ export interface AutoStackResult {
   photosStacked: number;
   photos: PhotoRecord[];
 }
+
+// --- Sprint v0.63.0: Google Drive Negative Vault & 1-Click Publish to Google Photos ---
+
+export interface CloudVaultSettings {
+  vaultFolder: string | null;
+  autoSyncVaultOnStartup: boolean;
+  autoWriteXmpOnPublish: boolean;
+  googleClientId: string | null;
+  defaultAlbumTitle: string | null;
+  defaultPublishFormat: string;
+}
+
+export interface GooglePhotosAuthStatus {
+  connected: boolean;
+  hasClientConfig: boolean;
+  clientId: string | null;
+  scopes: string[];
+  tokenStorage: string;
+}
+
+export interface PhotoPublishStatusItem {
+  photoId: string;
+  provider: string;
+  mediaItemId: string;
+  productUrl: string;
+  albumId: string | null;
+  albumTitle: string | null;
+  publishedFormat: string;
+  editHash: string;
+  masterUid: string;
+  publishedAt: string;
+  prevProductUrl: string | null;
+  isModified: boolean;
+}
+
+export interface GooglePhotosPublishOptions {
+  photoIds: string[];
+  format?: ExportFormat | null;
+  quality?: number | null;
+  albumTitle?: string | null;
+  writeXmpSidecars?: boolean | null;
+  skipUnchanged?: boolean | null;
+}
+
+export interface GooglePhotosPublishItemResult {
+  photoId: string;
+  fileName: string;
+  ok: boolean;
+  skipped: boolean;
+  mediaItemId: string | null;
+  productUrl: string | null;
+  prevProductUrl: string | null;
+  xmpWritten: boolean;
+  error: string | null;
+}
+
+export interface GooglePhotosPublishResult {
+  totalCount: number;
+  publishedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  albumId: string | null;
+  albumTitle: string | null;
+  albumUrl: string | null;
+  items: GooglePhotosPublishItemResult[];
+}
+
+export interface SmartRelinkResult {
+  matched: boolean;
+  matchedPhotoId: string | null;
+  matchedFileName: string | null;
+  matchedIsRaw: boolean;
+  matchTier: "provenance_uid" | "exif_metadata" | "perceptual_dhash" | "none" | string;
+  detail: string;
+}

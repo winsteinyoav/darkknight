@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   CalendarClock,
+  CloudUpload,
   CopyCheck,
   Download,
   FolderPlus,
@@ -34,6 +35,7 @@ export interface CommandPaletteModalProps {
   onClose: () => void;
   onImport: () => void;
   onExport: () => void;
+  onOpenGooglePhotos?: () => void;
   onOpenDuplicates: () => void;
   onOpenDateShift: () => void;
   onOpenContactSheet: () => void;
@@ -52,6 +54,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onClose,
   onImport,
   onExport,
+  onOpenGooglePhotos,
   onOpenDuplicates,
   onOpenDateShift,
   onOpenContactSheet,
@@ -75,6 +78,21 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const actions = useMemo<CommandPaletteAction[]>(
     () => [
+      ...(onOpenGooglePhotos
+        ? [
+            {
+              id: "google-photos-publish",
+              testId: "btn-open-google-photos-publish",
+              label: "Publish to Google Photos & Drive Vault",
+              subtitle:
+                "Publish Ultra HDR keepers to Google Photos, sync Drive Vault, or Smart Relink",
+              keywords:
+                "google photos drive vault image.canon publish upload ultrahdr cloud relink xmp",
+              icon: <CloudUpload size={14} />,
+              run: onOpenGooglePhotos,
+            },
+          ]
+        : []),
       {
         id: "duplicates",
         testId: "btn-open-duplicate-review",
@@ -189,6 +207,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onOpenContactSheet,
       onOpenDateShift,
       onOpenDuplicates,
+      onOpenGooglePhotos,
       onOpenShortcuts,
     ]
   );

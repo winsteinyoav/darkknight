@@ -1,6 +1,7 @@
 mod common;
 
 mod catalog;
+mod cloud;
 mod denoise_superres;
 mod develop;
 mod export;

@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import {
   ArrowUpToLine,
+  Cloud,
   Flag as FlagIcon,
   Layers,
   Star,
@@ -35,6 +36,7 @@ export interface PhotoGridCardProps {
   isStackExpanded?: boolean;
   onToggleStackExpanded?: (stackId: string) => void;
   onPromoteToTopOfStack?: (photoId: string) => void;
+  publishStatus?: "published" | "modified" | null;
 }
 
 export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
@@ -53,6 +55,7 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
     isStackExpanded = false,
     onToggleStackExpanded,
     onPromoteToTopOfStack,
+    publishStatus = null,
   }) => {
     const cache = useMediaCache();
     const thumb = usePhotoThumbnail(photo.id, cache);
@@ -159,6 +162,23 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
               title={`Virtual Copy: ${photo.copyName ?? "Copy"}`}
             >
               VC
+            </span>
+          )}
+
+          {publishStatus && (
+            <span
+              className={`photo-card-publish-badge ${
+                publishStatus === "modified" ? "is-modified" : ""
+              }`}
+              data-testid={`publish-badge-${photo.id}`}
+              data-publish-state={publishStatus}
+              title={
+                publishStatus === "modified"
+                  ? "Published to Google Photos (modified locally — re-publish to update)"
+                  : "Published to Google Photos (up to date)"
+              }
+            >
+              <Cloud size={12} />
             </span>
           )}
 

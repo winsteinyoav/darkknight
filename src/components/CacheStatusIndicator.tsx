@@ -55,7 +55,8 @@ export const CacheStatusIndicator: React.FC = () => {
           timerId = window.setTimeout(() => void poll(), 350);
         } else if (wasActiveRef.current && status.total > 0) {
           wasActiveRef.current = false;
-          setRecentDoneText(`Cached ${status.completed} / ${status.total}`);
+          const doneVerb = status.label === "Published" ? "Published" : "Cached";
+          setRecentDoneText(`${doneVerb} ${status.completed} / ${status.total}`);
           if (doneTimerRef.current !== null) window.clearTimeout(doneTimerRef.current);
           doneTimerRef.current = window.setTimeout(() => {
             setRecentDoneText(null);
@@ -129,7 +130,11 @@ export const CacheStatusIndicator: React.FC = () => {
       Math.min(100, Math.round((bgStatus.completed / bgStatus.total) * 100))
     );
     const shortLabel =
-      bgStatus.label === "Analyzing bursts" ? "Analyzing" : "Caching";
+      bgStatus.label === "Analyzing bursts"
+        ? "Analyzing"
+        : bgStatus.label === "Publishing"
+          ? "Publishing"
+          : "Caching";
     return (
       <div
         className="dk-cache-status-pill"

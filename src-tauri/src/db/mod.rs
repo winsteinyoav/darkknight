@@ -5,6 +5,7 @@ mod datetime;
 mod photos;
 mod photos_batch;
 mod presets;
+mod publish_state;
 mod studio;
 
 use std::fs;
@@ -21,6 +22,7 @@ use crate::models::{ColorLabel, EditSettings, ExifData, Flag, IptcMetadata, Phot
 pub use analysis_cache::{file_mtime_and_size, CachedPhotoAnalysis, CULL_ANALYZER_VERSION};
 pub use datetime::{parse_timestamp_epoch_seconds, shift_timestamp_by_seconds};
 pub use presets::load_builtin_presets;
+pub use publish_state::{CloudVaultSettings, PhotoPublishRecord};
 
 pub(super) const PHOTO_SELECT_COLS: &str =
     "id, file_path, file_name, folder_path, width, height, file_size, format, \

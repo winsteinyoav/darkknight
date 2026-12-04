@@ -31,6 +31,7 @@ import "./styles/sprint24-facets-gamut.css";
 import "./styles/duplicateCulling.css";
 import "./styles/duplicateFullscreen.css";
 import "./styles/obsidianBorderless.css";
+import "./styles/googlePhotosPublish.css";
 import { App } from "./App";
 
 if (

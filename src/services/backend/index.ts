@@ -16,6 +16,7 @@ import {
 } from "./browserSuperRes";
 import { createBrowserBackendState } from "./browserState";
 import { createBrowserStudioMethods } from "./browserStudio";
+import { createBrowserCloudMethods } from "./cloudMethods";
 import {
   BUILTIN_SMART_COLLECTIONS,
   BUILTIN_SMART_COLLECTION_IDS,
@@ -85,6 +86,7 @@ export function createBrowserBackend(
   return {
     ...createBrowserCatalogMethods(state),
     ...createBrowserStudioMethods(state),
+    ...createBrowserCloudMethods(state),
   };
 }
 

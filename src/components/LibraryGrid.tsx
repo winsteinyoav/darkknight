@@ -3,6 +3,7 @@ import { FolderPlus, Upload } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
 import type { PhotoWithStack } from "../store/storeTypes";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
+import { useCloudPublish } from "../store/CloudPublishContext";
 import { PhotoGridCard } from "./PhotoGridCard";
 
 interface GridDisplayItem {
@@ -193,6 +194,7 @@ export function computeGridVirtualWindow(params: {
 
 export const LibraryGrid: React.FC = () => {
   const { thumbSize, isDesktop, setGridColumnCount, setLibraryView } = useUi();
+  const { publishStatesById } = useCloudPublish();
   const {
     isLoading,
     allPhotos,
@@ -531,6 +533,13 @@ export const LibraryGrid: React.FC = () => {
             isStackExpanded={item.isStackExpanded}
             onToggleStackExpanded={toggleStackExpanded}
             onPromoteToTopOfStack={(id) => void promoteToTopOfStack(id)}
+            publishStatus={
+              publishStatesById[item.photo.id]
+                ? publishStatesById[item.photo.id].isModified
+                  ? "modified"
+                  : "published"
+                : null
+            }
           />
         ))}
       </div>

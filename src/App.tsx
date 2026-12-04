@@ -7,6 +7,7 @@ import {
   useMediaCache,
   useUi,
 } from "./store/useDarkKnightStore";
+import { CloudPublishProvider, useCloudPublish } from "./store/CloudPublishContext";
 import { usePhotoPreview } from "./services/mediaCache";
 import { TopBar } from "./components/TopBar";
 import { FilterBar } from "./components/FilterBar";
@@ -80,6 +81,11 @@ const LazyContactSheetModal = lazy(() =>
 const LazyDateTimeShiftModal = lazy(() =>
   import("./components/DateTimeShiftModal").then((m) => ({
     default: m.DateTimeShiftModal,
+  }))
+);
+const LazyGooglePhotosPublishModal = lazy(() =>
+  import("./components/GooglePhotosPublishModal").then((m) => ({
+    default: m.GooglePhotosPublishModal,
   }))
 );
 
@@ -315,7 +321,24 @@ const LazyDialogsHost: React.FC = () => {
           <LazyShortcutsModal />
         </Suspense>
       )}
+      <GooglePhotosPublishModalHost />
     </>
+  );
+};
+
+const GooglePhotosPublishModalHost: React.FC = () => {
+  const { publishModalOpen, closePublishModal } = useCloudPublish();
+  if (!publishModalOpen) return null;
+  return (
+    <ErrorBoundary
+      panelName="Google Photos Publish Modal"
+      resetKey={publishModalOpen ? "open" : "closed"}
+      onReset={closePublishModal}
+    >
+      <Suspense fallback={null}>
+        <LazyGooglePhotosPublishModal />
+      </Suspense>
+    </ErrorBoundary>
   );
 };
 
@@ -456,7 +479,9 @@ const DarkKnightWorkspace: React.FC = () => {
 export const App: React.FC = () => {
   return (
     <DarkKnightProvider>
-      <DarkKnightWorkspace />
+      <CloudPublishProvider>
+        <DarkKnightWorkspace />
+      </CloudPublishProvider>
     </DarkKnightProvider>
   );
 };

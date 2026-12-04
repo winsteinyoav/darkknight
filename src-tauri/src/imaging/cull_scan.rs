@@ -95,6 +95,11 @@ fn set_scan_progress(active: bool, completed: usize, total: usize, label: &str) 
     }
 }
 
+/// Public progress hook so cloud publish / vault sync operations drive the same calm bottom pill.
+pub fn set_background_progress(active: bool, completed: usize, total: usize, label: &str) {
+    set_scan_progress(active, completed, total, label);
+}
+
 fn open_cull_analysis_image(src: &Path, cache_dir: &Path, photo_id: &str) -> Option<DynamicImage> {
     let (prev_jpg, prev_png) = crate::imaging::cache::preview_cache_paths(cache_dir, photo_id);
     if is_cache_entry_fresh(&prev_jpg, src) {

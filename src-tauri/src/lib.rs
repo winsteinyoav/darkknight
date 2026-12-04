@@ -1,3 +1,4 @@
+pub mod cloud;
 pub mod commands;
 pub mod db;
 pub mod imaging;
@@ -281,6 +282,17 @@ pub fn run() {
             commands::stack_photos,
             commands::unstack_photos,
             commands::auto_stack_by_capture_time,
+            commands::get_cloud_settings,
+            commands::save_cloud_settings,
+            commands::list_photo_publish_states,
+            commands::get_google_photos_auth_status,
+            commands::save_google_photos_credentials,
+            commands::connect_google_photos,
+            commands::disconnect_google_photos,
+            commands::publish_photos_to_google_photos,
+            commands::sync_drive_vault_folder,
+            commands::relink_exported_file,
+            commands::open_google_url,
             merge_hdr_bracket,
         ])
         .build(tauri::generate_context!())

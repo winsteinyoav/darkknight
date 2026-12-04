@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Aperture, Download, FolderPlus, MoreHorizontal } from "lucide-react";
+import { Aperture, CloudUpload, Download, FolderPlus, MoreHorizontal } from "lucide-react";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
+import { useCloudPublish } from "../store/CloudPublishContext";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import pkg from "../../package.json";
 
@@ -25,12 +26,13 @@ export const TopBar: React.FC = () => {
   } = useUi();
   const { selectedPhotoId, importFolderFlow, importBrowserFiles } =
     useCatalog();
+  const { publishModalOpen, openPublishModal } = useCloudPublish();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (duplicateModalOpen || exportModalOpen || enhanceModalOpen) return;
+      if (duplicateModalOpen || exportModalOpen || enhanceModalOpen || publishModalOpen) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -38,7 +40,7 @@ export const TopBar: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [duplicateModalOpen, exportModalOpen, enhanceModalOpen]);
+  }, [duplicateModalOpen, exportModalOpen, enhanceModalOpen, publishModalOpen]);
 
   const handleImportClick = () => {
     if (isDesktop) {
@@ -112,6 +114,16 @@ export const TopBar: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="btn-open-publish"
+            className="dk-btn dk-btn-secondary"
+            onClick={openPublishModal}
+            title="Publish to Google Photos & Google Drive Vault"
+          >
+            <CloudUpload size={14} />
+            <span className="top-bar-btn-label">Publish</span>
+          </button>
+          <button
+            type="button"
             data-testid="btn-open-export"
             className="dk-btn dk-btn-primary"
             disabled={!selectedPhotoId}
@@ -144,6 +156,7 @@ export const TopBar: React.FC = () => {
         onClose={() => setPaletteOpen(false)}
         onImport={handleImportClick}
         onExport={openExportModal}
+        onOpenGooglePhotos={openPublishModal}
         onOpenDuplicates={openDuplicateModal}
         onOpenDateShift={openDateShiftModal}
         onOpenContactSheet={openContactSheetModal}

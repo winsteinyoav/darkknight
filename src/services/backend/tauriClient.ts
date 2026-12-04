@@ -17,6 +17,7 @@ import {
   normalizeIptcMetadata,
 } from "../../types/darkknight";
 import { applyFilterAndSort } from "./browserCatalog";
+import { createTauriCloudMethods } from "./cloudMethods";
 import { createTauriClientStudioMethods } from "./tauriClientStudio";
 import {
   BackendService,
@@ -415,5 +416,6 @@ export function createTauriClient(
         "get_background_cache_status"
       );
     },
+    ...createTauriCloudMethods(invokeCmd),
   };
 }

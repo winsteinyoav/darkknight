@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod cloud;
 pub mod develop;
 pub mod export;
 pub mod studio;
@@ -18,6 +19,8 @@ use crate::models::PhotoRecord;
 
 #[cfg(feature = "desktop")]
 pub use catalog::*;
+#[cfg(feature = "desktop")]
+pub use cloud::*;
 #[cfg(feature = "desktop")]
 pub use develop::*;
 #[cfg(feature = "desktop")]

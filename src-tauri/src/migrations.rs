@@ -13,7 +13,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// - v6: Deepening Sprint D18 Smart Photo Stacks (`photos.stack_id TEXT`, `photos.stack_order INTEGER NOT NULL DEFAULT 0` + index)
 /// - v7: Sprint v0.50.0 Soft-Delete for Global Undo (`photos.deleted_at TEXT`)
 /// - v8: Sprint v0.62.0 Persistent SQLite Analysis Cache (`photo_analysis_cache` for dHash & sensor quality)
-pub const CURRENT_SCHEMA_VERSION: i32 = 8;
+/// - v9: Sprint v0.63.0 Google Drive Vault settings (`cloud_settings`) & Google Photos publish state (`photo_publish_state`)
+pub const CURRENT_SCHEMA_VERSION: i32 = 9;
 
 /// Reads the current `PRAGMA user_version` from the SQLite connection.
 pub fn get_schema_version(conn: &Connection) -> Result<i32, String> {
@@ -239,6 +240,25 @@ fn ensure_auxiliary_tables(conn: &Connection) -> Result<(), String> {
             dhash TEXT,
             assessment_json TEXT,
             updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS photo_publish_state (
+            photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+            provider TEXT NOT NULL DEFAULT 'google_photos',
+            media_item_id TEXT NOT NULL,
+            product_url TEXT NOT NULL,
+            album_id TEXT,
+            album_title TEXT,
+            published_format TEXT NOT NULL,
+            edit_hash TEXT NOT NULL,
+            master_uid TEXT NOT NULL,
+            published_at TEXT NOT NULL,
+            prev_product_url TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS cloud_settings (
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL
         );
         ",
     )

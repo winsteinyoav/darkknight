@@ -5,6 +5,7 @@ import {
   useUi,
   useViewport,
 } from "../store/useDarkKnightStore";
+import { useCloudPublish } from "../store/CloudPublishContext";
 import {
   handleModifiedShortcut,
   handleSingleKeyShortcut,
@@ -20,12 +21,14 @@ export function useKeyboardShortcuts(): void {
   const viewport = useViewport();
   const catalog = useCatalog();
   const develop = useDevelop();
+  const { publishModalOpen } = useCloudPublish();
   const storeRef = useRef({
     ...ui,
     ...viewport,
     ...catalog,
     ...develop,
     selectedPhoto: develop.selectedPhoto,
+    publishModalOpen,
   });
   storeRef.current = {
     ...ui,
@@ -33,6 +36,7 @@ export function useKeyboardShortcuts(): void {
     ...catalog,
     ...develop,
     selectedPhoto: develop.selectedPhoto,
+    publishModalOpen,
   };
 
   useEffect(() => {
@@ -56,9 +60,8 @@ export function useKeyboardShortcuts(): void {
           ctx.closeDateShiftModal();
           return;
         }
-        if (ctx.duplicateModalOpen) {
-          // DuplicateReviewModal & DuplicateFullscreenReview own Escape cleanly
-          // (so Esc exits Fullscreen -> Summary and respects the unapplied-decisions guard).
+        if (ctx.duplicateModalOpen || ctx.publishModalOpen) {
+          // DuplicateReviewModal & GooglePhotosPublishModal own Escape cleanly
           return;
         }
         if (ctx.contactSheetModalOpen) {
@@ -144,7 +147,8 @@ export function useKeyboardShortcuts(): void {
         ctx.catalogBackupModalOpen ||
         ctx.dateShiftModalOpen ||
         ctx.duplicateModalOpen ||
-        ctx.contactSheetModalOpen
+        ctx.contactSheetModalOpen ||
+        ctx.publishModalOpen
       ) {
         return;
       }
