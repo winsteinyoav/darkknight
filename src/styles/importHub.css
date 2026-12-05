@@ -10,6 +10,31 @@
   padding: 18px 20px 20px;
 }
 
+.import-hub-header {
+  padding: 0 0 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.spin {
+  animation: dk-spin 1s linear infinite;
+}
+
+.dk-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0f0f15;
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+.dk-input:focus {
+  border-color: var(--accent);
+}
+
 .import-hub-title-group {
   display: flex;
   align-items: center;
@@ -148,6 +173,12 @@
   color: #ffffff;
 }
 
+@media (max-width: 1120px) {
+  .inbox-publish-pill-label-full {
+    display: none;
+  }
+}
+
 @media (max-width: 768px), (max-height: 500px) and (pointer: coarse) {
   .inbox-publish-pill {
     height: 26px;
@@ -155,15 +186,12 @@
     font-size: 10.5px;
     gap: 4px;
   }
-  .inbox-publish-pill-label-full {
-    display: none;
+  .import-hub-card {
+    padding: 14px max(14px, var(--sar, 0px)) calc(14px + var(--sab, 0px)) max(14px, var(--sal, 0px));
   }
 }
 
 @media (max-width: 768px) {
-  .import-hub-card {
-    padding: 14px 14px calc(14px + var(--sab, 0px));
-  }
   .import-hub-grid {
     grid-template-columns: 1fr;
   }

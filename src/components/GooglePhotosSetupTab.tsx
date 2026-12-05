@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cloud,
   FolderSync,
   HardDrive,
   KeyRound,
@@ -10,6 +11,11 @@ import {
   LogOut,
   ShieldCheck,
 } from "lucide-react";
+import {
+  checkCloudflareProxyHealth,
+  getCloudflareProxyUrl,
+  setCloudflareProxyUrl,
+} from "../services/cloudflareBridge";
 import type {
   CloudVaultSettings,
   GooglePhotosAuthStatus,
@@ -51,6 +57,9 @@ export const GooglePhotosSetupTab: React.FC<GooglePhotosSetupTabProps> = ({
   const [guideOpen, setGuideOpen] = useState(!authStatus?.connected);
   const [relinkPath, setRelinkPath] = useState("");
   const [relinkResult, setRelinkResult] = useState<SmartRelinkResult | null>(null);
+  const [cfProxyDraft, setCfProxyDraft] = useState(() => getCloudflareProxyUrl());
+  const [cfProxyStatus, setCfProxyStatus] = useState<string | null>(null);
+  const [cfProxyTesting, setCfProxyTesting] = useState(false);
 
   const clientIdDirtyRef = useRef(false);
   const vaultSaveTimerRef = useRef<number | null>(null);
@@ -121,6 +130,33 @@ export const GooglePhotosSetupTab: React.FC<GooglePhotosSetupTabProps> = ({
   const handleRelink = async () => {
     const res = await onRelinkFile(isDesktop ? undefined : relinkPath.trim());
     if (res) setRelinkResult(res);
+  };
+
+  const handleSaveCloudflareProxy = async (runHealthCheck: boolean) => {
+    setCfProxyStatus(null);
+    try {
+      const saved = setCloudflareProxyUrl(cfProxyDraft);
+      setCfProxyDraft(saved);
+      if (!saved) {
+        setCfProxyStatus("Cloudflare proxy URL cleared.");
+        return;
+      }
+      if (!runHealthCheck) {
+        setCfProxyStatus("Saved Cloudflare Worker URL.");
+        return;
+      }
+      setCfProxyTesting(true);
+      const res = await checkCloudflareProxyHealth(saved);
+      setCfProxyStatus(
+        res.ok
+          ? `Connected to stateless Cloudflare proxy (${res.version ?? "ok"}).`
+          : `Saved URL, health check failed: ${res.error ?? "unreachable"}`
+      );
+    } catch (err) {
+      setCfProxyStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCfProxyTesting(false);
+    }
   };
 
   return (
@@ -378,6 +414,53 @@ export const GooglePhotosSetupTab: React.FC<GooglePhotosSetupTabProps> = ({
               </button>
             )}
           </div>
+        )}
+      </section>
+
+      <section className="dk-gp-card" data-testid="gp-cloudflare-card">
+        <div className="dk-gp-card-header">
+          <Cloud size={15} />
+          <div>
+            <h4>Cloudflare Worker Proxy ($0 Free Tier — iPhone PWA &amp; Web)</h4>
+            <p className="dk-gp-muted">
+              Optional stateless CORS bridge (<code>cloudflare/worker/</code>) enabling direct
+              Google Photos Picker import &amp; Publish on iPhone Safari without storing any
+              tokens or photos.
+            </p>
+          </div>
+        </div>
+        <div className="dk-gp-vault-row">
+          <input
+            type="url"
+            className="dk-gp-input"
+            data-testid="gp-cloudflare-proxy-input"
+            value={cfProxyDraft}
+            placeholder="https://darkknight-cloud-proxy.yourname.workers.dev"
+            onChange={(e) => setCfProxyDraft(e.target.value)}
+          />
+          <button
+            type="button"
+            className="dk-btn dk-btn-secondary"
+            data-testid="gp-btn-save-cloudflare"
+            disabled={cfProxyTesting}
+            onClick={() => void handleSaveCloudflareProxy(false)}
+          >
+            Save URL
+          </button>
+          <button
+            type="button"
+            className="dk-btn dk-btn-primary"
+            data-testid="gp-btn-test-cloudflare"
+            disabled={cfProxyTesting || cfProxyDraft.trim().length === 0}
+            onClick={() => void handleSaveCloudflareProxy(true)}
+          >
+            {cfProxyTesting ? "Testing..." : "Test & Save"}
+          </button>
+        </div>
+        {cfProxyStatus && (
+          <p className="dk-gp-muted" data-testid="gp-cloudflare-status">
+            {cfProxyStatus}
+          </p>
         )}
       </section>
     </div>

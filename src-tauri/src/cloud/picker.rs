@@ -117,10 +117,15 @@ fn parse_poll_interval_ms(raw: Option<&str>) -> u64 {
 }
 
 fn to_session(raw: RawPickerSession) -> GooglePhotosPickerSession {
-    let picker_uri = if raw.picker_uri.ends_with("/autoclose") {
-        raw.picker_uri
-    } else {
-        format!("{}/autoclose", raw.picker_uri.trim_end_matches('/'))
+    let picker_uri = match Url::parse(raw.picker_uri.trim()) {
+        Ok(mut parsed) => {
+            let path = parsed.path().to_string();
+            if !path.ends_with("/autoclose") {
+                parsed.set_path(&format!("{}/autoclose", path.trim_end_matches('/')));
+            }
+            parsed.to_string()
+        }
+        Err(_) => raw.picker_uri,
     };
     GooglePhotosPickerSession {
         session_id: raw.id,

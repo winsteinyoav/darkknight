@@ -14,7 +14,11 @@ const OpenPublishTrigger: React.FC = () => {
   const count = Object.keys(publishStatesById).length;
   return (
     <div>
-      <button type="button" data-testid="trigger-open" onClick={openPublishModal}>
+      <button
+        type="button"
+        data-testid="trigger-open"
+        onClick={() => openPublishModal()}
+      >
         Open Publish
       </button>
       <span data-testid="published-count">{count}</span>

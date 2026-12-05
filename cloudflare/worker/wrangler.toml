@@ -1,0 +1,8 @@
+name = "darkknight-cloud-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-01-15"
+
+# Stateless $0 free-tier CORS & OAuth bridge for DarkKnight PWA (iPhone / Web).
+# Zero database, zero KV, zero R2 storage — tokens & media stream strictly pass-through.
+[vars]
+ALLOWED_ORIGINS = "https://darkknight.pages.dev,http://localhost:1420,http://127.0.0.1:1420,http://localhost:4173,http://127.0.0.1:4173"

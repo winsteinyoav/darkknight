@@ -179,7 +179,7 @@ export const TopBar: React.FC = () => {
             type="button"
             data-testid="btn-open-publish"
             className="dk-btn dk-btn-secondary"
-            onClick={openPublishModal}
+            onClick={() => openPublishModal("publish")}
             aria-label="Publish to Google Photos"
             title="Publish to Google Photos & Google Drive Vault"
           >
@@ -234,7 +234,7 @@ export const TopBar: React.FC = () => {
         onClose={() => setPaletteOpen(false)}
         onImport={handleImportClick}
         onExport={openExportModal}
-        onOpenGooglePhotos={openPublishModal}
+        onOpenGooglePhotos={() => openPublishModal("publish")}
         canInstallApp={canInstallApp}
         installMode={installMode}
         onInstallApp={() => void handleInstallApp()}

@@ -16,9 +16,12 @@ import { useCatalog, useUi } from "./useDarkKnightStore";
 import { useStoreInternals } from "./UiContext";
 import { applyDiscardMemoryToImportedPhotos } from "../services/discardMemory";
 
+export type PublishModalTab = "publish" | "setup";
+
 export interface CloudPublishContextValue {
   publishModalOpen: boolean;
-  openPublishModal: () => void;
+  publishModalInitialTab: PublishModalTab;
+  openPublishModal: (tab?: PublishModalTab) => void;
   closePublishModal: () => void;
   publishStatesById: Record<string, PhotoPublishStatusItem>;
   cloudSettings: CloudVaultSettings | null;
@@ -31,6 +34,7 @@ export interface CloudPublishContextValue {
 
 const DEFAULT_VALUE: CloudPublishContextValue = {
   publishModalOpen: false,
+  publishModalInitialTab: "publish",
   openPublishModal: () => {},
   closePublishModal: () => {},
   publishStatesById: {},
@@ -52,6 +56,8 @@ export const CloudPublishProvider: React.FC<{ children: React.ReactNode }> = ({
   const { allPhotos } = useCatalog();
 
   const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [publishModalInitialTab, setPublishModalInitialTab] =
+    useState<PublishModalTab>("publish");
   const [publishStatesById, setPublishStatesById] = useState<
     Record<string, PhotoPublishStatusItem>
   >({});
@@ -141,10 +147,14 @@ export const CloudPublishProvider: React.FC<{ children: React.ReactNode }> = ({
     return () => window.clearTimeout(timer);
   }, [allPhotos, refreshPublishStates]);
 
-  const openPublishModal = useCallback(() => {
-    setPublishModalOpen(true);
-    void refreshCloudState();
-  }, [refreshCloudState]);
+  const openPublishModal = useCallback(
+    (tab: PublishModalTab = "publish") => {
+      setPublishModalInitialTab(tab === "setup" ? "setup" : "publish");
+      setPublishModalOpen(true);
+      void refreshCloudState();
+    },
+    [refreshCloudState]
+  );
 
   const closePublishModal = useCallback(() => {
     setPublishModalOpen(false);
@@ -153,6 +163,7 @@ export const CloudPublishProvider: React.FC<{ children: React.ReactNode }> = ({
   const value = useMemo<CloudPublishContextValue>(
     () => ({
       publishModalOpen,
+      publishModalInitialTab,
       openPublishModal,
       closePublishModal,
       publishStatesById,
@@ -165,6 +176,7 @@ export const CloudPublishProvider: React.FC<{ children: React.ReactNode }> = ({
     }),
     [
       publishModalOpen,
+      publishModalInitialTab,
       openPublishModal,
       closePublishModal,
       publishStatesById,

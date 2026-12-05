@@ -31,7 +31,11 @@ pub fn is_allowed_picker_download_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
     };
-    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
         return false;
     }
     let Some(host) = parsed.host_str() else {
@@ -101,7 +105,11 @@ pub fn sanitize_picker_filename(raw_name: &str, fallback_id: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .trim_matches('.');
-    let safe_stem = if raw_stem.is_empty() || is_windows_reserved_stem(raw_stem) {
+    let first_segment = raw_stem.split('.').next().unwrap_or("");
+    let safe_stem = if raw_stem.is_empty()
+        || is_windows_reserved_stem(raw_stem)
+        || is_windows_reserved_stem(first_segment)
+    {
         fallback_stem.as_str()
     } else {
         raw_stem

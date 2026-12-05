@@ -465,7 +465,7 @@ export const InboxView: React.FC = () => {
           }
         }}
         onRescan={() => void runBurstScan()}
-        onPublishKeepers={openPublishModal}
+        onPublishKeepers={() => openPublishModal("publish")}
       />
 
       <div className="inbox-body">
@@ -576,7 +576,7 @@ export const InboxView: React.FC = () => {
                     type="button"
                     data-testid="btn-inbox-empty-publish"
                     className="dk-btn dk-btn-primary"
-                    onClick={openPublishModal}
+                    onClick={() => openPublishModal("publish")}
                   >
                     Publish {stats.keptPhotos} Keepers → Google Photos
                   </button>

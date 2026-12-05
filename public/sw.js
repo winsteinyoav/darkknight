@@ -2,7 +2,7 @@
 // Network-first for HTML navigation; cache-first for immutable Vite hashed assets & WASM decoder.
 // Never registered inside Tauri Desktop or Vitest/jsdom.
 
-const CACHE_VERSION = "v0.64.0";
+const CACHE_VERSION = "v0.69.0";
 const SHELL_CACHE = `dk-shell-${CACHE_VERSION}`;
 const ASSET_CACHE = `dk-assets-${CACHE_VERSION}`;
 const PRECACHE_URLS = [
@@ -81,12 +81,27 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Immutable hashed chunks, WASM binary, manifest & icons: cache-first across both caches
+  // Manifest: network-first so PWA metadata updates propagate immediately
+  if (url.pathname === "/manifest.webmanifest") {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok && res.type === "basic") {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((hit) => hit || Response.error()))
+    );
+    return;
+  }
+
+  // Immutable hashed chunks, WASM binary & icons: cache-first across both caches
   const isStaticAsset =
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/icons/") ||
-    url.pathname.endsWith(".wasm") ||
-    url.pathname === "/manifest.webmanifest";
+    url.pathname.endsWith(".wasm");
 
   if (isStaticAsset) {
     event.respondWith(

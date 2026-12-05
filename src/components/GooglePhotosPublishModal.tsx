@@ -45,6 +45,7 @@ export const GooglePhotosPublishModal: React.FC = () => {
   } = useCatalog();
   const {
     publishModalOpen,
+    publishModalInitialTab,
     closePublishModal,
     publishStatesById,
     cloudSettings,
@@ -79,9 +80,10 @@ export const GooglePhotosPublishModal: React.FC = () => {
       formDirtyRef.current = false;
       return;
     }
+    setActiveTab(publishModalInitialTab);
     setErrorMsg(null);
     setResult(null);
-  }, [publishModalOpen]);
+  }, [publishModalOpen, publishModalInitialTab]);
 
   // Hydrate Publish-tab defaults once per open when cloudSettings is available (respecting null album!)
   useEffect(() => {

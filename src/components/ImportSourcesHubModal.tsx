@@ -1,16 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import {
-  CheckCircle2,
-  Cloud,
-  CloudDownload,
-  FolderOpen,
-  HardDrive,
-  Loader2,
-  RefreshCw,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { CloudDownload, Loader2, X } from "lucide-react";
 import type { GooglePhotosPickerSession } from "../types/ipc";
+import { ImportSourceCards } from "./ImportSourceCards";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
@@ -20,6 +11,14 @@ import {
   downloadDriveFileAsFile,
   listDriveImageFiles,
 } from "../services/googleDriveWebImport";
+import {
+  createWebPickerSession,
+  downloadWebPickerItemAsFile,
+  getCloudflareProxyUrl,
+  isAllowedGooglePickerUri,
+  listWebPickerItems,
+  pollWebPickerSession,
+} from "../services/cloudflareBridge";
 
 export interface ImportSourcesHubModalProps {
   isOpen: boolean;
@@ -56,10 +55,15 @@ export const ImportSourcesHubModal: React.FC<ImportSourcesHubModalProps> = ({
   const importingPickerRef = useRef(false);
   const openEpochRef = useRef(0);
   const mountedRef = useRef(true);
+  const backdropMouseDownRef = useRef(false);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // Web/iPhone Google Drive CORS state (token kept strictly in RAM, never persisted!)
+  // Web/iPhone Google Drive CORS & Cloudflare Picker state (tokens kept strictly in RAM!)
+  const [cfProxyUrl, setCfProxyUrl] = useState("");
+  const [webPhotosToken, setWebPhotosToken] = useState("");
   const [driveFolderName, setDriveFolderName] = useState("image.canon");
   const [driveAccessToken, setDriveAccessToken] = useState("");
   const [driveFiles, setDriveFiles] = useState<DriveMediaFile[]>([]);
@@ -87,17 +91,30 @@ export const ImportSourcesHubModal: React.FC<ImportSourcesHubModalProps> = ({
       setPickerSession(null);
       setStatusNote(null);
       setErrorMsg(null);
+      setWebPhotosToken("");
       setDriveAccessToken("");
       setDriveFiles([]);
       setDriveUpgradedCount(0);
+      prevFocusRef.current?.focus?.();
+      prevFocusRef.current = null;
       return;
     }
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    setCfProxyUrl(getCloudflareProxyUrl());
     void refreshCloudState();
+    const raf = requestAnimationFrame(() => closeBtnRef.current?.focus());
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseRef.current();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!importingPickerRef.current) onCloseRef.current();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [isOpen, refreshCloudState]);
 
   if (!isOpen) return null;
@@ -151,15 +168,28 @@ export const ImportSourcesHubModal: React.FC<ImportSourcesHubModalProps> = ({
     }
   };
 
+  const cancelActivePicker = () => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    openEpochRef.current += 1;
+    importingPickerRef.current = false;
+    setImportingPicker(false);
+    setPickerSession(null);
+    setBusyCard(null);
+    setStatusNote(null);
+  };
+
   const schedulePickerPoll = (session: GooglePhotosPickerSession, epoch: number) => {
-    if (!isEpochCurrent(epoch)) return;
+    if (!isEpochCurrent(epoch) || importingPickerRef.current) return;
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     pollTimerRef.current = setTimeout(async () => {
-      if (!isEpochCurrent(epoch)) return;
+      if (!isEpochCurrent(epoch) || importingPickerRef.current) return;
       if (typeof backend.pollGooglePhotosPickerSession !== "function") return;
       try {
         const updated = await backend.pollGooglePhotosPickerSession(session.sessionId);
-        if (!isEpochCurrent(epoch)) return;
+        if (!isEpochCurrent(epoch) || importingPickerRef.current) return;
         setPickerSession(updated);
         if (updated.mediaItemsSet) {
           await finishDesktopPickerImport(updated.sessionId, epoch);
@@ -175,10 +205,125 @@ export const ImportSourcesHubModal: React.FC<ImportSourcesHubModalProps> = ({
     }, Math.max(1800, session.pollIntervalMs || 3000));
   };
 
+  const finishWebPickerImport = async (sessionId: string, epoch: number) => {
+    if (!cfProxyUrl || !webPhotosToken.trim()) return;
+    if (importingPickerRef.current || !isEpochCurrent(epoch)) return;
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    importingPickerRef.current = true;
+    setImportingPicker(true);
+    setBusyCard("photos");
+    setStatusNote("Downloading selected Google Photos via Cloudflare proxy...");
+    setErrorMsg(null);
+    try {
+      const items = await listWebPickerItems(cfProxyUrl, webPhotosToken, sessionId);
+      if (!isEpochCurrent(epoch)) return;
+      const toPull = items.slice(0, 20);
+      const files: File[] = [];
+      for (let i = 0; i < toPull.length; i += 1) {
+        if (!isEpochCurrent(epoch)) return;
+        setStatusNote(`Downloading ${i + 1}/${toPull.length}: ${toPull[i].filename}...`);
+        const f = await downloadWebPickerItemAsFile(cfProxyUrl, webPhotosToken, toPull[i]);
+        files.push(f);
+      }
+      if (!isEpochCurrent(epoch)) return;
+      if (files.length > 0) {
+        await importBrowserFiles(files);
+        setActiveModule("inbox");
+        showToast(
+          `Imported ${files.length} photo${files.length === 1 ? "" : "s"} from Google Photos`,
+          "Via stateless Cloudflare proxy",
+          "success"
+        );
+        onCloseRef.current();
+      } else {
+        setStatusNote("No photos were selected in Google Photos Picker.");
+      }
+    } catch (err) {
+      if (isEpochCurrent(epoch)) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      importingPickerRef.current = false;
+      if (isEpochCurrent(epoch)) {
+        setImportingPicker(false);
+        setBusyCard(null);
+      }
+    }
+  };
+
   const handleStartGooglePhotosPicker = async () => {
-    if (!isDesktop || !authStatus?.connected) {
+    if (!isDesktop) {
+      if (!cfProxyUrl) {
+        onCloseRef.current();
+        openPublishModal("setup");
+        return;
+      }
+      const tokenSnapshot = webPhotosToken.trim();
+      if (!tokenSnapshot) {
+        setErrorMsg(
+          "Paste a Google Photos Picker OAuth token (RAM only) to launch Picker via your Cloudflare Worker."
+        );
+        return;
+      }
+      const epoch = openEpochRef.current;
+      setBusyCard("photos");
+      setErrorMsg(null);
+      setStatusNote("Creating Google Photos Picker session via Cloudflare proxy...");
+      try {
+        const session = await createWebPickerSession(cfProxyUrl, tokenSnapshot);
+        if (!isEpochCurrent(epoch)) return;
+        if (!isAllowedGooglePickerUri(session.pickerUri)) {
+          throw new Error("Refused untrusted Google Photos Picker URI");
+        }
+        setPickerSession(session);
+        window.open(session.pickerUri, "_blank", "noopener,noreferrer");
+        setStatusNote(
+          "Select photos in Google Photos (use 'Open Picker' below if Safari blocked the popup), then tap Import Selected."
+        );
+        const pollWeb = (cur: GooglePhotosPickerSession) => {
+          if (!isEpochCurrent(epoch) || importingPickerRef.current) return;
+          if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+          pollTimerRef.current = setTimeout(async () => {
+            if (!isEpochCurrent(epoch) || importingPickerRef.current) return;
+            try {
+              const next = await pollWebPickerSession(
+                cfProxyUrl,
+                tokenSnapshot,
+                cur.sessionId
+              );
+              if (!isEpochCurrent(epoch) || importingPickerRef.current) return;
+              setPickerSession(next);
+              if (next.mediaItemsSet) {
+                await finishWebPickerImport(next.sessionId, epoch);
+              } else {
+                pollWeb(next);
+              }
+            } catch (pollErr) {
+              if (isEpochCurrent(epoch)) {
+                setErrorMsg(
+                  pollErr instanceof Error ? pollErr.message : String(pollErr)
+                );
+                setStatusNote(null);
+                setBusyCard(null);
+              }
+            }
+          }, Math.max(2000, cur.pollIntervalMs || 3000));
+        };
+        pollWeb(session);
+      } catch (err) {
+        if (isEpochCurrent(epoch)) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+          setBusyCard(null);
+        }
+      }
+      return;
+    }
+    if (!authStatus?.connected) {
       onCloseRef.current();
-      openPublishModal();
+      openPublishModal("setup");
       return;
     }
     if (typeof backend.createGooglePhotosPickerSession !== "function") return;
@@ -350,24 +495,38 @@ export const ImportSourcesHubModal: React.FC<ImportSourcesHubModalProps> = ({
     <div
       className="modal-backdrop"
       data-testid="import-hub-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Import Photos"
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (
+          e.target === e.currentTarget &&
+          backdropMouseDownRef.current &&
+          !importingPickerRef.current
+        ) {
+          onCloseRef.current();
+        }
+        backdropMouseDownRef.current = false;
       }}
     >
-      <div className="modal-card import-hub-card">
-        <div className="modal-header">
+      <div
+        className="modal-card import-hub-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Import Photos"
+      >
+        <div className="modal-header import-hub-header">
           <div className="import-hub-title-group">
             <CloudDownload size={17} />
             <h3>Import Photos to Inbox</h3>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             className="modal-close-btn"
             data-testid="btn-close-import-hub"
-            onClick={onClose}
+            disabled={importingPicker}
+            onClick={() => onCloseRef.current()}
             aria-label="Close Import Hub"
           >
             <X size={16} />
@@ -391,194 +550,41 @@ export const ImportSourcesHubModal: React.FC<ImportSourcesHubModalProps> = ({
           </div>
         )}
 
-        <div className="import-hub-grid">
-          {/* Card 1: Google Photos Picker API */}
-          <section
-            className="import-source-card"
-            data-testid="import-card-google-photos"
-          >
-            <div className="import-source-head">
-              <Cloud size={18} className="import-source-icon is-photos" />
-              <span className="import-source-badge">Auto .CR3 Upgrade</span>
-            </div>
-            <h4>Google Photos</h4>
-            <p>
-              Pick recent shots via the official Google Photos Picker. Matches against
-              your Drive Vault to import 14-bit <code>.CR3</code> RAWs when present.
-            </p>
-            <div className="import-source-actions">
-              {pickerSession ? (
-                <button
-                  type="button"
-                  data-testid="btn-import-picker-now"
-                  className="dk-btn dk-btn-primary"
-                  disabled={importingPicker}
-                  onClick={() =>
-                    void finishDesktopPickerImport(
-                      pickerSession.sessionId,
-                      openEpochRef.current
-                    )
-                  }
-                >
-                  <CheckCircle2 size={14} />
-                  <span>{importingPicker ? "Importing..." : "Import Selected"}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="btn-import-google-photos"
-                  className="dk-btn dk-btn-primary"
-                  disabled={busyCard !== null}
-                  onClick={() => void handleStartGooglePhotosPicker()}
-                >
-                  <CloudDownload size={14} />
-                  <span>
-                    {isDesktop
-                      ? authStatus?.connected
-                        ? "Open Google Photos Picker"
-                        : "Connect Google Photos"
-                      : "Setup Cloudflare Proxy"}
-                  </span>
-                </button>
-              )}
-            </div>
-          </section>
-
-          {/* Card 2: Google Drive / image.canon RAWs */}
-          <section
-            className="import-source-card"
-            data-testid="import-card-google-drive"
-          >
-            <div className="import-source-head">
-              <HardDrive size={18} className="import-source-icon is-drive" />
-              <span className="import-source-badge is-raw">Prefers .CR3 RAW</span>
-            </div>
-            <h4>Google Drive / image.canon</h4>
-            {isDesktop ? (
-              <>
-                <p>
-                  Pulls new 14-bit <code>.CR3</code> RAWs directly from your mounted
-                  Google Drive Negative Vault — originals stay untouched.
-                </p>
-                {cloudSettings?.vaultFolder && (
-                  <div className="import-vault-path truncate">
-                    {cloudSettings.vaultFolder}
-                  </div>
-                )}
-                <div className="import-source-actions">
-                  <button
-                    type="button"
-                    data-testid="btn-import-drive-sync"
-                    className="dk-btn dk-btn-primary"
-                    disabled={busyCard !== null}
-                    onClick={() => void handleDesktopVaultSync()}
-                  >
-                    <RefreshCw size={14} className={busyCard === "drive" ? "spin" : ""} />
-                    <span>
-                      {cloudSettings?.vaultFolder
-                        ? "Sync Drive Vault Now"
-                        : "Link Drive Vault Folder"}
-                    </span>
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p>
-                  Direct browser-CORS Drive import (zero server). Deduplicates RAW+JPEG
-                  pairs to pull <code>.CR3</code> originals straight to iPhone/web.
-                </p>
-                <div className="import-drive-inputs">
-                  <input
-                    type="text"
-                    className="dk-input"
-                    data-testid="input-drive-folder"
-                    value={driveFolderName}
-                    onChange={(e) => setDriveFolderName(e.target.value)}
-                    placeholder="Folder name (e.g. image.canon)"
-                    aria-label="Google Drive folder name"
-                  />
-                  <input
-                    type="password"
-                    className="dk-input"
-                    data-testid="input-drive-token"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={driveAccessToken}
-                    onChange={(e) => setDriveAccessToken(e.target.value)}
-                    placeholder="Google Drive OAuth token (RAM only)"
-                    aria-label="Google Drive access token"
-                  />
-                </div>
-                <div className="import-source-actions">
-                  <button
-                    type="button"
-                    data-testid="btn-scan-web-drive"
-                    className="dk-btn dk-btn-secondary"
-                    disabled={busyCard !== null}
-                    onClick={() => void handleWebDriveScan()}
-                  >
-                    <RefreshCw size={13} />
-                    <span>Scan Drive</span>
-                  </button>
-                  {driveFiles.length > 0 && (
-                    <button
-                      type="button"
-                      data-testid="btn-import-web-drive"
-                      className="dk-btn dk-btn-primary"
-                      disabled={busyCard !== null}
-                      onClick={() => void handleWebDriveImport()}
-                    >
-                      <CloudDownload size={13} />
-                      <span>Import {Math.min(20, driveFiles.length)}</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-          </section>
-
-          {/* Card 3: Local Folder / iPhone Photos */}
-          <section className="import-source-card" data-testid="import-card-local">
-            <div className="import-source-head">
-              <FolderOpen size={18} className="import-source-icon is-local" />
-              <span className="import-source-badge">Instant Offline</span>
-            </div>
-            <h4>{isDesktop ? "Local Folder / SD Card" : "Device / iPhone Photos"}</h4>
-            <p>
-              Import Canon <code>.CR3</code>, DNG, HEIC, or JPEG files directly from
-              your {isDesktop ? "disk or camera card" : "iPhone Photos or Files app"}.
-            </p>
-            <div className="import-source-actions">
-              <button
-                type="button"
-                data-testid="btn-import-local-source"
-                className="dk-btn dk-btn-primary"
-                disabled={busyCard !== null}
-                onClick={() => void handleLocalImport()}
-              >
-                <FolderOpen size={14} />
-                <span>{isDesktop ? "Choose Folder" : "Pick Photos / .CR3"}</span>
-              </button>
-              {!isDesktop && (
-                <button
-                  type="button"
-                  data-testid="btn-import-hub-demo"
-                  className="dk-btn dk-btn-secondary"
-                  disabled={busyCard !== null}
-                  onClick={async () => {
-                    await loadDemoGallery();
-                    setActiveModule("inbox");
-                    onClose();
-                  }}
-                >
-                  <Sparkles size={13} />
-                  <span>Demo</span>
-                </button>
-              )}
-            </div>
-          </section>
-        </div>
+        <ImportSourceCards
+          isDesktop={isDesktop}
+          isConnected={Boolean(authStatus?.connected)}
+          vaultFolder={cloudSettings?.vaultFolder ?? null}
+          cfProxyUrl={cfProxyUrl}
+          webPhotosToken={webPhotosToken}
+          onWebPhotosTokenChange={setWebPhotosToken}
+          pickerSession={pickerSession}
+          importingPicker={importingPicker}
+          busyCard={busyCard}
+          driveFolderName={driveFolderName}
+          onDriveFolderNameChange={setDriveFolderName}
+          driveAccessToken={driveAccessToken}
+          onDriveAccessTokenChange={setDriveAccessToken}
+          driveFiles={driveFiles}
+          onStartGooglePhotosPicker={() => void handleStartGooglePhotosPicker()}
+          onFinishPickerImport={() => {
+            if (!pickerSession) return;
+            void (isDesktop
+              ? finishDesktopPickerImport(pickerSession.sessionId, openEpochRef.current)
+              : finishWebPickerImport(pickerSession.sessionId, openEpochRef.current));
+          }}
+          onCancelPicker={cancelActivePicker}
+          onDesktopVaultSync={() => void handleDesktopVaultSync()}
+          onWebDriveScan={() => void handleWebDriveScan()}
+          onWebDriveImport={() => void handleWebDriveImport()}
+          onLocalImport={() => void handleLocalImport()}
+          onLoadDemo={() => {
+            void (async () => {
+              await loadDemoGallery();
+              setActiveModule("inbox");
+              onCloseRef.current();
+            })();
+          }}
+        />
       </div>
     </div>
   );

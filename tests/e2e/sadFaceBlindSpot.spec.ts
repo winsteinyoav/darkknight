@@ -538,6 +538,7 @@ test.describe("DarkKnight v0.35.0 Adversarial Sad-Face Blind-Spot Shield (Real C
 
     // Reload so RAM cache is cold and poisoned URLs flow through every component
     await page.reload();
+    await page.getByTestId("nav-library").click();
     await expect(page.getByTestId("library-grid")).toBeVisible();
     await expect(page.getByTestId(`photo-card-${poisonedIds.idAbort}`)).toBeVisible();
 
@@ -718,6 +719,7 @@ test.describe("DarkKnight v0.35.0 Adversarial Sad-Face Blind-Spot Shield (Real C
 
     // Full page reload -> RAM LRU starts cold at 0 -> revisit evicted photo #1 (crimson) & #4 (CR3 magenta)
     await page.reload();
+    await page.getByTestId("nav-library").click();
     await expect(page.getByTestId("library-grid")).toBeVisible();
     await expect(page.locator('[data-testid^="photo-card-"]')).toHaveCount(initialCount + 10, {
       timeout: 20_000,

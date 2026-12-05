@@ -121,6 +121,8 @@ export function attachPageHealthGuards(page: Page): PageHealthGuard {
  */
 export async function bootFreshDarkroom(page: Page): Promise<void> {
   await page.goto("/");
+  await expect(page.getByTestId("nav-library")).toBeVisible();
+  await page.getByTestId("nav-library").click();
   await expect(page.getByTestId("library-grid")).toBeVisible();
   await expect(page.locator('[data-testid^="photo-card-"]').first()).toBeVisible();
 }
