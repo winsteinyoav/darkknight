@@ -63,9 +63,12 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // 1. Fresh user MUST see the 2-step Pipeline Setup Gate first
+    // 1. Fresh user MUST see the unified 3-stage Pipeline Setup Gate first
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
-    await expect(page.getByTestId("btn-gate-next-dest")).toBeVisible();
+    await expect(page.getByTestId("pipeline-stage-sources")).toBeVisible();
+    await expect(page.getByTestId("pipeline-stage-polish")).toBeVisible();
+    await expect(page.getByTestId("pipeline-stage-destination")).toBeVisible();
+    await expect(page.getByTestId("btn-gate-next-polish")).toBeVisible();
 
     // Try sample sandbox from the gate
     await page.getByTestId("btn-gate-try-sample").click();
@@ -124,6 +127,8 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     await page.getByTestId("btn-exit-sandbox").click();
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
 
+    await page.getByTestId("btn-gate-next-polish").click();
+    await expect(page.getByTestId("pipeline-panel-polish")).toBeVisible();
     await page.getByTestId("btn-gate-next-dest").click();
     await page.getByTestId("pipeline-dest-google_photos").click();
     await page.getByTestId("input-pipeline-album").fill("Iceland 2026");
@@ -140,9 +145,11 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
 
-    // Complete 2-step Gate (Device Photos -> Save to Device)
+    // Complete unified 3-stage Gate (Device Photos -> Auto-Polish -> Save to Device)
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
-    await page.getByTestId("btn-gate-next-dest").click();
+    await page.getByTestId("btn-gate-next-polish").click();
+    await expect(page.getByTestId("pipeline-panel-polish")).toBeVisible();
+    await page.getByTestId("pipeline-stage-destination").click();
     await page.getByTestId("pipeline-dest-mobile_share").click();
     await page.getByTestId("btn-gate-start-pipeline").click();
     await expect(page.getByTestId("inbox-view")).toBeVisible();
@@ -208,7 +215,7 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
 
-    await page.getByTestId("btn-gate-next-dest").click();
+    await page.getByTestId("pipeline-stage-destination").click();
     await page.getByTestId("pipeline-dest-mobile_share").click();
     await page.getByTestId("btn-gate-start-pipeline").click();
 

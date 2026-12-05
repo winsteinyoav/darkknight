@@ -86,49 +86,80 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
   onExitSandbox,
   onSyncNow,
 }) => {
+  const stageRail = (
+    <div
+      className="pipeline-stage-rail is-three-stage"
+      role="tablist"
+      aria-label={isGate ? "Setup Pipeline Stages" : "Pipeline Stages"}
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeStage === "sources"}
+        data-testid="pipeline-stage-sources"
+        className={`pipeline-stage-tab ${activeStage === "sources" ? "is-active" : ""}`}
+        onClick={() => onSelectStage("sources")}
+      >
+        <span className="stage-tab-top">
+          <span className="stage-num">1</span>
+          <span className={`stage-dot ${sourcesReady ? "is-ok" : "is-warn"}`} />
+        </span>
+        <strong className="stage-title">Sources</strong>
+        <span className="stage-summary">{sourcesSummary}</span>
+      </button>
+      <ChevronRight size={13} className="stage-rail-arrow" aria-hidden="true" />
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeStage === "polish"}
+        data-testid="pipeline-stage-polish"
+        disabled={isGate && !hasEnabledSources}
+        className={`pipeline-stage-tab ${activeStage === "polish" ? "is-active" : ""}`}
+        onClick={() => onSelectStage("polish")}
+      >
+        <span className="stage-tab-top">
+          <span className="stage-num">2</span>
+          <span className="stage-dot is-ok" />
+        </span>
+        <strong className="stage-title">Auto-Polish</strong>
+        <span className="stage-summary">{polishSummary}</span>
+      </button>
+      <ChevronRight size={13} className="stage-rail-arrow" aria-hidden="true" />
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeStage === "destination"}
+        data-testid="pipeline-stage-destination"
+        disabled={isGate && !hasEnabledSources}
+        className={`pipeline-stage-tab ${activeStage === "destination" ? "is-active" : ""}`}
+        onClick={() => onSelectStage("destination")}
+      >
+        <span className="stage-tab-top">
+          <span className="stage-num">3</span>
+          <span className={`stage-dot ${destReady ? "is-ok" : "is-warn"}`} />
+        </span>
+        <strong className="stage-title">Destination</strong>
+        <span className="stage-summary">{destSummary}</span>
+      </button>
+    </div>
+  );
+
   if (isGate) {
     return (
-      <header className="pipeline-gate-hero">
-        <div className="pipeline-brand-mark">
-          <Aperture size={20} />
-          <span>DarkKnight</span>
+      <header className="pipeline-live-header pipeline-gate-unified">
+        <div className="pipeline-command-bar">
+          <div className="pipeline-command-left">
+            <div className="pipeline-brand-mark">
+              <Aperture size={18} />
+              <span>DarkKnight</span>
+            </div>
+            <h1>Pipeline Setup</h1>
+          </div>
         </div>
-        <h1>Set up your pipeline</h1>
-        <p>Pick where photos come in and where approved shots go.</p>
-        <div className="pipeline-stage-rail is-two-stage" role="tablist" aria-label="Setup Steps">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeStage === "sources"}
-            data-testid="pipeline-stage-sources"
-            className={`pipeline-stage-tab ${activeStage === "sources" ? "is-active" : ""}`}
-            onClick={() => onSelectStage("sources")}
-          >
-            <span className="stage-tab-top">
-              <span className="stage-num">1</span>
-              <span className={`stage-dot ${hasEnabledSources ? "is-ok" : "is-warn"}`} />
-            </span>
-            <strong className="stage-title">Sources</strong>
-            <span className="stage-summary">{sourcesSummary}</span>
-          </button>
-          <ChevronRight size={14} className="stage-rail-arrow" aria-hidden="true" />
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeStage === "destination"}
-            data-testid="pipeline-stage-destination"
-            disabled={!hasEnabledSources}
-            className={`pipeline-stage-tab ${activeStage === "destination" ? "is-active" : ""}`}
-            onClick={() => onSelectStage("destination")}
-          >
-            <span className="stage-tab-top">
-              <span className="stage-num">2</span>
-              <span className={`stage-dot ${destReady ? "is-ok" : "is-warn"}`} />
-            </span>
-            <strong className="stage-title">Destination</strong>
-            <span className="stage-summary">{destSummary}</span>
-          </button>
-        </div>
+        <p className="pipeline-sync-status">
+          Configure inputs, auto-polish, and output once — you can tweak them anytime in Pipeline.
+        </p>
+        {stageRail}
       </header>
     );
   }
@@ -189,55 +220,7 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
       </div>
       {syncStatus && <p className="pipeline-sync-status">{syncStatus}</p>}
 
-      <div className="pipeline-stage-rail is-three-stage" role="tablist" aria-label="Pipeline Stages">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeStage === "sources"}
-          data-testid="pipeline-stage-sources"
-          className={`pipeline-stage-tab ${activeStage === "sources" ? "is-active" : ""}`}
-          onClick={() => onSelectStage("sources")}
-        >
-          <span className="stage-tab-top">
-            <span className="stage-num">1</span>
-            <span className={`stage-dot ${sourcesReady ? "is-ok" : "is-warn"}`} />
-          </span>
-          <strong className="stage-title">Sources</strong>
-          <span className="stage-summary">{sourcesSummary}</span>
-        </button>
-        <ChevronRight size={13} className="stage-rail-arrow" aria-hidden="true" />
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeStage === "polish"}
-          data-testid="pipeline-stage-polish"
-          className={`pipeline-stage-tab ${activeStage === "polish" ? "is-active" : ""}`}
-          onClick={() => onSelectStage("polish")}
-        >
-          <span className="stage-tab-top">
-            <span className="stage-num">2</span>
-            <span className="stage-dot is-ok" />
-          </span>
-          <strong className="stage-title">Auto-Polish</strong>
-          <span className="stage-summary">{polishSummary}</span>
-        </button>
-        <ChevronRight size={13} className="stage-rail-arrow" aria-hidden="true" />
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeStage === "destination"}
-          data-testid="pipeline-stage-destination"
-          className={`pipeline-stage-tab ${activeStage === "destination" ? "is-active" : ""}`}
-          onClick={() => onSelectStage("destination")}
-        >
-          <span className="stage-tab-top">
-            <span className="stage-num">3</span>
-            <span className={`stage-dot ${destReady ? "is-ok" : "is-warn"}`} />
-          </span>
-          <strong className="stage-title">Destination</strong>
-          <span className="stage-summary">{destSummary}</span>
-        </button>
-      </div>
+      {stageRail}
     </header>
   );
 };

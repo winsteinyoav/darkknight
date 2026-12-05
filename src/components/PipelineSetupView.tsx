@@ -468,12 +468,12 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
           />
         )}
 
-        {!isGate && activeStage === "polish" && (
+        {activeStage === "polish" && (
           <PipelineAutoPolishStage
             defaultLook={defaultLook}
             autoEnhanceOnIngest={autoEnhanceOnIngest}
             preferCr3={preferCr3}
-            pendingCount={queueCounts.pending}
+            pendingCount={isGate ? 0 : queueCounts.pending}
             onChangeDefaultLook={(look) => {
               setDefaultLook(look);
               setPreferredAutoLook(look);
@@ -552,11 +552,13 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         {isGate && (
           <footer className="pipeline-footer">
             <div className="pipeline-gate-actions">
-              {activeStage === "destination" && (
+              {activeStage !== "sources" && (
                 <button
                   type="button"
                   className="dk-btn dk-btn-secondary"
-                  onClick={() => setActiveStage("sources")}
+                  onClick={() =>
+                    setActiveStage(activeStage === "destination" ? "polish" : "sources")
+                  }
                 >
                   ← Back
                 </button>
@@ -565,8 +567,18 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                 <button
                   type="button"
                   className="dk-btn dk-btn-primary pipeline-hero-cta"
-                  data-testid="btn-gate-next-dest"
+                  data-testid="btn-gate-next-polish"
                   disabled={enabledSources.length === 0}
+                  onClick={() => setActiveStage("polish")}
+                >
+                  <span>Next: Auto-Polish</span>
+                  <ArrowRight size={15} />
+                </button>
+              ) : activeStage === "polish" ? (
+                <button
+                  type="button"
+                  className="dk-btn dk-btn-primary pipeline-hero-cta"
+                  data-testid="btn-gate-next-dest"
                   onClick={() => setActiveStage("destination")}
                 >
                   <span>Next: Destination</span>
