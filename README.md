@@ -1,60 +1,75 @@
 # DarkKnight
 
-A fast, non-destructive desktop RAW photo catalog and darkroom editor built with **Tauri v2**, **Rust**, **React 18**, **TypeScript**, and **WebGL2**.
+A fast, hands-free **on-the-fly photo pipeline** for **Desktop (Tauri v2)** and **Installable Mobile PWA** — built with **Rust**, **React 18**, **TypeScript**, **WebGL2**, and **WebAssembly**.
 
-## Highlights
+Configure your sources and destination once before a trip or shoot. DarkKnight streams new RAWs in the background, applies instant scene-aware Auto-Polish, lets you swipe through bursts in minutes (even offline), and publishes approved keepers automatically when Wi-Fi returns — with a full non-destructive editor one tap away whenever a hero shot deserves extra care.
 
-- **Non-Destructive Library & Catalog**
-  - SQLite-backed photo catalog with virtualized Grid, Loupe, Filmstrip, Compare, and Survey views
-  - Flagging (`P` / `X` / `U`), 0–5 Star ratings, Color Labels, Keywords, Collections, Smart Collections, Virtual Copies, Smart Photo Stacking (`Ctrl/Cmd+G` & Auto-Stack by burst), and 4-Column EXIF Metadata Facet filtering
-  - `64-bit dHash` Perceptual Duplicate & Burst Detector + Catalog Integrity Audit, EXIF Capture Date-Time Batch Shift, IPTC Batch Metadata Editor, Atomic `VACUUM INTO` Catalog Backup/Restore, and `.xmp` Sidecar sync
-- **Hardware-Accelerated WebGL2 & Matching Rust 8-Bit / 16-Bit HDR Engine**
-  - Dual-pass `RGBA16F` WebGL2 rendering pipeline with exact 3-way pixel parity across WebGL2 GPU, TypeScript CPU, and `rayon`-parallel Rust (`108 / 108` verified golden parity vectors)
-  - Basic tone & HDR Filmic Highlight Shoulder, White Balance (`2000K–12000K` Kelvin + presets + Eyedropper), Parametric & RGB Point Curves with live histogram underlay, 8-band HSL Color Mixer, 8-Channel B&W Luminance Mixer (`V`), True 3-Way Color Grading wheels, Band-Pass `Texture`, `Clarity`, Spatial Dark Channel Prior (DCP) `Dehaze`, Physical 35mm Film `Halation`, Film Grain, Post-Crop Vignette, and True 3D `.cube` LUT Engine (`gl.TEXTURE_3D` import & export)
-  - Multi-Mask Local Adjustments (Linear Gradient, Radial Gradient, Freehand Brush `K`, Luminance Range, Color Range Eyedropper, Range Intersection, One-Click `Auto Mask Sky`, and One-Click `Auto Mask Subject`)
-  - Crop & Rotate, Auto Straighten & Horizon Ruler, Optical Perspective / Upright Keystone + Auto Upright, Shared 12-Lens Optical Profile DB, Edge-Gated Purple/Green Defringe, and 8-Point Directional Spot Heal/Clone
-  - Patch-NLM Night Denoise with `1:1`/`2:1`/`4:1` Detail Loupe, 2D Scene-Aware Auto Enhance, and Web Worker Structure-Tensor Super Resolution (`2×`/`4×`)
-  - Live Scopes (RGB Overlay, RGB Parade, Luminance, Broadcast BT.709 Vectorscope with `123°` Skin-Tone `I`-Line), Soft-Proofing CMYK Gamut Warning, Navigator Minimap, Split-Screen Before/After Curtain, and `Lights Out` Mode (`L`)
-- **RAW Support & Archival Pro Export**
-  - Native Canon `.CR3` (including EOS R50), `.CR2`, `.DNG`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, JPEG, PNG, WebP, and 16-bit TIFF support
-  - Wide-gamut export (`sRGB`, `Display P3`, `Adobe RGB 1998`) with embedded ICC v2.1 profiles, 8-bit JPEG/PNG/WebP & 16-bit HDR TIFF, Smart Post-Resize Output Sharpening, Watermarks, Fine-Art Gallery Borders & EXIF Mat frames, and Multi-Photo Print Contact Sheets (`2×2`–`5×5`)
+---
 
-## Rust Automation & Culling SDK (`darkknight_lib::sdk`)
+## How the Pipeline Works
 
-Use DarkKnight as a **headless Rust dependency** (`default-features = false`) to automate RAW ingestion, blur/clipping culling, `64-bit dHash` burst deduplication, non-destructive Develop grading, and wide-gamut export with **zero GUI, WebView2, or Tauri dependencies**. All commits write directly to DarkKnight's SQLite catalog so picks, rejects, ratings, stacks, and edits appear immediately when you open the desktop app.
+1. **Sources (Hands-Free Ingest)**
+   - **Canon `image.canon` / Google Drive `.CR3`:** Streams only the first 3 MB (`Range` smart preview) in a dedicated background Web Worker (`driveSync.worker`) with 3-way parallel downloads and continuous draining — ~10× faster on travel Wi-Fi.
+   - **Zero-Duplicate Protection:** Deduplicates at pipeline entry by immutable Drive ID (`gdrive:<id>`) + filename/size, enforces a single-flight sync lock, and tracks skipped/delivered photos in a persistent **Processed Ledger** so re-syncs never pull the same photo twice.
+   - **Local Folders, iPhone/Device Photos & Google Photos:** Works identically across desktop folders, mounted Drive vaults, mobile photo pickers, and Google Photos Picker (preferring `.CR3` RAWs over JPEG pairs automatically).
+
+2. **Review & Auto-Polish (On-the-Fly Culling)**
+   - **Swipe-to-Approve Deck:** Swipe Right to approve straight into your Outbox, Swipe Left to skip, or step Left/Right through every similar frame inside a burst (with `64-bit dHash` burst grouping and sharpest-frame ranking).
+   - **Active-First Background Auto-Polish:** Prioritizes the card on screen + upcoming frames in the background with lookahead preview prefetching for instant swipe transitions and press-and-hold Before/After comparison.
+   - **Optional Pro Edit Drill-Down:** Tap **Edit** on any photo to adjust exposure, white balance, curves, HSL, color grading, local masks, horizon auto-straighten, Patch-NLM night denoise, 3D `.cube` LUTs, or optical lens corrections — all non-destructively via a dual-pass `RGBA16F` WebGL2 renderer with 1:1 Rust pixel parity.
+
+3. **Outbox & Automatic Delivery (Offline-Safe)**
+   - **Offline Queue + Wi-Fi Auto-Publish:** Approve photos offline on a flight or bus without errors — keepers hold calmly in the Outbox and auto-publish to **Google Photos**, a **Local Export Folder**, or native **Mobile Save / Share Sheet** as soon as Wi-Fi returns.
+   - **EXIF Preservation & Cache Hygiene:** Preserves original shoot dates and camera metadata (`DateTimeOriginal`, `Make`, `Model`) on web/PWA JPEG exports and automatically reclaims heavy cached previews/RAWs from IndexedDB once processed so multi-day trips stay lean.
+
+---
+
+## Desktop & Mobile Platforms
+
+- **Desktop Portable Apps (Windows x64 & macOS Universal — zero installer):** Download from [GitHub Releases](https://github.com/winsteinyoav/darkknight/releases). Backed by native Rust (`rusqlite`, `rayon`, `rawler`), full 14-bit RAW decode (`.CR3`, `.CR2`, `.DNG`, `.NEF`, `.ARW`, `.RAF`, `.ORF`, `.RW2`, `.HEIC`/`.HIF`), `1,493` optical lens profiles, ISO 21496-1 Ultra HDR JPEG, 10-bit PQ HDR AVIF, 16-bit/32-bit TIFF, Ward MTB + Mertens Merge HDR, and PatchMatch retouch.
+- **Installable Mobile / Web PWA:** Runs offline with Service Worker caching, low-RAM WASM RAW decoding (`crates/darkknight-raw-wasm/`), Web Worker Drive sync, and an optional stateless `$0` Cloudflare Worker bridge (`cloudflare/worker/`) for Google Photos Picker & auto-publishing. See **[docs/CLOUDFLARE_DEPLOY.md](docs/CLOUDFLARE_DEPLOY.md)**.
+
+---
+
+## Headless Rust Automation SDK (`darkknight_lib::sdk`)
+
+Use DarkKnight as a **headless Rust dependency** (`default-features = false`) to automate RAW ingestion, blur/clipping culling, `64-bit dHash` burst deduplication, auto-straightening, HDR bracket merging, non-destructive grading, and wide-gamut export with **zero GUI, WebView2, or Tauri dependencies**. All commits write directly to DarkKnight's SQLite catalog.
 
 ```rust
-use std::path::Path;
-use darkknight_lib::sdk::{Catalog, SimilarityConfig};
+use darkknight_lib::sdk::{Catalog, SceneClass, SimilarityConfig};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut catalog = Catalog::open_default()?;
-    catalog.import_folder(Path::new("./shoot"))?;
+fn main() -> Result<(), String> {
+    let mut catalog = Catalog::from_folder("./shoot")?;
     catalog.precompute_metrics();
 
     for photo in catalog.unflagged_mut() {
-        if photo.blurriness() > 68.0 || photo.is_overexposed(12.0) {
+        if photo.blurriness()? > 68.0 || photo.is_overexposed(12.0)? {
             photo.reject();
-        } else {
-            photo.pick();
-            photo.auto_lens_profile();
-            photo.auto_adjust(0.75);
         }
     }
 
-    for mut group in catalog.similar_photo_iteration(SimilarityConfig::default()) {
-        if let Some(winner_id) = group.sharpest().map(|p| p.id().to_string()) {
-            group.keep_only(&winner_id)?;
+    for mut group in catalog.similar_photo_iteration(SimilarityConfig::default())? {
+        let winner_id = group.sharpest()?.id().to_string();
+        group.keep_only(&winner_id);
+    }
+
+    for photo in catalog.picked_mut() {
+        photo.auto_lens_profile();
+        let scene = photo.auto_adjust(0.85)?;
+        if scene == SceneClass::Night {
+            photo.set_night_denoise(true);
         }
     }
 
-    println!("{:#?}", catalog.dry_run_summary());
+    println!("{}", catalog.dry_run_summary());
     catalog.commit()?;
     Ok(())
 }
 ```
 
-See the full API reference and copy-paste recipes in **[docs/RUST_SDK.md](docs/RUST_SDK.md)**.
+See the full API reference and recipes in **[docs/RUST_SDK.md](docs/RUST_SDK.md)**.
+
+---
 
 ## Development
 
@@ -62,25 +77,30 @@ See the full API reference and copy-paste recipes in **[docs/RUST_SDK.md](docs/R
 # Install frontend dependencies
 npm install
 
-# Run web dev server (Browser mode)
+# Run web / PWA dev server
 npm run dev
 
-# Run Tauri desktop app (requires Rust toolchain + platform SDK)
-npm run tauri dev
+# Run Tauri desktop app (requires Rust toolchain + platform SDK; on Windows also ./launch-desktop.cmd)
+cargo tauri dev
 
-# Typecheck, unit tests, benchmarks, and production build
-npx tsc --noEmit
-npm test
-npm run bench
+# Typecheck, unit tests, and production build
+npm run typecheck
+npm test               # full Vitest suite (test:engine for pure-Node, test:ui for DOM)
 npm run build
 
-# End-to-end real-Chrome WebGL2 Playwright suite
-npm run test:e2e
+# End-to-end real-Chrome WebGL2 Playwright tests
+npm run test:e2e:smoke
+npm run test:e2e:full
 ```
+
+---
 
 ## Architecture
 
-- `src/` — React 18 + TypeScript UI, granular domain contexts (`Catalog`, `Develop`, `Viewport`, `Ui`, `MediaCache`), WebGL2 dual-pass FBO renderer, and pure-TS image pipeline
-- `src-tauri/` — Rust backend (`rusqlite`, `rayon`, `image`, `rawler`), SQLite migrations, RAW decoding, 8-bit & 16-bit HDR export, ICC/EXIF/XMP metadata codecs, and Tauri v2 IPC commands
-- `shared/` — Canonical cross-language golden parity vectors, built-in presets, and 12-lens optical calibration profiles
-- `tests/` — Playwright real-Chrome WebGL2 E2E, live GPU parity, image quality, and performance benchmark suites
+- `src/` — React 18 + TypeScript 3-stage **Pipeline**, **Swipe Review**, **Outbox**, and **Edit** views; Web Worker Drive sync (`driveSync.worker.ts`); offline Outbox worker & cache hygiene; WebGL2 dual-pass FBO renderer; pure-TS imaging & EXIF codecs
+- `src-tauri/` — Native Rust backend (`rusqlite`, `rayon`, `image`, `rawler`), SQLite catalog, multi-brand RAW decoding, Ultra HDR JPEG / 10-bit PQ AVIF / 16-bit & 32-bit TIFF export, Google Photos & Drive Vault integrations, Tauri v2 IPC, and headless `sdk`
+- `crates/darkknight-raw-wasm/` — Low-RAM Rust/WebAssembly RAW decoder for mobile/web PWA
+- `cloudflare/worker/` — Stateless `$0` Cloudflare Worker CORS/publish bridge for Google Photos Picker & PWA Outbox uploads
+- `public/` — Installable PWA `manifest.webmanifest`, offline Service Worker (`sw.js`), and Cloudflare Pages `_headers` / `_redirects`
+- `shared/` — Cross-language golden parity vectors (`WebGL2 ↔ TS ↔ Rust`), built-in presets, and `1,493`-lens optical calibration database
+- `tests/` — Playwright real-Chrome E2E, live GPU parity, quantitative IQ, and performance benchmark suites

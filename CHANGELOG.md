@@ -2,6 +2,27 @@
 
 All notable releases of **DarkKnight** are versioned with Semantic Versioning and annotated Git tags (`v0.x.y`). Each release passes TypeScript typecheck, Vitest unit tests, Vite production build, Playwright real-Chrome WebGL2 E2E tests, and Rust contract/test verification before tagging on `main`.
 
+## [v0.72.0] — 2026-12-05 (Hands-Free Offline Travel Queue, Wi-Fi Auto-Publish, Lookahead Caching & Background Cache Hygiene)
+- **Offline-Safe Outbox & Automatic Wi-Fi Publishing (`outboxStore.ts`, `outboxDelivery.ts`, `OutboxView.tsx`, `PipelineSyncBanner.tsx`, `App.tsx`):** Approvals made offline or on metered cellular hold cleanly as `queued` (`Waiting for Wi-Fi` / `Reconnect Google`) without wasting JPEG renders or marking failures; transient drops auto-heal and publish silently on `online`, `visibilitychange`, Wi-Fi transitions (`navigator.connection.change`), or 1-tap Reconnect.
+- **Lookahead Preview Prefetch, Active-First Auto-Polish & Parallel Burst Commits (`useInboxBackgroundCache.ts`, `triageAutoEnhance.ts`, `InboxView.tsx`):** Prefetches next 2 cards, previous card, and burst siblings; prioritizes the active card + upcoming frames without aborting during streaming sync; rejects burst siblings in parallel via `Promise.all`.
+- **Continuous Background Drive Drain, EXIF Preservation & Cache Hygiene (`pipelineSync.ts`, `jpegExifSplice.ts`, `browserCacheHygiene.ts`):** Continuously drains up to 150 Drive files with folder-match validation and coalesced UI refreshes, splices `DateTimeOriginal` / `Make` / `Model` EXIF into exported browser JPEGs, requests persistent storage, and automatically reclaims heavy IndexedDB previews/RAWs once delivered or skipped.
+
+## [v0.71.0] — 2026-12-05 (Fast 3 MB `.CR3` HTTP Range Sync, Zero-Duplicate Ingest, Background Web Worker & Burst Left/Right Navigation)
+- **~10× Faster Travel `.CR3` Import (`driveSync.worker.ts`, `googleDriveWebImport.ts`, `pipelineSync.ts`):** Dedicated background Web Worker streams only the first 3 MB (`Range: bytes=0-3145727`) of Canon `.CR3` files to extract embedded previews + EXIF across 3 parallel workers, ingesting each photo 1-by-1 immediately.
+- **Zero-Duplicate Ingest & Single-Flight Sync (`browserCatalog.ts`, `browserState.ts`, `syncStatusStore.ts`, `PipelineSyncBanner.tsx`):** Immutable `gdrive:<fileId>` deduplication, single-flight sync lock, automatic startup duplicate collapse, global live sync progress banner, and burst Left/Right sibling stepping in `InboxView.tsx`.
+
+## [v0.70.0–v0.70.3] — 2026-12-05 (3-Stage Interactive Photo Pipeline, Swipe-to-Deliver Outbox, Processed Ledger & Mobile Setup Polish)
+- **3-Stage Pipeline Gate & Clean 3-Tab Shell (`Review` · `Outbox` · `Pipeline`):** Clickable `1. Sources → 2. Auto-Polish → 3. Destination` configuration rail with auto-save, collapsed Storage & Maintenance drawer, Google Sign-In popup + `?` Google App ID setup guide, and iOS standalone status-bar fix.
+- **Swipe-to-Deliver Outbox & Processed Ledger:** Durable right-swipe Outbox with 5.2s undo grace window, non-destructive Discard Memory & Processed Ledger preventing re-sync resurface, and GIS Web OAuth integration.
+
+## [v0.64.0–v0.69.0] — 2026-12-04 to 2026-12-05 (Installable Mobile PWA, Low-RAM WASM RAW Decoder, Swipe Review & Stateless Cloudflare Worker Proxy)
+- **Installable Mobile / Web PWA (`public/sw.js`, `manifest.webmanifest`, `crates/darkknight-raw-wasm/`):** Offline Service Worker shell, touch-native mobile ergonomics, swipe review deck, and low-RAM Rust/WebAssembly RAW decoding.
+- **Stateless `$0` Cloudflare Worker Proxy (`cloudflare/worker/`, `cloudflareBridge.ts`):** Zero-storage CORS & SSRF-guarded Google Photos Picker and web publishing bridge.
+
+## [v0.46.0–v0.63.1] — 2026-12-01 to 2026-12-04 (HDR Engine, Ultra HDR / PQ AVIF, PatchMatch, HEIC/HIF, Obsidian Theme & Cloud Vaults)
+- **Next-Gen Color & Export Engine:** Linear Rec.2020 v3 pipeline, GPU R8 mask atlas, ISO 21496-1 Ultra HDR Gain-Map JPEG, 10-bit PQ HDR AVIF, 32-bit Float TIFF, PatchMatch content-aware retouch, and HEIC/HIF support.
+- **Obsidian UI, Assisted Culling & Cloud Sync:** Minimal matte obsidian UI (`#0a0b0e`), quality-assisted culling, Google Drive / `image.canon` vault sync, and desktop Google Photos publishing.
+
 ## [v0.45.0] — 2026-12-01 (Final Stabilization & Full-Suite Release-Readiness Audit — 150/150 Live-Chrome E2E, Release 24 MP Perf Budgets, Zero-Warning Desktop Clippy & SLOC Headroom)
 - **Full 32-Spec / 150-Test Live-Chrome Playwright E2E Sweep:** Executed `npm run test:e2e:full` across all 32 E2E spec files at 2 workers — **`150/150` tests passed (`0` failures, `0` flakes)** covering all Sprints 1–10, Deepening D1–D18, Import/Develop/Merge-HDR Escapees 1–6, Sad-Face Blind-Spot Attacks 1–5, Worldwide Lensfun 1,493-lens catalog & custom XML import, and live WebGL2 108-vector GPU parity.
 - **Release-Mode 24 MP Rust Performance Benchmark Hardening (`src-tauri/tests/perf_benchmarks.rs`):** Added `RAYON_BENCH_LOCK` to serialize concurrent 24 MP Rayon benchmarks under default parallel `cargo test --release` (eliminating false CPU/bandwidth contention between the two 24 MP suites) and calibrated the full spatial-DCP + HDR-v2 + circular-vignette 24 MP budget (`<= 1000 ms`). Verified **`6/6` `--release` perf benchmarks passing** (`117.69 ms` 24 MP EOS R50 5×5 MHC demosaic vs `180 ms` budget, `78.29 ms` 1,000-photo SQLite import / `1.87 ms` query, `958.65 ms` full 24 MP pipeline).

@@ -213,7 +213,7 @@ export async function handleWorkerRequest(
 
   if (request.method === "GET" && path === "/api/health") {
     return jsonResponse(
-      { ok: true, service: "darkknight-cloud-proxy", stateless: true, version: "0.69.0" },
+      { ok: true, service: "darkknight-cloud-proxy", stateless: true, version: "0.72.0" },
       200,
       corsOrigin
     );

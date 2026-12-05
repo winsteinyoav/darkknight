@@ -1,6 +1,6 @@
 [package]
 name = "darkknight-raw-wasm"
-version = "0.64.0"
+version = "0.72.0"
 edition = "2021"
 publish = false
 description = "Low-RAM WebAssembly RAW decoder sharing DarkKnight's MHC demosaic, highlight recovery, and color matrix pipeline"

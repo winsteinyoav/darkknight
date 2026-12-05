@@ -1,4 +1,4 @@
-// DarkKnight PWA Offline Service Worker (v0.64.0)
+// DarkKnight PWA Offline Service Worker (v0.72.0)
 // Network-first for HTML navigation; cache-first for immutable Vite hashed assets & WASM decoder.
 // Never registered inside Tauri Desktop or Vitest/jsdom.
 

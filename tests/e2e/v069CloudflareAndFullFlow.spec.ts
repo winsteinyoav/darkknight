@@ -47,7 +47,7 @@ test.describe("v0.69.0 Sprint 4: Cloudflare Proxy Setup & Full End-to-End Triage
     );
   });
 
-  test("iPhone SE 375x667: Tinder-style swipe Right=Keep, swipe Left=Discard, far-left/right edge taps browse & zero overflow", async ({
+  test("iPhone SE 375x667: Swipe-to-approve deck Right=Keep, Left=Discard, far-left/right edge taps browse & zero overflow", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 375, height: 667 });

@@ -1,5 +1,7 @@
 # DarkKnight — Principal Architect Backlog (`ARCH-001` – `ARCH-085`)
 
+> **Historical Archive (`v0.28.0`):** Point-in-time sprint architecture tracker from `2026-12-01`. See [README.md](../README.md) and [CHANGELOG.md](../CHANGELOG.md) for current `v0.72.0+` architecture.
+
 **Last Updated:** 2026-12-01 (Deepening Sprint D18 `v0.28.0` Closure • Active D19 `v0.29.0` • Planned Milestone `v0.30.0` D20)  
 **Baseline:** `main @ ffb4642` (**`v0.28.0`**, Sprints 1–10 + Stabilization S4.5/S6.5/S8.5 + Deepening D1–D18 merged; **136/136** Playwright E2E clean sweep `0` flakes; **503/503** Vitest `0` stderr; **`108 / 108`** live Chromium WebGL2 GPU + TS + Rust golden parity in `1.8 s`; **all-time record `1,894 ms` cold start**; `lut3dUiHelper.ts = 40` SLOC & 8/8 Wave-2 splits `< 420` SLOC; **`137.67 kB`** entry bundle; **0** `useDarkKnight(` callers in `src/components/`; **0 non-fixture production files `>= 595` SLOC repo-wide**; see [DEEPENING_BLUEPRINT.md](DEEPENING_BLUEPRINT.md) & [sprint-29-deepening-lensblur-naming-keywords-sloc.md](sprints/sprint-29-deepening-lensblur-naming-keywords-sloc.md))
 

@@ -1,5 +1,7 @@
 # DarkKnight — Image Quality, Performance & UX Craft Deepening Blueprint
 
+> **Historical Archive (`v0.8.5`):** Point-in-time algorithmic deepening blueprint from `2026-11-30`. See [README.md](../README.md) and [CHANGELOG.md](../CHANGELOG.md) for `v0.72.0+`.
+
 **Author:** Principal Software Architect  
 **Date:** 2026-11-30  
 **Baseline:** `main @ 7f4d2c1` (Post-S8.5 `v0.8.5` 18/18 ARCH closed; Sprint 9 `.CR3` & Sprint 10 `v0.10.0` in flight)  

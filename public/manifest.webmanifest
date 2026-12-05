@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "DarkKnight — Digital Darkroom",
+  "name": "DarkKnight — Photo Pipeline",
   "short_name": "DarkKnight",
-  "description": "Non-destructive RAW photo catalog and GPU-accelerated digital darkroom.",
+  "description": "Fast, hands-free on-the-fly photo pipeline: stream RAWs, swipe through bursts with instant Auto-Polish, and auto-publish offline-safe to Google Photos or device.",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",

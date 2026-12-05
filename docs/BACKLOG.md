@@ -1,5 +1,7 @@
 # DarkKnight — Product Backlog & Multi-Sprint Roadmap
 
+> **Historical Archive (`v0.9.0`):** Early desktop darkroom sprint roadmap. DarkKnight has since evolved into an automated on-the-fly photo pipeline — see [README.md](../README.md) and [PRODUCT_VISION.md](PRODUCT_VISION.md) for `v0.72.0+`.
+
 This backlog tracks DarkKnight's evolution from a rock-solid desktop photo editor MVP to a full-featured professional RAW darkroom. Priorities are ordered by real-world photographer impact: **cull fast -> develop accurately -> edit confidently -> scale to large libraries -> master local & color grading**.
 
 > **Executive Roadmap & Quality Governance Policy:**

@@ -1,4 +1,4 @@
-# DarkKnight Real-Photo SDK Evaluation & Calibration Guide (`v0.31.0`)
+# DarkKnight Real-Photo SDK Evaluation & Calibration Guide
 
 This harness measures how accurately DarkKnight's subjective SDK algorithms (`sharpness()`, `blurriness()`, `overexposed()`, `underexposed()`, `motion_blur()`, `has_shallow_dof()`, `similar_photo_iteration()`, and `auto_adjust()`) perform on **your real photo library** (such as a local Google Photos Takeout archive or camera shoot folder) and turns human judgments into structured `labels.json` feedback for DarkKnight's Critic calibration loop.
 

@@ -1,6 +1,7 @@
 {
   "name": "darkknight-cloud-proxy",
-  "version": "0.69.0",
+  "version": "0.72.0",
+  "description": "Stateless Cloudflare Worker CORS and publish bridge for DarkKnight photo pipeline PWA",
   "private": true,
   "type": "module",
   "scripts": {

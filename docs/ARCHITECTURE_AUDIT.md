@@ -1,5 +1,7 @@
 # DarkKnight — Principal Architecture Audit
 
+> **Historical Archive (`v0.8.5`):** Point-in-time engineering audit from `2026-11-30`. See [README.md](../README.md) and [PRODUCT_VISION.md](PRODUCT_VISION.md) for DarkKnight `v0.72.0+`.
+
 **Last Updated:** 2026-11-30 (Post-Stabilization S8.5 Final Verification Audit — Ready for P0 Sprint 9)  
 **Audited Baseline:** `main` @ `56546c0` (Sprints 1–8 + Stabilization S4.5, S6.5 & S8.5 `v0.8.5` merged; `220/220` Vitest, `54/54` golden parity vectors, `0` TS errors, `0` Vite warnings; **P0 Sprint 9 Canon `.CR3` & EOS R50 RAW Pipeline** next)  
 **Auditor:** Principal Software Architect  
