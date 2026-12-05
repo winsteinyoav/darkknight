@@ -2135,7 +2135,7 @@ fn test_v058_portable_mode_and_auto_xmp_sidecar_import() {
     ed.exposure = 1.25;
     svc_a.update_photo_edits(&pid, ed).unwrap();
     svc_a
-        .add_keywords(&pid, vec!["ashram".to_string(), "golden-hour".to_string()])
+        .add_keywords(&pid, vec!["landscape".to_string(), "golden-hour".to_string()])
         .unwrap();
     svc_a.export_xmp_sidecar(&pid).unwrap();
 
@@ -2147,5 +2147,5 @@ fn test_v058_portable_mode_and_auto_xmp_sidecar_import() {
     assert_eq!(imported.rating, 5);
     assert_eq!(imported.color_label, ColorLabel::Green);
     assert!((imported.edits.exposure - 1.25).abs() < 0.05);
-    assert!(imported.keywords.iter().any(|k| k == "ashram"));
+    assert!(imported.keywords.iter().any(|k| k == "landscape"));
 }

@@ -265,7 +265,7 @@ describe("v0.28.1 Escapee #2 — resolveDesktopImageResponse Unit Contract", () 
       `asset://localhost/${encodeURIComponent("/home/user/.local/share/com.darkknight.app/cache/preview_1.jpg")}`
     );
 
-    const winPath = "C:\\Users\\Yoav\\AppData\\Local\\com.darkknight.app\\cache\\thumb_42.jpg";
+    const winPath = "C:\\Users\\Studio\\AppData\\Local\\com.darkknight.app\\cache\\thumb_42.jpg";
     const winRes = await resolveDesktopImageResponse(
       {
         photoId: "p-win",

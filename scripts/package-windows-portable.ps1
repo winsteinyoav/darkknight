@@ -19,8 +19,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
 
     Write-Host "==> Building standalone Windows desktop binary (Cargo release + embedded Tauri v2 custom-protocol frontend)..." -ForegroundColor Cyan
-    & cargo build --release --manifest-path (Join-Path $RepoRoot "src-tauri\Cargo.toml") --features custom-protocol
-    if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed" }
+    $UserProfile = $env:USERPROFILE
+    $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } elseif ($UserProfile) { Join-Path $UserProfile ".cargo" } else { "" }
+    $RustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } elseif ($UserProfile) { Join-Path $UserProfile ".rustup" } else { "" }
+    $RemapFlags = [System.Collections.Generic.List[string]]::new()
+    $RemapFlags.Add("--remap-path-prefix=$RepoRoot=/darkknight")
+    if ($CargoHome) { $RemapFlags.Add("--remap-path-prefix=$CargoHome=/cargo") }
+    if ($RustupHome) { $RemapFlags.Add("--remap-path-prefix=$RustupHome=/rustup") }
+    if ($UserProfile) { $RemapFlags.Add("--remap-path-prefix=$UserProfile=/user") }
+    $env:CARGO_ENCODED_RUSTFLAGS = ($RemapFlags -join ([char]0x1f))
+    try {
+      & cargo build --release --manifest-path (Join-Path $RepoRoot "src-tauri\Cargo.toml") --features custom-protocol
+      if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed" }
+    } finally {
+      Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+    }
   }
 
   $ReleaseDir = Join-Path $RepoRoot "src-tauri\target\release"

@@ -385,7 +385,7 @@ test.describe("DarkKnight Deepening Sprint D16 (v0.26.0) — 3D LUT Engine, IPTC
     await page
       .getByTestId("input-iptc-caption")
       .fill("Shot on EOS R50 at sunset");
-    await page.getByTestId("input-iptc-creator").fill("Yoav Studio");
+    await page.getByTestId("input-iptc-creator").fill("DarkKnight Studio");
     await page.getByTestId("input-iptc-copyright").fill("© 2026 DarkKnight");
     await page.getByTestId("btn-save-iptc").click();
     await page.waitForTimeout(350);
@@ -403,7 +403,7 @@ test.describe("DarkKnight Deepening Sprint D16 (v0.26.0) — 3D LUT Engine, IPTC
       "Shot on EOS R50 at sunset"
     );
     await expect(page.getByTestId("input-iptc-creator")).toHaveValue(
-      "Yoav Studio"
+      "DarkKnight Studio"
     );
     await expect(page.getByTestId("input-iptc-copyright")).toHaveValue(
       "© 2026 DarkKnight"

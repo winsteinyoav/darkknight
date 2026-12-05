@@ -43,7 +43,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ## Detailed Sprint Breakdown
 
 ### Sprint 1 — MVP Foundation (*Darkroom Genesis*) — **DONE**
-*Shipped & approved in [sprint-01-report.md](file:///c:/Users/Yoav/darkknight/docs/qa/sprint-01-report.md); spec in [sprint-01.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-01.md).*
+*Shipped & approved in [sprint-01-report.md](qa/sprint-01-report.md); spec in [sprint-01.md](sprints/sprint-01.md).*
 - [x] **Library Module**: Grid View (`G`) with adjustable thumbnail size, Loupe View (`E`), persistent bottom Filmstrip, Import Folder dialog + one-click Demo Sample Gallery (auto-populated in browser preview mode).
 - [x] **Culling & Filtering**: Star ratings (`0–5`), Pick/Reject/Unflag (`P`/`X`/`U`), Color labels (`red`, `yellow`, `green`, `blue`, `purple`), Filter Bar (minimum stars, flag state, color label, filename search, clear all).
 - [x] **Non-Destructive Develop (Basic Panel)**: Real-time WebGL2 preview with Temperature, Tint, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance, Saturation. Double-click slider/label to reset individual adjustment.
@@ -54,7 +54,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 2 — Workflow Power (*Confidence & Speed*) — **DONE**
-*See full engineering & QA spec in [sprint-02.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-02.md).*
+*See full engineering & QA spec in [sprint-02.md](sprints/sprint-02.md).*
 - **Epic 2.1: Undo/Redo & Clickable Edit History Panel**
   - Per-photo edit history stack (`Ctrl/Cmd+Z` Undo, `Ctrl/Cmd+Shift+Z` / `Ctrl+Y` Redo) with continuous slider-drag coalescing into one clean step on release/commit.
   - Left-panel **History** list in Develop displaying descriptive steps (e.g., `Original`, `Exposure +1.25`, `Preset: Portra Warm`, `Auto Tone`) with click-to-jump non-destructive time travel.
@@ -76,7 +76,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 3 — Precision Craft & Color (*3-Branch Pipelined Sprint*) — **IN QA**
-*See full 3-branch engineering & QA spec in [sprint-03.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-03.md).*
+*See full 3-branch engineering & QA spec in [sprint-03.md](sprints/sprint-03.md).*
 - **Branch A (`feat/s3-rust-engine`)**: Backward-compatible `EditSettings` schema extension (`#[serde(default)]` with `cropW = 1.0`, `cropH = 1.0`) + full-resolution Rust export pipeline for Crop, Straighten, 90° Rotate, Flip H/V, Parametric Tone Curve, 8-Channel HSL, Clarity, Dehaze, and Post-Crop Vignette.
 - **Branch B (`feat/s3-crop-zoom-clipping`)**:
   - Interactive **Crop & Straighten Overlay (`R`)** with Rule-of-Thirds grid, aspect ratio presets (`Original`, `Free`, `1:1`, `4:3`, `3:2`, `16:9`, `4:5`), Straighten (`-45°..+45°`), Rotate 90° CW/CCW (`]`/`[`), Flip H/V.
@@ -90,7 +90,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 4 — Studio & RAW Workflow (*3-Branch Pipelined Sprint*) — **SPEC READY**
-*See full 3-branch engineering & QA spec in [sprint-04.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-04.md).*
+*See full 3-branch engineering & QA spec in [sprint-04.md](sprints/sprint-04.md).*
 - **Branch A (`feat/s4-raw-batch-rust`)**:
   - Pure-Rust **Native RAW Decoding** (`rawloader`) for `.dng`, `.cr2`, `.nef`, `.arw`, `.raf`, `.orf`, `.rw2` with Bayer demosaicing, camera WB, and sRGB gamma into cached thumbnails/previews/full-res export.
   - **Virtual Copies** (`is_virtual_copy`, `parent_photo_id`, `copy_name`, master-only partial unique index on `file_path`) + `create_virtual_copy` IPC command.
@@ -107,7 +107,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Stabilization Sprint S4.5 (`v0.4.5`) — *Hardening & Speed* — **SPEC READY**
-*Co-authored with Principal Software Architect in [sprint-04-stabilization.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-04-stabilization.md) covering `ARCH-001`–`ARCH-009` + `ARCH-011`. Runs immediately after Sprint 4 (`v0.4.0`) and before Sprint 5 (`v0.5.0`).*
+*Co-authored with Principal Software Architect in [sprint-04-stabilization.md](sprints/sprint-04-stabilization.md) covering `ARCH-001`–`ARCH-009` + `ARCH-011`. Runs immediately after Sprint 4 (`v0.4.0`) and before Sprint 5 (`v0.5.0`).*
 - **Zero New Feature Bloat:** 100% focused on architectural quality, measurable speed, and crash-proof reliability.
 - **Branch A (`stab/s45-rust-perf-modular`)**: `ARCH-004`, `ARCH-008`, `ARCH-006` (Rust), `ARCH-009` (Rust), `ARCH-011` (Rust) — Rayon-parallel export (`<= 800ms` 24MP, `< 500MB` RAM), skip `powf` at `exposure == 0`, batched SQLite `import_folder` + indexes, modular `src-tauri/src/imaging/` submodules (`< 350 LOC` each), `PRAGMA user_version` `migrations.rs` with `.bak` backups, 2 GB disk cache cap, strict Tauri CSP & version `0.4.5`.
 - **Branch B (`stab/s45-webgl-fbo-resilience`)**: `ARCH-001`, `ARCH-003`, `ARCH-005` (React + WebGL), `ARCH-009` (Engine Bench) — 2-pass WebGL2 FBO pipeline (1× color pass), dedicated `256×256` unclipped Histogram FBO (`<= 2ms`), canonical types & math + `shared/builtin_presets.json` + `shared/pipeline_golden_vectors.json` (`<= 2/255` delta across Rust/TS/WebGL2), scoped `<ErrorBoundary>`, `webglcontextlost`/`webglcontextrestored` auto-recovery, export context-leak fix.
@@ -116,7 +116,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 5 — Local Adjustments & Selective Masking (*3-Branch Pipelined Sprint*) — **DONE**
-*Shipped & approved (`v0.5.0`: 42/42 E2E, 123/123 Vitest, 0 bugs). Spec in [sprint-05.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-05.md) (including Architect task `ARCH-010`).*
+*Shipped & approved (`v0.5.0`: 42/42 E2E, 123/123 Vitest, 0 bugs). Spec in [sprint-05.md](sprints/sprint-05.md) (including Architect task `ARCH-010`).*
 - **Branch A (`feat/s5-mask-engine-rust`)**: `MaskLayer` (`linear` / `radial` / `luminance`) + `MaskAdjustments` (9 local sliders) in `EditSettings.masks: Vec<MaskLayer>` (`#[serde(default)]`), pure-Rust `masks.rs` full-resolution CPU compositing in `imaging/pipeline.rs`, and Rust integration tests.
 - **Branch B (`feat/s5-mask-renderer-canvas`)**: Real-time WebGL2/Canvas2D compositing of up to 8 masks per photo, interactive on-canvas Linear & Radial draggable handles (`M` / `Shift+M`), and Ruby-Red Mask Overlay (`O`).
 - **Branch C (`feat/s5-mask-panel-ui`)**: Isolated `MasksPanel.tsx` + `maskMath.ts` + `masks.css` + `CopySettingsModal.tsx` (`ARCH-010`) + Vitest suite.
@@ -124,7 +124,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 6 — Pro Studio Organization & Finishing (*3-Branch Pipelined Sprint*) — **DONE**
-*Shipped & approved (`v0.6.0`: 49/49 E2E, 152/152 Vitest, 0 app bugs). Spec in [sprint-06.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-06.md).*
+*Shipped & approved (`v0.6.0`: 49/49 E2E, 152/152 Vitest, 0 app bugs). Spec in [sprint-06.md](sprints/sprint-06.md).*
 - **Branch A (`feat/s6-studio-rust`)**: SQLite `v3` migration (`keywords`, `photo_keywords`, `smart_collections` + 3 starter Smart Collections), dynamic Smart Collection rule evaluation, pure-Rust `.xmp` sidecar export/import (`export_xmp_sidecar` / `import_xmp_sidecar`), optical Lens Corrections (Distortion, CA, Defringe, Lens Vignette) & antialiased Export Text Watermark renderer in `imaging/`.
 - **Branch B (`feat/s6-survey-keywords-ui`)**: **Survey View (`N`)** multi-photo finalist grid with one-click dismiss (`×`), **Keywording Panel** (pills, autocomplete, click-to-filter, XMP export/import), and **Smart Collections Builder** modal & Library sidebar.
 - **Branch C (`feat/s6-lens-watermark-ui`)**: Isolated **Lens Corrections Panel** (Distortion, Chromatic Aberration, Defringe, Lens Vignette) + **Export Watermark Controls** (text, opacity, font size, interactive 3×3 9-grid position picker, live preview) + Vitest suite.
@@ -132,7 +132,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Stabilization Sprint S6.5 (`v0.6.5`) — *Architecture Paydown & Scale* — **DONE**
-*Shipped & approved (`v0.6.5`: 14/14 Architect tasks closed, 209ms photo switch, +2.99MB heap, 94KB gzip main chunk, 49/49 E2E, 159/159 Vitest). Spec in [sprint-06-stabilization.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-06-stabilization.md).*
+*Shipped & approved (`v0.6.5`: 14/14 Architect tasks closed, 209ms photo switch, +2.99MB heap, 94KB gzip main chunk, 49/49 E2E, 159/159 Vitest). Spec in [sprint-06-stabilization.md](sprints/sprint-06-stabilization.md).*
 - **Zero New Feature Bloat:** 100% architecture paydown, parity alignment, resilience, and scale hardening.
 - **Branch A (`stab/s65-rust-parity-streaming`)**: `ARCH-014` Rust — Rust golden parity test asserting 42 vectors (incl. Masks & Lens) `<= 2/255`, aligned Sharpness radius & `grainSize` + algebraic exposure, `cachePath` for `asset://` streaming, Tauri `CloseRequested` pending-edit flush.
 - **Branch B (`stab/s65-store-errorboundaries`)**: `ARCH-013` — Phase 2 `useDarkKnightStore.tsx` split into `CatalogContext`, `DevelopContext`, `ViewportContext`, `UiContext` (each `< 450 LOC`, 0 fan-out re-renders on slider drags & thumb loads), scoped `<ErrorBoundary>`s in `App.tsx`, and `LibraryLoupe` error handling + offline UI.
@@ -141,7 +141,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 7 — Pro Darkroom Mastery (*3-Branch Pipelined Sprint*) — **DONE**
-*Shipped & tagged (`v0.7.0`). Spec in [sprint-07.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-07.md).*
+*Shipped & tagged (`v0.7.0`). Spec in [sprint-07.md](sprints/sprint-07.md).*
 - **Branch A (`feat/s7-mastery-rust`)**: Backward-compatible `EditSettings` extensions for **RGB Point Tone Curves** (`pointCurveRgb/Red/Green/Blue`, `default_identity_curve`), **Spot Removal Heal/Clone** (`spots: Vec<SpotRemoval>`, up to 32 spots), and **Camera Color Calibration** (`calShadowTint` + RGB Primary Hue/Sat), plus exact Rust export parity in `imaging/{color_math,pipeline}.rs`.
 - **Branch B (`feat/s7-healing-histogram-engine`)**: **Direct 5-Zone Interactive Histogram Scrubbing** (`Blacks`/`Shadows`/`Exposure`/`Highlights`/`Whites`), on-canvas **Spot Removal Overlay (`Q`)**, **Preset Strength (`0–200%`)** + `.dkpreset` JSON import/export, and WebGL2 256×1 `u_pointCurveLut` + Calibration matrix + Spot shader/Canvas2D support.
 - **Branch C (`feat/s7-calibration-pointcurve-ui`)**: Isolated **Interactive RGB Point Curve Editor** (SVG Fritsch–Carlson monotonic cubic spline across `RGB`/`R`/`G`/`B`), **Camera Calibration Panel**, **Spot Removal Panel**, and `masteryMath.test.ts` Vitest suite.
@@ -149,7 +149,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 8 — Studio Finishing & Colorist Ergonomics (*3-Branch Pipelined Sprint*) — **IN QA**
-*Merged (`215/215` Vitest); in QA. Spec in [sprint-08.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-08.md).*
+*Merged (`215/215` Vitest); in QA. Spec in [sprint-08.md](sprints/sprint-08.md).*
 - **Branch A (`feat/s8-denoise-presets-rust`)**: Edge-preserving bilateral **Luminance NR** (`nrLuminance`) & YCbCr **Color NR** (`nrColor`) in `rayon`-parallel `imaging/denoise.rs` + SQLite `v4` **Export Presets** (`export_presets` table seeded with 4 built-ins + `list_export_presets`, `create_export_preset`, `delete_export_preset`).
 - **Branch B (`feat/s8-wb-eyedropper-reference`)**: **White Balance Eyedropper Picker (`W`)** with live RGB reticle, side-by-side **Reference View (`Shift+R`)** with Filmstrip pinning, **Auto-Advance Culling (`CapsLock` / FilterBar toggle)**, and WebGL2/Canvas2D Noise Reduction rendering.
 - **Branch C (`feat/s8-denoise-export-presets-ui`)**: Isolated `NoiseReductionSection.tsx` (Luminance & Color NR sliders), `ExportPresetsBar.tsx` (drop-in preset selector + save/delete bar for `BatchExportModal`), `denoiseMath.ts`, and `denoiseMath.test.ts` Vitest suite.
@@ -157,7 +157,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Stabilization Sprint S8.5 (`v0.8.5`) — *Deep Modularization, Parity & Performance* — **SPEC READY**
-*Co-authored with Principal Software Architect in [sprint-08-stabilization.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-08-stabilization.md) closing **100% (17/17)** of `docs/ARCHITECT_TASKS.md` (`ARCH-015`, `ARCH-016`, `ARCH-017`). Runs immediately after Sprint 8 (`v0.8.0`) and before Sprint 9 (`v0.9.0`).*
+*Co-authored with Principal Software Architect in [sprint-08-stabilization.md](sprints/sprint-08-stabilization.md) closing **100% (17/17)** of `docs/ARCHITECT_TASKS.md` (`ARCH-015`, `ARCH-016`, `ARCH-017`). Runs immediately after Sprint 8 (`v0.8.0`) and before Sprint 9 (`v0.9.0`).*
 - **Zero New Feature Bloat:** 100% modularization, cross-engine parity, desktop IPC performance, and `CopySettingsModal` completeness.
 - **Branch A (`stab/s85-rust-db-modular`)**: `ARCH-016` + `ARCH-017` Rust — Decompose `db.rs` (~1,770 LOC) into `db/{mod,photos,presets,collections,studio}.rs` (`< 450 LOC` each), load `shared/builtin_presets.json` via `include_str!`, omit redundant desktop Base64 `data_url` when `cache_path` succeeds (`> 95%` IPC cut), and verify all **54** golden vectors in `parity_tests.rs`.
 - **Branch B (`stab/s85-backend-types-modular`)**: `ARCH-015` + `ARCH-016` FE — Decompose `backend.ts` (~2,450 LOC) into `backend/{types,browserCatalog,browserStudio,browserXmp,tauriClient,index}.ts` (`< 450 LOC` each) and `darkknight.ts` (~1,900 LOC) into `types/{photo,edits,studio,ipc,index}.ts` (`< 450 LOC` each) + convert parallel sprint type files into thin re-export shims.
@@ -166,7 +166,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 9 — Canon CR3 & EOS R50 Native RAW Pipeline (*P0 User Request — 3-Branch Pipelined Sprint*) — **SPEC READY**
-*See full 3-branch engineering & QA spec in [sprint-09.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-09.md).*
+*See full 3-branch engineering & QA spec in [sprint-09.md](sprints/sprint-09.md).*
 - **Branch A (`feat/s9-cr3-rust-engine`)**: Pure-Rust `rawler` upgrade for full 14-bit Canon `.CR3`/CRX + EOS R50 (with WB multipliers & Camera RGB → sRGB color matrix + C-RAW fallback), fast `THMB`/`PRVW` embedded JPEG thumbnail extraction, `CMT1`/`CMT2` CR3 EXIF parser, `.cr3` registration across importer & Smart Collection `"raw"`, `CameraProfile` export parity, and synthetic EOS R50 `.CR3` integration tests.
 - **Branch B (`feat/s9-cr3-frontend-browser`)**: `"cr3"` in `RAW_FORMATS` + Smart Collection `"raw"`, crisp `CR3`/`RAW` badges across Grid/Filmstrip/Inspector/Compare/Survey, Canon EOS R50 `.CR3` Demo Sample photo (`DK_005_Atrium_R50.CR3`, keeping demo count = 6), Browser drag-and-drop & file picker `.CR3`/image importer, and WebGL2/Canvas2D `CameraProfile` rendering.
 - **Branch C (`feat/s9-cr3-parser-rawpanel`)**: Zero-dependency pure-TypeScript Canon CR3 ISOBMFF parser (`cr3Parser.ts` extracting `ftyp`/`moov`/`uuid`/`CMT1`/`CMT2`/`THMB`/`PRVW`), `RawInfoBanner.tsx` (RAW/Camera metadata + 5-profile Camera Color Profile selector), and `cr3Parser.test.ts` Vitest suite with synthetic EOS R50 `.CR3` fixtures.
@@ -174,7 +174,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Sprint 10 — Blown-Out Alt-Drag, Auto Enhance, AI Super Resolution (2×/4×), Night Denoise & `ARCH-019` (*P0 User Requests — 3-Branch Pipelined Sprint*) — **SPEC READY**
-*See full 3-branch engineering & QA spec in [sprint-10.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-10.md).*
+*See full 3-branch engineering & QA spec in [sprint-10.md](sprints/sprint-10.md).*
 - **Branch A (`feat/s10-superres-night-rust`)**: `rayon`-parallel `imaging/super_res.rs` (Catmull-Rom/Lanczos3 `2×`/`4×` + 2-iter IBP + Sobel halo-free detail synthesis + `.onnx` header validator) + IPC #34 `enhance_photo_super_res` (creates non-destructive `_Enhanced-SR2x/4x.png` photo); upgraded Multi-Scale Night Denoise (`nrNightMode`, `nrDetail`, `nrSmoothness`) in `denoise.rs`.
 - **Branch B (`feat/s10-altclip-auto-webgl`)**: `Alt`-Drag Highlight/Shadow Threshold Clipping Mask (`u_clippingThresholdMode` per-channel pure black/white mask) + prominent dedicated `Clipping (J)` button in `DevelopToolbar.tsx`, 1-Click `Auto Enhance` (`Shift+A`: trimmed Gray-World Auto WB + Auto Tone + Vibrance/Clarity/Dehaze), WebGL2 Multi-Scale Night Denoise, and **`ARCH-019`** (`#ifdef ENABLE_SPOTS` lazy shader variant dropping Develop first-frame compile from `3,116 ms` → `< 850 ms`!).
 - **Branch C (`feat/s10-superres-night-ui`)**: Isolated `superResEngine.ts` (pure-TS `2×`/`4×` IBP + Sobel engine & ONNX validator), `SuperResolutionModal.tsx` (`Ctrl+Shift+I` interactive split `1×` vs `2×`/`4×` preview + `.onnx` loader), `NightDenoiseControls.tsx` (1-click `Night Denoise` button + `Night Mode`, `Detail Preservation`, `Color Smoothness`), and `superResEngine.test.ts` Vitest suite.
@@ -182,7 +182,7 @@ This backlog tracks DarkKnight's evolution from a rock-solid desktop photo edito
 ---
 
 ### Deepening Sprint D1 (`v0.11.0`) — *Photographic Intelligence: Auto Enhance & Studio-Grade Night Denoise* — **SPEC READY**
-*See full 3-branch engineering & IQ gate spec in [sprint-11-deepening-iq.md](file:///c:/Users/Yoav/darkknight/docs/sprints/sprint-11-deepening-iq.md).*
+*See full 3-branch engineering & IQ gate spec in [sprint-11-deepening-iq.md](sprints/sprint-11-deepening-iq.md).*
 - **Branch A (`deep/d1-rust-nlm-denoise`)**: Upgrade `src-tauri/src/imaging/denoise.rs` to `rayon`-parallel **3×3 Patch-Based Non-Local Means (NLM)** luminance denoising + **Point-Star / Micro-Edge Protector** + **2-Scale Luminance-Guided YCbCr Chroma Denoise**, verified with quantitative starry-night Rust IQ tests (`>= 65%` sky variance drop, `>= 75%` chroma blotch drop, `>= 85%` star peak retention, `>= +3.0 dB` PSNR).
 - **Branch B (`deep/d1-auto-enhance-webgl`)**: Real 2D `160×120` **Deep Scene-Adaptive Auto Enhance** (`sceneAutoEnhance.ts`): 6-class Scene Classifier (*Night*, *Golden Hour/Sunset*, *Backlit*, *Flat/Overcast*, *Well-Exposed*, *Monochrome*), **Shades-of-Gray (`p=6`) + Neutral-Weighted AWB** with sunset/skin-tone damping, **Immerkaer Laplacian noise estimation** (0 Clarity on noisy night shots!), inverse-saturation **Adaptive Vibrance**, **Zero-Clipping Iterative Tone Solver**, detected scene pill in Develop, and star-protected WebGL2 Night Denoise shader.
 - **Branch C (`deep/d1-detail-loupe-iq-tests`)**: Pure-TS `nightDenoise.ts`, studio embedded **100% 1:1 Live Draggable Detail Loupe** (`DetailLoupePreview.tsx`) inside `NoiseReductionSection`, and automated **6-Scene Quantitative Image Quality Test Suite (`tests/quality/imageQuality.test.ts`)**.

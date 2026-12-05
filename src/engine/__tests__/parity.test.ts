@@ -481,7 +481,7 @@ describe("ARCH-014: Desktop Asset Streaming & Close-Flush Handshake", () => {
       height: 800,
       mimeType: "image/jpeg",
       dataUrl: "data:image/jpeg;base64,FALLBACK",
-      cachePath: "C:\\Users\\Yoav\\cache\\photo-1.jpg",
+      cachePath: "C:\\Users\\Studio\\cache\\photo-1.jpg",
     };
 
     const streamed = await resolveDesktopImageResponse(
