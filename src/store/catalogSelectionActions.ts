@@ -9,6 +9,10 @@ import {
   PhotoRecord,
 } from "../types/darkknight";
 import { BackendService } from "../services/backend";
+import {
+  forgetDiscardedPhoto,
+  rememberDiscardedPhoto,
+} from "../services/discardMemory";
 import { pushGlobalUndo } from "../engine/globalUndoStack";
 import {
   SelectionModifiers,
@@ -272,6 +276,10 @@ export function createCatalogSelectionActions(
 
   const applyMetadataUpdate = async (photoId: string, patch: PhotoMetadataPatch) => {
     const updated = await backend.updatePhotoMetadata(photoId, patch);
+    if (patch.flag !== undefined) {
+      if (updated.flag === "reject") rememberDiscardedPhoto(updated);
+      else forgetDiscardedPhoto(updated);
+    }
     patchLocalPhoto(updated);
     const tasks: Promise<unknown>[] = [refreshSmartCollections()];
     if (checkHasActiveFilters(filtersRef.current)) {

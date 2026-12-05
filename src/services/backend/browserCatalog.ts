@@ -43,6 +43,7 @@ import {
   prioritizeRawWasmPhoto,
 } from "../../engine/rawWasmClient";
 import { isJsdomEnv } from "../../engine/previewImageCache";
+import { isPhotoRememberedDiscarded } from "../discardMemory";
 export {
   MAX_IMPORTED_MEDIA_RAM_ENTRIES,
   getImportedMediaCacheStats,
@@ -449,6 +450,12 @@ export function createBrowserCatalogMethods(
           }
         }
 
+        const effectiveFileSize = file.size > 0 ? file.size : bytes.byteLength;
+        const rememberedDiscard = isPhotoRememberedDiscarded({
+          fileName: file.name,
+          capturedAt,
+          fileSize: effectiveFileSize,
+        });
         const record: PhotoRecord = {
           id,
           filePath: `browser://${id}/${file.name}`,
@@ -456,12 +463,12 @@ export function createBrowserCatalogMethods(
           folderPath: "Local Browser Import",
           width,
           height,
-          fileSize: file.size > 0 ? file.size : bytes.byteLength,
+          fileSize: effectiveFileSize,
           format,
           capturedAt,
           importedAt,
           rating: 0,
-          flag: "none",
+          flag: rememberedDiscard ? "reject" : "none",
           colorLabel: "none",
           exif,
           edits: createDefaultEditSettings(),

@@ -14,6 +14,7 @@ import type {
 } from "../types/ipc";
 import { useCatalog, useUi } from "./useDarkKnightStore";
 import { useStoreInternals } from "./UiContext";
+import { applyDiscardMemoryToImportedPhotos } from "../services/discardMemory";
 
 export interface CloudPublishContextValue {
   publishModalOpen: boolean;
@@ -109,6 +110,7 @@ export const CloudPublishProvider: React.FC<{ children: React.ReactNode }> = ({
         const res = await backend.syncDriveVaultFolder();
         if (cancelled) return;
         if (res.importedCount > 0) {
+          await applyDiscardMemoryToImportedPhotos(res.photos, backend);
           await bridgeRef.current.refreshCatalog();
           window.dispatchEvent(new Event("dk-cache-poll"));
           showToast(

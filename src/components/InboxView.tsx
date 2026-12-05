@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus, Sparkles } from "lucide-react";
-import { hasEdits } from "../types/darkknight";
 import type { CatalogScanReport } from "../types/ipc";
 import {
   TriageFilterMode,
@@ -8,7 +7,12 @@ import {
   filterTriageItems,
 } from "../engine/triageQueue";
 import {
+  InboxAutoLook,
+  applyInboxAutoLook,
   enqueuePreFiltrationAutoEnhance,
+  getPreferredAutoLook,
+  hasToneOrColorEdits,
+  toggleInboxAutoLevel,
   togglePhotoAutoEnhance,
   useTriageAutoEnhanceStatus,
 } from "../services/triageAutoEnhance";
@@ -20,8 +24,10 @@ import { InboxStageCanvas } from "./InboxStageCanvas";
 import {
   BurstSiblingThumb,
   InboxActionDock,
+  InboxPolishStrip,
   InboxTopStrip,
 } from "./InboxSubControls";
+import { useInboxKeybindings } from "./useInboxKeybindings";
 
 export const InboxView: React.FC = () => {
   const { isDesktop, setActiveModule, showToast } = useUi();
@@ -47,6 +53,11 @@ export const InboxView: React.FC = () => {
   const [compareMode, setCompareMode] = useState(false);
   const [showBeforeKey, setShowBeforeKey] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [lookByPhotoId, setLookByPhotoId] = useState<Record<string, InboxAutoLook>>({});
+  const [defaultLook, setDefaultLook] = useState<InboxAutoLook>(() =>
+    getPreferredAutoLook()
+  );
   const lastScannedKeyRef = useRef<string>("");
   const scanSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
@@ -210,7 +221,8 @@ export const InboxView: React.FC = () => {
   );
 
   const handleKeep = useCallback(async () => {
-    if (!activeItem || !activePhoto || busy) return;
+    if (!activeItem || !activePhoto || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await setFlag("pick", activePhoto.id);
@@ -223,28 +235,30 @@ export const InboxView: React.FC = () => {
           }
         }
       }
-      if (activeItemIdx < visibleItems.length - 1) {
+      if (mountedRef.current && activeItemIdx < visibleItems.length - 1) {
         advanceToNext(1);
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }, [
     activeItem,
     activeItemIdx,
     activePhoto,
     advanceToNext,
-    busy,
     photoById,
     setFlag,
     visibleItems.length,
   ]);
 
   const handleDiscard = useCallback(async () => {
-    if (!activeItem || !activePhoto || busy) return;
+    if (!activeItem || !activePhoto || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await setFlag("reject", activePhoto.id);
+      if (!mountedRef.current) return;
       if (activeItem.photoIds.length > 1) {
         const nextSib = activeItem.photoIds.findIndex(
           (id, idx) =>
@@ -259,14 +273,14 @@ export const InboxView: React.FC = () => {
         advanceToNext(1);
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }, [
     activeItem,
     activeItemIdx,
     activePhoto,
     advanceToNext,
-    busy,
     clampedPhotoIdx,
     photoById,
     setFlag,
@@ -274,24 +288,85 @@ export const InboxView: React.FC = () => {
   ]);
 
   const handleToggleAuto = useCallback(async () => {
-    if (!activePhoto || busy) return;
+    if (!activePhoto || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const outcome = await togglePhotoAutoEnhance({
         photo: activePhoto,
         backend,
         cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
+        look: defaultLook,
         onUpdated: (updated) => bridgeRef.current.patchLocalPhoto(updated),
       });
+      if (!mountedRef.current) return;
       if (outcome === "applied") {
+        setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: defaultLook }));
         showToast("Auto-Enhanced", activePhoto.fileName, "success");
       } else if (outcome === "reset") {
+        setLookByPhotoId((prev) => {
+          const next = { ...prev };
+          delete next[activePhoto.id];
+          return next;
+        });
         showToast("Original restored", activePhoto.fileName, "info");
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
-  }, [activePhoto, backend, bridgeRef, busy, cache, showToast]);
+  }, [activePhoto, backend, bridgeRef, cache, defaultLook, showToast]);
+
+  const handleSelectLook = useCallback(
+    async (look: InboxAutoLook) => {
+      if (!activePhoto || busyRef.current) return;
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        const applied = await applyInboxAutoLook({
+          photo: activePhoto,
+          look,
+          backend,
+          cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
+          onUpdated: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+        });
+        if (applied && mountedRef.current) {
+          setDefaultLook(look);
+          setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: look }));
+        }
+      } finally {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    },
+    [activePhoto, backend, bridgeRef, cache]
+  );
+
+  const handleAutoLevel = useCallback(async () => {
+    if (!activePhoto || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const res = await toggleInboxAutoLevel({
+        photo: activePhoto,
+        backend,
+        cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
+        onUpdated: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+      });
+      if (!mountedRef.current) return;
+      if (res.state === "leveled") {
+        const sign = res.angleDeg > 0 ? "+" : "";
+        showToast("Auto-Leveled", `${sign}${res.angleDeg.toFixed(1)}°`, "success");
+      } else if (res.state === "reset") {
+        showToast("Level Reset", "0.0°", "info");
+      } else {
+        showToast("Already Level", "Horizon looks straight", "info");
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }, [activePhoto, backend, bridgeRef, cache, showToast]);
 
   const handleOpenEdit = useCallback(() => {
     if (!activePhoto) return;
@@ -299,66 +374,18 @@ export const InboxView: React.FC = () => {
     setActiveModule("develop");
   }, [activePhoto, selectPhoto, setActiveModule]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-      const key = e.key.toLowerCase();
-      if (e.key === " " || key === "p") {
-        if (e.repeat) return;
-        e.preventDefault();
-        void handleKeep();
-      } else if (key === "x") {
-        if (e.repeat) return;
-        e.preventDefault();
-        void handleDiscard();
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        advanceToNext(1);
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        advanceToNext(-1);
-      } else if (key === "c" && activeItem && activeItem.photoIds.length > 1) {
-        if (e.repeat) return;
-        e.preventDefault();
-        setCompareMode((prev) => !prev);
-      } else if (e.key === "\\") {
-        e.preventDefault();
-        setShowBeforeKey(true);
-      } else if (key === "d" && activePhoto) {
-        e.preventDefault();
-        handleOpenEdit();
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === "\\") setShowBeforeKey(false);
-    };
-    const clearBefore = () => setShowBeforeKey(false);
-    const onVisChange = () => {
-      if (document.hidden) setShowBeforeKey(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("blur", clearBefore);
-    document.addEventListener("visibilitychange", onVisChange);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", clearBefore);
-      document.removeEventListener("visibilitychange", onVisChange);
-    };
-  }, [activeItem, activePhoto, advanceToNext, handleDiscard, handleKeep, handleOpenEdit]);
+  useInboxKeybindings({
+    hasActivePhoto: Boolean(activePhoto),
+    isBurstItem: Boolean(activeItem && activeItem.photoIds.length > 1),
+    onKeep: () => void handleKeep(),
+    onDiscard: () => void handleDiscard(),
+    onNavigate: advanceToNext,
+    onToggleCompare: () => setCompareMode((prev) => !prev),
+    onToggleAuto: () => void handleToggleAuto(),
+    onAutoLevel: () => void handleAutoLevel(),
+    onOpenEdit: handleOpenEdit,
+    onShowBeforeChange: setShowBeforeKey,
+  });
 
   const triggerImport = () => {
     if (!isDesktop) {
@@ -422,7 +449,12 @@ export const InboxView: React.FC = () => {
   const isActiveBestPick = Boolean(
     isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId
   );
-  const isActiveAutoEnhanced = activePhoto ? hasEdits(activePhoto.edits) : false;
+  const isActiveAutoEnhanced = activePhoto ? hasToneOrColorEdits(activePhoto.edits) : false;
+  const activeLook: InboxAutoLook | null = activePhoto
+    ? activePhoto.edits.bwEnabled
+      ? "bw"
+      : lookByPhotoId[activePhoto.id] ?? (isActiveAutoEnhanced ? defaultLook : null)
+    : null;
 
   return (
     <div className="inbox-workspace" data-testid="inbox-view">
@@ -502,6 +534,14 @@ export const InboxView: React.FC = () => {
                   })}
                 </div>
               )}
+
+              <InboxPolishStrip
+                activeLook={activeLook}
+                straightenDeg={activePhoto.edits.straighten}
+                busy={busy}
+                onSelectLook={(look) => void handleSelectLook(look)}
+                onAutoLevel={() => void handleAutoLevel()}
+              />
 
               <InboxActionDock
                 activeFlag={activePhoto.flag}

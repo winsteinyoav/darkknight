@@ -16,6 +16,7 @@ import type {
 } from "../types/ipc";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
+import { applyDiscardMemoryToImportedPhotos } from "../services/discardMemory";
 import { useCloudPublish } from "../store/CloudPublishContext";
 import { GooglePhotosSetupTab } from "./GooglePhotosSetupTab";
 import { ModalShell } from "./ModalShell";
@@ -157,6 +158,9 @@ export const GooglePhotosPublishModal: React.FC = () => {
     setErrorMsg(null);
     try {
       const res = await backend.syncDriveVaultFolder();
+      if (res.importedCount > 0) {
+        await applyDiscardMemoryToImportedPhotos(res.photos, backend);
+      }
       await bridgeRef.current.refreshCatalog();
       window.dispatchEvent(new Event("dk-cache-poll"));
       showToast(

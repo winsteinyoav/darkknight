@@ -2,13 +2,18 @@ import React, { useEffect } from "react";
 import {
   Check,
   Columns2,
+  Compass,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
   X,
 } from "lucide-react";
 import type { TriageFilterMode, TriageSummaryStats } from "../engine/triageQueue";
-import type { TriageAutoEnhanceStatus } from "../services/triageAutoEnhance";
+import {
+  INBOX_AUTO_LOOKS,
+  InboxAutoLook,
+  TriageAutoEnhanceStatus,
+} from "../services/triageAutoEnhance";
 import { usePhotoThumbnail } from "../services/mediaCache";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { SafeImage } from "./SafeImage";
@@ -166,6 +171,68 @@ export const InboxTopStrip: React.FC<InboxTopStripProps> = ({
           <RefreshCw size={13} className={isScanning ? "spin" : ""} />
         </button>
       </div>
+    </div>
+  );
+};
+
+export interface InboxPolishStripProps {
+  activeLook: InboxAutoLook | null;
+  straightenDeg: number;
+  busy: boolean;
+  onSelectLook: (look: InboxAutoLook) => void;
+  onAutoLevel: () => void;
+}
+
+export const InboxPolishStrip: React.FC<InboxPolishStripProps> = ({
+  activeLook,
+  straightenDeg,
+  busy,
+  onSelectLook,
+  onAutoLevel,
+}) => {
+  const isLeveled = Math.abs(straightenDeg) > 0.05;
+  return (
+    <div
+      className="inbox-polish-strip"
+      data-testid="inbox-polish-strip"
+      role="toolbar"
+      aria-label="Quick Auto Looks and Level"
+    >
+      <div className="inbox-look-pills" role="group" aria-label="Auto Look">
+        {INBOX_AUTO_LOOKS.map((item) => {
+          const isActive = activeLook === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              data-testid={`btn-inbox-look-${item.key}`}
+              aria-pressed={isActive}
+              disabled={busy}
+              className={`inbox-look-pill ${isActive ? "is-active" : ""}`}
+              onClick={() => onSelectLook(item.key)}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+      <div className="inbox-polish-divider" aria-hidden="true" />
+      <button
+        type="button"
+        data-testid="btn-inbox-auto-level"
+        aria-pressed={isLeveled}
+        disabled={busy}
+        className={`inbox-level-btn ${isLeveled ? "is-active" : ""}`}
+        onClick={onAutoLevel}
+        title="1-Tap Auto-Level Horizon (H)"
+      >
+        <Compass size={13} />
+        <span className="tabular-nums">
+          {isLeveled
+            ? `${straightenDeg > 0 ? "+" : ""}${straightenDeg.toFixed(1)}°`
+            : "Level"}
+        </span>
+      </button>
     </div>
   );
 };

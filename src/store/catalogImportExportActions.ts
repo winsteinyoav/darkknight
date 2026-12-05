@@ -7,6 +7,7 @@ import {
   SuperResolutionResult,
 } from "../types/darkknight";
 import { BackendService } from "../services/backend";
+import { applyDiscardMemoryToImportedPhotos } from "../services/discardMemory";
 import {
   AutoStackResultLocal,
   PhotoWithStack,
@@ -68,6 +69,7 @@ export function createCatalogImportExportActions(
       const folder = await backend.pickImportFolder();
       if (!folder) return;
       const res = await backend.importFolder(folder);
+      await applyDiscardMemoryToImportedPhotos(res.photos, backend);
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("dk-cache-poll"));
       }

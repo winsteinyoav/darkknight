@@ -5,13 +5,62 @@ import {
   createDefaultEditSettings,
   hasEdits,
 } from "../types/darkknight";
-import { computeDeepAutoEnhance } from "../engine/sceneAutoEnhance";
+import {
+  AutoStyle,
+  computeDeepAutoEnhance,
+} from "../engine/sceneAutoEnhance";
+import { detectHorizonAngle } from "../engine/autoStraighten";
 import { isJsdomEnv } from "../engine/previewImageCache";
 import { decodeDataUrlToSmallRgba } from "./backend/browserExport";
 import type { BackendService } from "./backend/types";
 
+export type InboxAutoLook = "balanced" | "natural" | "vivid" | "filmic" | "bw";
+
+export const INBOX_AUTO_LOOKS: ReadonlyArray<{
+  key: InboxAutoLook;
+  label: string;
+}> = [
+  { key: "balanced", label: "Balanced" },
+  { key: "natural", label: "Natural" },
+  { key: "vivid", label: "Vivid" },
+  { key: "filmic", label: "Filmic" },
+  { key: "bw", label: "B&W" },
+];
+
 const HANDLED_STORAGE_KEY = "dk_triage_auto_enhanced_v1";
+const PREFERRED_LOOK_KEY = "dk_preferred_auto_look_v1";
 const MAX_TRACKED_IDS = 4000;
+
+export function getPreferredAutoLook(): InboxAutoLook {
+  try {
+    const raw =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(PREFERRED_LOOK_KEY)
+        : null;
+    if (
+      raw === "balanced" ||
+      raw === "natural" ||
+      raw === "vivid" ||
+      raw === "filmic" ||
+      raw === "bw"
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return "balanced";
+}
+
+export function setPreferredAutoLook(look: InboxAutoLook): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(PREFERRED_LOOK_KEY, look);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export interface TriageAutoEnhanceStatus {
   active: boolean;
@@ -124,13 +173,48 @@ export function useTriageAutoEnhanceStatus(): TriageAutoEnhanceStatus {
 }
 
 /**
+ * Returns true if the photo has tone/color/effect edits (excluding crop/straighten/
+ * rotation/flip geometry) so 1-tap Level never masquerades as Auto-Enhance and toggling
+ * Auto off never wipes user leveling/crop.
+ */
+export function hasToneOrColorEdits(edits: EditSettings): boolean {
+  const d = createDefaultEditSettings();
+  return hasEdits({
+    ...edits,
+    cropX: d.cropX,
+    cropY: d.cropY,
+    cropW: d.cropW,
+    cropH: d.cropH,
+    straighten: d.straighten,
+    rotation: d.rotation,
+    flipH: d.flipH,
+    flipV: d.flipV,
+  });
+}
+
+function preserveGeometryFields(source: EditSettings, target: EditSettings): EditSettings {
+  return {
+    ...target,
+    cropX: source.cropX,
+    cropY: source.cropY,
+    cropW: source.cropW,
+    cropH: source.cropH,
+    straighten: source.straighten,
+    rotation: source.rotation,
+    flipH: source.flipH,
+    flipV: source.flipV,
+  };
+}
+
+/**
  * Computes tasteful, non-destructive scene-adaptive Auto-Enhance edits for a single photo
  * from a small 160x120 thumbnail RGBA buffer (~76 KB RAM — iPhone-safe!).
  */
 export async function computePhotoAutoEnhanceEdits(
   photo: PhotoRecord,
   backend: BackendService,
-  cachedThumbUrl?: string | null
+  cachedThumbUrl?: string | null,
+  look?: InboxAutoLook
 ): Promise<EditSettings | null> {
   if (typeof document === "undefined" || isJsdomEnv()) return null;
   let dataUrl = cachedThumbUrl?.trim() || "";
@@ -145,14 +229,26 @@ export async function computePhotoAutoEnhanceEdits(
   if (!dataUrl) return null;
   const decoded = await decodeDataUrlToSmallRgba(dataUrl, 160);
   if (!decoded || decoded.width < 8 || decoded.height < 8) return null;
+  const chosenLook = look ?? getPreferredAutoLook();
+  const baseStyle: AutoStyle = chosenLook === "bw" ? "filmic" : chosenLook;
+  const baseEdits = preserveGeometryFields(photo.edits, createDefaultEditSettings());
   const result = computeDeepAutoEnhance(
     decoded.rgba,
     decoded.width,
     decoded.height,
-    photo.edits,
-    "balanced"
+    baseEdits,
+    baseStyle
   );
-  return result.edits;
+  if (chosenLook === "bw") {
+    return {
+      ...result.edits,
+      bwEnabled: true,
+      saturation: 0,
+      vibrance: 0,
+      contrast: Math.min(100, result.edits.contrast + 12),
+    };
+  }
+  return { ...result.edits, bwEnabled: false };
 }
 
 /**
@@ -172,7 +268,11 @@ export function enqueuePreFiltrationAutoEnhance(params: {
   if (params.signal?.aborted) return;
   const handled = loadHandledSet();
   const candidates = params.photos.filter(
-    (p) => !handled.has(p.id) && !inFlightIds.has(p.id) && !hasEdits(p.edits)
+    (p) =>
+      p.flag !== "reject" &&
+      !handled.has(p.id) &&
+      !inFlightIds.has(p.id) &&
+      !hasToneOrColorEdits(p.edits)
   );
   if (candidates.length === 0) return;
 
@@ -193,9 +293,13 @@ export function enqueuePreFiltrationAutoEnhance(params: {
             skipped = true;
             continue;
           }
-          // Re-check live state before decoding so manual toggles/edits win
+          // Re-check live state before decoding so discarded photos & manual edits win
           const live = params.getLatestPhoto?.(snapshot.id) ?? snapshot;
-          if (isAutoEnhanceHandled(snapshot.id) || hasEdits(live.edits)) {
+          if (
+            live.flag === "reject" ||
+            isAutoEnhanceHandled(snapshot.id) ||
+            hasToneOrColorEdits(live.edits)
+          ) {
             skipped = true;
             continue;
           }
@@ -212,16 +316,21 @@ export function enqueuePreFiltrationAutoEnhance(params: {
 
           // Re-check live state right before persisting
           const liveAfter = params.getLatestPhoto?.(snapshot.id) ?? live;
-          if (isAutoEnhanceHandled(snapshot.id) || hasEdits(liveAfter.edits)) {
+          if (
+            liveAfter.flag === "reject" ||
+            isAutoEnhanceHandled(snapshot.id) ||
+            hasToneOrColorEdits(liveAfter.edits)
+          ) {
             skipped = true;
             continue;
           }
 
           markAutoEnhanceHandled(snapshot.id);
-          if (enhanced && hasEdits(enhanced)) {
+          if (enhanced && hasToneOrColorEdits(enhanced)) {
+            const merged = preserveGeometryFields(liveAfter.edits, enhanced);
             const updated = await params.backend.updatePhotoEdits(
               snapshot.id,
-              enhanced
+              merged
             );
             // Always patch UI state when DB write succeeded so UI/DB stay in sync
             params.onPhotoEnhanced(updated);
@@ -271,20 +380,101 @@ export async function togglePhotoAutoEnhance(params: {
   photo: PhotoRecord;
   backend: BackendService;
   cachedThumbUrl?: string | null;
+  look?: InboxAutoLook;
   onUpdated: (updated: PhotoRecord) => void;
 }): Promise<"applied" | "reset" | "skipped"> {
-  const { photo, backend, cachedThumbUrl, onUpdated } = params;
+  const { photo, backend, cachedThumbUrl, look, onUpdated } = params;
   markAutoEnhanceHandled(photo.id);
   flushHandledSetNow();
-  if (hasEdits(photo.edits)) {
-    const resetEdits = createDefaultEditSettings();
+  if (hasToneOrColorEdits(photo.edits)) {
+    const resetEdits = preserveGeometryFields(
+      photo.edits,
+      createDefaultEditSettings()
+    );
     const updated = await backend.updatePhotoEdits(photo.id, resetEdits);
     onUpdated(updated);
     return "reset";
   }
-  const enhanced = await computePhotoAutoEnhanceEdits(photo, backend, cachedThumbUrl);
+  const enhanced = await computePhotoAutoEnhanceEdits(
+    photo,
+    backend,
+    cachedThumbUrl,
+    look
+  );
   if (!enhanced) return "skipped";
   const updated = await backend.updatePhotoEdits(photo.id, enhanced);
   onUpdated(updated);
   return "applied";
+}
+
+/**
+ * 1-tap Look Pill switch directly in Inbox (Balanced / Natural / Vivid / Filmic / B&W).
+ * Preserves crop/leveling and persists your preferred default look for future imports.
+ */
+export async function applyInboxAutoLook(params: {
+  photo: PhotoRecord;
+  look: InboxAutoLook;
+  backend: BackendService;
+  cachedThumbUrl?: string | null;
+  onUpdated: (updated: PhotoRecord) => void;
+}): Promise<boolean> {
+  const { photo, look, backend, cachedThumbUrl, onUpdated } = params;
+  markAutoEnhanceHandled(photo.id);
+  flushHandledSetNow();
+  const enhanced = await computePhotoAutoEnhanceEdits(
+    photo,
+    backend,
+    cachedThumbUrl,
+    look
+  );
+  if (!enhanced) return false;
+  setPreferredAutoLook(look);
+  const updated = await backend.updatePhotoEdits(photo.id, enhanced);
+  onUpdated(updated);
+  return true;
+}
+
+/**
+ * 1-tap Auto-Level right in Inbox (<4ms horizon detection) with toggle-back to 0°.
+ * Never marks tone Auto-Enhance as handled so leveling stays orthogonal to tone/look.
+ */
+export async function toggleInboxAutoLevel(params: {
+  photo: PhotoRecord;
+  backend: BackendService;
+  cachedThumbUrl?: string | null;
+  onUpdated: (updated: PhotoRecord) => void;
+}): Promise<{ state: "leveled" | "reset" | "already-level"; angleDeg: number }> {
+  const { photo, backend, cachedThumbUrl, onUpdated } = params;
+  if (Math.abs(photo.edits.straighten) > 0.05) {
+    const updated = await backend.updatePhotoEdits(photo.id, {
+      ...photo.edits,
+      straighten: 0,
+    });
+    onUpdated(updated);
+    return { state: "reset", angleDeg: 0 };
+  }
+  let dataUrl = cachedThumbUrl?.trim() || "";
+  if (!dataUrl && typeof document !== "undefined" && !isJsdomEnv()) {
+    try {
+      const resp = await backend.getPhotoThumbnail(photo.id);
+      dataUrl = resp?.dataUrl?.trim() || "";
+    } catch {
+      return { state: "already-level", angleDeg: 0 };
+    }
+  }
+  if (!dataUrl) return { state: "already-level", angleDeg: 0 };
+  const decoded = await decodeDataUrlToSmallRgba(dataUrl, 160);
+  if (!decoded || decoded.width < 12 || decoded.height < 12) {
+    return { state: "already-level", angleDeg: 0 };
+  }
+  const detected = detectHorizonAngle(decoded.rgba, decoded.width, decoded.height);
+  if (Math.abs(detected.angleDeg) < 0.25) {
+    return { state: "already-level", angleDeg: 0 };
+  }
+  const updated = await backend.updatePhotoEdits(photo.id, {
+    ...photo.edits,
+    straighten: detected.angleDeg,
+  });
+  onUpdated(updated);
+  return { state: "leveled", angleDeg: detected.angleDeg };
 }

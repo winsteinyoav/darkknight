@@ -270,7 +270,12 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
                 <span className="inbox-hud-pill is-kept">Kept</span>
               )}
               {activePhoto.flag === "reject" && (
-                <span className="inbox-hud-pill is-discarded">Discarded</span>
+                <span
+                  className="inbox-hud-pill is-discarded"
+                  data-testid="inbox-discarded-pill"
+                >
+                  Discarded · Original kept safe
+                </span>
               )}
               {activeAssessment?.tags.slice(0, 2).map((tag) => (
                 <span key={tag.id} className={`inbox-hud-pill is-${tag.severity}`}>
