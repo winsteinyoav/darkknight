@@ -1,11 +1,109 @@
 import { isJsdomEnv } from "../../engine/previewImageCache";
-import { createNeutralRawPlaceholderDataUrl } from "./browserCr3Import";
+import {
+  createNeutralRawPlaceholderDataUrl,
+  uint8ArrayToDataUrl,
+} from "./browserCr3Import";
 
 export const BROWSER_IMPORT_THUMB_MAX_EDGE = 400;
 export const BROWSER_IMPORT_PREVIEW_MAX_EDGE = 2048;
+export const BROWSER_IMPORT_MOBILE_PREVIEW_MAX_EDGE = 1600;
+
+/**
+ * Sniffs true container MIME from file magic bytes so iOS Photos HEIC/PNG/WebP/JPEG
+ * exports whose filename extension disagrees with container bytes still decode cleanly.
+ */
+export function detectMimeTypeFromBytes(
+  bytes: Uint8Array,
+  fallbackMime: string
+): string {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return "image/png";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (
+      brand === "heic" ||
+      brand === "heix" ||
+      brand === "mif1" ||
+      brand === "msf1" ||
+      brand === "hevc" ||
+      brand === "hevx"
+    ) {
+      return "image/heic";
+    }
+  }
+  return fallbackMime;
+}
+
+function getEffectivePreviewMaxEdge(): number {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  ) {
+    return BROWSER_IMPORT_MOBILE_PREVIEW_MAX_EDGE;
+  }
+  return BROWSER_IMPORT_PREVIEW_MAX_EDGE;
+}
 
 const DECODE_TIMEOUT_MS = 12_000;
 const REENCODE_PREVIEW_THRESHOLD_CHARS = 2_500_000;
+
+export function bytesToTempImageUrl(
+  bytes: Uint8Array,
+  mimeType: string
+): { url: string; revoke: () => void } {
+  if (
+    typeof document !== "undefined" &&
+    !isJsdomEnv() &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function" &&
+    typeof Blob !== "undefined"
+  ) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const url = URL.createObjectURL(new Blob([copy], { type: mimeType }));
+    return {
+      url,
+      revoke: () => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      },
+    };
+  }
+  return { url: uint8ArrayToDataUrl(bytes, mimeType), revoke: () => {} };
+}
 
 export interface DownscaledImportMedia {
   previewDataUrl: string;
@@ -114,15 +212,27 @@ function renderResizedDataUrl(
   const canvas = document.createElement("canvas");
   canvas.width = oriented.width;
   canvas.height = oriented.height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  if (orientation >= 2 && orientation <= 8) {
-    applyOrientationTransform(ctx, oriented.width, oriented.height, orientation);
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    if (orientation >= 2 && orientation <= 8) {
+      applyOrientationTransform(ctx, oriented.width, oriented.height, orientation);
+    }
+    ctx.drawImage(img, 0, 0, drawW, drawH);
+    const out =
+      quality !== undefined
+        ? canvas.toDataURL(mimeType, quality)
+        : canvas.toDataURL(mimeType);
+    return out && out.startsWith("data:image/") && out.length > 32 ? out : null;
+  } catch {
+    return null;
+  } finally {
+    // Critical for iOS Safari: immediately release WebKit canvas backing store RAM!
+    canvas.width = 0;
+    canvas.height = 0;
   }
-  ctx.drawImage(img, 0, 0, drawW, drawH);
-  return quality !== undefined ? canvas.toDataURL(mimeType, quality) : canvas.toDataURL(mimeType);
 }
 
 /**
@@ -159,72 +269,88 @@ export async function downscaleImportedDataUrl(
     };
   }
 
-  try {
-    const img = await decodeImageWithTimeout(rawDataUrl);
-    const natW = Math.max(1, img.naturalWidth || img.width || fallbackWidth);
-    const natH = Math.max(1, img.naturalHeight || img.height || fallbackHeight);
-    const needsManualRotate = orientation >= 2 && orientation <= 8;
-    const oriented = computeOrientedDimensions(natW, natH, orientation);
-    const isPng = sourceMimeType === "image/png";
-    const previewMime = isPng ? "image/png" : "image/jpeg";
-    const isTempBlobUrl = rawDataUrl.startsWith("blob:");
-    const needsPreviewResize =
-      isTempBlobUrl ||
-      needsManualRotate ||
-      Math.max(natW, natH) > BROWSER_IMPORT_PREVIEW_MAX_EDGE ||
-      (!isPng && rawDataUrl.length > REENCODE_PREVIEW_THRESHOLD_CHARS);
+  const previewMaxEdge = getEffectivePreviewMaxEdge();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let img: HTMLImageElement | null = null;
+    try {
+      const cap = attempt === 0 ? previewMaxEdge : 1280;
+      img = await decodeImageWithTimeout(rawDataUrl);
+      const natW = Math.max(1, img.naturalWidth || img.width || fallbackWidth);
+      const natH = Math.max(1, img.naturalHeight || img.height || fallbackHeight);
+      const needsManualRotate = orientation >= 2 && orientation <= 8;
+      const oriented = computeOrientedDimensions(natW, natH, orientation);
+      const isPng = sourceMimeType === "image/png";
+      const previewMime = isPng ? "image/png" : "image/jpeg";
+      const isTempBlobUrl = rawDataUrl.startsWith("blob:");
+      const needsPreviewResize =
+        isTempBlobUrl ||
+        needsManualRotate ||
+        Math.max(natW, natH) > cap ||
+        (!isPng && rawDataUrl.length > REENCODE_PREVIEW_THRESHOLD_CHARS);
 
-    const renderedPreview = needsPreviewResize
-      ? renderResizedDataUrl(
+      const renderedPreview = needsPreviewResize
+        ? renderResizedDataUrl(
+            img,
+            natW,
+            natH,
+            cap,
+            previewMime,
+            isPng ? undefined : 0.9,
+            orientation
+          )
+        : rawDataUrl;
+
+      if (!renderedPreview || renderedPreview.startsWith("blob:")) {
+        throw new Error("Unable to encode persistent preview from temporary blob URL");
+      }
+      const previewDataUrl = renderedPreview;
+
+      const safeThumbFallback =
+        rawThumbnailDataUrl && !rawThumbnailDataUrl.startsWith("blob:")
+          ? rawThumbnailDataUrl
+          : previewDataUrl;
+      const thumbnailDataUrl =
+        renderResizedDataUrl(
           img,
           natW,
           natH,
-          BROWSER_IMPORT_PREVIEW_MAX_EDGE,
-          previewMime,
-          isPng ? undefined : 0.92,
+          BROWSER_IMPORT_THUMB_MAX_EDGE,
+          "image/jpeg",
+          0.82,
           orientation
-        )
-      : rawDataUrl;
+        ) ?? safeThumbFallback;
 
-    if (!renderedPreview || renderedPreview.startsWith("blob:")) {
-      throw new Error("Unable to encode persistent preview from temporary blob URL");
+      return {
+        previewDataUrl,
+        thumbnailDataUrl,
+        width: oriented.width,
+        height: oriented.height,
+        mimeType: needsPreviewResize ? previewMime : sourceMimeType,
+        decodeFailed: false,
+      };
+    } catch {
+      if (attempt === 0) {
+        // Give iOS Safari WebKit a brief GC breath before retrying at a smaller cap
+        await new Promise((r) => setTimeout(r, 80));
+        continue;
+      }
+    } finally {
+      if (img) {
+        img.onload = null;
+        img.onerror = null;
+        img.src = "";
+      }
     }
-    const previewDataUrl = renderedPreview;
-
-    const safeThumbFallback =
-      rawThumbnailDataUrl && !rawThumbnailDataUrl.startsWith("blob:")
-        ? rawThumbnailDataUrl
-        : previewDataUrl;
-    const thumbnailDataUrl =
-      renderResizedDataUrl(
-        img,
-        natW,
-        natH,
-        BROWSER_IMPORT_THUMB_MAX_EDGE,
-        "image/jpeg",
-        0.82,
-        orientation
-      ) ?? safeThumbFallback;
-
-    return {
-      previewDataUrl,
-      thumbnailDataUrl,
-      width: oriented.width,
-      height: oriented.height,
-      mimeType: needsPreviewResize ? previewMime : sourceMimeType,
-      decodeFailed: false,
-    };
-  } catch {
-    const phW = Math.min(Math.max(orientedFallback.width, 320), 640);
-    const phH = Math.min(Math.max(orientedFallback.height, 240), 480);
-    const placeholder = createNeutralRawPlaceholderDataUrl(fallbackLabel, phW, phH);
-    return {
-      previewDataUrl: placeholder,
-      thumbnailDataUrl: placeholder,
-      width: orientedFallback.width,
-      height: orientedFallback.height,
-      mimeType: "image/svg+xml",
-      decodeFailed: true,
-    };
   }
+  const phW = Math.min(Math.max(orientedFallback.width, 320), 640);
+  const phH = Math.min(Math.max(orientedFallback.height, 240), 480);
+  const placeholder = createNeutralRawPlaceholderDataUrl(fallbackLabel, phW, phH);
+  return {
+    previewDataUrl: placeholder,
+    thumbnailDataUrl: placeholder,
+    width: orientedFallback.width,
+    height: orientedFallback.height,
+    mimeType: "image/svg+xml",
+    decodeFailed: true,
+  };
 }

@@ -336,7 +336,13 @@ export function createBrowserStudioHelperMethods(
             : fp.startsWith("demo://")
               ? renderDemoImage(resolveDemoSpecId(photo), "thumbnail").dataUrl
               : "";
-          const decoded = dataUrl ? await decodeDataUrlToSmallRgba(dataUrl, 36) : null;
+          const isPlaceholderSvg =
+            imported?.mimeType === "image/svg+xml" ||
+            dataUrl.startsWith("data:image/svg+xml");
+          const decoded =
+            dataUrl && !isPlaceholderSvg
+              ? await decodeDataUrlToSmallRgba(dataUrl, 36)
+              : null;
           hash = decoded
             ? computeDHash64(decoded.rgba, decoded.width, decoded.height)
             : deterministicFallbackHash64(sourceKey);
