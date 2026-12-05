@@ -489,12 +489,14 @@ test.describe("DarkKnight v0.35.0 Adversarial Sad-Face Blind-Spot Shield (Real C
     // Poison IndexedDB media entries with failing network URLs & corrupt data:image/jpeg base64
     await page.evaluate(async ({ idAbort, idCorrupt, id404 }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open("darkknight_browser_media_v1", 1);
+        const req = indexedDB.open("darkknight_browser_media_v1");
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
 
-      const storeName = db.objectStoreNames[0];
+      const storeName = db.objectStoreNames.contains("media")
+        ? "media"
+        : db.objectStoreNames[0];
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(storeName, "readwrite");
         const store = tx.objectStore(storeName);

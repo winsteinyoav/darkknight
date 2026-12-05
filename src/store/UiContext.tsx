@@ -10,6 +10,10 @@ import React, {
 import { ActiveModule, LibraryView } from "../types/darkknight";
 import { BackendService, getBackend } from "../services/backend";
 import { MediaCache, mediaCache } from "../services/mediaCache";
+import { isMobileMemoryConstrained } from "../engine/deviceProfile";
+import { previewImageLruCache } from "../engine/previewImageCache";
+import { terminateRawWasmWorker } from "../engine/rawWasmClient";
+import { clearRawOriginalFallbackCache } from "../services/backend/browserIdbCache";
 import {
   onStorageQuotaExceeded,
   safeReadJson,
@@ -265,6 +269,56 @@ export const UiProvider: React.FC<UiProviderProps> = ({
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // Progressive WASM RAW preview hot-swap into MediaCache + iPhone background memory shedding
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onWasmPreviewReady = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          photoId: string;
+          dataUrl: string;
+          width: number;
+          height: number;
+          mimeType: string;
+          upgradeThumbnail?: boolean;
+        }>
+      ).detail;
+      if (!detail?.photoId || !detail.dataUrl) return;
+      const imgResp = {
+        photoId: detail.photoId,
+        dataUrl: detail.dataUrl,
+        width: detail.width,
+        height: detail.height,
+        mimeType: detail.mimeType,
+      };
+      cache.setPreview(detail.photoId, imgResp);
+      if (detail.upgradeThumbnail) {
+        cache.setThumbnail(detail.photoId, imgResp);
+      }
+    };
+    window.addEventListener("dk-wasm-preview-ready", onWasmPreviewReady);
+
+    const shedMemory = () => {
+      if (!isMobileMemoryConstrained()) return;
+      const activeId = bridgeRef.current.getSelectedPhotoId();
+      const activeUrl = activeId ? cache.getPreview(activeId)?.dataUrl ?? null : null;
+      cache.shedNonActive(activeId, 16);
+      previewImageLruCache.pruneKeeping(activeUrl);
+      clearRawOriginalFallbackCache();
+      terminateRawWasmWorker();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") shedMemory();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", shedMemory);
+    return () => {
+      window.removeEventListener("dk-wasm-preview-ready", onWasmPreviewReady);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", shedMemory);
+    };
+  }, [cache]);
 
   const setActiveModule = useCallback((mod: ActiveModule) => {
     void bridgeRef.current.flushPendingEdits();

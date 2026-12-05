@@ -1,5 +1,6 @@
 import type React from "react";
 import { getOutputDimensions } from "../engine/colorPipeline";
+import { isMobileMemoryConstrained } from "../engine/deviceProfile";
 import { computeTrue1to1CssSize, scheduleCancellableIdle } from "../engine/hidpi";
 import { DevelopRenderOptions, DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import type { MediaCache } from "../services/mediaCache";
@@ -159,7 +160,10 @@ export interface AdjacentPrefetchOptions {
 export function scheduleAdjacentPhotoPrefetch(opts: AdjacentPrefetchOptions): () => void {
   const idx = opts.photos.findIndex((p) => p.id === opts.photoId);
   if (idx < 0) return () => {};
-  const neighborIds = [opts.photos[idx + 1]?.id, opts.photos[idx - 1]?.id].filter((id): id is string => Boolean(id));
+  const rawNeighbors = isMobileMemoryConstrained()
+    ? [opts.photos[idx + 1]?.id]
+    : [opts.photos[idx + 1]?.id, opts.photos[idx - 1]?.id];
+  const neighborIds = rawNeighbors.filter((id): id is string => Boolean(id));
   if (neighborIds.length === 0) return () => {};
 
   let cancelled = false;

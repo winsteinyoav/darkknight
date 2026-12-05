@@ -137,7 +137,7 @@ export function useKeyboardShortcuts(): void {
         return;
       }
 
-      // Block shortcuts while any other modal is open
+      // Block shortcuts while any other modal or mobile drawer is open
       if (
         ctx.exportModalOpen ||
         ctx.removeModalPhotoId ||
@@ -148,7 +148,8 @@ export function useKeyboardShortcuts(): void {
         ctx.dateShiftModalOpen ||
         ctx.duplicateModalOpen ||
         ctx.contactSheetModalOpen ||
-        ctx.publishModalOpen
+        ctx.publishModalOpen ||
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
       ) {
         return;
       }

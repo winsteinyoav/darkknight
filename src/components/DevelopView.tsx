@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
-import { computeHiDpiUploadMaxDim, getEffectiveDpr } from "../engine/hidpi";
+import { computeHiDpiUploadMaxDim, computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
 import { ClippingThresholdMode, CropAspectPreset, HdrFboMode } from "../types/darkknight";
 import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
 import { clearSourceAnalysisProvider, registerSourceAnalysisProvider } from "../services/sourceAnalysisChannel";
 import { publishCursorRgb } from "../store/histogramChannel";
 import { useCatalog, useDevelop, useMediaCache, useUi, useViewport } from "../store/useDarkKnightStore";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { useTouchPinchPan } from "./useTouchPinchPan";
 import { CropToolbar } from "./CropOverlay";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { ReferencePane } from "./ReferencePane";
@@ -26,7 +29,8 @@ const MASK_PICK_FLASH_MS = 700;
 
 const DevelopStageInner: React.FC = () => {
   const { selectedPhoto, previewEdits, applyWbEyedropperSample, updateMask, updateEditPatch } = useDevelop();
-  const { photos, ensurePreview } = useCatalog();
+  const { photos, ensurePreview, selectRelativePhoto } = useCatalog();
+  const { isMobile } = useViewportMode();
   const vp = useViewport();
   const cache = useMediaCache();
   const preview = usePhotoPreview(selectedPhoto?.id, cache);
@@ -407,14 +411,47 @@ const DevelopStageInner: React.FC = () => {
     [vp.tatMode, vp.tatHslChannel, vp.cropMode, selectedPhoto, imageReady, updateEditPatch]
   );
 
+  const touchZoomScale = vp.zoomLevel === "fit" ? 0 : Number(vp.zoomLevel);
+  const touchZoomCss = computeTrue1to1CssSize(sourceDims.width, sourceDims.height, dpr);
+  const touchGestures = useTouchPinchPan({
+    enabled: Boolean(
+      selectedPhoto &&
+        !vp.cropMode &&
+        !vp.maskMode &&
+        !vp.spotMode &&
+        !vp.wbPickerMode &&
+        !vp.maskColorPickerActive &&
+        vp.tatMode === "off"
+    ),
+    isZoomed,
+    zoomLevel: vp.zoomLevel,
+    panOffset: vp.panOffset,
+    maxPanX: Math.max(200, touchZoomCss.cssWidth * touchZoomScale * 0.5),
+    maxPanY: Math.max(200, touchZoomCss.cssHeight * touchZoomScale * 0.5),
+    setZoomLevel: vp.setZoomLevel,
+    setPanOffset,
+    toggleZoomFit100,
+    onSwipeNavigate: photos.length > 1 ? selectRelativePhoto : undefined,
+  });
+
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement;
+      if (
+        target.closest(
+          ".split-divider, .crop-overlay, .mask-canvas-overlay, .spot-canvas-overlay, .mobile-stage-nav-btn, button"
+        )
+      ) {
+        return;
+      }
+      if (e.pointerType === "touch") {
+        touchGestures.onTouchPointerDown(e);
+        return;
+      }
       if (
         e.button !== 0 || !selectedPhoto || vp.cropMode ||
         vp.wbPickerMode || vp.maskColorPickerActive || vp.tatMode !== "off"
       ) return;
-      const target = e.target as HTMLElement;
-      if (target.closest(".split-divider, .crop-overlay, .mask-canvas-overlay, .spot-canvas-overlay")) return;
       if (vp.zoomLevel === "fit") {
         if (target === canvasRef.current && !vp.maskMode && !vp.spotMode) toggleZoomFit100();
         return;
@@ -427,7 +464,7 @@ const DevelopStageInner: React.FC = () => {
       });
     },
     [
-      vp.cropMode, vp.maskMode, vp.maskColorPickerActive, vp.spotMode, vp.wbPickerMode, vp.tatMode, vp.zoomLevel,
+      touchGestures, vp.cropMode, vp.maskMode, vp.maskColorPickerActive, vp.spotMode, vp.wbPickerMode, vp.tatMode, vp.zoomLevel,
       vp.panOffset.x, vp.panOffset.y, selectedPhoto, setPanOffset, sourceDims.height, sourceDims.width,
       dpr, toggleZoomFit100,
     ]
@@ -474,7 +511,34 @@ const DevelopStageInner: React.FC = () => {
             data-prefetch-ready={prefetchCount > 0 ? "true" : "false"}
             data-prefetch-count={String(prefetchCount)}
             onPointerDown={handleViewportPointerDown}
+            onPointerMove={(e) => { touchGestures.onTouchPointerMove(e); }}
+            onPointerUp={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
+            onPointerCancel={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
           >
+            {isMobile && photos.length > 1 && !vp.cropMode && (
+              <>
+                <button
+                  type="button"
+                  className="mobile-stage-nav-btn is-prev"
+                  data-testid="btn-mobile-prev-photo"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); selectRelativePhoto(-1); }}
+                  aria-label="Previous Photo"
+                >
+                  <ChevronLeft size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="mobile-stage-nav-btn is-next"
+                  data-testid="btn-mobile-next-photo"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); selectRelativePhoto(1); }}
+                  aria-label="Next Photo"
+                >
+                  <ChevronRight size={18} />
+                </button>
+              </>
+            )}
             <div className={`develop-canvas-frame ${isZoomed ? "is-zoomed" : ""}`} style={frameStyle}>
               <canvas
                 ref={canvasRef}

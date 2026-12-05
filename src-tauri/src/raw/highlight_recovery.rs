@@ -2,7 +2,7 @@ use image::{ImageBuffer, Rgb, RgbImage};
 use rayon::prelude::*;
 
 use super::color_matrix::{
-    apply_matrix_3x3, linear_to_srgb, linear_to_srgb_u8, srgb_lut, IDENTITY_3X3,
+    apply_matrix_3x3, linear_to_srgb_u16, linear_to_srgb_u8, srgb16_lut, srgb_lut, IDENTITY_3X3,
 };
 
 /// Pre-WB sensor saturation threshold at which a channel is treated as hard-clipped.
@@ -197,7 +197,11 @@ pub(crate) fn convert_linear_rgb_samples_rgb16(
             samples.len()
         ));
     }
-    let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
+    let (wb, lut16, use_mat) = (
+        normalize_wb_coeffs(wb_coeffs),
+        srgb16_lut(),
+        cam_to_srgb != IDENTITY_3X3,
+    );
     let mut out16 = vec![0u16; w * h * 3];
     out16
         .par_chunks_mut(w * 3)
@@ -218,9 +222,9 @@ pub(crate) fn convert_linear_rgb_samples_rgb16(
                     lin = apply_matrix_3x3(&cam_to_srgb, lin);
                 }
                 let o = x * 3;
-                out[o] = (linear_to_srgb(lin[0]).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16;
-                out[o + 1] = (linear_to_srgb(lin[1]).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16;
-                out[o + 2] = (linear_to_srgb(lin[2]).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16;
+                out[o] = linear_to_srgb_u16(lut16, lin[0]);
+                out[o + 1] = linear_to_srgb_u16(lut16, lin[1]);
+                out[o + 2] = linear_to_srgb_u16(lut16, lin[2]);
             }
         });
     ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(w as u32, h as u32, out16)

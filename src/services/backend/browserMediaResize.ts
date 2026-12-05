@@ -167,12 +167,14 @@ export async function downscaleImportedDataUrl(
     const oriented = computeOrientedDimensions(natW, natH, orientation);
     const isPng = sourceMimeType === "image/png";
     const previewMime = isPng ? "image/png" : "image/jpeg";
+    const isTempBlobUrl = rawDataUrl.startsWith("blob:");
     const needsPreviewResize =
+      isTempBlobUrl ||
       needsManualRotate ||
       Math.max(natW, natH) > BROWSER_IMPORT_PREVIEW_MAX_EDGE ||
       (!isPng && rawDataUrl.length > REENCODE_PREVIEW_THRESHOLD_CHARS);
 
-    const previewDataUrl = needsPreviewResize
+    const renderedPreview = needsPreviewResize
       ? renderResizedDataUrl(
           img,
           natW,
@@ -181,9 +183,18 @@ export async function downscaleImportedDataUrl(
           previewMime,
           isPng ? undefined : 0.92,
           orientation
-        ) ?? rawDataUrl
+        )
       : rawDataUrl;
 
+    if (!renderedPreview || renderedPreview.startsWith("blob:")) {
+      throw new Error("Unable to encode persistent preview from temporary blob URL");
+    }
+    const previewDataUrl = renderedPreview;
+
+    const safeThumbFallback =
+      rawThumbnailDataUrl && !rawThumbnailDataUrl.startsWith("blob:")
+        ? rawThumbnailDataUrl
+        : previewDataUrl;
     const thumbnailDataUrl =
       renderResizedDataUrl(
         img,
@@ -193,9 +204,7 @@ export async function downscaleImportedDataUrl(
         "image/jpeg",
         0.82,
         orientation
-      ) ??
-      rawThumbnailDataUrl ??
-      previewDataUrl;
+      ) ?? safeThumbFallback;
 
     return {
       previewDataUrl,

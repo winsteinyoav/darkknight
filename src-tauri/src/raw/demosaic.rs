@@ -5,8 +5,40 @@ use rayon::prelude::*;
 pub use super::color_matrix::{linear_to_srgb, IDENTITY_3X3};
 pub use super::highlight_recovery::normalize_wb_coeffs;
 
-use super::color_matrix::{apply_matrix_3x3, linear_to_srgb_u8, srgb_lut};
+use super::color_matrix::{
+    apply_matrix_3x3, linear_to_srgb_u16, linear_to_srgb_u8, srgb16_lut, srgb_lut, SRGB16_LUT_LEN,
+};
 use super::highlight_recovery::recover_highlight_pixel;
+
+/// Raw sensor sample abstraction (`u16` or `f32`) enabling zero-copy streaming Bayer demosaic.
+pub trait RawSample: Copy + Sync {
+    fn to_f32(self) -> f32;
+}
+impl RawSample for u16 {
+    #[inline(always)]
+    fn to_f32(self) -> f32 {
+        self as f32
+    }
+}
+impl RawSample for f32 {
+    #[inline(always)]
+    fn to_f32(self) -> f32 {
+        if self.is_finite() {
+            self
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Active-area crop rectangle fused directly into streaming Bayer demosaicing.
+#[derive(Clone, Copy, Debug)]
+pub struct CropRect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
 
 #[inline(always)]
 fn cfa_rgb(c: usize) -> usize {
@@ -226,19 +258,101 @@ fn render_rgb8<F: Fn(usize, &mut [u8]) + Sync>(
 }
 
 #[inline(always)]
-fn linear_to_srgb_u16(v: f32) -> u16 {
-    (linear_to_srgb(v).clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16
-}
-
-#[inline(always)]
-fn write_srgb16(out: &mut [u16], x: usize, mut lin: [f32; 3], mat: &[[f32; 3]; 3], use_mat: bool) {
+fn write_srgb16(
+    out: &mut [u16],
+    x: usize,
+    mut lin: [f32; 3],
+    mat: &[[f32; 3]; 3],
+    use_mat: bool,
+    lut16: &[f32; SRGB16_LUT_LEN + 1],
+) {
     if use_mat {
         lin = apply_matrix_3x3(mat, lin);
     }
     let o = x * 3;
-    out[o] = linear_to_srgb_u16(lin[0]);
-    out[o + 1] = linear_to_srgb_u16(lin[1]);
-    out[o + 2] = linear_to_srgb_u16(lin[2]);
+    out[o] = linear_to_srgb_u16(lut16, lin[0]);
+    out[o + 1] = linear_to_srgb_u16(lut16, lin[1]);
+    out[o + 2] = linear_to_srgb_u16(lut16, lin[2]);
+}
+
+/// Streaming 5-row ring-buffer MHC Bayer demosaicing with fused active-area crop.
+/// Eliminates both the 100 MB `Vec<f32>` sensor copy and the 100 MB normalized mosaic buffer,
+/// producing bit-identical RGB output to `demosaic_bayer_with_matrix` + `crop_imm`.
+#[allow(clippy::too_many_arguments)]
+pub fn demosaic_bayer_streaming_rows<S: RawSample, F: FnMut(usize, usize, [f32; 3])>(
+    samples: &[S],
+    sensor_w: usize,
+    sensor_h: usize,
+    crop: CropRect,
+    cfa: &CFA,
+    bl: [f32; 4],
+    wl: [f32; 4],
+    wb_coeffs: [f32; 4],
+    cam_to_srgb: [[f32; 3]; 3],
+    mut emit: F,
+) -> Result<(), String> {
+    let expected = sensor_w
+        .checked_mul(sensor_h)
+        .ok_or("RAW image dimensions overflow")?;
+    if sensor_w == 0 || sensor_h == 0 || samples.len() < expected {
+        return Err("RAW CFA buffer too short or empty".to_string());
+    }
+    if crop.w == 0
+        || crop.h == 0
+        || crop.x.saturating_add(crop.w) > sensor_w
+        || crop.y.saturating_add(crop.h) > sensor_h
+    {
+        return Err("RAW crop rectangle out of sensor bounds".to_string());
+    }
+    let pat = bayer_2x2(cfa).ok_or("Streaming MHC requires a 2x2 Bayer CFA")?;
+    let cfa_idx = [
+        [cfa.color_at(0, 0).min(3), cfa.color_at(0, 1).min(3)],
+        [cfa.color_at(1, 0).min(3), cfa.color_at(1, 1).min(3)],
+    ];
+    let inv = [0, 1, 2, 3].map(|c| 1.0 / (wl[c] - bl[c]).max(1.0));
+    let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
+
+    // 5-row sliding ring buffer (~124 KB for 6192px sensor width)
+    let mut ring = vec![0.0_f32; 5 * sensor_w];
+    let mut cached_sy = [usize::MAX; 5];
+    let fill_row = |sy: usize, dst: &mut [f32]| {
+        let src = &samples[sy * sensor_w..(sy + 1) * sensor_w];
+        let row_cfa = cfa_idx[sy & 1];
+        for (x, slot) in dst.iter_mut().enumerate() {
+            let c = row_cfa[x & 1];
+            *slot = ((src[x].to_f32() - bl[c]) * inv[c]).max(0.0);
+        }
+    };
+
+    for out_y in 0..crop.h {
+        let sy = crop.y + out_y;
+        let yi = sy as isize;
+        let mut slot_idx = [0usize; 5];
+        for (k, d) in [-2isize, -1, 0, 1, 2].into_iter().enumerate() {
+            let rsy = mirror(yi + d, sensor_h);
+            let slot = rsy % 5;
+            if cached_sy[slot] != rsy {
+                fill_row(rsy, &mut ring[slot * sensor_w..(slot + 1) * sensor_w]);
+                cached_sy[slot] = rsy;
+            }
+            slot_idx[k] = slot;
+        }
+        let rows = slot_idx.map(|s| &ring[s * sensor_w..(s + 1) * sensor_w]);
+        for out_x in 0..crop.w {
+            let sx = crop.x + out_x;
+            let cam_rgb = if sensor_w >= 5 && sx >= 2 && sx + 2 < sensor_w {
+                mhc_from_rows(rows, [sx - 2, sx - 1, sx, sx + 1, sx + 2], &pat, sx, sy)
+            } else {
+                mhc_border_px(rows, sensor_w, &pat, sx, sy)
+            };
+            let mut lin = recover_highlight_pixel(cam_rgb, wb);
+            if use_mat {
+                lin = apply_matrix_3x3(&cam_to_srgb, lin);
+            }
+            emit(out_x, out_y, lin);
+        }
+    }
+    Ok(())
 }
 
 fn render_rgb16<F: Fn(usize, &mut [u16]) + Sync>(
@@ -269,11 +383,15 @@ pub fn demosaic_bayer_with_matrix_rgb16(
 ) -> Result<ImageBuffer<Rgb<u16>, Vec<u16>>, String> {
     let active = cfa.filter(|c| c.width > 0 && c.height > 0);
     let mosaic = normalize_mosaic(samples, w, h, active, bl, wl)?;
-    let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
+    let (wb, lut16, use_mat) = (
+        normalize_wb_coeffs(wb_coeffs),
+        srgb16_lut(),
+        cam_to_srgb != IDENTITY_3X3,
+    );
     let Some(cfa) = active else {
         return render_rgb16(w, h, |y, out| {
             for x in 0..w {
-                let v = linear_to_srgb_u16(mosaic[y * w + x]);
+                let v = linear_to_srgb_u16(lut16, mosaic[y * w + x]);
                 out[x * 3..x * 3 + 3].copy_from_slice(&[v, v, v]);
             }
         });
@@ -306,7 +424,7 @@ pub fn demosaic_bayer_with_matrix_rgb16(
                         own_val
                     }
                 });
-                write_srgb16(out, x, lin, &cam_to_srgb, use_mat);
+                write_srgb16(out, x, lin, &cam_to_srgb, use_mat, lut16);
             }
         });
     };
@@ -318,6 +436,7 @@ pub fn demosaic_bayer_with_matrix_rgb16(
                 recover_highlight_pixel(cam_rgb, wb),
                 &cam_to_srgb,
                 use_mat,
+                lut16,
             );
         });
     })

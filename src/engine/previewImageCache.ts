@@ -1,6 +1,8 @@
 import { HistogramData, computeHistogramFromRgba } from "./colorPipeline";
+import { isMobileMemoryConstrained } from "./deviceProfile";
 
 export const DECODED_IMAGE_CACHE_MAX_ENTRIES = 8;
+export const MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES = 3;
 
 export interface CachedDecodedImage {
   img: HTMLImageElement;
@@ -119,10 +121,29 @@ export class DecodedImageLruCache {
     this.misses = 0;
     this.evictions = 0;
   }
+
+  /** Sheds all decoded bitmaps except `keepDataUrl` & zeroes shared scratch canvas (iPhone backgrounding). */
+  public pruneKeeping(keepDataUrl: string | null): number {
+    const keepKey = keepDataUrl ? computeDataUrlCacheKey(keepDataUrl) : null;
+    let removed = 0;
+    for (const key of Array.from(this.map.keys())) {
+      if (key !== keepKey) {
+        this.map.delete(key);
+        removed++;
+      }
+    }
+    if (sharedHistogramSampleCanvas) {
+      sharedHistogramSampleCanvas.width = 0;
+      sharedHistogramSampleCanvas.height = 0;
+    }
+    return removed;
+  }
 }
 
 export const previewImageLruCache = new DecodedImageLruCache(
-  DECODED_IMAGE_CACHE_MAX_ENTRIES
+  isMobileMemoryConstrained()
+    ? MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES
+    : DECODED_IMAGE_CACHE_MAX_ENTRIES
 );
 
 export function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {

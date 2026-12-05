@@ -1,8 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Aperture, CloudUpload, Download, FolderPlus, MoreHorizontal } from "lucide-react";
+import {
+  Aperture,
+  CloudUpload,
+  Download,
+  FolderPlus,
+  MoreHorizontal,
+  Smartphone,
+} from "lucide-react";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useCloudPublish } from "../store/CloudPublishContext";
+import {
+  triggerPwaInstall,
+  usePwaInstall,
+} from "../services/pwaInstall";
 import { CommandPaletteModal } from "./CommandPaletteModal";
+import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
 import pkg from "../../package.json";
 
 const APP_SHORT_VERSION = `v${pkg.version.split(".").slice(0, 2).join(".")}`;
@@ -27,12 +39,30 @@ export const TopBar: React.FC = () => {
   const { selectedPhotoId, importFolderFlow, importBrowserFiles } =
     useCatalog();
   const { publishModalOpen, openPublishModal } = useCloudPublish();
+  const { installMode } = usePwaInstall();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [iosInstallOpen, setIosInstallOpen] = useState(false);
+  const canInstallApp = !isDesktop && installMode !== "hidden";
+
+  const handleInstallApp = async () => {
+    const outcome = await triggerPwaInstall();
+    if (outcome === "show-ios-guide") {
+      setIosInstallOpen(true);
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (duplicateModalOpen || exportModalOpen || enhanceModalOpen || publishModalOpen) return;
+      if (
+        duplicateModalOpen ||
+        exportModalOpen ||
+        enhanceModalOpen ||
+        publishModalOpen ||
+        iosInstallOpen
+      ) {
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -40,7 +70,7 @@ export const TopBar: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [duplicateModalOpen, exportModalOpen, enhanceModalOpen, publishModalOpen]);
+  }, [duplicateModalOpen, exportModalOpen, enhanceModalOpen, publishModalOpen, iosInstallOpen]);
 
   const handleImportClick = () => {
     if (isDesktop) {
@@ -101,6 +131,7 @@ export const TopBar: React.FC = () => {
             data-testid="btn-import-folder"
             className="dk-btn dk-btn-secondary"
             onClick={handleImportClick}
+            aria-label={isDesktop ? "Import Folder" : "Import Photos"}
             title={
               isDesktop
                 ? "Import local folder of photos"
@@ -117,6 +148,7 @@ export const TopBar: React.FC = () => {
             data-testid="btn-open-publish"
             className="dk-btn dk-btn-secondary"
             onClick={openPublishModal}
+            aria-label="Publish to Google Photos"
             title="Publish to Google Photos & Google Drive Vault"
           >
             <CloudUpload size={14} />
@@ -128,11 +160,25 @@ export const TopBar: React.FC = () => {
             className="dk-btn dk-btn-primary"
             disabled={!selectedPhotoId}
             onClick={openExportModal}
+            aria-label="Export selected photo"
             title="Export selected photo (Ctrl/Cmd+Shift+E)"
           >
             <Download size={14} />
             <span className="top-bar-btn-label">Export...</span>
           </button>
+          {canInstallApp && (
+            <button
+              type="button"
+              data-testid="btn-install-app"
+              className="dk-btn dk-btn-subtle top-bar-install-btn"
+              onClick={() => void handleInstallApp()}
+              aria-label="Install DarkKnight App"
+              title="Install DarkKnight as a standalone app"
+            >
+              <Smartphone size={14} />
+              <span className="top-bar-btn-label">Install</span>
+            </button>
+          )}
           <button
             type="button"
             data-testid="btn-open-command-palette"
@@ -157,6 +203,9 @@ export const TopBar: React.FC = () => {
         onImport={handleImportClick}
         onExport={openExportModal}
         onOpenGooglePhotos={openPublishModal}
+        canInstallApp={canInstallApp}
+        installMode={installMode}
+        onInstallApp={() => void handleInstallApp()}
         onOpenDuplicates={openDuplicateModal}
         onOpenDateShift={openDateShiftModal}
         onOpenContactSheet={openContactSheetModal}
@@ -165,6 +214,11 @@ export const TopBar: React.FC = () => {
         onOpenShortcuts={toggleShortcutsModal}
         onGoLibrary={() => setActiveModule("library")}
         onGoDevelop={() => setActiveModule("develop")}
+      />
+
+      <PwaInstallGuideModal
+        open={iosInstallOpen}
+        onClose={() => setIosInstallOpen(false)}
       />
     </>
   );

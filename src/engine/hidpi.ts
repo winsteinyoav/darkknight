@@ -3,9 +3,12 @@
  * Caps effective DPR at 2x to keep Retina/4K crisp without excess VRAM allocation.
  */
 
+import { isMobileMemoryConstrained } from "./deviceProfile";
+
 export const MAX_EFFECTIVE_DPR = 2;
 export const BASE_UPLOAD_MAX_DIM = 1600;
 export const MAX_HIDPI_UPLOAD_DIM = 3200;
+export const MOBILE_MAX_UPLOAD_DIM = 2048;
 
 export interface PhysicalCanvasSize { width: number; height: number; }
 export interface True1to1CssSize { cssWidth: number; cssHeight: number; }
@@ -38,9 +41,13 @@ export function computePhysicalCanvasSize(
   };
 }
 
-export function computeHiDpiUploadMaxDim(dpr: number): number {
+export function computeHiDpiUploadMaxDim(
+  dpr: number,
+  isMobile = isMobileMemoryConstrained()
+): number {
   const safeDpr = sanitizeDpr(dpr);
-  return Math.min(MAX_HIDPI_UPLOAD_DIM, Math.round(BASE_UPLOAD_MAX_DIM * safeDpr));
+  const cap = isMobile ? MOBILE_MAX_UPLOAD_DIM : MAX_HIDPI_UPLOAD_DIM;
+  return Math.min(cap, Math.round(BASE_UPLOAD_MAX_DIM * safeDpr));
 }
 
 export function computeTrue1to1CssSize(

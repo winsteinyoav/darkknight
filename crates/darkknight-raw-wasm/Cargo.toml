@@ -1,0 +1,30 @@
+[package]
+name = "darkknight-raw-wasm"
+version = "0.64.0"
+edition = "2021"
+publish = false
+description = "Low-RAM WebAssembly RAW decoder sharing DarkKnight's MHC demosaic, highlight recovery, and color matrix pipeline"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rawler = "=0.7.0"
+image = { version = "0.25", default-features = false }
+rayon = "1.10"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[patch.crates-io]
+rawler = { path = "../vendor/rawler" }
+

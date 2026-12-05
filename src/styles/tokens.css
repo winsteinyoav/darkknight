@@ -21,8 +21,13 @@
   --label-blue: #4a89dc;
   --label-purple: #9b59b6;
 
-  --focus-ring-width: 1.5px;
+  --focus-ring-width: 2px;
   --focus-ring-offset: 1px;
+
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
 }
 
 *,
@@ -38,6 +43,7 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
@@ -45,6 +51,8 @@ body,
   font-size: 12px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
   user-select: none;
   overflow: hidden;
 }

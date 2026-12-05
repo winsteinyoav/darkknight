@@ -126,7 +126,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
 }
 
 :focus-visible {
-  outline: 1.5px solid rgba(76, 139, 245, 0.72) !important;
+  outline: var(--focus-ring-width, 2px) solid rgba(76, 139, 245, 0.72) !important;
   outline-offset: 1px !important;
 }
 

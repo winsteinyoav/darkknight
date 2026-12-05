@@ -4,6 +4,7 @@ import type { PhotoRecord } from "../types/darkknight";
 import type { PhotoWithStack } from "../store/storeTypes";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useCloudPublish } from "../store/CloudPublishContext";
+import { useViewportMode } from "../hooks/useViewportMode";
 import { PhotoGridCard } from "./PhotoGridCard";
 
 interface GridDisplayItem {
@@ -298,14 +299,23 @@ export const LibraryGrid: React.FC = () => {
     setScrollTop(e.currentTarget.scrollTop);
   }, []);
 
+  const { isMobile } = useViewportMode();
+  const effectiveThumbSize = useMemo(() => {
+    if (!isMobile) return thumbSize;
+    const width = viewport.width > 0 ? viewport.width : 375;
+    const cols = width >= 360 ? 3 : 2;
+    return Math.max(96, Math.floor((width - 8 * (cols - 1)) / cols));
+  }, [isMobile, thumbSize, viewport.width]);
+
   useEffect(() => {
     const scrollEl = scrollRef.current;
     const gridEl = gridRef.current;
     if (!scrollEl && !gridEl) return;
+    const gap = isMobile ? 8 : GRID_GAP;
 
     const measure = () => {
       const gridWidth = gridEl?.clientWidth ?? 0;
-      const scrollWidth = scrollEl ? Math.max(0, scrollEl.clientWidth - 28) : 0;
+      const scrollWidth = scrollEl ? Math.max(0, scrollEl.clientWidth - (isMobile ? 16 : 28)) : 0;
       const measuredWidth = gridWidth > 0 ? gridWidth : scrollWidth;
       const measuredHeight = scrollEl?.clientHeight ?? 0;
 
@@ -323,7 +333,7 @@ export const LibraryGrid: React.FC = () => {
       if (measuredWidth > 0) {
         const cols = Math.max(
           1,
-          Math.floor((measuredWidth + GRID_GAP) / (thumbSize + GRID_GAP))
+          Math.floor((measuredWidth + gap) / (effectiveThumbSize + gap))
         );
         setGridColumnCount(cols);
       }
@@ -335,7 +345,7 @@ export const LibraryGrid: React.FC = () => {
     if (scrollEl) ro?.observe(scrollEl);
     if (gridEl && gridEl !== scrollEl) ro?.observe(gridEl);
     return () => ro?.disconnect();
-  }, [thumbSize, setGridColumnCount, photos.length]);
+  }, [effectiveThumbSize, isMobile, setGridColumnCount, photos.length]);
 
   const displayItems = useMemo(
     () => buildStackedGridItems(photos, expandedStackIds),
@@ -349,9 +359,9 @@ export const LibraryGrid: React.FC = () => {
         containerWidth: viewport.width,
         viewportHeight: viewport.height,
         scrollTop,
-        thumbSize,
+        thumbSize: effectiveThumbSize,
       }),
-    [displayItems.length, viewport.width, viewport.height, scrollTop, thumbSize]
+    [displayItems.length, viewport.width, viewport.height, scrollTop, effectiveThumbSize]
   );
 
   useEffect(() => {
@@ -513,7 +523,7 @@ export const LibraryGrid: React.FC = () => {
         style={{
           gridTemplateColumns: virtualWindow.virtualized
             ? `repeat(${virtualWindow.cols}, minmax(0, 1fr))`
-            : `repeat(auto-fill, minmax(${thumbSize}px, 1fr))`,
+            : `repeat(auto-fill, minmax(${effectiveThumbSize}px, 1fr))`,
         }}
       >
         {visibleItems.map((item) => (

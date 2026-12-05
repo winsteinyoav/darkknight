@@ -14,6 +14,7 @@ import {
   normalizeIptcMetadata,
 } from "../../types/darkknight";
 import type { BrowserBackendState } from "./browserState";
+import { cancelRawWasmJobsForPhoto } from "../../engine/rawWasmClient";
 import { BackendService, cloneRecord, generateUuid } from "./types";
 
 export type BrowserPhotoMutationMethods = Pick<
@@ -164,6 +165,7 @@ export function createBrowserPhotoMutationMethods(
       const idx = state.catalog.findIndex((p) => p.id === photoId);
       if (idx === -1) return false;
       const [removedPhoto] = state.catalog.splice(idx, 1);
+      cancelRawWasmJobsForPhoto(photoId);
       cleanupSingletonStacks(state.catalog);
 
       const removedSnaps = state.snapshots.filter((s) => s.photoId === photoId);

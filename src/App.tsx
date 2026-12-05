@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo } from "react";
+import React, { Suspense, lazy, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
   DarkKnightProvider,
@@ -9,6 +9,7 @@ import {
 } from "./store/useDarkKnightStore";
 import { CloudPublishProvider, useCloudPublish } from "./store/CloudPublishContext";
 import { usePhotoPreview } from "./services/mediaCache";
+import { useViewportMode } from "./hooks/useViewportMode";
 import { TopBar } from "./components/TopBar";
 import { FilterBar } from "./components/FilterBar";
 import { LeftPanel } from "./components/LeftPanel";
@@ -18,6 +19,13 @@ import { InspectorPanel } from "./components/InspectorPanel";
 import { DevelopView } from "./components/DevelopView";
 import { DevelopPanel } from "./components/DevelopPanel";
 import { Filmstrip } from "./components/Filmstrip";
+import { MobileSlideDrawer } from "./components/MobileSlideDrawer";
+import {
+  MobileDevelopSheet,
+  MobileDevelopTab,
+  MobileSheetHeight,
+} from "./components/MobileDevelopSheet";
+import { MobileLibraryActionBar } from "./components/MobileLibraryActionBar";
 import type { D14ExportColorSpace } from "./components/ExportPresetsBar";
 import type { ExportBorderOptionsLocal } from "./components/ExportBorderSection";
 import type { BatchExportOptions, ExportOptions } from "./types/darkknight";
@@ -356,15 +364,20 @@ const DarkKnightWorkspace: React.FC = () => {
     toggleRightPanel,
   } = useUi();
   const { selectedPhotoId } = useCatalog();
+  const { mode: viewportMode, isMobile, isTablet } = useViewportMode();
+  const [mobileDrawer, setMobileDrawer] = useState<null | "catalog" | "inspector">(null);
+  const [mobileSheetHeight, setMobileSheetHeight] = useState<MobileSheetHeight>("half");
+  const [mobileDevelopTab, setMobileDevelopTab] = useState<MobileDevelopTab>("edit");
 
-  const isLeftHidden = soloStageMode || leftPanelCollapsed;
-  const isRightHidden = soloStageMode || rightPanelCollapsed;
-  const isFilmstripHidden = soloStageMode;
+  const isLeftHidden = soloStageMode || leftPanelCollapsed || isMobile || isTablet;
+  const isRightHidden = soloStageMode || rightPanelCollapsed || isMobile;
+  const isFilmstripHidden = soloStageMode || isMobile;
 
   return (
     <div
       className="darkknight-shell"
       data-testid="app-shell"
+      data-viewport-mode={viewportMode}
       data-left-collapsed={isLeftHidden ? "true" : "false"}
       data-right-collapsed={isRightHidden ? "true" : "false"}
       data-solo-stage={soloStageMode ? "true" : "false"}
@@ -379,6 +392,27 @@ const DarkKnightWorkspace: React.FC = () => {
         {!isLeftHidden && <LeftPanel />}
 
         <main className="center-stage">
+          {isTablet && (
+            <button
+              type="button"
+              data-testid="btn-tablet-open-catalog"
+              className="tablet-drawer-toggle-btn"
+              onClick={() => setMobileDrawer("catalog")}
+              aria-label={
+                activeModule === "develop"
+                  ? "Open Presets and History drawer"
+                  : "Open Catalog and Collections drawer"
+              }
+              title={
+                activeModule === "develop"
+                  ? "Open Presets & History"
+                  : "Open Catalog & Collections"
+              }
+            >
+              <ChevronRight size={14} />
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="btn-toggle-left-panel"
@@ -464,7 +498,60 @@ const DarkKnightWorkspace: React.FC = () => {
               <DevelopPanel />
             </ErrorBoundary>
           ))}
+
+        {isMobile && activeModule === "develop" && (
+          <MobileDevelopSheet
+            height={mobileSheetHeight}
+            activeTab={mobileDevelopTab}
+            onChangeHeight={setMobileSheetHeight}
+            onChangeTab={setMobileDevelopTab}
+            developPanel={
+              <ErrorBoundary
+                panelName="Develop Panel"
+                resetKey={selectedPhotoId}
+                onReturnToLibrary={() => setActiveModule("library")}
+              >
+                <DevelopPanel />
+              </ErrorBoundary>
+            }
+            presetsPanel={<LeftPanel />}
+          />
+        )}
       </div>
+
+      {isMobile && activeModule === "library" && (
+        <MobileLibraryActionBar
+          onOpenCatalog={() => setMobileDrawer("catalog")}
+          onOpenInspector={() => setMobileDrawer("inspector")}
+        />
+      )}
+
+      {(isMobile || isTablet) && (
+        <>
+          <MobileSlideDrawer
+            open={mobileDrawer === "catalog"}
+            side="left"
+            title={
+              activeModule === "develop"
+                ? "Presets & History"
+                : "Catalog & Collections"
+            }
+            testId="mobile-catalog-drawer"
+            onClose={() => setMobileDrawer(null)}
+          >
+            <LeftPanel />
+          </MobileSlideDrawer>
+          <MobileSlideDrawer
+            open={mobileDrawer === "inspector"}
+            side="right"
+            title="Photo Info & EXIF"
+            testId="mobile-inspector-drawer"
+            onClose={() => setMobileDrawer(null)}
+          >
+            <InspectorPanel />
+          </MobileSlideDrawer>
+        </>
+      )}
 
       {!isFilmstripHidden && <Filmstrip />}
       <ExportModalHost />

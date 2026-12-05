@@ -23,6 +23,7 @@ import {
   saveImportedMediaToIdb,
   setActiveImportedMediaRamCounter,
 } from "./browserCr3Import";
+import { pruneOrphanedIdbMedia } from "./browserIdbCache";
 export {
   MAX_IMPORTED_MEDIA_RAM_ENTRIES,
   getImportedMediaCacheStats,
@@ -387,6 +388,18 @@ export function createBrowserBackendState(
       state.catalog = createDemoPhotoRecords();
       state.markSeeded();
       state.persist();
+    }
+
+    // Idle sweep of orphaned IDB media / raw_originals computed from LIVE catalog at sweep time
+    if (typeof window !== "undefined" && typeof indexedDB !== "undefined") {
+      window.setTimeout(() => {
+        const liveValidIds = new Set<string>();
+        for (const p of state.catalog) {
+          liveValidIds.add(p.id);
+          if (p.parentPhotoId) liveValidIds.add(p.parentPhotoId);
+        }
+        void pruneOrphanedIdbMedia(liveValidIds).catch(() => {});
+      }, 4000);
     }
   }
 

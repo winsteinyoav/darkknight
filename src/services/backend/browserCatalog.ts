@@ -33,6 +33,16 @@ import {
   computeOrientedDimensions,
   downscaleImportedDataUrl,
 } from "./browserMediaResize";
+import {
+  loadRawOriginalFromIdb,
+  saveRawOriginalToIdb,
+} from "./browserIdbCache";
+import {
+  decodeRawViaWasm,
+  isRawWasmSupported,
+  prioritizeRawWasmPhoto,
+} from "../../engine/rawWasmClient";
+import { isJsdomEnv } from "../../engine/previewImageCache";
 export {
   MAX_IMPORTED_MEDIA_RAM_ENTRIES,
   getImportedMediaCacheStats,
@@ -53,10 +63,102 @@ import {
   resolveDemoSpecId,
 } from "./types";
 
-const SUPPORTED_BROWSER_IMPORT_EXTS = new Set([
+const RAW_BROWSER_IMPORT_EXTS = new Set([
   "cr3", "cr2", "dng", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
-  "jpg", "jpeg", "png", "webp",
 ]);
+const SUPPORTED_BROWSER_IMPORT_EXTS = new Set([
+  ...RAW_BROWSER_IMPORT_EXTS,
+  "jpg", "jpeg", "png", "webp", "heic", "heif", "hif",
+]);
+
+const wasmUpgradeInFlight = new Set<string>();
+
+function bytesToTempImageUrl(
+  bytes: Uint8Array,
+  mimeType: string
+): { url: string; revoke: () => void } {
+  if (
+    typeof document !== "undefined" &&
+    !isJsdomEnv() &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function" &&
+    typeof Blob !== "undefined"
+  ) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const url = URL.createObjectURL(new Blob([copy], { type: mimeType }));
+    return {
+      url,
+      revoke: () => {
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+      },
+    };
+  }
+  return { url: uint8ArrayToDataUrl(bytes, mimeType), revoke: () => {} };
+}
+
+function scheduleWasmRawUpgrade(
+  state: BrowserBackendState,
+  photoId: string,
+  fallbackOrientation: number,
+  priority: "high" | "normal" = "normal"
+): void {
+  if (!isRawWasmSupported()) return;
+  if (wasmUpgradeInFlight.has(photoId)) {
+    if (priority === "high") prioritizeRawWasmPhoto(photoId);
+    return;
+  }
+  wasmUpgradeInFlight.add(photoId);
+  void decodeRawViaWasm({
+    photoId,
+    fallbackOrientation,
+    priority,
+    loadBytes: async () => {
+      const stored = await loadRawOriginalFromIdb(photoId);
+      return stored ? stored.blob.arrayBuffer() : null;
+    },
+  })
+    .then(async (decoded) => {
+      if (!decoded?.dataUrl) return;
+      const existing = await state.getImportedMediaAsync(photoId);
+      if (!existing) return;
+      const previewSource =
+        decoded.mode === "full8" ? "wasm-raw-full8" : "wasm-raw-half8";
+      const wasPlaceholder = existing.mimeType === "image/svg+xml";
+      const nextThumb = wasPlaceholder
+        ? decoded.dataUrl
+        : existing.thumbnailDataUrl;
+      await state.setImportedMedia(photoId, {
+        ...existing,
+        previewDataUrl: decoded.dataUrl,
+        thumbnailDataUrl: nextThumb,
+        width: decoded.width || existing.width,
+        height: decoded.height || existing.height,
+        mimeType: "image/jpeg",
+        previewSource,
+        asShotKelvin: decoded.meta.asShotKelvin || existing.asShotKelvin,
+      });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("dk-wasm-preview-ready", {
+            detail: {
+              photoId,
+              dataUrl: decoded.dataUrl,
+              width: decoded.width || existing.width,
+              height: decoded.height || existing.height,
+              mimeType: "image/jpeg",
+              previewSource,
+              upgradeThumbnail: wasPlaceholder,
+            },
+          })
+        );
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      wasmUpgradeInFlight.delete(photoId);
+    });
+}
 
 function getExtensionLower(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
@@ -217,6 +319,8 @@ export function createBrowserCatalogMethods(
         let previewDataUrl: string;
         let thumbnailDataUrl: string;
         let mimeType = "image/jpeg";
+        let fallbackOrientation = 1;
+        const isRawFile = RAW_BROWSER_IMPORT_EXTS.has(ext);
 
         if (ext === "cr3") {
           const parsed = parseCr3BytesForBrowser(bytes);
@@ -225,6 +329,7 @@ export function createBrowserCatalogMethods(
           const prevBytes = parsed.previewJpeg ?? parsed.thumbnailJpeg;
           const thumbBytes = parsed.thumbnailJpeg ?? parsed.previewJpeg;
           const cr3Orientation = parsed.orientation ?? 1;
+          fallbackOrientation = cr3Orientation;
           if (parsed.width > 0 && parsed.height > 0) {
             width = parsed.width;
             height = parsed.height;
@@ -237,23 +342,28 @@ export function createBrowserCatalogMethods(
             ? cr3Orientation
             : 1;
           if (prevBytes && prevBytes.length > 0) {
-            const rawPrevUrl = uint8ArrayToDataUrl(prevBytes, "image/jpeg");
-            const rawThumbUrl =
+            const prevSrc = bytesToTempImageUrl(prevBytes, "image/jpeg");
+            const thumbSrc =
               thumbBytes && thumbBytes.length > 0
-                ? uint8ArrayToDataUrl(thumbBytes, "image/jpeg")
+                ? bytesToTempImageUrl(thumbBytes, "image/jpeg")
                 : null;
-            const resized = await downscaleImportedDataUrl(
-              rawPrevUrl,
-              "image/jpeg",
-              width,
-              height,
-              `${file.name} (CR3)`,
-              rawThumbUrl,
-              manualOrientation
-            );
-            previewDataUrl = resized.previewDataUrl;
-            thumbnailDataUrl = resized.thumbnailDataUrl;
-            mimeType = resized.mimeType;
+            try {
+              const resized = await downscaleImportedDataUrl(
+                prevSrc.url,
+                "image/jpeg",
+                width,
+                height,
+                `${file.name} (CR3)`,
+                thumbSrc?.url ?? null,
+                manualOrientation
+              );
+              previewDataUrl = resized.previewDataUrl;
+              thumbnailDataUrl = resized.thumbnailDataUrl;
+              mimeType = resized.mimeType;
+            } finally {
+              prevSrc.revoke();
+              thumbSrc?.revoke();
+            }
             width = orientedDims.width;
             height = orientedDims.height;
           } else {
@@ -265,20 +375,34 @@ export function createBrowserCatalogMethods(
             thumbnailDataUrl = previewDataUrl;
             mimeType = "image/svg+xml";
           }
-        } else if (ext === "jpeg" || ext === "jpg" || ext === "png" || ext === "webp") {
-          mimeType = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+        } else if (
+          ext === "jpeg" || ext === "jpg" || ext === "png" || ext === "webp" ||
+          ext === "heic" || ext === "heif" || ext === "hif"
+        ) {
+          mimeType =
+            ext === "png"
+              ? "image/png"
+              : ext === "webp"
+                ? "image/webp"
+                : ext === "heic" || ext === "heif" || ext === "hif"
+                  ? "image/heic"
+                  : "image/jpeg";
           const dims = sniffImageDimensions(bytes);
           if (dims) { width = dims.width; height = dims.height; }
           if (bytes.length > 0) {
-            const rawUrl = uint8ArrayToDataUrl(bytes, mimeType);
-            const resized = await downscaleImportedDataUrl(
-              rawUrl, mimeType, width, height, file.name
-            );
-            previewDataUrl = resized.previewDataUrl;
-            thumbnailDataUrl = resized.thumbnailDataUrl;
-            width = resized.width;
-            height = resized.height;
-            mimeType = resized.mimeType;
+            const src = bytesToTempImageUrl(bytes, mimeType);
+            try {
+              const resized = await downscaleImportedDataUrl(
+                src.url, mimeType, width, height, file.name
+              );
+              previewDataUrl = resized.previewDataUrl;
+              thumbnailDataUrl = resized.thumbnailDataUrl;
+              width = resized.width;
+              height = resized.height;
+              mimeType = resized.mimeType;
+            } finally {
+              src.revoke();
+            }
           } else {
             previewDataUrl = createNeutralRawPlaceholderDataUrl(file.name, 480, 320);
             thumbnailDataUrl = previewDataUrl;
@@ -289,6 +413,7 @@ export function createBrowserCatalogMethods(
           const embedded = worldwide?.jpegBytes ?? extractEmbeddedJpeg(bytes);
           const rawOrientation =
             worldwide?.orientation ?? (embedded ? readJpegExifOrientation(embedded) ?? 1 : 1);
+          fallbackOrientation = rawOrientation;
           if (embedded && embedded.length > 0) {
             const dims = sniffImageDimensions(embedded);
             if (dims) { width = dims.width; height = dims.height; }
@@ -296,19 +421,23 @@ export function createBrowserCatalogMethods(
             const manualOrientation = shouldApplyManualOrientation(embedded, rawOrientation)
               ? rawOrientation
               : 1;
-            const rawUrl = uint8ArrayToDataUrl(embedded, "image/jpeg");
-            const resized = await downscaleImportedDataUrl(
-              rawUrl,
-              "image/jpeg",
-              width,
-              height,
-              `${ext.toUpperCase()} RAW`,
-              null,
-              manualOrientation
-            );
-            previewDataUrl = resized.previewDataUrl;
-            thumbnailDataUrl = resized.thumbnailDataUrl;
-            mimeType = resized.mimeType;
+            const src = bytesToTempImageUrl(embedded, "image/jpeg");
+            try {
+              const resized = await downscaleImportedDataUrl(
+                src.url,
+                "image/jpeg",
+                width,
+                height,
+                `${ext.toUpperCase()} RAW`,
+                null,
+                manualOrientation
+              );
+              previewDataUrl = resized.previewDataUrl;
+              thumbnailDataUrl = resized.thumbnailDataUrl;
+              mimeType = resized.mimeType;
+            } finally {
+              src.revoke();
+            }
             width = orientedDims.width;
             height = orientedDims.height;
           } else {
@@ -343,13 +472,39 @@ export function createBrowserCatalogMethods(
         };
 
         await state.setImportedMedia(id, {
-          thumbnailDataUrl, previewDataUrl, width, height, mimeType,
+          thumbnailDataUrl,
+          previewDataUrl,
+          width,
+          height,
+          mimeType,
+          previewSource: isRawFile ? "embedded-jpeg" : undefined,
         });
         state.catalog.push(record);
         added.push(record);
+
+        if (
+          isRawFile &&
+          bytes.byteLength > 0 &&
+          typeof Blob !== "undefined" &&
+          isRawWasmSupported()
+        ) {
+          // Persist the disk-backed File/Blob directly without copying 30 MB into an extra Uint8Array
+          const rawBlob: Blob = file instanceof Blob ? file : new Blob([bytes.slice()]);
+          await saveRawOriginalToIdb(id, rawBlob, {
+            fileName: file.name,
+            ext,
+            byteLength: bytes.byteLength,
+          });
+          scheduleWasmRawUpgrade(state, id, fallbackOrientation, "normal");
+        }
       }
 
-      if (added.length > 0) state.persist();
+      if (added.length > 0) {
+        state.persist();
+        if (typeof navigator !== "undefined") {
+          navigator.storage?.persist?.().catch(() => {});
+        }
+      }
       return {
         importedCount: added.length,
         skippedCount,
@@ -394,6 +549,9 @@ export function createBrowserCatalogMethods(
       if (!photo) throw new Error(`Photo not found: ${photoId}`);
       const imported = await resolveImportedMediaAsync(state, photo);
       if (imported) {
+        if (imported.previewSource === "embedded-jpeg" && isRawWasmSupported()) {
+          scheduleWasmRawUpgrade(state, photo.parentPhotoId ?? photo.id, 1, "high");
+        }
         return {
           photoId: photo.id, dataUrl: imported.previewDataUrl,
           width: imported.width, height: imported.height, mimeType: imported.mimeType,

@@ -4,6 +4,10 @@ use std::sync::OnceLock;
 pub const SRGB_LUT_LEN: usize = 4096;
 static SRGB_LUT: OnceLock<[u8; SRGB_LUT_LEN]> = OnceLock::new();
 
+/// Sqrt-indexed 16-bit linear-to-sRGB LUT (2048 intervals, 8.2 KB L1d-resident, max error <= 1/65535).
+pub const SRGB16_LUT_LEN: usize = 2048;
+static SRGB16_LUT: OnceLock<[f32; SRGB16_LUT_LEN + 1]> = OnceLock::new();
+
 /// Identity 3×3 color matrix fallback.
 pub const IDENTITY_3X3: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
@@ -70,6 +74,38 @@ pub fn linear_to_srgb_u8(lut: &[u8; SRGB_LUT_LEN], c: f32) -> u8 {
     }
     let idx = (c.min(1.0) * ((SRGB_LUT_LEN - 1) as f32)).round() as usize;
     lut[idx.min(SRGB_LUT_LEN - 1)]
+}
+
+/// Returns the cached sqrt-indexed 16-bit linear-to-sRGB lookup table (`[0.0, 65535.0]`).
+pub fn srgb16_lut() -> &'static [f32; SRGB16_LUT_LEN + 1] {
+    SRGB16_LUT.get_or_init(|| {
+        let mut lut = [0.0_f32; SRGB16_LUT_LEN + 1];
+        let inv = 1.0 / SRGB16_LUT_LEN as f32;
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let t = i as f32 * inv;
+            *slot = linear_to_srgb(t * t) * 65_535.0;
+        }
+        lut
+    })
+}
+
+/// Fast 16-bit linear-to-sRGB conversion via sqrt-indexed linear interpolation (no `powf`, <= 1 LSB error).
+#[inline]
+pub fn linear_to_srgb_u16(lut: &[f32; SRGB16_LUT_LEN + 1], c: f32) -> u16 {
+    if !c.is_finite() || c <= 0.0 {
+        return 0;
+    }
+    if c >= 1.0 {
+        return 65_535;
+    }
+    if c <= 0.003_130_8 {
+        return (12.92 * c * 65_535.0 + 0.5) as u16;
+    }
+    let pos = c.sqrt() * SRGB16_LUT_LEN as f32;
+    let idx = (pos as usize).min(SRGB16_LUT_LEN - 1);
+    let frac = pos - idx as f32;
+    let val = lut[idx] + frac * (lut[idx + 1] - lut[idx]);
+    (val + 0.5) as u16
 }
 
 /// Multiplies two 3×3 matrices (`A * B`).

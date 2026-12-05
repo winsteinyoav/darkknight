@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { ImageDataResponse } from "../types/darkknight";
+import { isMobileMemoryConstrained } from "../engine/deviceProfile";
 
 export interface MediaCacheOptions {
   maxThumbnails?: number;
@@ -91,6 +92,11 @@ export const DEFAULT_MAX_PREVIEWS = 8;
 export const DEFAULT_MAX_CONCURRENT_THUMBNAILS = 6;
 export const DEFAULT_MAX_CONCURRENT_PREVIEWS = 3;
 
+export const MOBILE_MAX_THUMBNAILS = 32;
+export const MOBILE_MAX_PREVIEWS = 3;
+export const MOBILE_MAX_CONCURRENT_THUMBNAILS = 3;
+export const MOBILE_MAX_CONCURRENT_PREVIEWS = 1;
+
 export class MediaCache {
   private readonly thumbnails: BoundedLru<string, ImageDataResponse>;
   private readonly previews: BoundedLru<string, ImageDataResponse>;
@@ -125,19 +131,22 @@ export class MediaCache {
   private previewRecordDirty = false;
 
   constructor(options?: MediaCacheOptions) {
+    const mobile = isMobileMemoryConstrained();
     this.thumbnails = new BoundedLru(
-      Math.max(1, options?.maxThumbnails ?? DEFAULT_MAX_THUMBNAILS)
+      Math.max(1, options?.maxThumbnails ?? (mobile ? MOBILE_MAX_THUMBNAILS : DEFAULT_MAX_THUMBNAILS))
     );
     this.previews = new BoundedLru(
-      Math.max(1, options?.maxPreviews ?? DEFAULT_MAX_PREVIEWS)
+      Math.max(1, options?.maxPreviews ?? (mobile ? MOBILE_MAX_PREVIEWS : DEFAULT_MAX_PREVIEWS))
     );
     this.maxConcurrentThumbnails = Math.max(
       1,
-      options?.maxConcurrentThumbnails ?? DEFAULT_MAX_CONCURRENT_THUMBNAILS
+      options?.maxConcurrentThumbnails ??
+        (mobile ? MOBILE_MAX_CONCURRENT_THUMBNAILS : DEFAULT_MAX_CONCURRENT_THUMBNAILS)
     );
     this.maxConcurrentPreviews = Math.max(
       1,
-      options?.maxConcurrentPreviews ?? DEFAULT_MAX_CONCURRENT_PREVIEWS
+      options?.maxConcurrentPreviews ??
+        (mobile ? MOBILE_MAX_CONCURRENT_PREVIEWS : DEFAULT_MAX_CONCURRENT_PREVIEWS)
     );
   }
 
@@ -474,6 +483,45 @@ export class MediaCache {
 
   public getMaxConcurrentPreviews(): number {
     return this.maxConcurrentPreviews;
+  }
+
+  /** Sheds non-active previews & trims old thumbnails when iOS backgrounds the PWA. */
+  public shedNonActive(
+    keepPhotoId: string | null,
+    maxRetainedThumbs = 16
+  ): { evictedPreviews: number; evictedThumbs: number } {
+    let evictedPreviews = 0;
+    const evictedPreviewIds: string[] = [];
+    for (const [key] of Array.from(this.previews.entries())) {
+      if (key !== keepPhotoId) {
+        this.previews.delete(key);
+        evictedPreviewIds.push(key);
+        evictedPreviews++;
+      }
+    }
+    if (evictedPreviews > 0) {
+      this.previewRecordDirty = true;
+      for (const id of evictedPreviewIds) this.emitKey(this.previewKeyListeners, id);
+      this.emitSet(this.previewGlobalListeners);
+    }
+    let evictedThumbs = 0;
+    const thumbKeys = Array.from(this.thumbnails.entries()).map(([k]) => k);
+    if (thumbKeys.length > maxRetainedThumbs) {
+      const dropCount = thumbKeys.length - maxRetainedThumbs;
+      const dropped: string[] = [];
+      for (let i = 0; i < thumbKeys.length && dropped.length < dropCount; i++) {
+        if (thumbKeys[i] === keepPhotoId) continue;
+        this.thumbnails.delete(thumbKeys[i]);
+        dropped.push(thumbKeys[i]);
+        evictedThumbs++;
+      }
+      if (dropped.length > 0) {
+        this.thumbRecordDirty = true;
+        for (const id of dropped) this.emitKey(this.thumbKeyListeners, id);
+        this.emitSet(this.thumbGlobalListeners);
+      }
+    }
+    return { evictedPreviews, evictedThumbs };
   }
 
   private emitSet(set: Set<Listener>): void {

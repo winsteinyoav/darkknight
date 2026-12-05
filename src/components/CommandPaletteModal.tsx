@@ -11,6 +11,7 @@ import {
   Lightbulb,
   Search,
   SlidersHorizontal,
+  Smartphone,
   Images,
 } from "lucide-react";
 import type { LightsOutMode } from "../store/storeTypes";
@@ -36,6 +37,9 @@ export interface CommandPaletteModalProps {
   onImport: () => void;
   onExport: () => void;
   onOpenGooglePhotos?: () => void;
+  canInstallApp?: boolean;
+  installMode?: "hidden" | "native" | "ios";
+  onInstallApp?: () => void;
   onOpenDuplicates: () => void;
   onOpenDateShift: () => void;
   onOpenContactSheet: () => void;
@@ -55,6 +59,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onImport,
   onExport,
   onOpenGooglePhotos,
+  canInstallApp = false,
+  installMode = "hidden",
+  onInstallApp,
   onOpenDuplicates,
   onOpenDateShift,
   onOpenContactSheet,
@@ -78,6 +85,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const actions = useMemo<CommandPaletteAction[]>(
     () => [
+      ...(!isDesktop && canInstallApp && onInstallApp
+        ? [
+            {
+              id: "install-pwa",
+              testId: "cmd-install-pwa",
+              label: "Install DarkKnight App",
+              subtitle:
+                installMode === "ios"
+                  ? "Add to iPhone / iPad Home Screen for full-screen offline darkroom"
+                  : "Install standalone app with offline RAW catalog & caching",
+              keywords:
+                "install app pwa home screen offline standalone iphone ipad android mobile",
+              icon: <Smartphone size={14} />,
+              run: onInstallApp,
+            },
+          ]
+        : []),
       ...(onOpenGooglePhotos
         ? [
             {
@@ -197,6 +221,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     [
       hasSelection,
       isDesktop,
+      canInstallApp,
+      installMode,
+      onInstallApp,
       lightsOutMode,
       onCycleLightsOut,
       onExport,

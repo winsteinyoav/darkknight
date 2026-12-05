@@ -13,6 +13,9 @@ import { applyExportFrameBorder } from "../../engine/frameBorder";
 import { applyOutputSharpeningRgba } from "../../engine/outputSharpen";
 import { isJsdomEnv } from "../../engine/previewImageCache";
 import { renderEditedBlob, stampWatermarkOnCanvas } from "../../engine/webglRenderer";
+import { detectRawDecodeProfile } from "../../engine/deviceProfile";
+import { decodeRawViaWasm, isRawWasmSupported } from "../../engine/rawWasmClient";
+import { loadRawOriginalFromIdb } from "./browserIdbCache";
 import type { BrowserBackendState } from "./browserState";
 import { BackendService, loadDemoGalleryModule, resolveDemoSpecId } from "./types";
 
@@ -346,12 +349,45 @@ async function resolveExportSourceDataUrl(
   photo: PhotoRecord,
   demoKind: "preview" | "thumbnail" = "preview"
 ): Promise<string> {
+  const sourcePhotoId = photo.parentPhotoId ?? photo.id;
   const imported =
     (await state.getImportedMediaAsync(photo.id)) ??
     (photo.parentPhotoId
       ? await state.getImportedMediaAsync(photo.parentPhotoId)
       : null);
-  if (imported) return imported.previewDataUrl;
+  if (imported) {
+    if (
+      demoKind === "preview" &&
+      imported.previewSource !== "wasm-raw-full8" &&
+      isRawWasmSupported()
+    ) {
+      const rawEntry = await loadRawOriginalFromIdb(sourcePhotoId);
+      if (rawEntry) {
+        const profile = detectRawDecodeProfile();
+        const exportMaxEdge = profile.isMobile ? 3000 : 4096;
+        let decoded = await decodeRawViaWasm({
+          photoId: sourcePhotoId,
+          mode: "full8",
+          maxPreviewEdge: exportMaxEdge,
+          priority: "high",
+          recycleAfter: true,
+          loadBytes: () => rawEntry.blob.arrayBuffer(),
+        });
+        if (!decoded?.dataUrl && profile.isMobile) {
+          decoded = await decodeRawViaWasm({
+            photoId: sourcePhotoId,
+            mode: "half8",
+            maxPreviewEdge: exportMaxEdge,
+            priority: "high",
+            recycleAfter: true,
+            loadBytes: () => rawEntry.blob.arrayBuffer(),
+          });
+        }
+        if (decoded?.dataUrl) return decoded.dataUrl;
+      }
+    }
+    return imported.previewDataUrl;
+  }
   if (photo.filePath.startsWith("browser://")) {
     throw new Error("Source File Offline / Missing: imported media unavailable");
   }
