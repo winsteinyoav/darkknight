@@ -34,6 +34,7 @@ import {
   computeOrientedDimensions,
   detectMimeTypeFromBytes,
   downscaleImportedDataUrl,
+  formatBytesDiagnostic,
 } from "./browserMediaResize";
 import {
   loadRawOriginalFromIdb,
@@ -373,16 +374,28 @@ export function createBrowserCatalogMethods(
             const src = bytesToTempImageUrl(bytes, mimeType);
             try {
               const resized = await downscaleImportedDataUrl(
-                src.url, mimeType, width, height, file.name
+                src.url, mimeType, width, height, file.name, null, 1, file
               );
+              const isRealRasterMagic =
+                (bytes[0] === 0xff && bytes[1] === 0xd8) ||
+                (bytes[0] === 0x89 && bytes[1] === 0x50) ||
+                (bytes[0] === 0x52 && bytes[1] === 0x49);
               if (
                 resized.decodeFailed &&
-                bytes.byteLength <= 4_500_000 &&
+                isRealRasterMagic &&
+                bytes.byteLength <= 12_000_000 &&
                 (mimeType === "image/jpeg" || mimeType === "image/png" || mimeType === "image/webp")
               ) {
                 const rawUrl = uint8ArrayToDataUrl(bytes, mimeType);
                 previewDataUrl = rawUrl;
                 thumbnailDataUrl = rawUrl;
+              } else if (resized.decodeFailed) {
+                const diag = formatBytesDiagnostic(
+                  bytes, file.type || "", mimeType, resized.failureReason ?? "decode-fail"
+                );
+                previewDataUrl = createNeutralRawPlaceholderDataUrl(file.name, 480, 320, diag);
+                thumbnailDataUrl = previewDataUrl;
+                mimeType = "image/svg+xml";
               } else {
                 previewDataUrl = resized.previewDataUrl;
                 thumbnailDataUrl = resized.thumbnailDataUrl;
@@ -394,7 +407,8 @@ export function createBrowserCatalogMethods(
               src.revoke();
             }
           } else {
-            previewDataUrl = createNeutralRawPlaceholderDataUrl(file.name, 480, 320);
+            const diag = formatBytesDiagnostic(bytes, file.type || "", mimeType, "0-bytes");
+            previewDataUrl = createNeutralRawPlaceholderDataUrl(file.name, 480, 320, diag);
             thumbnailDataUrl = previewDataUrl;
             mimeType = "image/svg+xml";
           }

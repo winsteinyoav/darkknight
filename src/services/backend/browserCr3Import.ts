@@ -371,9 +371,14 @@ function escapeSvgXml(text: string): string {
 export function createNeutralRawPlaceholderDataUrl(
   label = "CR3 RAW",
   width = 480,
-  height = 320
+  height = 320,
+  diagnostic?: string
 ): string {
   const safeLabel = escapeSvgXml(String(label));
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#1e1e1e"/><rect x="16" y="16" width="${width - 32}" height="${height - 32}" rx="8" fill="#262626" stroke="#3a3a3a"/><text x="50%" y="50%" fill="#d9a441" font-family="system-ui,sans-serif" font-size="20" font-weight="600" text-anchor="middle" dominant-baseline="middle">${safeLabel}</text></svg>`;
+  const safeDiag = diagnostic ? escapeSvgXml(diagnostic.slice(0, 90)) : "";
+  const diagNode = safeDiag
+    ? `<text x="50%" y="62%" fill="#9ca3af" font-family="ui-monospace,monospace" font-size="11" text-anchor="middle" dominant-baseline="middle">${safeDiag}</text>`
+    : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#1e1e1e"/><rect x="16" y="16" width="${width - 32}" height="${height - 32}" rx="8" fill="#262626" stroke="#3a3a3a"/><text x="50%" y="${safeDiag ? "46%" : "50%"}" fill="#d9a441" font-family="system-ui,sans-serif" font-size="20" font-weight="600" text-anchor="middle" dominant-baseline="middle">${safeLabel}</text>${diagNode}</svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }

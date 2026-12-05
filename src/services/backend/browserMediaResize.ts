@@ -105,6 +105,89 @@ export function bytesToTempImageUrl(
   return { url: uint8ArrayToDataUrl(bytes, mimeType), revoke: () => {} };
 }
 
+export function formatBytesDiagnostic(
+  bytes: Uint8Array,
+  fileType: string,
+  sniffedMime: string,
+  reason: string
+): string {
+  const sz =
+    bytes.byteLength >= 1_048_576
+      ? `${(bytes.byteLength / 1_048_576).toFixed(1)}MB`
+      : `${Math.round(bytes.byteLength / 1024)}KB`;
+  let hex = "";
+  const n = Math.min(8, bytes.length);
+  for (let i = 0; i < n; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  const ft = fileType ? fileType.replace(/^image\//, "") : "none";
+  const sm = sniffedMime.replace(/^image\//, "");
+  return `${sz} · hdr:${hex || "empty"} · ${ft}/${sm} · ${reason}`;
+}
+
+async function decodeViaBitmapResize(
+  blob: Blob,
+  cap: number,
+  previewMime: string,
+  orientation: number
+): Promise<DownscaledImportMedia | null> {
+  if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
+    return null;
+  }
+  let bmp: ImageBitmap | null = null;
+  try {
+    bmp = await createImageBitmap(blob);
+    const natW = Math.max(1, bmp.width);
+    const natH = Math.max(1, bmp.height);
+    const drawToUrl = (maxEdge: number, mime: string, q?: number): string | null => {
+      const scale = Math.min(1, maxEdge / Math.max(natW, natH));
+      const drawW = Math.max(1, Math.round(natW * scale));
+      const drawH = Math.max(1, Math.round(natH * scale));
+      const oriented = computeOrientedDimensions(drawW, drawH, orientation);
+      const canvas = document.createElement("canvas");
+      canvas.width = oriented.width;
+      canvas.height = oriented.height;
+      try {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return null;
+        if (orientation >= 2 && orientation <= 8) {
+          applyOrientationTransform(ctx, oriented.width, oriented.height, orientation);
+        }
+        ctx.drawImage(bmp!, 0, 0, drawW, drawH);
+        const out = q !== undefined ? canvas.toDataURL(mime, q) : canvas.toDataURL(mime);
+        return out && out.startsWith("data:image/") && out.length > 32 ? out : null;
+      } catch {
+        return null;
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+    const isPng = previewMime === "image/png";
+    const previewDataUrl = drawToUrl(cap, previewMime, isPng ? undefined : 0.9);
+    if (!previewDataUrl) return null;
+    const thumbnailDataUrl =
+      drawToUrl(BROWSER_IMPORT_THUMB_MAX_EDGE, "image/jpeg", 0.82) ?? previewDataUrl;
+    const oriented = computeOrientedDimensions(natW, natH, orientation);
+    return {
+      previewDataUrl,
+      thumbnailDataUrl,
+      width: oriented.width,
+      height: oriented.height,
+      mimeType: previewMime,
+      decodeFailed: false,
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      bmp?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export interface DownscaledImportMedia {
   previewDataUrl: string;
   thumbnailDataUrl: string;
@@ -112,6 +195,7 @@ export interface DownscaledImportMedia {
   height: number;
   mimeType: string;
   decodeFailed: boolean;
+  failureReason?: string;
 }
 
 function normalizeExifOrientation(orientation?: number): number {
@@ -247,7 +331,8 @@ export async function downscaleImportedDataUrl(
   fallbackHeight: number,
   fallbackLabel: string,
   rawThumbnailDataUrl?: string | null,
-  manualOrientation = 1
+  manualOrientation = 1,
+  sourceBlob?: Blob | null
 ): Promise<DownscaledImportMedia> {
   const orientation = normalizeExifOrientation(manualOrientation);
   const orientedFallback = computeOrientedDimensions(fallbackWidth, fallbackHeight, orientation);
@@ -270,6 +355,7 @@ export async function downscaleImportedDataUrl(
   }
 
   const previewMaxEdge = getEffectivePreviewMaxEdge();
+  let lastErr = "unknown";
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let img: HTMLImageElement | null = null;
     try {
@@ -301,7 +387,7 @@ export async function downscaleImportedDataUrl(
         : rawDataUrl;
 
       if (!renderedPreview || renderedPreview.startsWith("blob:")) {
-        throw new Error("Unable to encode persistent preview from temporary blob URL");
+        throw new Error("canvas-encode-empty");
       }
       const previewDataUrl = renderedPreview;
 
@@ -328,7 +414,8 @@ export async function downscaleImportedDataUrl(
         mimeType: needsPreviewResize ? previewMime : sourceMimeType,
         decodeFailed: false,
       };
-    } catch {
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : "decode-err";
       if (attempt === 0) {
         // Give iOS Safari WebKit a brief GC breath before retrying at a smaller cap
         await new Promise((r) => setTimeout(r, 80));
@@ -342,9 +429,27 @@ export async function downscaleImportedDataUrl(
       }
     }
   }
+
+  // Fallback 2: native createImageBitmap() decode (handles iOS Safari HEIC / HDR / 48MP quirks!)
+  if (sourceBlob) {
+    const isPng = sourceMimeType === "image/png";
+    const bmpRes = await decodeViaBitmapResize(
+      sourceBlob,
+      1280,
+      isPng ? "image/png" : "image/jpeg",
+      orientation
+    );
+    if (bmpRes) return bmpRes;
+  }
+
   const phW = Math.min(Math.max(orientedFallback.width, 320), 640);
   const phH = Math.min(Math.max(orientedFallback.height, 240), 480);
-  const placeholder = createNeutralRawPlaceholderDataUrl(fallbackLabel, phW, phH);
+  const placeholder = createNeutralRawPlaceholderDataUrl(
+    fallbackLabel,
+    phW,
+    phH,
+    lastErr
+  );
   return {
     previewDataUrl: placeholder,
     thumbnailDataUrl: placeholder,
@@ -352,5 +457,6 @@ export async function downscaleImportedDataUrl(
     height: orientedFallback.height,
     mimeType: "image/svg+xml",
     decodeFailed: true,
+    failureReason: lastErr,
   };
 }
