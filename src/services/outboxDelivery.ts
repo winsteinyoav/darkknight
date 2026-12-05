@@ -107,6 +107,7 @@ export async function executeOutboxDelivery(
       recordProcessedPhoto(photo, "delivered", {
         destinationKind: "google_photos",
         editHash: renderedHash,
+        sourceUid: photo.sourceUid ?? null,
       });
       return;
     }
@@ -140,6 +141,7 @@ export async function executeOutboxDelivery(
       recordProcessedPhoto(photo, "delivered", {
         destinationKind: "local_folder",
         editHash: renderedHash,
+        sourceUid: photo.sourceUid ?? null,
       });
       return;
     }
@@ -192,6 +194,7 @@ export async function executeOutboxDelivery(
       recordProcessedPhoto(photo, "delivered", {
         destinationKind: "google_photos",
         editHash: renderedHash,
+        sourceUid: photo.sourceUid ?? null,
       });
       // Free 30 MB RAW original from iPhone IDB once safely uploaded!
       void deleteRawOriginalFromIdb(photo.id);

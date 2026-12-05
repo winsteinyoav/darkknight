@@ -15,6 +15,7 @@ import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
 import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
 import { usePipelineConfig } from "../services/pipelineConfig";
 import { syncPipelineSources } from "../services/pipelineSync";
+import { useSyncStatus } from "../services/syncStatusStore";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
 
@@ -51,7 +52,8 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [iosInstallOpen, setIosInstallOpen] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const syncState = useSyncStatus();
+  const syncing = syncState.syncing;
 
   const pendingReviewCount = allPhotos.filter((p) => p.flag === "none").length;
   const livePhotoIdSet = new Set(allPhotos.map((p) => p.id));
@@ -132,7 +134,6 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       triggerDevicePicker();
       return;
     }
-    setSyncing(true);
     try {
       const res = await syncPipelineSources({
         config,
@@ -147,13 +148,11 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
         openGooglePhotosPicker: () => openPublishModal("publish"),
         allowInteractiveAuth: true,
       });
-      if (!res.triggeredDevicePicker) {
+      if (!res.triggeredDevicePicker && !res.joinedExistingSync) {
         showToast(res.message, undefined, "success");
       }
     } catch (err) {
       showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      setSyncing(false);
     }
   }, [
     syncing,

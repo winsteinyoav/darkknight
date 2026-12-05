@@ -90,10 +90,7 @@ export const InboxView: React.FC = () => {
 
   const runBurstScan = useCallback(async () => {
     const seq = ++scanSeqRef.current;
-    if (allPhotosRef.current.length < 2) {
-      setScanReport(null);
-      return;
-    }
+    if (allPhotosRef.current.length < 2) { setScanReport(null); return; }
     try {
       const report = await backend.scanCatalogDuplicatesAndIntegrity(10);
       if (mountedRef.current && scanSeqRef.current === seq) setScanReport(report);
@@ -103,12 +100,7 @@ export const InboxView: React.FC = () => {
   }, [backend]);
 
   useEffect(() => {
-    if (!catalogIdsKey) {
-      lastScannedKeyRef.current = "";
-      scanSeqRef.current++;
-      setScanReport(null);
-      return;
-    }
+    if (!catalogIdsKey) { lastScannedKeyRef.current = ""; scanSeqRef.current++; setScanReport(null); return; }
     if (catalogIdsKey === lastScannedKeyRef.current) return;
     lastScannedKeyRef.current = catalogIdsKey;
     void runBurstScan();
@@ -212,15 +204,28 @@ export const InboxView: React.FC = () => {
   const advanceToNext = useCallback(
     (delta: -1 | 1) => {
       if (visibleItems.length === 0 || activeItemIdx < 0) return;
-      const next = visibleItems[Math.max(0, Math.min(visibleItems.length - 1, activeItemIdx + delta))];
+      const curItem = visibleItems[activeItemIdx];
+      // Step photo-by-photo through similar/burst siblings FIRST so Left/Right never skips over them!
+      if (curItem && curItem.photoIds.length > 1) {
+        const nextSibIdx = clampedPhotoIdx + delta;
+        if (nextSibIdx >= 0 && nextSibIdx < curItem.photoIds.length) {
+          setActivePhotoIdx(nextSibIdx);
+          setLookOpen(false);
+          return;
+        }
+      }
+      const nextItemIdx = activeItemIdx + delta;
+      if (nextItemIdx < 0 || nextItemIdx >= visibleItems.length) return;
+      const next = visibleItems[nextItemIdx];
       if (next) {
         setActiveItemId(next.id);
-        setActivePhotoIdx(0);
+        // Going backward into a multi-photo burst lands on its last sibling for seamless linear browsing
+        setActivePhotoIdx(delta < 0 && next.photoIds.length > 1 ? next.photoIds.length - 1 : 0);
         setCompareMode(false);
         setLookOpen(false);
       }
     },
-    [activeItemIdx, visibleItems]
+    [activeItemIdx, clampedPhotoIdx, visibleItems]
   );
 
   const destShortLabel =
@@ -498,6 +503,11 @@ export const InboxView: React.FC = () => {
       <div className="deck-floating-hud">
         <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
           {showAllReviewed ? `${Math.max(1, activeItemIdx + 1)} / ${visibleItems.length}` : `${stats.pendingItems} left`}
+          {isBurstItem && activeItem && (
+            <span className="deck-burst-counter">
+              · {clampedPhotoIdx + 1}/{activeItem.photoIds.length}
+            </span>
+          )}
           {autoStatus.active && (
             <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
               <Sparkles size={10} />
@@ -531,8 +541,11 @@ export const InboxView: React.FC = () => {
               partnerAssessment={comparePartnerPhoto ? activeItem.assessments[comparePartnerPhoto.id] ?? null : null}
               isBestPick={isActiveBestPick}
               partnerIsBestPick={Boolean(comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId)}
-              hasPrev={activeItemIdx > 0}
-              hasNext={activeItemIdx < visibleItems.length - 1}
+              hasPrev={clampedPhotoIdx > 0 || activeItemIdx > 0}
+              hasNext={
+                clampedPhotoIdx < activeItem.photoIds.length - 1 ||
+                activeItemIdx < visibleItems.length - 1
+              }
               ensurePreview={ensurePreview}
               onNavigate={advanceToNext}
               onSwipeKeep={() => void handleKeep()}

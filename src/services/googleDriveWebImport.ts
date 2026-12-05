@@ -1,35 +1,26 @@
 /**
- * Sprint v0.68.0 — Direct Zero-Server Browser/iPhone PWA Google Drive REST API v3 Importer.
+ * Direct Zero-Server Browser/iPhone PWA Google Drive REST API v3 Importer.
  *
- * Google Drive API (`drive.readonly`) natively supports browser CORS, enabling iPhone PWA &
- * desktop browser users to browse their `image.canon` folder and pull lossless 14-bit `.CR3`
- * RAWs directly into DarkKnight's WASM RAW decoder + Pre-Filtration Auto-Enhance + Discard Memory.
+ * Supports:
+ * - `.CR3` > other RAW > JPEG deduplication
+ * - Paginated folder listing (`nextPageToken`, up to 300 files)
+ * - Fast 3 MB HTTP `Range` Smart Preview for `.CR3` files (~10x faster on travel Wi-Fi)
+ * - Off-main-thread Web Worker fetching (`driveSync.worker.ts`) for 60fps UI while syncing
  */
+import { parseCr3Buffer } from "../engine/cr3Parser";
+import { isJsdomEnv } from "../engine/previewImageCache";
+import { attachDriveFileMeta } from "./driveFileMeta";
 
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
+/** 3 MiB header slice holds Canon CR3 `ftyp` + `moov` (EXIF/THMB) + `PRVW` full-res JPEG (~10x smaller than 30 MB RAW). */
+export const CR3_SMART_PREVIEW_RANGE_BYTES = 3 * 1024 * 1024;
+const CR3_FULL_DOWNLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024;
 
 const RAW_EXTS = new Set([
-  "cr3",
-  "cr2",
-  "dng",
-  "nef",
-  "arw",
-  "raf",
-  "orf",
-  "rw2",
-  "pef",
-  "srw",
+  "cr3", "cr2", "dng", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
 ]);
-
 const SUPPORTED_EXTS = new Set([
-  ...RAW_EXTS,
-  "jpg",
-  "jpeg",
-  "png",
-  "webp",
-  "heic",
-  "heif",
-  "hif",
+  ...RAW_EXTS, "jpg", "jpeg", "png", "webp", "heic", "heif", "hif",
 ]);
 
 export interface DriveMediaFile {
@@ -43,6 +34,71 @@ export interface DriveMediaFile {
   isCr3: boolean;
 }
 
+let driveWorker: Worker | null = null;
+let driveWorkerFailed = false;
+let workerReqSeq = 0;
+const pendingWorkerReqs = new Map<
+  number,
+  { resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }
+>();
+
+function getDriveFetchWorker(): Worker | null {
+  if (driveWorkerFailed || isJsdomEnv() || typeof Worker === "undefined") return null;
+  if (driveWorker) return driveWorker;
+  try {
+    const w = new Worker(new URL("./driveSync.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    w.onmessage = (e: MessageEvent<{ reqId: number; ok: boolean; buffer?: ArrayBuffer; error?: string }>) => {
+      const entry = pendingWorkerReqs.get(e.data.reqId);
+      if (!entry) return;
+      pendingWorkerReqs.delete(e.data.reqId);
+      if (e.data.ok && e.data.buffer) entry.resolve(e.data.buffer);
+      else entry.reject(new Error(e.data.error || "Drive worker fetch failed"));
+    };
+    w.onerror = () => {
+      driveWorkerFailed = true;
+      for (const [, p] of pendingWorkerReqs) p.reject(new Error("Drive worker crashed"));
+      pendingWorkerReqs.clear();
+      try { w.terminate(); } catch { /* ignore */ }
+      driveWorker = null;
+    };
+    driveWorker = w;
+    return w;
+  } catch {
+    driveWorkerFailed = true;
+    return null;
+  }
+}
+
+async function fetchDriveBinaryBytes(
+  url: string,
+  token: string,
+  rangeEnd?: number | null,
+  fetchImpl?: typeof fetch
+): Promise<ArrayBuffer> {
+  // Use dedicated background Web Worker when running in real browser with default fetch
+  const worker = !fetchImpl || fetchImpl === fetch ? getDriveFetchWorker() : null;
+  if (worker) {
+    const reqId = ++workerReqSeq;
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      pendingWorkerReqs.set(reqId, { resolve, reject });
+      worker.postMessage({ reqId, url, token, rangeEnd: rangeEnd ?? null });
+    });
+  }
+
+  const impl = fetchImpl ?? fetch;
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (typeof rangeEnd === "number" && rangeEnd > 0) {
+    headers.Range = `bytes=0-${Math.floor(rangeEnd)}`;
+  }
+  const resp = await impl(url, { headers });
+  if (!resp.ok && resp.status !== 206) {
+    throw new Error(`Google Drive download failed (HTTP ${resp.status})`);
+  }
+  return resp.arrayBuffer();
+}
+
 function getExtLower(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot >= 0 ? name.slice(dot + 1).trim().toLowerCase() : "";
@@ -50,9 +106,7 @@ function getExtLower(name: string): string {
 
 export function getNormalizedMediaStem(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
-  const base = (dot >= 0 ? fileName.slice(0, dot) : fileName)
-    .trim()
-    .toLowerCase();
+  const base = (dot >= 0 ? fileName.slice(0, dot) : fileName).trim().toLowerCase();
   return base.replace(/(_edited|_uhdr|_hdr|-effects|~2)$/i, "");
 }
 
@@ -68,21 +122,12 @@ export function isRawFileName(name: string): boolean {
   return RAW_EXTS.has(getExtLower(name));
 }
 
-/**
- * Deduplicates RAW+JPEG sibling pairs in the same folder by normalized filename stem,
- * strictly preferring `.CR3` > other RAW > JPEG so DarkKnight always edits the 14-bit master.
- */
 export function dedupePreferRawDriveFiles(
   files: readonly DriveMediaFile[]
 ): { selected: DriveMediaFile[]; upgradedCount: number } {
   const byStem = new Map<string, DriveMediaFile>();
   let upgradedCount = 0;
-
-  const rank = (f: DriveMediaFile): number => {
-    if (f.isCr3) return 3;
-    if (f.isRaw) return 2;
-    return 1;
-  };
+  const rank = (f: DriveMediaFile): number => (f.isCr3 ? 3 : f.isRaw ? 2 : 1);
 
   for (const file of files) {
     const stem = getNormalizedMediaStem(file.name);
@@ -102,14 +147,12 @@ export function dedupePreferRawDriveFiles(
     }
   }
 
-  // Chronological order (oldest -> newest) for consistent Inbox timeline ordering
   const selected = Array.from(byStem.values()).sort((a, b) => {
     const ta = a.createdTime ?? a.modifiedTime ?? "";
     const tb = b.createdTime ?? b.modifiedTime ?? "";
     if (ta && tb && ta !== tb) return ta.localeCompare(tb);
     return a.name.localeCompare(b.name);
   });
-
   return { selected, upgradedCount };
 }
 
@@ -126,20 +169,12 @@ async function resolveFolderIdByName(
   if (!clean) return null;
   const q = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name = '${escapeDriveQueryLiteral(clean)}'`;
   const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5`;
-  const resp = await fetchImpl(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!resp.ok) {
-    throw new Error(`Google Drive folder lookup failed (HTTP ${resp.status})`);
-  }
+  const resp = await fetchImpl(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (!resp.ok) throw new Error(`Google Drive folder lookup failed (HTTP ${resp.status})`);
   const data = (await resp.json()) as { files?: Array<{ id?: string }> };
   return data.files?.[0]?.id ?? null;
 }
 
-/**
- * Lists recent RAW (`.CR3` preferred) and JPEG photos from Google Drive (optionally scoped
- * to a named folder like `image.canon`), deduplicating RAW+JPEG pairs to prefer `.CR3`.
- */
 export async function listDriveImageFiles(options: {
   accessToken: string;
   folderName?: string;
@@ -151,60 +186,58 @@ export async function listDriveImageFiles(options: {
   const token = options.accessToken.trim();
   if (!token) throw new Error("Google Drive access token is required");
   const fetchImpl = options.fetchImpl ?? fetch;
-  const pageSize = Math.max(1, Math.min(200, options.pageSize ?? 80));
+  const pageSize = Math.max(1, Math.min(200, options.pageSize ?? 100));
 
   let folderId: string | null = null;
   if (options.folderName?.trim()) {
     folderId = await resolveFolderIdByName(token, options.folderName, fetchImpl);
-    if (!folderId) {
-      return { files: [], upgradedCount: 0, folderMatched: false };
-    }
+    if (!folderId) return { files: [], upgradedCount: 0, folderMatched: false };
   }
 
   const clauses = ["trashed = false", "mimeType != 'application/vnd.google-apps.folder'"];
-  if (folderId) {
-    clauses.push(`'${escapeDriveQueryLiteral(folderId)}' in parents`);
-  }
+  if (folderId) clauses.push(`'${escapeDriveQueryLiteral(folderId)}' in parents`);
   if (options.modifiedAfterIso && options.modifiedAfterIso.trim()) {
     clauses.push(`modifiedTime > '${escapeDriveQueryLiteral(options.modifiedAfterIso.trim())}'`);
   }
   const q = clauses.join(" and ");
-  const url =
-    `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}` +
-    `&orderBy=modifiedTime%20desc&pageSize=${pageSize}` +
-    `&fields=files(id,name,mimeType,size,modifiedTime,createdTime)`;
-
-  const resp = await fetchImpl(url, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!resp.ok) {
-    throw new Error(`Google Drive list failed (HTTP ${resp.status})`);
-  }
-  const json = (await resp.json()) as {
-    files?: Array<{
-      id?: string;
-      name?: string;
-      mimeType?: string;
-      size?: string | number;
-      modifiedTime?: string;
-      createdTime?: string;
-    }>;
-  };
 
   const parsed: DriveMediaFile[] = [];
-  for (const raw of json.files ?? []) {
-    if (!raw.id || !raw.name || !isSupportedDriveImageName(raw.name)) continue;
-    const sizeNum = typeof raw.size === "number" ? raw.size : Number(raw.size ?? 0);
-    parsed.push({
-      id: raw.id,
-      name: raw.name,
-      mimeType: raw.mimeType || "application/octet-stream",
-      size: Number.isFinite(sizeNum) ? Math.max(0, sizeNum) : 0,
-      modifiedTime: raw.modifiedTime ?? null,
-      createdTime: raw.createdTime ?? null,
-      isRaw: isRawFileName(raw.name),
-      isCr3: isCr3FileName(raw.name),
-    });
+  let pageToken: string | undefined;
+  for (let page = 0; page < 3; page += 1) {
+    let url =
+      `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}` +
+      `&orderBy=modifiedTime%20desc&pageSize=${pageSize}` +
+      `&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime)`;
+    if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
+    const resp = await fetchImpl(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!resp.ok) throw new Error(`Google Drive list failed (HTTP ${resp.status})`);
+    const json = (await resp.json()) as {
+      nextPageToken?: string;
+      files?: Array<{
+        id?: string;
+        name?: string;
+        mimeType?: string;
+        size?: string | number;
+        modifiedTime?: string;
+        createdTime?: string;
+      }>;
+    };
+    for (const raw of json.files ?? []) {
+      if (!raw.id || !raw.name || !isSupportedDriveImageName(raw.name)) continue;
+      const sizeNum = typeof raw.size === "number" ? raw.size : Number(raw.size ?? 0);
+      parsed.push({
+        id: raw.id,
+        name: raw.name,
+        mimeType: raw.mimeType || "application/octet-stream",
+        size: Number.isFinite(sizeNum) ? Math.max(0, sizeNum) : 0,
+        modifiedTime: raw.modifiedTime ?? null,
+        createdTime: raw.createdTime ?? null,
+        isRaw: isRawFileName(raw.name),
+        isCr3: isCr3FileName(raw.name),
+      });
+    }
+    if (!json.nextPageToken || parsed.length >= 300) break;
+    pageToken = json.nextPageToken;
   }
 
   if (options.preferRaw ?? true) {
@@ -214,29 +247,84 @@ export async function listDriveImageFiles(options: {
   return { files: parsed, upgradedCount: 0, folderMatched: Boolean(folderId) };
 }
 
-/**
- * Downloads a single Google Drive file directly into a browser `File` object via CORS.
- */
+/** Downloads a complete Google Drive file via background Web Worker (or main-thread fallback). */
 export async function downloadDriveFileAsFile(
   file: DriveMediaFile,
   accessToken: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl?: typeof fetch
 ): Promise<File> {
   const token = accessToken.trim();
   if (!token) throw new Error("Google Drive access token is required");
-  const safeId = encodeURIComponent(file.id);
-  const url = `${DRIVE_API_BASE}/files/${safeId}?alt=media`;
-  const resp = await fetchImpl(url, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!resp.ok) {
-    throw new Error(`Failed downloading ${file.name} (HTTP ${resp.status})`);
-  }
-  const buf = await resp.arrayBuffer();
+  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(file.id)}?alt=media`;
+  const buf = await fetchDriveBinaryBytes(url, token, null, fetchImpl);
   const tsRaw = file.createdTime ?? file.modifiedTime;
   const lastModified = tsRaw ? Date.parse(tsRaw) : Date.now();
-  return new File([buf], file.name, {
+  const out = new File([buf], file.name, {
     type: file.mimeType || "application/octet-stream",
     lastModified: Number.isFinite(lastModified) ? lastModified : Date.now(),
   });
+  return attachDriveFileMeta(out, {
+    sourceUid: `gdrive:${file.id}`,
+    realFileSize: file.size > 0 ? file.size : buf.byteLength,
+    isSmartPreview: false,
+  });
+}
+
+/**
+ * Travel-Wi-Fi Fast Path for `.CR3`: fetches ONLY the first 3 MB (`Range: bytes=0-3145727`)
+ * off the main thread to extract Canon's complete EXIF + full-res `PRVW` JPEG (~10x faster!).
+ * Automatically falls back to full download if `PRVW` isn't present in the first 3 MB.
+ */
+export async function downloadDriveFileFast(
+  file: DriveMediaFile,
+  accessToken: string,
+  fetchImpl?: typeof fetch
+): Promise<{ file: File; usedFastPreview: boolean }> {
+  const token = accessToken.trim();
+  if (!token) throw new Error("Google Drive access token is required");
+  const canTryFastRange = file.isCr3 && file.size > CR3_FULL_DOWNLOAD_THRESHOLD_BYTES;
+
+  if (canTryFastRange) {
+    try {
+      const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(file.id)}?alt=media`;
+      const buf = await fetchDriveBinaryBytes(
+        url,
+        token,
+        CR3_SMART_PREVIEW_RANGE_BYTES - 1,
+        fetchImpl
+      );
+      const parsed = parseCr3Buffer(buf);
+      if (parsed.isCr3 && parsed.previewJpeg && parsed.previewJpeg.length > 4096) {
+        const tsRaw = file.createdTime ?? file.modifiedTime;
+        const lastModified = tsRaw ? Date.parse(tsRaw) : Date.now();
+        const smartFile = new File([buf], file.name, {
+          type: file.mimeType || "application/octet-stream",
+          lastModified: Number.isFinite(lastModified) ? lastModified : Date.now(),
+        });
+        attachDriveFileMeta(smartFile, {
+          sourceUid: `gdrive:${file.id}`,
+          realFileSize: file.size,
+          isSmartPreview: true,
+        });
+        return { file: smartFile, usedFastPreview: true };
+      }
+    } catch {
+      // Fall through cleanly to full download
+    }
+  }
+
+  const fullFile = await downloadDriveFileAsFile(file, token, fetchImpl);
+  return { file: fullFile, usedFastPreview: false };
+}
+
+/** Downloads full 14-bit RAW bytes for a single Google Drive file ID (on-demand hydration). */
+export async function downloadDriveRawBytesById(
+  driveFileId: string,
+  accessToken: string,
+  fetchImpl?: typeof fetch
+): Promise<ArrayBuffer> {
+  const token = accessToken.trim();
+  if (!token) throw new Error("Google Drive access token is required");
+  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(driveFileId)}?alt=media`;
+  return fetchDriveBinaryBytes(url, token, null, fetchImpl);
 }

@@ -28,6 +28,7 @@ import {
 import { removeOutboxItem } from "../services/outboxStore";
 import { clearProcessedLedger, getProcessedLedgerCounts } from "../services/processedLedger";
 import { syncPipelineSources } from "../services/pipelineSync";
+import { useSyncStatus } from "../services/syncStatusStore";
 import { InboxAutoLook, getPreferredAutoLook, setPreferredAutoLook } from "../services/triageAutoEnhance";
 import { triggerPwaInstall, usePwaInstall } from "../services/pwaInstall";
 import {
@@ -86,8 +87,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const [cfProxyInput, setCfProxyInput] = useState(() => getCloudflareProxyUrl());
   const [cfProxyError, setCfProxyError] = useState<string | null>(null);
   const [defaultLook, setDefaultLook] = useState<InboxAutoLook>(() => getPreferredAutoLook());
-  const [syncing, setSyncing] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const globalSync = useSyncStatus();
+  const syncing = globalSync.syncing;
+  const syncStatus = globalSync.syncing ? globalSync.message : null;
   const [authBusy, setAuthBusy] = useState(false);
   const [cleaningQueue, setCleaningQueue] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
@@ -361,8 +363,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     const activeCfg = savePipelineConfig(
       buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
     );
-    setSyncing(true);
-    setSyncStatus("Starting pipeline sync…");
     try {
       const res = await syncPipelineSources({
         config: activeCfg,
@@ -375,16 +375,14 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         refreshCatalog: () => bridgeRef.current.refreshCatalog(),
         triggerDevicePicker: () => onTriggerDevicePicker?.(),
         openGooglePhotosPicker: () => openPublishModal("publish"),
-        onStatus: setSyncStatus,
         allowInteractiveAuth: true,
       });
-      showToast(res.message, undefined, "success");
+      if (!res.joinedExistingSync) {
+        showToast(res.message, undefined, "success");
+      }
       if (res.importedCount > 0) setActiveModule("inbox");
     } catch (err) {
       showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      setSyncing(false);
-      setSyncStatus(null);
     }
   };
 

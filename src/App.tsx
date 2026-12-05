@@ -11,6 +11,7 @@ import { CloudPublishProvider, useCloudPublish } from "./store/CloudPublishConte
 import { usePhotoPreview } from "./services/mediaCache";
 import { useViewportMode } from "./hooks/useViewportMode";
 import { TopBar } from "./components/TopBar";
+import { PipelineSyncBanner } from "./components/PipelineSyncBanner";
 import { InboxView } from "./components/InboxView";
 import { OutboxView } from "./components/OutboxView";
 import { PipelineSetupView } from "./components/PipelineSetupView";
@@ -28,7 +29,8 @@ import { getBackend } from "./services/backend";
 import { savePipelineConfig, usePipelineConfig } from "./services/pipelineConfig";
 import { configureOutboxWorkerContext, pumpOutboxWorker } from "./services/outboxStore";
 import { syncPipelineSources } from "./services/pipelineSync";
-import { getValidGoogleAccessToken } from "./services/googleWebAuth";
+import { getValidGoogleAccessToken, useGoogleWebAuth } from "./services/googleWebAuth";
+import { isSlowOrMeteredConnection } from "./services/driveFileMeta";
 
 const LazyBatchExportModal = lazy(() =>
   import("./components/BatchExportModal").then((m) => ({
@@ -310,6 +312,7 @@ const DarkKnightWorkspace: React.FC = () => {
   const { cloudSettings } = useCloudPublish();
   const { mode: viewportMode, isMobile } = useViewportMode();
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
+  const webAuth = useGoogleWebAuth();
 
   const [returnModule, setReturnModule] = useState<"inbox" | "library" | "pipeline">("inbox");
   const allPhotosRef = useRef(allPhotos);
@@ -390,7 +393,8 @@ const DarkKnightWorkspace: React.FC = () => {
     }
   }, [isLoading]);
 
-  // Non-blocking foreground auto-sync for configured cloud/vault sources (throttled 90s)
+  // Automatic background pipeline sync: runs immediately on Google Sign-In, on app resume/reconnect,
+  // and every 2 minutes while open & online (single-flight locked, skips metered/slow 2G cellular).
   useEffect(() => {
     if (!isReady || isSandbox) return;
     const hasAuto = config.sources.some(
@@ -400,10 +404,12 @@ const DarkKnightWorkspace: React.FC = () => {
     );
     if (!hasAuto) return;
 
-    const tryQuietSync = () => {
+    const tryQuietSync = (forceImmediate = false) => {
       if (!isDesktop && !getValidGoogleAccessToken()) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (!forceImmediate && isSlowOrMeteredConnection()) return;
       const now = Date.now();
-      if (now - lastAutoSyncRef.current < 90_000) return;
+      if (!forceImmediate && now - lastAutoSyncRef.current < 45_000) return;
       lastAutoSyncRef.current = now;
       void syncPipelineSources({
         config,
@@ -419,13 +425,40 @@ const DarkKnightWorkspace: React.FC = () => {
       }).catch(() => {});
     };
 
-    tryQuietSync();
+    tryQuietSync(webAuth.connected);
+
     const onVisible = () => {
-      if (document.visibilityState === "visible") tryQuietSync();
+      if (document.visibilityState === "visible") tryQuietSync(false);
     };
+    const onOnline = () => tryQuietSync(false);
+    const onSwMessage = (ev: MessageEvent) => {
+      if (ev.data?.type === "DK_PERIODIC_SYNC") tryQuietSync(false);
+    };
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") tryQuietSync(false);
+    }, 120_000);
+
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [isReady, isSandbox, config, isDesktop, backend, importBrowserFiles, bridgeRef]);
+    window.addEventListener("online", onOnline);
+    navigator.serviceWorker?.addEventListener?.("message", onSwMessage);
+
+    // Best-effort Periodic Background Sync registration on Chromium/Android PWAs
+    if (!isDesktop && typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      void navigator.serviceWorker.ready
+        .then((reg) => {
+          const ps = (reg as unknown as { periodicSync?: { register: (tag: string, o: { minInterval: number }) => Promise<void> } }).periodicSync;
+          return ps?.register("dk-drive-sync", { minInterval: 15 * 60 * 1000 });
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.clearInterval(pollTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+      navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
+    };
+  }, [isReady, isSandbox, config, isDesktop, backend, importBrowserFiles, bridgeRef, webAuth.connected]);
 
   const showGate = !isReady && !isSandbox;
 
@@ -473,6 +506,7 @@ const DarkKnightWorkspace: React.FC = () => {
     >
       <KeyboardShortcutsListener />
       <TopBar returnModule={returnModule} />
+      <PipelineSyncBanner />
 
       <div className="workspace-body">
         <main className="center-stage">

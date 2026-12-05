@@ -141,7 +141,9 @@ function buildNameSizeKey(
 }
 
 export function rememberDiscardedPhoto(
-  photo: Pick<PhotoRecord, "id" | "fileName" | "capturedAt" | "fileSize">
+  photo: Pick<PhotoRecord, "id" | "fileName" | "capturedAt" | "fileSize"> & {
+    sourceUid?: string | null;
+  }
 ): void {
   const { ids, fingerprints, nameSizes } = ensureLoaded();
   let changed = false;
@@ -160,11 +162,13 @@ export function rememberDiscardedPhoto(
     changed = true;
   }
   if (changed) scheduleSave();
-  recordProcessedPhoto(photo, "skipped");
+  recordProcessedPhoto(photo, "skipped", { sourceUid: photo.sourceUid ?? null });
 }
 
 export function forgetDiscardedPhoto(
-  photo: Pick<PhotoRecord, "id" | "fileName" | "capturedAt" | "fileSize">
+  photo: Pick<PhotoRecord, "id" | "fileName" | "capturedAt" | "fileSize"> & {
+    sourceUid?: string | null;
+  }
 ): void {
   const { ids, fingerprints, nameSizes } = ensureLoaded();
   let changed = false;
@@ -189,7 +193,7 @@ export function forgetDiscardedPhoto(
     }
   }
   if (changed) scheduleSave();
-  forgetProcessedPhoto(photo);
+  forgetProcessedPhoto(photo, photo.sourceUid ?? null);
 }
 
 export function isPhotoRememberedDiscarded(

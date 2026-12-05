@@ -96,6 +96,10 @@ export interface PhotoRecord {
   iptc?: IptcMetadata | null;
   stackId?: string | null;
   stackOrder?: number;
+  /** Immutable upstream cloud identity (e.g. `gdrive:<fileId>`) for exact zero-duplicate sync. */
+  sourceUid?: string | null;
+  /** True when a `.CR3` was fast-imported via 3 MB HTTP Range smart preview and full 14-bit RAW can be hydrated on demand. */
+  remoteRawPending?: boolean;
 }
 
 export interface HistoryEntry {

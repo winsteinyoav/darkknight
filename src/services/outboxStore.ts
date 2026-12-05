@@ -463,6 +463,7 @@ export async function deliverReadyToShareOutboxItems(
       recordProcessedPhoto(photo, "delivered", {
         destinationKind: "mobile_share",
         editHash: it.editHash,
+        sourceUid: photo.sourceUid ?? null,
       });
     }
     void deleteRawOriginalFromIdb(it.photoId);

@@ -201,4 +201,47 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     );
     expect(overflow).toBeLessThanOrEqual(0);
   });
+
+  test("Burst Left/Right navigation steps through every similar shot inside a burst without skipping", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto("/");
+
+    await page.getByTestId("btn-gate-next-dest").click();
+    await page.getByTestId("pipeline-dest-mobile_share").click();
+    await page.getByTestId("btn-gate-start-pipeline").click();
+
+    // Import 2 visually near-identical photos (different filenames & slightly different pixel) so they group into 1 burst
+    const BURST_A = makePngBuffer(24, 16, (x, y) => [
+      Math.round((x / 23) * 200),
+      Math.round((y / 15) * 180),
+      80,
+    ]);
+    const BURST_B = makePngBuffer(24, 16, (x, y) => [
+      Math.round((x / 23) * 200),
+      Math.round((y / 15) * 180),
+      x === 0 && y === 0 ? 84 : 80,
+    ]);
+    await page.getByTestId("browser-file-input").setInputFiles([
+      { name: "BURST_0001.png", mimeType: "image/png", buffer: BURST_A },
+      { name: "BURST_0002.png", mimeType: "image/png", buffer: BURST_B },
+    ]);
+
+    const vp = page.getByTestId("inbox-stage-viewport");
+    const canvas = page.getByTestId("inbox-canvas");
+    await expect(page.getByTestId("inbox-burst-strip")).toBeVisible();
+    const firstBurstPhotoId = await canvas.getAttribute("data-photo-id");
+    expect(firstBurstPhotoId).toBeTruthy();
+
+    // Far-right edge tap MUST step to burst sibling #2 (not skip over it!)
+    await vp.dispatchEvent("pointerdown", { pointerId: 1, pointerType: "touch", clientX: 350, clientY: 260 });
+    await vp.dispatchEvent("pointerup", { pointerId: 1, pointerType: "touch", clientX: 350, clientY: 260 });
+    await expect(canvas).not.toHaveAttribute("data-photo-id", firstBurstPhotoId!);
+
+    // Far-left edge tap steps cleanly back to burst sibling #1!
+    await vp.dispatchEvent("pointerdown", { pointerId: 2, pointerType: "touch", clientX: 24, clientY: 260 });
+    await vp.dispatchEvent("pointerup", { pointerId: 2, pointerType: "touch", clientX: 24, clientY: 260 });
+    await expect(canvas).toHaveAttribute("data-photo-id", firstBurstPhotoId!);
+  });
 });

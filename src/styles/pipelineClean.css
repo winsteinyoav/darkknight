@@ -50,6 +50,25 @@
   color: rgba(238, 242, 250, 0.92); font-size: 11.5px; font-weight: 600; flex-shrink: 0;
 }
 .deck-auto-dot { display: inline-flex; color: #7da8ff; }
+.deck-burst-counter { color: #93c5fd; font-weight: 700; }
+
+/* Live Global Pipeline Sync Progress Banner */
+.pipeline-sync-banner {
+  flex-shrink: 0; background: #101420; border-bottom: 1px solid rgba(91, 140, 255, 0.22);
+  padding: 6px 12px; display: flex; flex-direction: column; gap: 5px; z-index: 22;
+}
+.pipeline-sync-banner.is-done { background: rgba(16, 185, 129, 0.1); border-bottom-color: rgba(16, 185, 129, 0.24); }
+.pipeline-sync-banner.is-error { background: rgba(239, 68, 68, 0.12); border-bottom-color: rgba(239, 68, 68, 0.28); }
+.pipeline-sync-banner-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #dbeafe; }
+.pipeline-sync-banner-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pipeline-sync-banner-pct { font-size: 11px; font-weight: 700; color: #93c5fd; flex-shrink: 0; }
+.sync-banner-icon { color: #7da8ff; flex-shrink: 0; }
+.sync-banner-icon.is-ok { color: #34d399; }
+.sync-banner-icon.is-err { color: #fca5a5; }
+.pipeline-sync-banner-track { width: 100%; height: 2px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.pipeline-sync-banner-fill { height: 100%; background: linear-gradient(90deg, #5b8cff, #34d399); transition: width 0.25s ease; }
+.pipeline-sync-banner-fill.is-indeterminate { width: 35%; animation: dk-sync-slide 1.2s ease-in-out infinite; }
+@keyframes dk-sync-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
 .deck-undo-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 8px; max-width: 72%;
   padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(91, 140, 255, 0.45);

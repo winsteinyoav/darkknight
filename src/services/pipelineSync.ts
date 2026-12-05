@@ -3,27 +3,65 @@ import type { PipelineConfig, PipelineSourceConfig } from "../types/pipeline";
 import type { BackendService } from "./backend/types";
 import { applyDiscardMemoryToImportedPhotos } from "./discardMemory";
 import {
-  downloadDriveFileAsFile,
+  downloadDriveFileFast,
   listDriveImageFiles,
 } from "./googleDriveWebImport";
 import { getValidGoogleAccessToken, signInWithGoogleWeb } from "./googleWebAuth";
 import { updatePipelineSourceSyncCursor } from "./pipelineConfig";
 import { filterUnprocessedCloudItems, lookupProcessedPhoto } from "./processedLedger";
+import {
+  beginSyncRun,
+  finishSyncRun,
+  getInFlightSyncPromise,
+  setInFlightSyncPromise,
+  updateSyncStatus,
+} from "./syncStatusStore";
 
 export interface PipelineSyncSummary {
   importedCount: number;
   skippedProcessedCount: number;
   upgradedToCr3Count: number;
+  fastPreviewCount: number;
   triggeredDevicePicker: boolean;
+  joinedExistingSync?: boolean;
   message: string;
 }
 
+const CONCURRENT_DRIVE_DOWNLOADS = 3;
+
 /**
- * Runs a unified pipeline sync across configured sources (`.CR3` preferred, pre-download
- * Processed Ledger + in-catalog dedupe so untriaged or already-processed 30 MB RAWs are
- * never re-downloaded, overlap-safe `modifiedTime` cursor on Google Drive).
+ * Single-flight unified pipeline sync across configured sources:
+ * - Guaranteed at most ONE sync running at a time (concurrent triggers share the active run — zero duplicate work!).
+ * - Queries live `backend.listPhotos()` (never stale React state) for exact dedupe by `sourceUid` + `fileName|fileSize`.
+ * - Streams `.CR3` files via 3-way parallel 3 MB HTTP Range Smart Preview (off-thread Web Worker) and ingests
+ *   each photo immediately into Swipe Review (~1-2s to first photo on slow travel Wi-Fi!).
  */
 export async function syncPipelineSources(options: {
+  config: PipelineConfig;
+  isDesktop: boolean;
+  backend: BackendService;
+  existingPhotos?: readonly PhotoRecord[];
+  importBrowserFiles: (files: File[]) => Promise<void>;
+  refreshCatalog: () => Promise<void>;
+  triggerDevicePicker: () => void;
+  openGooglePhotosPicker?: () => void;
+  onStatus?: (status: string) => void;
+  allowInteractiveAuth?: boolean;
+}): Promise<PipelineSyncSummary> {
+  const existing = getInFlightSyncPromise<PipelineSyncSummary>();
+  if (existing) {
+    const res = await existing;
+    return { ...res, joinedExistingSync: true };
+  }
+
+  const runPromise = runPipelineSyncInternal(options).finally(() => {
+    setInFlightSyncPromise(null);
+  });
+  setInFlightSyncPromise(runPromise);
+  return runPromise;
+}
+
+async function runPipelineSyncInternal(options: {
   config: PipelineConfig;
   isDesktop: boolean;
   backend: BackendService;
@@ -39,8 +77,6 @@ export async function syncPipelineSources(options: {
     config,
     isDesktop,
     backend,
-    existingPhotos = [],
-    importBrowserFiles,
     refreshCatalog,
     triggerDevicePicker,
     openGooglePhotosPicker,
@@ -49,15 +85,25 @@ export async function syncPipelineSources(options: {
   } = options;
 
   const enabled = config.sources.filter((s) => s.enabled);
+  const label =
+    enabled.find((s) => s.kind === "google_drive")?.driveFolderName?.trim() ||
+    enabled[0]?.label ||
+    "Sources";
+
   let importedCount = 0;
   let skippedProcessedCount = 0;
   let upgradedToCr3Count = 0;
+  let fastPreviewCount = 0;
   let triggeredDevicePicker = false;
 
   const applyLedgerFlags = async (photos: readonly PhotoRecord[]) => {
     await applyDiscardMemoryToImportedPhotos(photos, backend);
     const deliveredIds = photos
-      .filter((p) => p.flag === "none" && lookupProcessedPhoto(p)?.disposition === "delivered")
+      .filter(
+        (p) =>
+          p.flag === "none" &&
+          lookupProcessedPhoto(p, p.sourceUid ?? null)?.disposition === "delivered"
+      )
       .map((p) => p.id);
     if (deliveredIds.length > 0) {
       await Promise.all(
@@ -68,79 +114,124 @@ export async function syncPipelineSources(options: {
     }
   };
 
-  for (const src of enabled) {
-    if (src.kind === "google_drive") {
-      const res = await syncDriveSource(
-        src,
-        isDesktop,
-        backend,
-        existingPhotos,
-        importBrowserFiles,
-        refreshCatalog,
-        applyLedgerFlags,
-        onStatus,
-        allowInteractiveAuth
-      );
-      importedCount += res.imported;
-      skippedProcessedCount += res.skipped;
-      upgradedToCr3Count += res.upgraded;
-    } else if (src.kind === "local_folder" && isDesktop && src.localPath) {
-      onStatus?.(`Scanning ${src.localPath}…`);
-      const res = await backend.importFolder(src.localPath);
-      if (res.photos.length > 0) {
-        await applyLedgerFlags(res.photos);
-        await refreshCatalog();
+  beginSyncRun(label);
+
+  try {
+    // Always fetch fresh catalog directly from backend so dedupe never reads stale React state!
+    const liveCatalog = await backend.listPhotos().catch(() => options.existingPhotos ?? []);
+
+    for (const src of enabled) {
+      if (src.kind === "google_drive") {
+        const res = await syncDriveSource({
+          src,
+          isDesktop,
+          backend,
+          liveCatalog,
+          refreshCatalog,
+          applyLedgerFlags,
+          onStatus,
+          allowInteractiveAuth,
+        });
+        importedCount += res.imported;
+        skippedProcessedCount += res.skipped;
+        upgradedToCr3Count += res.upgraded;
+        fastPreviewCount += res.fastPreviews;
+      } else if (src.kind === "local_folder" && isDesktop && src.localPath) {
+        const msg = `Scanning ${src.localPath}…`;
+        onStatus?.(msg);
+        updateSyncStatus({ phase: "listing", message: msg });
+        const res = await backend.importFolder(src.localPath);
+        if (res.photos.length > 0) {
+          await applyLedgerFlags(res.photos);
+          await refreshCatalog();
+        }
+        importedCount += res.importedCount;
+        skippedProcessedCount += res.skippedCount;
+        updatePipelineSourceSyncCursor(src.id, new Date().toISOString());
+      } else if (src.kind === "google_photos" && allowInteractiveAuth && openGooglePhotosPicker) {
+        openGooglePhotosPicker();
+        triggeredDevicePicker = true;
       }
-      importedCount += res.importedCount;
-      updatePipelineSourceSyncCursor(src.id, new Date().toISOString());
-    } else if (src.kind === "google_photos" && allowInteractiveAuth && openGooglePhotosPicker) {
-      openGooglePhotosPicker();
+    }
+
+    const hasAutoSource = enabled.some(
+      (s) =>
+        s.kind === "google_drive" ||
+        (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
+    );
+    if (
+      !triggeredDevicePicker &&
+      !hasAutoSource &&
+      enabled.some((s) => s.kind === "device_picker" || s.kind === "local_folder")
+    ) {
+      triggerDevicePicker();
       triggeredDevicePicker = true;
     }
-  }
 
-  const hasAutoSource = enabled.some(
-    (s) => s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
-  );
-  if (
-    !triggeredDevicePicker &&
-    !hasAutoSource &&
-    enabled.some((s) => s.kind === "device_picker" || s.kind === "local_folder")
-  ) {
-    triggerDevicePicker();
-    triggeredDevicePicker = true;
-  }
+    const parts: string[] = [];
+    if (importedCount > 0) parts.push(`${importedCount} new`);
+    if (fastPreviewCount > 0) parts.push(`${fastPreviewCount} fast .CR3`);
+    else if (upgradedToCr3Count > 0) parts.push(`${upgradedToCr3Count} .CR3`);
+    if (skippedProcessedCount > 0) parts.push(`${skippedProcessedCount} already synced`);
 
-  const parts: string[] = [];
-  if (importedCount > 0) parts.push(`${importedCount} new`);
-  if (upgradedToCr3Count > 0) parts.push(`${upgradedToCr3Count} .CR3`);
-  if (skippedProcessedCount > 0) parts.push(`${skippedProcessedCount} already triaged`);
-
-  return {
-    importedCount,
-    skippedProcessedCount,
-    upgradedToCr3Count,
-    triggeredDevicePicker,
-    message:
+    const message =
       parts.length > 0
         ? `Synced: ${parts.join(" · ")}`
         : triggeredDevicePicker
           ? "Choose photos to pull into Review"
-          : "All sources are up to date",
-  };
+          : "All photos are up to date";
+
+    finishSyncRun({
+      imported: importedCount,
+      skippedExisting: skippedProcessedCount,
+      upgradedToCr3: upgradedToCr3Count,
+      fastPreviewCount,
+      message,
+    });
+
+    return {
+      importedCount,
+      skippedProcessedCount,
+      upgradedToCr3Count,
+      fastPreviewCount,
+      triggeredDevicePicker,
+      message,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    finishSyncRun({
+      imported: importedCount,
+      skippedExisting: skippedProcessedCount,
+      upgradedToCr3: upgradedToCr3Count,
+      fastPreviewCount,
+      message: `Sync failed: ${errMsg}`,
+      error: errMsg,
+    });
+    throw err;
+  }
 }
 
-async function syncDriveSource(
-  src: PipelineSourceConfig,
-  isDesktop: boolean,
-  backend: BackendService,
-  existingPhotos: readonly PhotoRecord[],
-  importBrowserFiles: (files: File[]) => Promise<void>,
-  refreshCatalog: () => Promise<void>,
-  applyLedgerFlags: (photos: readonly PhotoRecord[]) => Promise<void>,
-  onStatus?: (status: string) => void,
-  allowInteractiveAuth = true
-): Promise<{ imported: number; skipped: number; upgraded: number }> {
+async function syncDriveSource(opts: {
+  src: PipelineSourceConfig;
+  isDesktop: boolean;
+  backend: BackendService;
+  liveCatalog: readonly PhotoRecord[];
+  refreshCatalog: () => Promise<void>;
+  applyLedgerFlags: (photos: readonly PhotoRecord[]) => Promise<void>;
+  onStatus?: (status: string) => void;
+  allowInteractiveAuth: boolean;
+}): Promise<{ imported: number; skipped: number; upgraded: number; fastPreviews: number }> {
+  const {
+    src,
+    isDesktop,
+    backend,
+    liveCatalog,
+    refreshCatalog,
+    applyLedgerFlags,
+    onStatus,
+    allowInteractiveAuth,
+  } = opts;
+
   if (isDesktop) {
     if (src.localPath) {
       onStatus?.(`Syncing Vault folder ${src.localPath}…`);
@@ -150,7 +241,7 @@ async function syncDriveSource(
         await refreshCatalog();
       }
       updatePipelineSourceSyncCursor(src.id, new Date().toISOString());
-      return { imported: res.importedCount, skipped: res.skippedCount, upgraded: 0 };
+      return { imported: res.importedCount, skipped: res.skippedCount, upgraded: 0, fastPreviews: 0 };
     }
     if (typeof backend.syncDriveVaultFolder === "function") {
       onStatus?.("Syncing Google Drive / image.canon Vault…");
@@ -160,19 +251,23 @@ async function syncDriveSource(
         await refreshCatalog();
       }
       updatePipelineSourceSyncCursor(src.id, new Date().toISOString());
-      return { imported: res.importedCount, skipped: res.skippedCount, upgraded: 0 };
+      return { imported: res.importedCount, skipped: res.skippedCount, upgraded: 0, fastPreviews: 0 };
     }
   }
 
   let token = getValidGoogleAccessToken();
   if (!token) {
-    if (!allowInteractiveAuth) return { imported: 0, skipped: 0, upgraded: 0 };
+    if (!allowInteractiveAuth) return { imported: 0, skipped: 0, upgraded: 0, fastPreviews: 0 };
     onStatus?.("Signing in to Google Drive…");
+    updateSyncStatus({ phase: "listing", message: "Signing in to Google Drive…" });
     token = await signInWithGoogleWeb();
   }
 
   const folderName = src.driveFolderName?.trim() || "image.canon";
-  onStatus?.(`Checking Drive "${folderName}" for new .CR3 photos…`);
+  const listMsg = `Checking Drive "${folderName}" for new photos…`;
+  onStatus?.(listMsg);
+  updateSyncStatus({ phase: "listing", sourceLabel: folderName, message: listMsg });
+
   const listed = await listDriveImageFiles({
     accessToken: token,
     folderName,
@@ -181,38 +276,91 @@ async function syncDriveSource(
     modifiedAfterIso: src.lastSyncedAt ?? null,
   });
 
-  // Pre-download filter 1: skip already-processed (skipped/delivered) items BEFORE fetching 30 MB RAWs
-  const { fresh: unprocessed, skippedCount } = filterUnprocessedCloudItems(listed.files, "gdrive");
+  // Pre-download dedupe 1: skip already-processed (skipped/delivered) items BEFORE downloading
+  const { fresh: unprocessed, skippedCount: ledgerSkipped } = filterUnprocessedCloudItems(
+    listed.files,
+    "gdrive"
+  );
 
-  // Pre-download filter 2: skip files already sitting untriaged in Review catalog (prevents infinite 600MB loop!)
+  // Pre-download dedupe 2: skip files already present in live catalog by sourceUid OR fileName|fileSize
+  const catalogUids = new Set(liveCatalog.map((p) => p.sourceUid).filter(Boolean));
   const catalogNameSizes = new Set(
-    existingPhotos.map((p) => `${p.fileName.trim().toLowerCase()}|${Math.round(p.fileSize || 0)}`)
+    liveCatalog.map((p) => `${p.fileName.trim().toLowerCase()}|${Math.round(p.fileSize || 0)}`)
   );
   const fresh = unprocessed.filter(
-    (f) => !catalogNameSizes.has(`${f.name.trim().toLowerCase()}|${Math.round(f.size || 0)}`)
+    (f) =>
+      !catalogUids.has(`gdrive:${f.id}`) &&
+      !catalogNameSizes.has(`${f.name.trim().toLowerCase()}|${Math.round(f.size || 0)}`)
   );
+  const totalSkipped = ledgerSkipped + (unprocessed.length - fresh.length);
 
-  const batch = fresh.slice(0, 20);
-  const downloaded: File[] = [];
+  if (fresh.length === 0) {
+    return { imported: 0, skipped: totalSkipped, upgraded: listed.upgradedCount, fastPreviews: 0 };
+  }
+
+  const batch = fresh.slice(0, 24);
+  let completed = 0;
+  let imported = 0;
+  let fastPreviews = 0;
   let maxSeenMs = 0;
-  for (let i = 0; i < batch.length; i += 1) {
-    onStatus?.(`Pulling ${i + 1}/${batch.length}: ${batch[i].name}…`);
-    const file = await downloadDriveFileAsFile(batch[i], token);
-    downloaded.push(file);
-    const modMs = Date.parse(batch[i].modifiedTime ?? "");
-    if (Number.isFinite(modMs) && modMs > maxSeenMs) maxSeenMs = modMs;
-  }
-  if (downloaded.length > 0) {
-    await importBrowserFiles(downloaded);
-  }
-  // Advance cursor using max server modifiedTime minus 60s overlap buffer (never client wall clock!)
+  let cursorIdx = 0;
+
+  updateSyncStatus({
+    phase: "downloading",
+    completed: 0,
+    total: batch.length,
+    skippedExisting: totalSkipped,
+    upgradedToCr3: listed.upgradedCount,
+    message: `Importing 0/${batch.length} from ${folderName}…`,
+  });
+
+  // 3-way parallel streaming download + immediate 1-by-1 catalog ingest (first photo lands in ~1-2s!)
+  const workerLoop = async () => {
+    while (true) {
+      const idx = cursorIdx++;
+      if (idx >= batch.length) break;
+      const item = batch[idx];
+      updateSyncStatus({
+        currentFileName: item.name,
+        message: `Pulling ${completed + 1}/${batch.length}: ${item.name}`,
+      });
+      onStatus?.(`Pulling ${completed + 1}/${batch.length}: ${item.name}…`);
+      try {
+        const { file, usedFastPreview } = await downloadDriveFileFast(item, token!);
+        const res = await backend.importBrowserFiles([file]);
+        if (res.importedCount > 0) {
+          imported += res.importedCount;
+          if (usedFastPreview) fastPreviews += 1;
+          await refreshCatalog();
+        }
+        const modMs = Date.parse(item.modifiedTime ?? "");
+        if (Number.isFinite(modMs) && modMs > maxSeenMs) maxSeenMs = modMs;
+      } catch {
+        // Continue remaining batch even if one Drive file hits a transient error
+      } finally {
+        completed += 1;
+        updateSyncStatus({
+          completed,
+          imported,
+          fastPreviewCount: fastPreviews,
+          message: `Pulled ${completed}/${batch.length} (${imported} new${totalSkipped > 0 ? ` · ${totalSkipped} skipped` : ""})`,
+        });
+      }
+    }
+  };
+
+  const workerCount = Math.min(CONCURRENT_DRIVE_DOWNLOADS, batch.length);
+  await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+
+  // Advance cursor only when all remaining fresh files in this window were processed (minus 60s overlap)
   if (fresh.length <= batch.length && maxSeenMs > 0) {
-    const safeCursor = new Date(maxSeenMs - 60_000).toISOString();
-    updatePipelineSourceSyncCursor(src.id, safeCursor);
+    updatePipelineSourceSyncCursor(src.id, new Date(maxSeenMs - 60_000).toISOString());
   }
+
   return {
-    imported: downloaded.length,
-    skipped: skippedCount + (unprocessed.length - fresh.length),
+    imported,
+    skipped: totalSkipped,
     upgraded: listed.upgradedCount,
+    fastPreviews,
   };
 }

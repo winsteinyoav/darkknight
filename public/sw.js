@@ -2,7 +2,7 @@
 // Network-first for HTML navigation; cache-first for immutable Vite hashed assets & WASM decoder.
 // Never registered inside Tauri Desktop or Vitest/jsdom.
 
-const CACHE_VERSION = "v0.70.5";
+const CACHE_VERSION = "v0.71.0";
 const SHELL_CACHE = `dk-shell-${CACHE_VERSION}`;
 const ASSET_CACHE = `dk-assets-${CACHE_VERSION}`;
 const PRECACHE_URLS = [
@@ -39,6 +39,17 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
+  }
+});
+
+// Best-effort Periodic Background Sync hook (Chrome/Android PWAs)
+self.addEventListener("periodicsync", (event) => {
+  if (event.tag === "dk-drive-sync") {
+    event.waitUntil(
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+        for (const c of clients) c.postMessage({ type: "DK_PERIODIC_SYNC" });
+      })
+    );
   }
 });
 

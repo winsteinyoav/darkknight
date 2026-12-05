@@ -34,6 +34,7 @@ import {
 } from "../../engine/rawWasmClient";
 import { isJsdomEnv } from "../../engine/previewImageCache";
 import { isPhotoRememberedDiscarded } from "../discardMemory";
+import { getDriveFileMeta } from "../driveFileMeta";
 import { lookupProcessedPhoto } from "../processedLedger";
 import { dedupePreferCr3Batch } from "../rawPairDedupe";
 export {
@@ -272,6 +273,17 @@ export function createBrowserCatalogMethods(
       const added: PhotoRecord[] = [];
       let skippedCount = 0;
 
+      // Exact in-catalog dedupe index so repeated/overlapping syncs NEVER create duplicate photos!
+      const existingBySourceUid = new Set<string>();
+      const existingByNameSize = new Set<string>();
+      const existingByNameCapture = new Set<string>();
+      for (const p of state.catalog) {
+        if (p.sourceUid) existingBySourceUid.add(p.sourceUid);
+        const lower = (p.fileName || "").trim().toLowerCase();
+        if (lower && p.fileSize > 0) existingByNameSize.add(`${lower}|${Math.round(p.fileSize)}`);
+        if (lower && p.capturedAt) existingByNameCapture.add(`${lower}|${p.capturedAt}`);
+      }
+
       for (const file of fileList) {
         if (!file || typeof file.name !== "string") {
           skippedCount++;
@@ -279,6 +291,18 @@ export function createBrowserCatalogMethods(
         }
         const ext = getExtensionLower(file.name);
         if (!SUPPORTED_BROWSER_IMPORT_EXTS.has(ext)) {
+          skippedCount++;
+          continue;
+        }
+
+        const driveMeta = getDriveFileMeta(file);
+        const lowerName = file.name.trim().toLowerCase();
+        const preFileSize = driveMeta?.realFileSize ?? file.size;
+        if (driveMeta?.sourceUid && existingBySourceUid.has(driveMeta.sourceUid)) {
+          skippedCount++;
+          continue;
+        }
+        if (preFileSize > 0 && existingByNameSize.has(`${lowerName}|${Math.round(preFileSize)}`)) {
           skippedCount++;
           continue;
         }
@@ -302,12 +326,29 @@ export function createBrowserCatalogMethods(
           fallbackOrientation,
         } = decoded;
 
-        const effectiveFileSize = file.size > 0 ? file.size : bytes.byteLength;
-        const ledgerHit = lookupProcessedPhoto({
-          fileName: file.name,
-          capturedAt,
-          fileSize: effectiveFileSize,
-        });
+        const effectiveFileSize =
+          driveMeta && driveMeta.realFileSize > 0
+            ? driveMeta.realFileSize
+            : file.size > 0
+              ? file.size
+              : bytes.byteLength;
+        if (
+          (effectiveFileSize > 0 &&
+            existingByNameSize.has(`${lowerName}|${Math.round(effectiveFileSize)}`)) ||
+          (capturedAt && existingByNameCapture.has(`${lowerName}|${capturedAt}`))
+        ) {
+          skippedCount++;
+          continue;
+        }
+
+        const ledgerHit = lookupProcessedPhoto(
+          {
+            fileName: file.name,
+            capturedAt,
+            fileSize: effectiveFileSize,
+          },
+          driveMeta?.sourceUid ?? null
+        );
         const rememberedDiscard =
           ledgerHit?.disposition === "skipped" ||
           isPhotoRememberedDiscarded({
@@ -316,11 +357,12 @@ export function createBrowserCatalogMethods(
             fileSize: effectiveFileSize,
           });
         const rememberedDelivered = ledgerHit?.disposition === "delivered";
+        const isSmartPreviewOnly = Boolean(driveMeta?.isSmartPreview);
         const record: PhotoRecord = {
           id,
           filePath: `browser://${id}/${file.name}`,
           fileName: file.name,
-          folderPath: "Local Browser Import",
+          folderPath: driveMeta ? "Google Drive" : "Local Browser Import",
           width,
           height,
           fileSize: effectiveFileSize,
@@ -336,6 +378,8 @@ export function createBrowserCatalogMethods(
           parentPhotoId: null,
           copyName: null,
           keywords: [],
+          sourceUid: driveMeta?.sourceUid ?? null,
+          remoteRawPending: isSmartPreviewOnly || undefined,
         };
 
         await state.setImportedMedia(id, {
@@ -349,9 +393,13 @@ export function createBrowserCatalogMethods(
         });
         state.catalog.push(record);
         added.push(record);
+        if (record.sourceUid) existingBySourceUid.add(record.sourceUid);
+        if (effectiveFileSize > 0) existingByNameSize.add(`${lowerName}|${Math.round(effectiveFileSize)}`);
+        if (capturedAt) existingByNameCapture.add(`${lowerName}|${capturedAt}`);
 
         if (
           isRawFile &&
+          !isSmartPreviewOnly &&
           bytes.byteLength > 0 &&
           typeof Blob !== "undefined" &&
           isRawWasmSupported()

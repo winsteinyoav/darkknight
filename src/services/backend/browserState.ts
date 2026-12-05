@@ -337,7 +337,42 @@ export function createBrowserBackendState(
 
     if (storage) {
       const catalogLoad = loadStoredCatalog(storage);
-      if (catalogLoad.catalog !== null) state.catalog = catalogLoad.catalog;
+      if (catalogLoad.catalog !== null) {
+        // Auto-deduplicate any pre-existing duplicate imports (keeps picked/edited copy, drops clones)
+        const kept: PhotoRecord[] = [];
+        const byKey = new Map<string, number>();
+        const scorePhoto = (p: PhotoRecord) =>
+          (p.flag === "pick" ? 4 : p.flag === "reject" ? 2 : 0) +
+          (p.sourceUid ? 2 : 0) +
+          (!p.remoteRawPending ? 1 : 0);
+        let dedupedAny = false;
+        for (const p of catalogLoad.catalog) {
+          if (p.isVirtualCopy) {
+            kept.push(p);
+            continue;
+          }
+          const lower = (p.fileName || "").trim().toLowerCase();
+          const key = p.sourceUid
+            ? `uid:${p.sourceUid}`
+            : p.fileSize > 0
+              ? `ns:${lower}|${Math.round(p.fileSize)}`
+              : p.capturedAt
+                ? `nc:${lower}|${p.capturedAt}`
+                : `id:${p.id}`;
+          const prevIdx = byKey.get(key);
+          if (prevIdx === undefined) {
+            byKey.set(key, kept.length);
+            kept.push(p);
+          } else {
+            dedupedAny = true;
+            if (scorePhoto(p) > scorePhoto(kept[prevIdx])) {
+              kept[prevIdx] = p;
+            }
+          }
+        }
+        state.catalog = kept;
+        if (dedupedAny) state.persist();
+      }
       loadedFromStorage = catalogLoad.loadedFromStorage;
       catalogRecovered = catalogLoad.catalogRecovered;
       if (catalogLoad.shouldPersist) state.persist();
