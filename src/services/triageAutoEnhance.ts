@@ -258,6 +258,7 @@ export async function computePhotoAutoEnhanceEdits(
  */
 export function enqueuePreFiltrationAutoEnhance(params: {
   photos: readonly PhotoRecord[];
+  priorityPhotoIds?: readonly string[];
   backend: BackendService;
   getCachedThumbUrl?: (photoId: string) => string | null;
   getLatestPhoto?: (photoId: string) => PhotoRecord | null;
@@ -267,13 +268,25 @@ export function enqueuePreFiltrationAutoEnhance(params: {
   if (typeof document === "undefined" || isJsdomEnv()) return;
   if (params.signal?.aborted) return;
   const handled = loadHandledSet();
-  const candidates = params.photos.filter(
-    (p) =>
-      p.flag !== "reject" &&
-      !handled.has(p.id) &&
-      !inFlightIds.has(p.id) &&
-      !hasToneOrColorEdits(p.edits)
-  );
+  const priorityRank = new Map<string, number>();
+  if (params.priorityPhotoIds) {
+    params.priorityPhotoIds.forEach((id, idx) => {
+      if (!priorityRank.has(id)) priorityRank.set(id, idx);
+    });
+  }
+  const candidates = params.photos
+    .filter(
+      (p) =>
+        p.flag !== "reject" &&
+        !handled.has(p.id) &&
+        !inFlightIds.has(p.id) &&
+        !hasToneOrColorEdits(p.edits)
+    )
+    .sort((a, b) => {
+      const ra = priorityRank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const rb = priorityRank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
   if (candidates.length === 0) return;
 
   for (const p of candidates) inFlightIds.add(p.id);
@@ -357,8 +370,12 @@ export function enqueuePreFiltrationAutoEnhance(params: {
           }
           emit();
         }
-        // Yield briefly to UI/WebGL main thread between photos on mobile
-        await new Promise<void>((r) => setTimeout(r, 12));
+        // Yield to UI/WebGL main thread between background photos so swiping stays locked at 60fps
+        await new Promise<void>((r) => {
+          const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+          if (typeof ric === "function") ric(() => r(), { timeout: 32 });
+          else setTimeout(r, 8);
+        });
       }
       flushHandledSetNow();
       if (inFlightIds.size === 0 && status.active) {

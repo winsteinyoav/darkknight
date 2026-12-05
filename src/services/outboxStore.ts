@@ -4,7 +4,7 @@ import type {
   OutboxItem,
   PipelineDestinationConfig,
 } from "../types/pipeline";
-import { deleteRawOriginalFromIdb } from "./backend/browserIdbCache";
+import { reclaimProcessedPhotoCache } from "./backend/browserCacheHygiene";
 import {
   deleteOutboxBlobFromIdb,
   getCachedOutboxBlobSync,
@@ -14,7 +14,12 @@ import { deliverBrowserExport } from "./backend/mobileShareExport";
 import { loadPipelineConfig } from "./pipelineConfig";
 import { recordProcessedPhoto } from "./processedLedger";
 import { normalizeMediaStem } from "./rawPairDedupe";
-import { executeOutboxDelivery, OutboxWorkerContext } from "./outboxDelivery";
+import {
+  classifyTransientOutboxError,
+  executeOutboxDelivery,
+  getCloudUploadHoldReason,
+  OutboxWorkerContext,
+} from "./outboxDelivery";
 
 const OUTBOX_STORAGE_KEY = "dk_pipeline_outbox_v1";
 /** Strictly longer than the 5000ms Undo pill so Undo always cancels before upload begins! */
@@ -30,6 +35,8 @@ export interface OutboxSnapshot {
   readyToShareCount: number;
   deliveredCount: number;
   failedCount: number;
+  waitingWifiCount: number;
+  waitingAuthCount: number;
   activePendingCount: number;
 }
 
@@ -60,10 +67,15 @@ function buildSnapshot(list: OutboxItem[]): OutboxSnapshot {
   let readyToShareCount = 0;
   let deliveredCount = 0;
   let failedCount = 0;
+  let waitingWifiCount = 0;
+  let waitingAuthCount = 0;
   for (const it of list) {
     byPhotoId.set(it.photoId, it);
-    if (it.status === "queued" || it.status === "grace_undo") queuedCount += 1;
-    else if (it.status === "rendering") renderingCount += 1;
+    if (it.status === "queued" || it.status === "grace_undo") {
+      queuedCount += 1;
+      if (it.waitingReason === "offline" || it.waitingReason === "metered") waitingWifiCount += 1;
+      else if (it.waitingReason === "auth") waitingAuthCount += 1;
+    } else if (it.status === "rendering") renderingCount += 1;
     else if (it.status === "uploading") uploadingCount += 1;
     else if (it.status === "ready_to_share") readyToShareCount += 1;
     else if (it.status === "delivered") deliveredCount += 1;
@@ -78,6 +90,8 @@ function buildSnapshot(list: OutboxItem[]): OutboxSnapshot {
     readyToShareCount,
     deliveredCount,
     failedCount,
+    waitingWifiCount,
+    waitingAuthCount,
     activePendingCount: queuedCount + renderingCount + uploadingCount + readyToShareCount + failedCount,
   };
 }
@@ -164,6 +178,12 @@ function wireLifecycleResume(): void {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", resume);
   }
+  const conn = (
+    navigator as unknown as {
+      connection?: { addEventListener?: (ev: string, fn: () => void) => void };
+    }
+  )?.connection;
+  conn?.addEventListener?.("change", resume);
 }
 
 export function configureOutboxWorkerContext(ctx: OutboxWorkerContext): void {
@@ -340,18 +360,49 @@ export async function pumpOutboxWorker(opts?: { force?: boolean }): Promise<void
   const autoSend = cfg.destination?.autoDeliverOnApprove ?? true;
   if (!opts?.force && !autoSend && cfg.destination?.kind !== "mobile_share") return;
 
+  // Automatically rescue transient network/auth failed items so hotel Wi-Fi / reconnect heals silently!
+  let rescued = false;
+  items = items.map((it) => {
+    if (it.status === "failed" && it.lastError && classifyTransientOutboxError(it.lastError)) {
+      rescued = true;
+      return { ...it, status: "queued", waitingReason: null, lastError: null, updatedAt: new Date().toISOString() };
+    }
+    return it;
+  });
+  if (rescued) {
+    persist();
+    emit();
+  }
+
   workerRunning = true;
+  const heldThisPass = new Set<string>();
+  let iterations = 0;
+  const maxIterations = Math.max(20, items.length * 3);
   try {
-    while (true) {
-      const next = items.find((i) => i.status === "queued");
+    while (iterations++ < maxIterations) {
+      const next = items.find((i) => i.status === "queued" && !heldThisPass.has(i.photoId));
       if (!next) break;
+      const effDest = cfg.destination?.kind ?? next.destinationKind;
+      const holdReason = getCloudUploadHoldReason(effDest, workerContext.isDesktop, opts?.force);
+      if (holdReason) {
+        heldThisPass.add(next.photoId);
+        if (next.waitingReason !== holdReason || next.lastError !== null) {
+          updateItem(next.photoId, { waitingReason: holdReason, lastError: null });
+        }
+        continue;
+      }
       await executeOutboxDelivery(
         next,
         workerContext,
         updateItem,
         (pid) => items.some((i) => i.photoId === pid),
-        computeOutboxEditHash
+        computeOutboxEditHash,
+        opts
       );
+      const after = items.find((i) => i.photoId === next.photoId);
+      if (after?.status === "queued" && after.waitingReason) {
+        heldThisPass.add(next.photoId);
+      }
     }
   } finally {
     workerRunning = false;
@@ -466,7 +517,7 @@ export async function deliverReadyToShareOutboxItems(
         sourceUid: photo.sourceUid ?? null,
       });
     }
-    void deleteRawOriginalFromIdb(it.photoId);
+    void reclaimProcessedPhotoCache(it.photoId);
   }
   return { delivered: succeededItems.length, cancelled: false };
 }

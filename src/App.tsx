@@ -31,6 +31,7 @@ import { configureOutboxWorkerContext, pumpOutboxWorker } from "./services/outbo
 import { syncPipelineSources } from "./services/pipelineSync";
 import { getValidGoogleAccessToken, useGoogleWebAuth } from "./services/googleWebAuth";
 import { isSlowOrMeteredConnection } from "./services/driveFileMeta";
+import { requestPersistentOfflineStorage } from "./services/backend/browserCacheHygiene";
 
 const LazyBatchExportModal = lazy(() =>
   import("./components/BatchExportModal").then((m) => ({
@@ -386,15 +387,19 @@ const DarkKnightWorkspace: React.FC = () => {
     });
   }, [backend, isDesktop, showToast]);
 
-  // Pump any recovered queued Outbox items once catalog finishes hydrating
+  // Protect offline travel caches from aggressive browser eviction + auto-pump Outbox on boot/auth
+  useEffect(() => {
+    if (!isDesktop) requestPersistentOfflineStorage();
+  }, [isDesktop]);
+
   useEffect(() => {
     if (!isLoading) {
       void pumpOutboxWorker();
     }
-  }, [isLoading]);
+  }, [isLoading, webAuth.connected]);
 
   // Automatic background pipeline sync: runs immediately on Google Sign-In, on app resume/reconnect,
-  // and every 2 minutes while open & online (single-flight locked, skips metered/slow 2G cellular).
+  // Wi-Fi transitions, and periodically while open & online (single-flight locked, skips metered cellular).
   useEffect(() => {
     if (!isReady || isSandbox) return;
     const hasAuto = config.sources.some(
@@ -428,18 +433,39 @@ const DarkKnightWorkspace: React.FC = () => {
     tryQuietSync(webAuth.connected);
 
     const onVisible = () => {
-      if (document.visibilityState === "visible") tryQuietSync(false);
+      if (document.visibilityState === "visible") {
+        void pumpOutboxWorker();
+        tryQuietSync(false);
+      }
     };
-    const onOnline = () => tryQuietSync(false);
+    const onNetworkReady = () => {
+      void pumpOutboxWorker();
+      tryQuietSync(false);
+    };
     const onSwMessage = (ev: MessageEvent) => {
-      if (ev.data?.type === "DK_PERIODIC_SYNC") tryQuietSync(false);
+      if (ev.data?.type === "DK_PERIODIC_SYNC") {
+        void pumpOutboxWorker();
+        tryQuietSync(false);
+      }
     };
     const pollTimer = window.setInterval(() => {
-      if (document.visibilityState === "visible") tryQuietSync(false);
-    }, 120_000);
+      if (document.visibilityState === "visible") {
+        void pumpOutboxWorker();
+        tryQuietSync(false);
+      }
+    }, 90_000);
 
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", onOnline);
+    window.addEventListener("online", onNetworkReady);
+    const conn = (
+      navigator as unknown as {
+        connection?: {
+          addEventListener?: (ev: string, fn: () => void) => void;
+          removeEventListener?: (ev: string, fn: () => void) => void;
+        };
+      }
+    )?.connection;
+    conn?.addEventListener?.("change", onNetworkReady);
     navigator.serviceWorker?.addEventListener?.("message", onSwMessage);
 
     // Best-effort Periodic Background Sync registration on Chromium/Android PWAs
@@ -455,7 +481,8 @@ const DarkKnightWorkspace: React.FC = () => {
     return () => {
       window.clearInterval(pollTimer);
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", onOnline);
+      window.removeEventListener("online", onNetworkReady);
+      conn?.removeEventListener?.("change", onNetworkReady);
       navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
     };
   }, [isReady, isSandbox, config, isDesktop, backend, importBrowserFiles, bridgeRef, webAuth.connected]);

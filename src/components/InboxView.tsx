@@ -6,7 +6,6 @@ import { buildChronologicalTriageQueue, filterTriageItems } from "../engine/tria
 import {
   InboxAutoLook,
   applyInboxAutoLook,
-  enqueuePreFiltrationAutoEnhance,
   getPreferredAutoLook,
   hasToneOrColorEdits,
   toggleInboxAutoLevel,
@@ -16,11 +15,12 @@ import {
 import { forgetDiscardedPhoto, rememberDiscardedPhoto } from "../services/discardMemory";
 import { enqueueApprovedPhoto, removeOutboxItem, useOutbox } from "../services/outboxStore";
 import { usePipelineConfig } from "../services/pipelineConfig";
-import { deleteRawOriginalFromIdb } from "../services/backend/browserIdbCache";
+import { reclaimProcessedPhotoCache } from "../services/backend/browserCacheHygiene";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { InboxStageCanvas } from "./InboxStageCanvas";
 import { BurstSiblingThumb, InboxActionDock, InboxLookPopover } from "./InboxSubControls";
+import { useInboxBackgroundCache } from "./useInboxBackgroundCache";
 import { useInboxKeybindings } from "./useInboxKeybindings";
 
 interface LastSwipeUndo {
@@ -71,9 +71,7 @@ export const InboxView: React.FC = () => {
     if (isDesktop || pendingRawPurgeRef.current.size === 0) return;
     const ids = Array.from(pendingRawPurgeRef.current);
     pendingRawPurgeRef.current.clear();
-    for (const id of ids) {
-      void deleteRawOriginalFromIdb(id).catch(() => {});
-    }
+    for (const id of ids) void reclaimProcessedPhotoCache(id);
   }, [isDesktop]);
 
   useEffect(() => {
@@ -105,26 +103,6 @@ export const InboxView: React.FC = () => {
     lastScannedKeyRef.current = catalogIdsKey;
     void runBurstScan();
   }, [catalogIdsKey, runBurstScan]);
-
-  useEffect(() => {
-    if (!catalogIdsKey) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      if (controller.signal.aborted) return;
-      enqueuePreFiltrationAutoEnhance({
-        photos: allPhotosRef.current,
-        backend,
-        getCachedThumbUrl: (id) => cache.getThumbnail(id)?.dataUrl ?? null,
-        getLatestPhoto: (id) => allPhotosRef.current.find((p) => p.id === id) ?? null,
-        onPhotoEnhanced: (updated) => bridgeRef.current.patchLocalPhoto(updated),
-        signal: controller.signal,
-      });
-    }, 350);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [catalogIdsKey, backend, bridgeRef, cache]);
 
   const { items: allItems, stats } = useMemo(
     () => buildChronologicalTriageQueue(allPhotos, scanReport),
@@ -183,6 +161,20 @@ export const InboxView: React.FC = () => {
   useEffect(() => {
     if (activePhotoId) selectPhoto(activePhotoId);
   }, [activePhotoId, selectPhoto]);
+
+  useInboxBackgroundCache({
+    catalogIdsKey,
+    autoEnhanceOnIngest: config.autoEnhanceOnIngest,
+    activePhotoId,
+    activeItemIdx,
+    clampedPhotoIdx,
+    visibleItems,
+    allPhotosRef,
+    backend,
+    cache,
+    ensurePreview,
+    onPhotoEnhanced: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+  });
 
   const scheduleUndoPill = useCallback(
     (action: LastSwipeUndo, deferRawPurgeIds: string[] = []) => {
@@ -244,14 +236,18 @@ export const InboxView: React.FC = () => {
       enqueueApprovedPhoto(activePhoto, config.destination);
       const autoSkippedSiblingIds: string[] = [];
       if (activeItem.photoIds.length > 1) {
-        for (const siblingId of activeItem.photoIds) {
-          if (siblingId === activePhoto.id) continue;
-          const sib = photoById.get(siblingId);
-          if (sib && sib.flag === "none") {
-            await setFlag("reject", siblingId);
-            rememberDiscardedPhoto(sib);
-            autoSkippedSiblingIds.push(siblingId);
-          }
+        const toSkip = activeItem.photoIds
+          .filter((sid) => sid !== activePhoto.id)
+          .map((sid) => photoById.get(sid))
+          .filter((sib): sib is PhotoRecord => Boolean(sib && sib.flag === "none"));
+        if (toSkip.length > 0) {
+          await Promise.all(
+            toSkip.map((sib) => {
+              rememberDiscardedPhoto(sib);
+              autoSkippedSiblingIds.push(sib.id);
+              return setFlag("reject", sib.id);
+            })
+          );
         }
       }
       if (!mountedRef.current) return;
@@ -472,7 +468,7 @@ export const InboxView: React.FC = () => {
             Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Outbox.
           </p>
           <div className="inbox-empty-actions">
-            <button type="button" data-testid="btn-inbox-import" className="dk-btn dk-btn-primary inbox-empty-cta" onClick={() => window.dispatchEvent(new Event("dk-trigger-device-picker"))}>
+            <button type="button" data-testid="btn-inbox-import" className="dk-btn dk-btn-primary inbox-empty-cta" onClick={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}>
               <FolderPlus size={16} /><span>Pull Photos</span>
             </button>
             <button type="button" className="dk-btn dk-btn-secondary inbox-empty-cta" onClick={() => setActiveModule("pipeline")}>
@@ -611,7 +607,7 @@ export const InboxView: React.FC = () => {
               <button type="button" data-testid="btn-inbox-go-picks" className="dk-btn dk-btn-primary" onClick={() => setActiveModule("library")}>
                 Open Outbox {outbox.activePendingCount > 0 ? `(${outbox.activePendingCount})` : ""}
               </button>
-              <button type="button" className="dk-btn dk-btn-secondary" onClick={() => window.dispatchEvent(new Event("dk-trigger-device-picker"))}>
+              <button type="button" className="dk-btn dk-btn-secondary" onClick={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}>
                 Pull More Photos
               </button>
               {stats.totalItems > 0 && (

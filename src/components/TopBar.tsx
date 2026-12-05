@@ -178,6 +178,17 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
     setActiveModule(returnModule);
   }, [selectedPhotoId, selectedPhoto, bridgeRef, setActiveModule, returnModule]);
 
+  const handleQuickSyncOrPullRef = useRef<() => void>(() => {});
+  handleQuickSyncOrPullRef.current = () => {
+    void handleQuickSyncOrPull();
+  };
+
+  useEffect(() => {
+    const onPipelineSync = () => handleQuickSyncOrPullRef.current();
+    window.addEventListener("dk-trigger-pipeline-sync", onPipelineSync);
+    return () => window.removeEventListener("dk-trigger-pipeline-sync", onPipelineSync);
+  }, []);
+
   const isEditDrilldown = activeModule === "develop";
 
   return (

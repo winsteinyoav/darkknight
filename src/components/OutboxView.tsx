@@ -74,6 +74,12 @@ const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
       case "grace_undo":
         return { label: "Sending soon…", tone: "info", icon: <Clock size={11} /> };
       case "queued":
+        if (outboxItem.waitingReason === "offline" || outboxItem.waitingReason === "metered") {
+          return { label: "Waiting for Wi-Fi", tone: "amber", icon: <Clock size={11} /> };
+        }
+        if (outboxItem.waitingReason === "auth") {
+          return { label: "Reconnect Google", tone: "amber", icon: <Clock size={11} /> };
+        }
         return { label: "Queued", tone: "info", icon: <Clock size={11} /> };
       case "rendering":
         return { label: "Rendering…", tone: "info", icon: <Loader2 size={11} className="spin" /> };
@@ -266,7 +272,7 @@ export const OutboxView: React.FC = () => {
     !isDesktop &&
     config.destination?.kind === "google_photos" &&
     !webAuth.connected &&
-    liveFailedCount > 0;
+    (outbox.waitingAuthCount > 0 || liveFailedCount > 0);
 
   const handleShareReady = async () => {
     setSharing(true);

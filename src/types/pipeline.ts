@@ -65,6 +65,8 @@ export interface OutboxItem {
   deliveredAt: string | null;
   /** Grace countdown end epoch ms (only set while `status === "grace_undo"`). */
   graceUntilMs?: number | null;
+  /** Non-fatal hold reason while `status === "queued"` (e.g. offline, metered cellular, or expired auth). */
+  waitingReason?: "offline" | "metered" | "auth" | null;
   remoteMediaId?: string | null;
   remoteUrl?: string | null;
   exportedPath?: string | null;

@@ -2,6 +2,7 @@ import type { PhotoRecord } from "../types/darkknight";
 import type { PipelineConfig, PipelineSourceConfig } from "../types/pipeline";
 import type { BackendService } from "./backend/types";
 import { applyDiscardMemoryToImportedPhotos } from "./discardMemory";
+import { isSlowOrMeteredConnection } from "./driveFileMeta";
 import {
   downloadDriveFileFast,
   listDriveImageFiles,
@@ -276,6 +277,10 @@ async function syncDriveSource(opts: {
     modifiedAfterIso: src.lastSyncedAt ?? null,
   });
 
+  if (folderName && listed.folderMatched === false) {
+    throw new Error(`Drive folder "${folderName}" not found — check the folder name in Pipeline`);
+  }
+
   // Pre-download dedupe 1: skip already-processed (skipped/delivered) items BEFORE downloading
   const { fresh: unprocessed, skippedCount: ledgerSkipped } = filterUnprocessedCloudItems(
     listed.files,
@@ -298,12 +303,27 @@ async function syncDriveSource(opts: {
     return { imported: 0, skipped: totalSkipped, upgraded: listed.upgradedCount, fastPreviews: 0 };
   }
 
-  const batch = fresh.slice(0, 24);
+  // Continuously drain up to 150 new files in background (pausing cleanly if Wi-Fi drops)
+  const batch = fresh.slice(0, 150);
   let completed = 0;
   let imported = 0;
   let fastPreviews = 0;
   let maxSeenMs = 0;
   let cursorIdx = 0;
+  let pausedForNetwork = false;
+  let lastRefreshAt = 0;
+  let needsFinalRefresh = false;
+
+  const maybeRefreshCatalog = async (forceNow = false) => {
+    const now = Date.now();
+    if (forceNow || imported === 1 || now - lastRefreshAt >= 350) {
+      lastRefreshAt = now;
+      needsFinalRefresh = false;
+      await refreshCatalog();
+    } else {
+      needsFinalRefresh = true;
+    }
+  };
 
   updateSyncStatus({
     phase: "downloading",
@@ -317,6 +337,14 @@ async function syncDriveSource(opts: {
   // 3-way parallel streaming download + immediate 1-by-1 catalog ingest (first photo lands in ~1-2s!)
   const workerLoop = async () => {
     while (true) {
+      if (
+        (typeof navigator !== "undefined" && navigator.onLine === false) ||
+        (!allowInteractiveAuth && isSlowOrMeteredConnection()) ||
+        !getValidGoogleAccessToken()
+      ) {
+        pausedForNetwork = true;
+        break;
+      }
       const idx = cursorIdx++;
       if (idx >= batch.length) break;
       const item = batch[idx];
@@ -331,7 +359,7 @@ async function syncDriveSource(opts: {
         if (res.importedCount > 0) {
           imported += res.importedCount;
           if (usedFastPreview) fastPreviews += 1;
-          await refreshCatalog();
+          await maybeRefreshCatalog(false);
         }
         const modMs = Date.parse(item.modifiedTime ?? "");
         if (Number.isFinite(modMs) && modMs > maxSeenMs) maxSeenMs = modMs;
@@ -351,9 +379,10 @@ async function syncDriveSource(opts: {
 
   const workerCount = Math.min(CONCURRENT_DRIVE_DOWNLOADS, batch.length);
   await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+  if (needsFinalRefresh) await maybeRefreshCatalog(true);
 
-  // Advance cursor only when all remaining fresh files in this window were processed (minus 60s overlap)
-  if (fresh.length <= batch.length && maxSeenMs > 0) {
+  // Advance cursor only when all remaining fresh files in this window were drained without interruption
+  if (!pausedForNetwork && fresh.length <= batch.length && maxSeenMs > 0) {
     updatePipelineSourceSyncCursor(src.id, new Date(maxSeenMs - 60_000).toISOString());
   }
 

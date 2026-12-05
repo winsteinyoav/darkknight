@@ -1,10 +1,12 @@
 import type { PhotoRecord } from "../types/darkknight";
 import type { OutboxItem, PipelineDestinationKind } from "../types/pipeline";
 import { renderEditedBlob } from "../engine/blobExporter";
+import { injectMinimalExifIntoJpegBlob } from "../engine/jpegExifSplice";
 import type { BackendService } from "./backend/types";
-import { deleteRawOriginalFromIdb } from "./backend/browserIdbCache";
+import { reclaimProcessedPhotoCache } from "./backend/browserCacheHygiene";
 import { saveOutboxBlobToIdb } from "./backend/browserOutboxBlobs";
 import { getCloudflareProxyUrl, publishBlobViaCloudflareProxy } from "./cloudflareBridge";
+import { isSlowOrMeteredConnection } from "./driveFileMeta";
 import { getValidGoogleAccessToken } from "./googleWebAuth";
 import { isSampleSandboxActive, loadPipelineConfig } from "./pipelineConfig";
 import { recordProcessedPhoto } from "./processedLedger";
@@ -33,7 +35,32 @@ export async function renderBrowserEditedJpeg(
     "jpeg",
     Math.max(60, Math.min(100, quality || 92))
   );
-  return rendered.blob;
+  return injectMinimalExifIntoJpegBlob(rendered.blob, photo);
+}
+
+export function classifyTransientOutboxError(
+  message: string
+): "offline" | "auth" | null {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return "offline";
+  if (/401|unauthorized|token.*expired|sign-in.*expired|reconnect google/i.test(message)) {
+    return "auth";
+  }
+  if (/failed to fetch|networkerror|load failed|net::err|timeout|econnreset|offline/i.test(message)) {
+    return "offline";
+  }
+  return null;
+}
+
+export function getCloudUploadHoldReason(
+  destKind: PipelineDestinationKind,
+  isDesktop: boolean,
+  force?: boolean
+): "offline" | "metered" | "auth" | null {
+  if (destKind !== "google_photos" || isSampleSandboxActive()) return null;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return "offline";
+  if (!force && isSlowOrMeteredConnection()) return "metered";
+  if (!isDesktop && !getValidGoogleAccessToken()) return "auth";
+  return null;
 }
 
 export async function executeOutboxDelivery(
@@ -41,7 +68,8 @@ export async function executeOutboxDelivery(
   ctx: OutboxWorkerContext,
   updateItem: (photoId: string, patch: Partial<OutboxItem>) => void,
   isStillActive: (photoId: string) => boolean,
-  computeEditHash: (edits: unknown) => string
+  computeEditHash: (edits: unknown) => string,
+  opts?: { force?: boolean }
 ): Promise<void> {
   if (!isStillActive(item.photoId)) return;
   const photo = ctx.getPhoto(item.photoId);
@@ -55,6 +83,19 @@ export async function executeOutboxDelivery(
   const destKind: PipelineDestinationKind = cfg.destination?.kind ?? item.destinationKind;
   const destAlbum = cfg.destination?.albumTitle ?? "DarkKnight";
   const destQuality = cfg.destination?.quality ?? 92;
+
+  // Hold cloud deliveries cleanly offline / on metered cellular / when Google auth expired —
+  // never burn battery rendering JPEGs or turn offline travel keepers into red failures!
+  const holdReason = getCloudUploadHoldReason(destKind, ctx.isDesktop, opts?.force);
+  if (holdReason) {
+    updateItem(item.photoId, {
+      status: "queued",
+      waitingReason: holdReason,
+      lastError: null,
+      editHash: renderedHash,
+    });
+    return;
+  }
 
   // Sample sandbox mode: simulate instant clean delivery without touching cloud or disk
   if (isSampleSandboxActive()) {
@@ -72,6 +113,7 @@ export async function executeOutboxDelivery(
 
   updateItem(item.photoId, {
     status: "rendering",
+    waitingReason: null,
     attempts: item.attempts + 1,
     editHash: renderedHash,
     lastError: null,
@@ -185,6 +227,7 @@ export async function executeOutboxDelivery(
       if (!isStillActive(item.photoId)) return;
       updateItem(item.photoId, {
         status: "delivered",
+        waitingReason: null,
         deliveredAt: new Date().toISOString(),
         editHash: renderedHash,
         remoteMediaId: pub.mediaItemId,
@@ -196,8 +239,8 @@ export async function executeOutboxDelivery(
         editHash: renderedHash,
         sourceUid: photo.sourceUid ?? null,
       });
-      // Free 30 MB RAW original from iPhone IDB once safely uploaded!
-      void deleteRawOriginalFromIdb(photo.id);
+      // Background hygiene: free 30 MB RAW original + heavy preview from IDB once safely uploaded!
+      void reclaimProcessedPhotoCache(photo.id);
       return;
     }
 
@@ -216,8 +259,18 @@ export async function executeOutboxDelivery(
   } catch (err) {
     if (!isStillActive(item.photoId)) return;
     const message = err instanceof Error ? err.message : String(err);
+    const transient = destKind === "google_photos" ? classifyTransientOutboxError(message) : null;
+    if (transient) {
+      updateItem(item.photoId, {
+        status: "queued",
+        waitingReason: transient,
+        lastError: null,
+      });
+      return;
+    }
     updateItem(item.photoId, {
       status: "failed",
+      waitingReason: null,
       lastError: message,
     });
   }

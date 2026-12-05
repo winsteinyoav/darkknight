@@ -165,8 +165,8 @@ describe("v0.71.0 Fast CR3 Range Sync, Zero-Duplicate Ingest & Single-Flight Loc
     let listCalls = 0;
     const origFetch = globalThis.fetch;
     globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
-      const s = String(url);
-      if (s.includes("application/vnd.google-apps.folder")) {
+      const s = decodeURIComponent(String(url));
+      if (s.includes("mimeType = 'application/vnd.google-apps.folder'") || s.includes("mimeType='application/vnd.google-apps.folder'")) {
         await new Promise((r) => setTimeout(r, 30));
         return new Response(JSON.stringify({ files: [{ id: "fld_1", name: "image.canon" }] }), {
           status: 200,
