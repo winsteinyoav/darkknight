@@ -372,8 +372,13 @@ export interface PipelinePrefsSectionProps {
   isDesktop: boolean;
   defaultLook: InboxAutoLook;
   ledgerCounts: { delivered: number; skipped: number };
+  queueCounts: { pending: number; total: number; demo: number };
+  cleaningQueue: boolean;
   showInstallApp: boolean;
   onChangeDefaultLook: (look: InboxAutoLook) => void;
+  onRemoveDemoPhotos: () => void;
+  onClearPendingQueue: () => void;
+  onClearAllQueue: () => void;
   onResetMemory: () => void;
   onInstallApp: () => void;
 }
@@ -382,11 +387,18 @@ export const PipelinePrefsSection: React.FC<PipelinePrefsSectionProps> = ({
   isDesktop,
   defaultLook,
   ledgerCounts,
+  queueCounts,
+  cleaningQueue,
   showInstallApp,
   onChangeDefaultLook,
+  onRemoveDemoPhotos,
+  onClearPendingQueue,
+  onClearAllQueue,
   onResetMemory,
   onInstallApp,
-}) => (
+}) => {
+  const [confirmMode, setConfirmMode] = React.useState<"pending" | "all" | null>(null);
+  return (
   <div className="pipeline-section pipeline-prefs-row">
     <div className="pipeline-subconfig">
       <div className="pipeline-inline-row">
@@ -406,6 +418,83 @@ export const PipelinePrefsSection: React.FC<PipelinePrefsSectionProps> = ({
           ))}
         </div>
       </div>
+
+      <div className="pipeline-inline-row pipeline-memory-row">
+        <span className="pipeline-field-label">
+          Input Queue: <strong>{queueCounts.pending}</strong> unreviewed ·{" "}
+          <strong>{queueCounts.total}</strong> total
+          {queueCounts.demo > 0 ? ` (${queueCounts.demo} sample)` : ""} — originals never deleted
+        </span>
+        <div className="pipeline-look-pills">
+          {queueCounts.demo > 0 && (
+            <button
+              type="button"
+              className="dk-btn dk-btn-secondary"
+              data-testid="btn-cleanup-remove-demos"
+              disabled={cleaningQueue}
+              onClick={onRemoveDemoPhotos}
+            >
+              <Trash2 size={13} />
+              <span>Remove {queueCounts.demo} Sample</span>
+            </button>
+          )}
+          {queueCounts.pending > 0 && (
+            confirmMode === "pending" ? (
+              <button
+                type="button"
+                className="dk-btn dk-btn-primary"
+                data-testid="btn-cleanup-confirm-pending"
+                disabled={cleaningQueue}
+                onClick={() => {
+                  setConfirmMode(null);
+                  onClearPendingQueue();
+                }}
+              >
+                <span>Confirm Clear {queueCounts.pending}?</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="dk-btn dk-btn-secondary"
+                data-testid="btn-cleanup-clear-pending"
+                disabled={cleaningQueue}
+                onClick={() => setConfirmMode("pending")}
+              >
+                <Trash2 size={13} />
+                <span>Clear Unreviewed ({queueCounts.pending})</span>
+              </button>
+            )
+          )}
+          {queueCounts.total > 0 && (
+            confirmMode === "all" ? (
+              <button
+                type="button"
+                className="dk-btn dk-btn-primary"
+                data-testid="btn-cleanup-confirm-all"
+                disabled={cleaningQueue}
+                onClick={() => {
+                  setConfirmMode(null);
+                  onClearAllQueue();
+                }}
+              >
+                <span>Confirm Clear All {queueCounts.total}?</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="dk-btn dk-btn-secondary"
+                data-testid="btn-cleanup-clear-all"
+                disabled={cleaningQueue}
+                onClick={() => setConfirmMode("all")}
+              >
+                <Trash2 size={13} />
+                <span>Clear All ({queueCounts.total})</span>
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
       <div className="pipeline-inline-row pipeline-memory-row">
         <span className="pipeline-field-label">
           Processed Memory: <strong>{ledgerCounts.delivered}</strong> delivered ·{" "}
@@ -432,4 +521,5 @@ export const PipelinePrefsSection: React.FC<PipelinePrefsSectionProps> = ({
       )}
     </div>
   </div>
-);
+  );
+};

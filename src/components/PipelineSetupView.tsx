@@ -132,7 +132,39 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [cleaningQueue, setCleaningQueue] = useState(false);
   const [ledgerTick, setLedgerTick] = useState(0);
+
+  const queueCounts = useMemo(() => {
+    let pending = 0;
+    let demo = 0;
+    for (const p of allPhotos) {
+      if (p.flag === "none") pending += 1;
+      if (p.filePath.startsWith("demo://")) demo += 1;
+    }
+    return { pending, total: allPhotos.length, demo };
+  }, [allPhotos]);
+
+  const purgePhotoSubset = async (
+    predicate: (p: (typeof allPhotos)[number]) => boolean,
+    doneTitle: string
+  ) => {
+    setCleaningQueue(true);
+    try {
+      const live = await backend.listPhotos().catch(() => allPhotos);
+      const targets = live.filter(predicate);
+      for (const p of targets) {
+        removeOutboxItem(p.id);
+        await backend.deletePhotoFromCatalog(p.id).catch(() => {});
+      }
+      await bridgeRef.current.refreshCatalog();
+      showToast(doneTitle, `Removed ${targets.length} from queue (originals untouched)`, "success");
+    } catch (err) {
+      showToast("Cleanup failed", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setCleaningQueue(false);
+    }
+  };
 
   useEffect(() => {
     if (!isDesktop) preloadGisScript();
@@ -482,11 +514,23 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
             isDesktop={isDesktop}
             defaultLook={defaultLook}
             ledgerCounts={ledgerCounts}
+            queueCounts={queueCounts}
+            cleaningQueue={cleaningQueue}
             showInstallApp={installMode !== "hidden"}
             onChangeDefaultLook={(look) => {
               setDefaultLook(look);
               setPreferredAutoLook(look);
             }}
+            onRemoveDemoPhotos={() =>
+              void purgePhotoSubset((p) => p.filePath.startsWith("demo://"), "Sample photos removed")
+            }
+            onClearPendingQueue={() =>
+              void purgePhotoSubset(
+                (p) => p.flag === "none" || p.filePath.startsWith("demo://"),
+                "Unreviewed queue cleared"
+              )
+            }
+            onClearAllQueue={() => void purgePhotoSubset(() => true, "Queue cleared — ready for a fresh start")}
             onResetMemory={() => {
               clearProcessedLedger();
               setLedgerTick((n) => n + 1);
