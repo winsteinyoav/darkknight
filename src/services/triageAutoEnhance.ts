@@ -2,13 +2,16 @@ import { useSyncExternalStore } from "react";
 import {
   EditSettings,
   PhotoRecord,
+  clampEditSettings,
   createDefaultEditSettings,
   hasEdits,
 } from "../types/darkknight";
 import {
+  AutoEnhanceResult,
   AutoStyle,
   computeDeepAutoEnhance,
 } from "../engine/sceneAutoEnhance";
+import { computeAutoBwMix } from "../engine/autoBwMix";
 import { detectHorizonAngle } from "../engine/autoStraighten";
 import { isJsdomEnv } from "../engine/previewImageCache";
 import { decodeDataUrlToSmallRgba } from "./backend/browserExport";
@@ -28,22 +31,38 @@ export const INBOX_AUTO_LOOKS: ReadonlyArray<{
 ];
 
 const HANDLED_STORAGE_KEY = "dk_triage_auto_enhanced_v1";
+const APPLIED_LOOK_MAP_KEY = "dk_triage_auto_look_map_v1";
 const PREFERRED_LOOK_KEY = "dk_preferred_auto_look_v1";
 const MAX_TRACKED_IDS = 4000;
 
+interface AppliedLookEntry {
+  look: InboxAutoLook;
+  /** Compact tone/color fingerprint so manual edits in Develop are detected and never overwritten. */
+  fp: string;
+}
+
+const lookPrefListeners = new Set<() => void>();
+let preferredLookCache: InboxAutoLook | null = null;
+
+function isValidInboxLook(raw: unknown): raw is InboxAutoLook {
+  return (
+    raw === "balanced" ||
+    raw === "natural" ||
+    raw === "vivid" ||
+    raw === "filmic" ||
+    raw === "bw"
+  );
+}
+
 export function getPreferredAutoLook(): InboxAutoLook {
+  if (preferredLookCache) return preferredLookCache;
   try {
     const raw =
       typeof localStorage !== "undefined"
         ? localStorage.getItem(PREFERRED_LOOK_KEY)
         : null;
-    if (
-      raw === "balanced" ||
-      raw === "natural" ||
-      raw === "vivid" ||
-      raw === "filmic" ||
-      raw === "bw"
-    ) {
+    if (isValidInboxLook(raw)) {
+      preferredLookCache = raw;
       return raw;
     }
   } catch {
@@ -53,6 +72,7 @@ export function getPreferredAutoLook(): InboxAutoLook {
 }
 
 export function setPreferredAutoLook(look: InboxAutoLook): void {
+  preferredLookCache = look;
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(PREFERRED_LOOK_KEY, look);
@@ -60,6 +80,16 @@ export function setPreferredAutoLook(look: InboxAutoLook): void {
   } catch {
     // ignore
   }
+  for (const fn of lookPrefListeners) fn();
+}
+
+function subscribeLookPref(fn: () => void): () => void {
+  lookPrefListeners.add(fn);
+  return () => lookPrefListeners.delete(fn);
+}
+
+export function usePreferredAutoLook(): InboxAutoLook {
+  return useSyncExternalStore(subscribeLookPref, getPreferredAutoLook, getPreferredAutoLook);
 }
 
 export interface TriageAutoEnhanceStatus {
@@ -72,11 +102,34 @@ let status: TriageAutoEnhanceStatus = { active: false, completed: 0, total: 0 };
 const listeners = new Set<() => void>();
 const inFlightIds = new Map<string, symbol>();
 let handledCache: Set<string> | null = null;
+let appliedLookCache: Map<string, AppliedLookEntry> | null = null;
 let queueChain: Promise<void> = Promise.resolve();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 function emit(): void {
   for (const fn of listeners) fn();
+}
+
+function computeToneColorFingerprint(edits: EditSettings): string {
+  const d = createDefaultEditSettings();
+  const stripped = {
+    ...edits,
+    cropX: d.cropX,
+    cropY: d.cropY,
+    cropW: d.cropW,
+    cropH: d.cropH,
+    straighten: d.straighten,
+    rotation: d.rotation,
+    flipH: d.flipH,
+    flipV: d.flipV,
+  };
+  const s = JSON.stringify(stripped);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(36);
 }
 
 function loadHandledSet(): Set<string> {
@@ -102,14 +155,48 @@ function loadHandledSet(): Set<string> {
   return set;
 }
 
+function loadAppliedLookMap(): Map<string, AppliedLookEntry> {
+  if (appliedLookCache) return appliedLookCache;
+  const map = new Map<string, AppliedLookEntry>();
+  try {
+    const raw =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(APPLIED_LOOK_MAP_KEY)
+        : null;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, AppliedLookEntry>;
+      if (parsed && typeof parsed === "object") {
+        for (const [id, entry] of Object.entries(parsed)) {
+          if (id && entry && isValidInboxLook(entry.look) && typeof entry.fp === "string") {
+            map.set(id, { look: entry.look, fp: entry.fp });
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  appliedLookCache = map;
+  return map;
+}
+
 function flushHandledSetNow(): void {
-  if (!handledCache) return;
   try {
     if (typeof localStorage === "undefined") return;
-    const arr = Array.from(handledCache);
-    const trimmed =
-      arr.length > MAX_TRACKED_IDS ? arr.slice(arr.length - MAX_TRACKED_IDS) : arr;
-    localStorage.setItem(HANDLED_STORAGE_KEY, JSON.stringify(trimmed));
+    if (handledCache) {
+      const arr = Array.from(handledCache);
+      const trimmed =
+        arr.length > MAX_TRACKED_IDS ? arr.slice(arr.length - MAX_TRACKED_IDS) : arr;
+      localStorage.setItem(HANDLED_STORAGE_KEY, JSON.stringify(trimmed));
+    }
+    if (appliedLookCache) {
+      const entries = Array.from(appliedLookCache.entries());
+      const trimmed =
+        entries.length > MAX_TRACKED_IDS
+          ? entries.slice(entries.length - MAX_TRACKED_IDS)
+          : entries;
+      localStorage.setItem(APPLIED_LOOK_MAP_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+    }
   } catch {
     // ignore quota errors
   }
@@ -125,6 +212,53 @@ function schedulePersistHandledSet(): void {
 
 export function isAutoEnhanceHandled(photoId: string): boolean {
   return loadHandledSet().has(photoId);
+}
+
+/**
+ * Records which Auto-Polish look produced a photo's current tone/color edits so switching
+ * Pipeline Stage 2 styles can cleanly re-polish auto-graded photos without touching manual edits.
+ */
+export function recordAppliedAutoLook(
+  photoId: string,
+  look: InboxAutoLook | null,
+  edits?: EditSettings
+): void {
+  if (!photoId) return;
+  const map = loadAppliedLookMap();
+  if (!look || !edits) {
+    if (map.delete(photoId)) schedulePersistHandledSet();
+    return;
+  }
+  map.set(photoId, { look, fp: computeToneColorFingerprint(edits) });
+  schedulePersistHandledSet();
+}
+
+/**
+ * Returns the exact Auto-Polish look currently active on `photo`, or `null` if untouched
+ * or manually customized in Develop. Never fabricates a look from `defaultLook`.
+ */
+export function getAppliedAutoLook(photo: PhotoRecord | null | undefined): InboxAutoLook | null {
+  if (!photo) return null;
+  if (!hasToneOrColorEdits(photo.edits)) return null;
+  const entry = loadAppliedLookMap().get(photo.id);
+  if (entry && entry.fp === computeToneColorFingerprint(photo.edits)) {
+    return entry.look;
+  }
+  if (photo.edits.bwEnabled) return "bw";
+  return null;
+}
+
+/**
+ * Returns true if this photo is safe to re-polish when the user switches the Pipeline Stage 2
+ * Auto-Polish Look (either untouched, or its current edits match our recorded auto-polish pass).
+ */
+export function isPhotoEligibleForLookReapply(photo: PhotoRecord, nextLook: InboxAutoLook): boolean {
+  if (photo.flag !== "none") return false;
+  if (!hasToneOrColorEdits(photo.edits)) return true;
+  const entry = loadAppliedLookMap().get(photo.id);
+  if (!entry) return false;
+  if (entry.fp !== computeToneColorFingerprint(photo.edits)) return false;
+  return entry.look !== nextLook;
 }
 
 /**
@@ -146,17 +280,22 @@ export function resetTriageAutoEnhanceStateForTests(): void {
     persistTimer = null;
   }
   handledCache = new Set<string>();
+  appliedLookCache = new Map<string, AppliedLookEntry>();
+  preferredLookCache = null;
   inFlightIds.clear();
   queueChain = Promise.resolve();
   status = { active: false, completed: 0, total: 0 };
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(HANDLED_STORAGE_KEY);
+      localStorage.removeItem(APPLIED_LOOK_MAP_KEY);
+      localStorage.removeItem(PREFERRED_LOOK_KEY);
     }
   } catch {
     // ignore
   }
   emit();
+  for (const fn of lookPrefListeners) fn();
 }
 
 function subscribe(fn: () => void): () => void {
@@ -206,6 +345,134 @@ function preserveGeometryFields(source: EditSettings, target: EditSettings): Edi
   };
 }
 
+function clampVal(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, Math.round(v)));
+}
+
+/**
+ * Shapes scene-adaptive Auto-Enhance edits into 5 unmistakably distinct, photographer-grade
+ * Pipeline Looks while preserving optical safety guards (highlights, skin tones, snow, night).
+ */
+export function shapeInboxLookEdits(
+  result: AutoEnhanceResult,
+  look: InboxAutoLook,
+  rgba?: Uint8ClampedArray,
+  width = 0,
+  height = 0
+): EditSettings {
+  const e = result.edits;
+  const m = result.metrics;
+  const isMono = result.scene === "monochrome";
+  const isNight = result.scene === "night";
+  const isHighKey = m.p50 > 0.65 && m.clipHighRatio < 0.14;
+  const hasSkin = m.skinFraction > 0.08;
+  const noisy = m.estimatedNoise > 0.032;
+
+  if (look === "natural") {
+    return clampEditSettings({
+      ...e,
+      bwEnabled: false,
+      contrast: clampVal(Math.max(e.contrast, isNight ? 2 : 5), -15, 24),
+      curveLights: isHighKey ? 2 : 5,
+      curveDarks: isNight ? 0 : -4,
+      vibrance: isMono || m.meanSat >= 0.48 ? 0 : clampVal(Math.max(e.vibrance, 6), 0, 20),
+      clarity: 0,
+      dehaze: 0,
+    });
+  }
+
+  if (look === "balanced") {
+    return clampEditSettings({
+      ...e,
+      bwEnabled: false,
+      contrast: clampVal(Math.max(e.contrast + 6, isNight ? 4 : isHighKey ? 6 : 12), -12, 32),
+      highlights: clampVal(Math.min(e.highlights, m.p95 > 0.78 ? -14 : e.highlights), -75, 20),
+      shadows: clampVal(Math.max(e.shadows, !isNight && !noisy && m.p05 < 0.18 ? 14 : e.shadows), -20, 52),
+      whites: clampVal(Math.max(e.whites, !isHighKey && m.p99 < 0.94 ? 8 : e.whites), -25, 35),
+      blacks: clampVal(Math.min(e.blacks, !isNight && !isHighKey && m.p01 > 0.02 ? -6 : e.blacks), -40, 20),
+      curveLights: isHighKey ? 4 : 10,
+      curveDarks: isNight ? -2 : -9,
+      vibrance:
+        isMono || m.meanSat >= 0.50
+          ? 0
+          : clampVal(Math.max(e.vibrance + 6, hasSkin ? 10 : 14), 0, hasSkin ? 20 : 28),
+      clarity: isNight || noisy ? 0 : clampVal(Math.max(e.clarity, hasSkin ? 2 : 7), 0, hasSkin ? 3 : 16),
+    });
+  }
+
+  if (look === "vivid") {
+    const satBoost = isMono || m.meanSat >= 0.50 ? 0 : hasSkin ? 5 : 11;
+    const vibFloor = isMono || m.meanSat >= 0.52 ? 0 : hasSkin ? 15 : 22;
+    return clampEditSettings({
+      ...e,
+      bwEnabled: false,
+      contrast: clampVal(Math.max(e.contrast + 12, isNight ? 10 : 20), -10, 42),
+      highlights: clampVal(Math.min(e.highlights - 8, -10), -80, 10),
+      shadows: clampVal(e.shadows + (isNight || noisy ? 0 : 10), -15, 58),
+      whites: clampVal(e.whites + (isHighKey ? 0 : 10), -20, 40),
+      blacks: clampVal(e.blacks - (isHighKey ? 2 : 10), -42, 12),
+      curveHighlights: -6,
+      curveLights: isHighKey ? 6 : 16,
+      curveDarks: isNight ? -4 : -14,
+      curveShadows: -4,
+      vibrance: isMono || m.meanSat >= 0.52 ? 0 : clampVal(Math.max(e.vibrance + 12, vibFloor), 0, hasSkin ? 22 : 36),
+      saturation: satBoost,
+      clarity: isNight || noisy ? 0 : clampVal(Math.max(e.clarity + 6, hasSkin ? 3 : 12), 0, hasSkin ? 3 : 22),
+      dehaze:
+        isNight || isHighKey || noisy || hasSkin
+          ? 0
+          : clampVal(Math.max(e.dehaze + 5, 8), 0, 16),
+    });
+  }
+
+  if (look === "filmic") {
+    return clampEditSettings({
+      ...e,
+      bwEnabled: false,
+      temperature: isMono ? 0 : clampVal(Math.min(isHighKey ? 8 : 45, e.temperature + 10), -40, 45),
+      tint: isMono ? 0 : clampVal(e.tint + 3, -30, 30),
+      contrast: clampVal(Math.max(e.contrast + 6, 10), -10, 30),
+      highlights: clampVal(Math.min(e.highlights - 16, -18), -85, 0),
+      blacks: clampVal(Math.max(e.blacks + 8, 8), -12, 22),
+      curveHighlights: -16,
+      curveLights: 8,
+      curveDarks: -10,
+      curveShadows: 14,
+      vibrance: isMono ? 0 : clampVal(Math.min(e.vibrance, 8), 0, 12),
+      saturation: isMono ? 0 : -8,
+      clarity: isNight || noisy ? 0 : clampVal(Math.min(e.clarity, 3), 0, 4),
+      dehaze: 0,
+      splitShadowHue: 212,
+      splitShadowSat: isMono ? 0 : 18,
+      splitHighlightHue: 38,
+      splitHighlightSat: isMono ? 0 : 16,
+      splitBalance: 10,
+      splitBlending: 55,
+      vignette: -16,
+    });
+  }
+
+  // "bw": High-acutance Leica-style obsidian monochrome (built on balanced, never filmic's lifted toe!)
+  const bwMix =
+    rgba && width >= 8 && height >= 8 ? computeAutoBwMix(rgba, width, height) : e.bwMix;
+  return clampEditSettings({
+    ...e,
+    bwEnabled: true,
+    bwMix,
+    saturation: 0,
+    vibrance: 0,
+    contrast: clampVal(Math.max(e.contrast + 22, 24), 12, 52),
+    whites: clampVal(Math.max(e.whites + 10, 10), -15, 42),
+    blacks: clampVal(Math.min(e.blacks - 10, -10), -42, 8),
+    curveLights: 14,
+    curveDarks: -14,
+    curveShadows: -4,
+    clarity: isNight || noisy ? 0 : clampVal(Math.max(e.clarity + 12, 14), 0, 28),
+    dehaze: isNight || isHighKey || noisy ? 0 : clampVal(Math.max(e.dehaze, 6), 0, 14),
+    vignette: -14,
+  });
+}
+
 /**
  * Computes tasteful, non-destructive scene-adaptive Auto-Enhance edits for a single photo
  * from a small 160x120 thumbnail RGBA buffer (~76 KB RAM — iPhone-safe!).
@@ -218,7 +485,7 @@ export async function computePhotoAutoEnhanceEdits(
 ): Promise<EditSettings | null> {
   if (typeof document === "undefined" || isJsdomEnv()) return null;
   let dataUrl = cachedThumbUrl?.trim() || "";
-  if (!dataUrl) {
+  if (!dataUrl || /^data:image\/svg\+xml/i.test(dataUrl)) {
     try {
       const resp = await backend.getPhotoThumbnail(photo.id);
       dataUrl = resp?.dataUrl?.trim() || "";
@@ -226,11 +493,22 @@ export async function computePhotoAutoEnhanceEdits(
       return null;
     }
   }
-  if (!dataUrl) return null;
-  const decoded = await decodeDataUrlToSmallRgba(dataUrl, 160);
+  if (!dataUrl || /^data:image\/svg\+xml/i.test(dataUrl)) return null;
+  let decoded = await decodeDataUrlToSmallRgba(dataUrl, 160);
+  if (!decoded || decoded.width < 8 || decoded.height < 8) {
+    // Fallback to preview URL if thumbnail failed transiently
+    try {
+      const prev = await backend.getPhotoPreview(photo.id);
+      if (prev?.dataUrl && prev.dataUrl !== dataUrl) {
+        decoded = await decodeDataUrlToSmallRgba(prev.dataUrl, 160);
+      }
+    } catch {
+      // ignore
+    }
+  }
   if (!decoded || decoded.width < 8 || decoded.height < 8) return null;
   const chosenLook = look ?? getPreferredAutoLook();
-  const baseStyle: AutoStyle = chosenLook === "bw" ? "filmic" : chosenLook;
+  const baseStyle: AutoStyle = chosenLook === "bw" ? "balanced" : chosenLook;
   const baseEdits = preserveGeometryFields(photo.edits, createDefaultEditSettings());
   const result = computeDeepAutoEnhance(
     decoded.rgba,
@@ -239,16 +517,7 @@ export async function computePhotoAutoEnhanceEdits(
     baseEdits,
     baseStyle
   );
-  if (chosenLook === "bw") {
-    return {
-      ...result.edits,
-      bwEnabled: true,
-      saturation: 0,
-      vibrance: 0,
-      contrast: Math.min(100, result.edits.contrast + 12),
-    };
-  }
-  return { ...result.edits, bwEnabled: false };
+  return shapeInboxLookEdits(result, chosenLook, decoded.rgba, decoded.width, decoded.height);
 }
 
 /**
@@ -326,10 +595,12 @@ export function enqueuePreFiltrationAutoEnhance(params: {
             continue;
           }
 
+          const chosenLook = getPreferredAutoLook();
           const enhanced = await computePhotoAutoEnhanceEdits(
             live,
             params.backend,
-            params.getCachedThumbUrl?.(snapshot.id)
+            params.getCachedThumbUrl?.(snapshot.id),
+            chosenLook
           );
           if (params.signal?.aborted) {
             skipped = true;
@@ -355,6 +626,7 @@ export function enqueuePreFiltrationAutoEnhance(params: {
           markAutoEnhanceHandled(snapshot.id);
           if (hasToneOrColorEdits(enhanced)) {
             const merged = preserveGeometryFields(liveAfter.edits, enhanced);
+            recordAppliedAutoLook(snapshot.id, chosenLook, merged);
             const updated = await params.backend.updatePhotoEdits(
               snapshot.id,
               merged
@@ -408,6 +680,111 @@ export function enqueuePreFiltrationAutoEnhance(params: {
     });
 }
 
+let reapplyGeneration = 0;
+
+/**
+ * Re-applies a newly selected Pipeline Stage 2 Auto-Polish Look to all unreviewed (`flag === "none"`)
+ * photos that are untouched or were auto-polished by a previous look — NEVER overwriting manual
+ * Develop edits or photos the user explicitly toggled Auto-Off on.
+ * Returns the number of eligible pending photos queued.
+ */
+export function reapplyAutoLookToPendingPhotos(params: {
+  photos: readonly PhotoRecord[];
+  look: InboxAutoLook;
+  priorityPhotoId?: string | null;
+  backend: BackendService;
+  getCachedThumbUrl?: (photoId: string) => string | null;
+  getLatestPhoto?: (photoId: string) => PhotoRecord | null;
+  onPhotoEnhanced: (updated: PhotoRecord) => void;
+}): number {
+  if (typeof document === "undefined" || isJsdomEnv()) return 0;
+  const { photos, look, priorityPhotoId, backend, getCachedThumbUrl, getLatestPhoto, onPhotoEnhanced } = params;
+  const candidates = photos
+    .filter((p) => isPhotoEligibleForLookReapply(p, look))
+    .sort((a, b) => {
+      if (priorityPhotoId && a.id === priorityPhotoId) return -1;
+      if (priorityPhotoId && b.id === priorityPhotoId) return 1;
+      return 0;
+    });
+  if (candidates.length === 0) return 0;
+
+  const gen = ++reapplyGeneration;
+  const batchToken = Symbol("reapplyLookBatch");
+  for (const p of candidates) inFlightIds.set(p.id, batchToken);
+  status = { active: true, completed: 0, total: candidates.length };
+  emit();
+
+  queueChain = queueChain
+    .then(async () => {
+      for (const snapshot of candidates) {
+        let skipped = false;
+        try {
+          if (gen !== reapplyGeneration) {
+            skipped = true;
+            continue;
+          }
+          const live = getLatestPhoto?.(snapshot.id) ?? snapshot;
+          if (!isPhotoEligibleForLookReapply(live, look)) {
+            skipped = true;
+            continue;
+          }
+          const enhanced = await computePhotoAutoEnhanceEdits(
+            live,
+            backend,
+            getCachedThumbUrl?.(snapshot.id),
+            look
+          );
+          if (gen !== reapplyGeneration || !enhanced) {
+            skipped = true;
+            continue;
+          }
+          const liveAfter = getLatestPhoto?.(snapshot.id) ?? live;
+          if (!isPhotoEligibleForLookReapply(liveAfter, look)) {
+            skipped = true;
+            continue;
+          }
+          markAutoEnhanceHandled(snapshot.id);
+          const merged = preserveGeometryFields(liveAfter.edits, enhanced);
+          recordAppliedAutoLook(snapshot.id, look, merged);
+          const updated = await backend.updatePhotoEdits(snapshot.id, merged);
+          onPhotoEnhanced(updated);
+        } catch {
+          skipped = true;
+        } finally {
+          if (inFlightIds.get(snapshot.id) === batchToken) inFlightIds.delete(snapshot.id);
+          if (skipped) {
+            status = {
+              active: inFlightIds.size > 0,
+              completed: status.completed,
+              total: Math.max(status.completed, status.total - 1),
+            };
+          } else {
+            status = {
+              active: inFlightIds.size > 0,
+              completed: status.completed + 1,
+              total: status.total,
+            };
+          }
+          if (!status.active) status = { active: false, completed: 0, total: 0 };
+          emit();
+        }
+        await new Promise<void>((r) => setTimeout(r, 4));
+      }
+      flushHandledSetNow();
+      if (inFlightIds.size === 0 && status.active) {
+        status = { active: false, completed: 0, total: 0 };
+        emit();
+      }
+    })
+    .catch(() => {
+      inFlightIds.clear();
+      status = { active: false, completed: 0, total: 0 };
+      emit();
+    });
+
+  return candidates.length;
+}
+
 /**
  * 1-tap Auto-Enhance On/Off helper for the active Inbox photo.
  */
@@ -420,24 +797,29 @@ export async function togglePhotoAutoEnhance(params: {
 }): Promise<"applied" | "reset" | "skipped"> {
   const { photo, backend, cachedThumbUrl, look, onUpdated } = params;
   markAutoEnhanceHandled(photo.id);
-  flushHandledSetNow();
   if (hasToneOrColorEdits(photo.edits)) {
     const resetEdits = preserveGeometryFields(
       photo.edits,
       createDefaultEditSettings()
     );
+    recordAppliedAutoLook(photo.id, null);
+    flushHandledSetNow();
     const updated = await backend.updatePhotoEdits(photo.id, resetEdits);
     onUpdated(updated);
     return "reset";
   }
+  const chosenLook = look ?? getPreferredAutoLook();
   const enhanced = await computePhotoAutoEnhanceEdits(
     photo,
     backend,
     cachedThumbUrl,
-    look
+    chosenLook
   );
   if (!enhanced) return "skipped";
-  const updated = await backend.updatePhotoEdits(photo.id, enhanced);
+  const merged = preserveGeometryFields(photo.edits, enhanced);
+  recordAppliedAutoLook(photo.id, chosenLook, merged);
+  flushHandledSetNow();
+  const updated = await backend.updatePhotoEdits(photo.id, merged);
   onUpdated(updated);
   return "applied";
 }
@@ -455,7 +837,6 @@ export async function applyInboxAutoLook(params: {
 }): Promise<boolean> {
   const { photo, look, backend, cachedThumbUrl, onUpdated } = params;
   markAutoEnhanceHandled(photo.id);
-  flushHandledSetNow();
   const enhanced = await computePhotoAutoEnhanceEdits(
     photo,
     backend,
@@ -464,7 +845,10 @@ export async function applyInboxAutoLook(params: {
   );
   if (!enhanced) return false;
   setPreferredAutoLook(look);
-  const updated = await backend.updatePhotoEdits(photo.id, enhanced);
+  const merged = preserveGeometryFields(photo.edits, enhanced);
+  recordAppliedAutoLook(photo.id, look, merged);
+  flushHandledSetNow();
+  const updated = await backend.updatePhotoEdits(photo.id, merged);
   onUpdated(updated);
   return true;
 }
@@ -489,7 +873,7 @@ export async function toggleInboxAutoLevel(params: {
     return { state: "reset", angleDeg: 0 };
   }
   let dataUrl = cachedThumbUrl?.trim() || "";
-  if (!dataUrl && typeof document !== "undefined" && !isJsdomEnv()) {
+  if ((!dataUrl || /^data:image\/svg\+xml/i.test(dataUrl)) && typeof document !== "undefined" && !isJsdomEnv()) {
     try {
       const resp = await backend.getPhotoThumbnail(photo.id);
       dataUrl = resp?.dataUrl?.trim() || "";
@@ -497,7 +881,7 @@ export async function toggleInboxAutoLevel(params: {
       return { state: "already-level", angleDeg: 0 };
     }
   }
-  if (!dataUrl) return { state: "already-level", angleDeg: 0 };
+  if (!dataUrl || /^data:image\/svg\+xml/i.test(dataUrl)) return { state: "already-level", angleDeg: 0 };
   const decoded = await decodeDataUrlToSmallRgba(dataUrl, 160);
   if (!decoded || decoded.width < 12 || decoded.height < 12) {
     return { state: "already-level", angleDeg: 0 };

@@ -7,7 +7,7 @@ import type {
   PipelineSourceConfig,
   PipelineSourceKind,
 } from "../types/pipeline";
-import { useCatalog, useUi } from "../store/useDarkKnightStore";
+import { useCatalog, useMediaCache, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
 import { getCloudflareProxyUrl, setCloudflareProxyUrl } from "../services/cloudflareBridge";
@@ -31,7 +31,13 @@ import { removeOutboxItem } from "../services/outboxStore";
 import { clearProcessedLedger, getProcessedLedgerCounts } from "../services/processedLedger";
 import { syncPipelineSources } from "../services/pipelineSync";
 import { isSyncInFlight, useSyncStatus } from "../services/syncStatusStore";
-import { InboxAutoLook, getPreferredAutoLook, setPreferredAutoLook } from "../services/triageAutoEnhance";
+import {
+  INBOX_AUTO_LOOKS,
+  reapplyAutoLookToPendingPhotos,
+  setPreferredAutoLook,
+  usePreferredAutoLook,
+} from "../services/triageAutoEnhance";
+import { readInboxResumePhotoId } from "./useInboxBackgroundCache";
 import { triggerPwaInstall, usePwaInstall } from "../services/pwaInstall";
 import {
   PipelineAutoPolishStage,
@@ -59,6 +65,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
 }) => {
   const { isDesktop, setActiveModule, showToast } = useUi();
   const { allPhotos, importBrowserFiles, loadDemoGallery } = useCatalog();
+  const cache = useMediaCache();
   const { backend, bridgeRef } = useStoreInternals();
   const { authStatus, cloudSettings, openPublishModal } = useCloudPublish();
   const { config, isSandbox } = usePipelineConfig(isDesktop);
@@ -89,7 +96,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const [googleClientId, setGoogleClientId] = useState(() => getGoogleWebClientId());
   const [cfProxyInput, setCfProxyInput] = useState(() => getCloudflareProxyUrl());
   const [cfProxyError, setCfProxyError] = useState<string | null>(null);
-  const [defaultLook, setDefaultLook] = useState<InboxAutoLook>(() => getPreferredAutoLook());
+  const defaultLook = usePreferredAutoLook();
+  const allPhotosRef = useRef(allPhotos);
+  allPhotosRef.current = allPhotos;
   const globalSync = useSyncStatus();
   const syncing = globalSync.syncing;
   const syncStatus = globalSync.syncing ? globalSync.message : null;
@@ -476,9 +485,27 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
             preferCr3={preferCr3}
             pendingCount={isGate ? 0 : queueCounts.pending}
             onChangeDefaultLook={(look) => {
-              setDefaultLook(look);
               setPreferredAutoLook(look);
               flashSaved();
+              if (!isGate && autoEnhanceOnIngest) {
+                const count = reapplyAutoLookToPendingPhotos({
+                  photos: allPhotosRef.current,
+                  look,
+                  priorityPhotoId: readInboxResumePhotoId(),
+                  backend,
+                  getCachedThumbUrl: (id) => cache.getThumbnail(id)?.dataUrl ?? null,
+                  getLatestPhoto: (id) => allPhotosRef.current.find((p) => p.id === id) ?? null,
+                  onPhotoEnhanced: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+                });
+                const label = INBOX_AUTO_LOOKS.find((l) => l.key === look)?.label ?? look;
+                if (count > 0) {
+                  showToast(
+                    `Auto-Polish: ${label}`,
+                    `Updating ${count} pending ${count === 1 ? "photo" : "photos"} in Review`,
+                    "success"
+                  );
+                }
+              }
             }}
             onToggleAutoEnhance={handleToggleAutoEnhance}
             onTogglePreferCr3={handleTogglePreferCr3}

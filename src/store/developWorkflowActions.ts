@@ -184,17 +184,21 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     if (!current || (!srcHist && !srcRgba)) return;
 
     const existing = autoEnhanceSessionRef.current;
-    const baselineEdits =
+    const rawBaseline =
       existing && existing.photoId === current.id
         ? existing.baselineEdits
         : normalizeEditSettings(current.edits);
+    // Clear Inbox B&W override when switching to a color Auto-Enhance style in Develop
+    const baselineEdits = rawBaseline.bwEnabled
+      ? { ...rawBaseline, bwEnabled: false }
+      : rawBaseline;
 
     const fallbackHist = srcHist ?? {
       r: new Uint32Array(256), g: new Uint32Array(256), b: new Uint32Array(256),
       luma: new Uint32Array(256), maxCount: 1, pixelCount: 0,
     };
     const result = computeAutoEnhanceWithScene(fallbackHist, baselineEdits, null, srcRgba, style);
-    const targetEdits = normalizeEditSettings(result.edits);
+    const targetEdits = normalizeEditSettings({ ...result.edits, bwEnabled: false });
     const amount = preserveAmount && existing && existing.photoId === current.id ? existing.amount : 100;
     const appliedEdits =
       amount === 100
@@ -219,10 +223,10 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     autoEnhanceStyleRef.current = style;
     setAutoEnhanceStyleState(style);
     const current = getLivePhoto();
+    if (!current) return;
     const existing = autoEnhanceSessionRef.current;
-    if (current && existing && existing.photoId === current.id) {
-      runAutoEnhanceForStyle(style, true);
-    }
+    // Always apply the selected style immediately (even when entering Edit directly from Review!)
+    runAutoEnhanceForStyle(style, Boolean(existing && existing.photoId === current.id));
   };
 
   const setAutoEnhanceAmount = (rawAmount: number, commit = false) => {

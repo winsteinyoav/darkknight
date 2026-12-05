@@ -6,14 +6,20 @@ import { buildChronologicalTriageQueue, filterTriageItems } from "../engine/tria
 import {
   InboxAutoLook,
   applyInboxAutoLook,
-  getPreferredAutoLook,
+  getAppliedAutoLook,
   hasToneOrColorEdits,
   toggleInboxAutoLevel,
   togglePhotoAutoEnhance,
+  usePreferredAutoLook,
   useTriageAutoEnhanceStatus,
 } from "../services/triageAutoEnhance";
 import { forgetDiscardedPhoto, rememberDiscardedPhoto } from "../services/discardMemory";
-import { enqueueApprovedPhoto, removeOutboxItem, useOutbox } from "../services/outboxStore";
+import {
+  enqueueApprovedPhoto,
+  reconcileOutboxPhotoEdits,
+  removeOutboxItem,
+  useOutbox,
+} from "../services/outboxStore";
 import { usePipelineConfig } from "../services/pipelineConfig";
 import { reclaimProcessedPhotoCache } from "../services/backend/browserCacheHygiene";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
@@ -70,7 +76,7 @@ export const InboxView: React.FC = () => {
   const pendingRawPurgeRef = useRef<Set<string>>(new Set());
   const restoredSelectionRef = useRef(false);
   const [lookByPhotoId, setLookByPhotoId] = useState<Record<string, InboxAutoLook>>({});
-  const [defaultLook, setDefaultLook] = useState<InboxAutoLook>(() => getPreferredAutoLook());
+  const defaultLook = usePreferredAutoLook();
   const lastScannedKeyRef = useRef<string>("");
   const scanSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
@@ -213,7 +219,10 @@ export const InboxView: React.FC = () => {
     backend,
     cache,
     ensurePreview,
-    onPhotoEnhanced: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+    onPhotoEnhanced: (updated) => {
+      bridgeRef.current.patchLocalPhoto(updated);
+      if (updated.flag === "pick") reconcileOutboxPhotoEdits(updated);
+    },
   });
 
   const scheduleUndoPill = useCallback(
@@ -411,6 +420,8 @@ export const InboxView: React.FC = () => {
       } else if (outcome === "reset") {
         setLookByPhotoId((prev) => { const n = { ...prev }; delete n[activePhoto.id]; return n; });
         showToast("Original restored", activePhoto.fileName, "info");
+      } else {
+        showToast("Still loading photo", "Wait a moment for the preview, then tap again.", "info");
       }
     });
   }, [activePhoto, backend, bridgeRef, cache, defaultLook, runWithBusy, showToast]);
@@ -421,14 +432,18 @@ export const InboxView: React.FC = () => {
       const applied = await applyInboxAutoLook({
         photo: activePhoto, look, backend,
         cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
-        onUpdated: (u) => bridgeRef.current.patchLocalPhoto(u),
+        onUpdated: (u) => {
+          bridgeRef.current.patchLocalPhoto(u);
+          if (u.flag === "pick") reconcileOutboxPhotoEdits(u);
+        },
       });
       if (applied && mountedRef.current) {
-        setDefaultLook(look);
         setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: look }));
+      } else if (!applied && mountedRef.current) {
+        showToast("Still loading photo", "Wait a moment for the preview, then tap the look again.", "info");
       }
     });
-  }, [activePhoto, backend, bridgeRef, cache, runWithBusy]);
+  }, [activePhoto, backend, bridgeRef, cache, runWithBusy, showToast]);
 
   const handleAutoLevel = useCallback(async () => {
     if (!activePhoto) return;
@@ -489,9 +504,8 @@ export const InboxView: React.FC = () => {
   const isActiveBestPick = Boolean(isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId);
   const isActiveAutoEnhanced = activePhoto ? hasToneOrColorEdits(activePhoto.edits) : false;
   const activeLook: InboxAutoLook | null = activePhoto
-    ? activePhoto.edits.bwEnabled
-      ? "bw"
-      : lookByPhotoId[activePhoto.id] ?? (isActiveAutoEnhanced ? defaultLook : null)
+    ? getAppliedAutoLook(activePhoto) ??
+      (isActiveAutoEnhanced ? lookByPhotoId[activePhoto.id] ?? null : null)
     : null;
   const progressPct = stats.totalItems > 0 ? Math.round((stats.reviewedItems / stats.totalItems) * 100) : 0;
 

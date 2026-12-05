@@ -8,6 +8,7 @@ export interface SafeImageProps {
   fallbackSrc?: string | null;
   alt: string;
   className?: string;
+  style?: React.CSSProperties;
   draggable?: boolean;
   "data-testid"?: string;
   onError?: (failedUrl: string) => void;
@@ -19,6 +20,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   fallbackSrc,
   alt,
   className,
+  style,
   draggable,
   "data-testid": testId,
   onError,
@@ -77,6 +79,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       src={activeSrc}
       alt={alt}
       className={className}
+      style={style}
       draggable={draggable}
       data-testid={testId}
       onLoad={(e) => {

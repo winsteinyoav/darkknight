@@ -12,7 +12,7 @@ import {
   Sparkles,
   Undo2,
 } from "lucide-react";
-import type { PhotoRecord } from "../types/darkknight";
+import type { EditSettings, PhotoRecord } from "../types/darkknight";
 import type { OutboxItem } from "../types/pipeline";
 import { useCatalog, useMediaCache, useUi } from "../store/useDarkKnightStore";
 import { usePhotoThumbnail } from "../services/mediaCache";
@@ -41,6 +41,21 @@ interface OutboxPhotoCardProps {
   onUndo: (photo: PhotoRecord) => void;
   onRetry: (photo: PhotoRecord) => void;
   onRestoreApprove: (photo: PhotoRecord) => void;
+}
+
+function buildOutboxThumbFilter(edits: EditSettings): string | undefined {
+  const parts: string[] = [];
+  if (edits.bwEnabled) parts.push("grayscale(1)");
+  const expBright = Math.max(0.55, Math.min(1.6, Math.pow(2, edits.exposure * 0.45)));
+  if (Math.abs(expBright - 1) > 0.02) parts.push(`brightness(${expBright.toFixed(2)})`);
+  const conScale = Math.max(0.65, Math.min(1.55, 1 + (edits.contrast + (edits.curveLights - edits.curveDarks) * 0.35) / 140));
+  if (Math.abs(conScale - 1) > 0.02) parts.push(`contrast(${conScale.toFixed(2)})`);
+  if (!edits.bwEnabled) {
+    const satScale = Math.max(0.2, Math.min(1.75, 1 + (edits.vibrance * 0.55 + edits.saturation) / 100));
+    if (Math.abs(satScale - 1) > 0.03) parts.push(`saturate(${satScale.toFixed(2)})`);
+    if (edits.splitHighlightSat >= 10 && edits.temperature >= 6) parts.push("sepia(0.14)");
+  }
+  return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
 const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
@@ -104,6 +119,7 @@ const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
           src={thumb?.dataUrl}
           alt={photo.fileName}
           className="outbox-card-img"
+          style={{ filter: buildOutboxThumbFilter(photo.edits) }}
           draggable={false}
           renderFallback={() => <div className="outbox-card-fallback" />}
         />

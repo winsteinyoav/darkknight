@@ -6,6 +6,7 @@ import {
   areEditsEqual, createDefaultEditSettings, hasEdits, normalizeEditSettings,
 } from "../types/darkknight";
 import { AutoStyle } from "../engine/sceneAutoEnhance";
+import { getPreferredAutoLook } from "../services/triageAutoEnhance";
 import {
   PhotoHistory, canRedoHistory, canUndoHistory, createInitialHistory, pushHistory,
 } from "../engine/historyStack";
@@ -48,7 +49,10 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [presetAmount, setPresetAmountState] = useState<number>(100);
   const [lastAutoEnhanceScene, setLastAutoEnhanceScene] = useState<AutoEnhanceSceneInfo | null>(null);
   const [autoEnhanceAmount, setAutoEnhanceAmountState] = useState<number>(100);
-  const [autoEnhanceStyle, setAutoEnhanceStyleState] = useState<AutoStyle>("balanced");
+  const [autoEnhanceStyle, setAutoEnhanceStyleState] = useState<AutoStyle>(() => {
+    const pref = getPreferredAutoLook();
+    return pref === "bw" ? "balanced" : pref;
+  });
 
   const activeEditsRef = useRef<ActiveEditsEntry | null>(activeEditsState);
   activeEditsRef.current = activeEditsState;

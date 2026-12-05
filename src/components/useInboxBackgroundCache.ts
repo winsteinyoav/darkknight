@@ -93,17 +93,17 @@ export function useInboxBackgroundCache(params: {
     return () => window.clearTimeout(timer);
   }, [activeItemIdx, clampedPhotoIdx, visibleItems, ensurePreview]);
 
-  // Active-first, never-aborting background Auto-Polish
+  // Active-first, never-aborting background Auto-Polish (also re-triggers when WASM upgrades a RAW placeholder)
   useEffect(() => {
     if (!catalogIdsKey || !autoEnhanceOnIngest) return;
-    const priorityIds: string[] = [];
-    if (activePhotoId) priorityIds.push(activePhotoId);
-    const start = Math.max(0, activeItemIdx);
-    for (let i = start; i < Math.min(visibleItems.length, start + 5); i += 1) {
-      for (const pid of visibleItems[i].photoIds) priorityIds.push(pid);
-    }
-    const timer = window.setTimeout(() => {
+    const runPass = () => {
       if (!mountedRef.current) return;
+      const priorityIds: string[] = [];
+      if (activePhotoId) priorityIds.push(activePhotoId);
+      const start = Math.max(0, activeItemIdx);
+      for (let i = start; i < Math.min(visibleItems.length, start + 5); i += 1) {
+        for (const pid of visibleItems[i].photoIds) priorityIds.push(pid);
+      }
       enqueuePreFiltrationAutoEnhance({
         photos: allPhotosRef.current,
         priorityPhotoIds: priorityIds,
@@ -113,7 +113,13 @@ export function useInboxBackgroundCache(params: {
         onPhotoEnhanced: (updated) => onEnhancedRef.current(updated),
         signal: abortRef.current?.signal,
       });
-    }, 100);
-    return () => window.clearTimeout(timer);
+    };
+    const timer = window.setTimeout(runPass, 100);
+    const onWasmReady = () => runPass();
+    window.addEventListener("dk-wasm-preview-ready", onWasmReady);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("dk-wasm-preview-ready", onWasmReady);
+    };
   }, [catalogIdsKey, autoEnhanceOnIngest, activePhotoId, activeItemIdx, visibleItems, allPhotosRef, backend, cache]);
 }

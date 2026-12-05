@@ -312,9 +312,16 @@ export async function decodeDataUrlToSmallRgba(
   maxDim = 36
 ): Promise<{ rgba: Uint8ClampedArray; width: number; height: number } | null> {
   if (typeof document === "undefined" || typeof Image === "undefined" || isJsdomEnv() || !dataUrl) return null;
+  // Never analyze temporary grey SVG placeholders emitted while WASM RAW decode is still running
+  if (/^data:image\/svg\+xml/i.test(dataUrl.trim())) return null;
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
+      // Required for Tauri Desktop `http://asset.localhost/...` and `asset://localhost/...` URLs
+      // so ctx.getImageData() does not throw SecurityError on cross-origin cached thumbnails!
+      if (!/^(data:|blob:)/i.test(dataUrl.trim())) {
+        el.crossOrigin = "anonymous";
+      }
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error("decode failed"));
       el.src = dataUrl;
