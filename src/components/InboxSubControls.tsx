@@ -218,7 +218,7 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
   onOpenEdit,
 }) => (
   <div
-    className="inbox-action-dock is-clean-tinder"
+    className="inbox-action-dock is-clean-swipe-dock"
     data-testid="inbox-action-dock"
     role="toolbar"
     aria-label="Triage Actions"

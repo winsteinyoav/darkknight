@@ -243,7 +243,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 data-testid="nav-inbox"
                 className={`module-tab ${activeModule === "inbox" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("inbox")}
-                title="Tinder Review Deck (I)"
+                title="Swipe Review (I)"
               >
                 <span>Review</span>
                 {pendingReviewCount > 0 && (

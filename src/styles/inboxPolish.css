@@ -125,7 +125,7 @@
   }
 }
 
-/* --- Tinder-style Mobile Swipe Stamps (KEEP / DISCARD) & Edge-Tap Browse Hints --- */
+/* --- Mobile Swipe Review Stamps (KEEP / DISCARD) & Edge-Tap Browse Hints --- */
 .inbox-swipe-stamp {
   position: absolute;
   top: 22%;

@@ -56,8 +56,8 @@ const IMG_NIGHT_CHECK = makePngBuffer(24, 16, (x, y) => {
   return [255 - Math.round((x / 23) * 255), bright, 220];
 });
 
-test.describe("v0.70.0 Photo Pipeline Gate, Clean Tinder Deck & Swipe-to-Deliver Outbox", () => {
-  test("Desktop 1280x800: Mandatory 2-step Gate -> Sample Sandbox -> Tinder Approve/Undo -> Outbox -> Edit Done -> Real Pipeline", async ({
+test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver Outbox", () => {
+  test("Desktop 1280x800: Mandatory 2-step Gate -> Sample Sandbox -> Swipe Approve/Undo -> Outbox -> Edit Done -> Real Pipeline", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -110,9 +110,17 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Tinder Deck & Swipe-to-Deliver
     await page.getByTestId("btn-edit-done").click();
     await expect(page.getByTestId("outbox-view")).toBeVisible();
 
-    // 7. Exit sandbox -> complete mandatory 2-step real Pipeline setup
+    // 7. Interactive 3-stage Pipeline Rail + Maintenance drawer + Exit sandbox -> Real Pipeline
     await page.getByTestId("nav-pipeline").click();
     await expect(page.getByTestId("pipeline-view")).toBeVisible();
+    await expect(page.getByTestId("pipeline-panel-sources")).toBeVisible();
+    await page.getByTestId("pipeline-stage-polish").click();
+    await expect(page.getByTestId("pipeline-panel-polish")).toBeVisible();
+    await page.getByTestId("pipeline-look-filmic").click();
+    await page.getByTestId("pipeline-stage-destination").click();
+    await expect(page.getByTestId("pipeline-panel-destination")).toBeVisible();
+    await page.getByTestId("btn-toggle-maintenance").click();
+    await expect(page.getByTestId("btn-reset-pipeline-memory")).toBeVisible();
     await page.getByTestId("btn-exit-sandbox").click();
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
 

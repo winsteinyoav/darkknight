@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  ArrowRight,
   Check,
   Cloud,
   CloudUpload,
@@ -7,9 +8,7 @@ import {
   HardDrive,
   Loader2,
   Share2,
-  Smartphone,
   Sparkles,
-  Trash2,
 } from "lucide-react";
 import type {
   PipelineDestinationConfig,
@@ -19,26 +18,123 @@ import type {
 } from "../types/pipeline";
 import { INBOX_AUTO_LOOKS, InboxAutoLook } from "../services/triageAutoEnhance";
 
-export interface SourceStepSectionProps {
+const LOOK_DESCRIPTIONS: Record<InboxAutoLook, string> = {
+  balanced: "True-to-life color, recovered highlights, and clean contrast.",
+  natural: "Subtle tonal lift that preserves original camera rendering.",
+  vivid: "Richer saturation and punchier midtone contrast.",
+  filmic: "Soft highlight roll-off with warm cinema undertones.",
+  bw: "High-acutance monochrome with deep obsidian shadows.",
+};
+
+interface GoogleAccountRowProps {
+  isDesktop: boolean;
+  connected: boolean;
+  googleClientId: string;
+  authBusy: boolean;
+  onChangeClientId: (v: string) => void;
+  onBlurClientId: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
+}
+
+const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
+  isDesktop,
+  connected,
+  googleClientId,
+  authBusy,
+  onChangeClientId,
+  onBlurClientId,
+  onSignIn,
+  onSignOut,
+}) => (
+  <div className="pipeline-subpanel pipeline-auth-panel">
+    <div className="pipeline-account-row">
+      <div className="pipeline-account-meta">
+        <strong>Google Account</strong>
+        <span className={`pipeline-account-status ${connected ? "is-ok" : "is-warn"}`}>
+          <span className="status-dot" aria-hidden="true" />
+          {connected ? "Connected · 60m session" : "Sign-in required for cloud sync"}
+        </span>
+      </div>
+      <div className="pipeline-account-actions">
+        <button
+          type="button"
+          className={connected ? "dk-btn dk-btn-secondary" : "dk-btn dk-btn-accent-outline"}
+          data-testid="btn-pipeline-google-signin"
+          disabled={authBusy}
+          onClick={onSignIn}
+        >
+          {authBusy ? <Loader2 size={13} className="spin" /> : <Cloud size={13} />}
+          <span>{connected ? "Refresh" : "Sign in"}</span>
+        </button>
+        {!isDesktop && connected && (
+          <button type="button" className="pipeline-text-btn" onClick={onSignOut}>
+            Sign out
+          </button>
+        )}
+      </div>
+    </div>
+
+    {!isDesktop && (
+      <details className="pipeline-disclosure" open={!googleClientId.trim() && !connected}>
+        <summary>
+          <span>OAuth Web Client ID</span>
+          <span className="disclosure-hint">
+            {googleClientId.trim() ? "Configured" : "Required on web"}
+          </span>
+        </summary>
+        <div className="pipeline-disclosure-body">
+          <input
+            type="text"
+            className="dk-input"
+            data-testid="input-pipeline-google-client-id"
+            value={googleClientId}
+            onChange={(e) => onChangeClientId(e.target.value)}
+            onBlur={onBlurClientId}
+            placeholder="123456789-xxxx.apps.googleusercontent.com"
+          />
+        </div>
+      </details>
+    )}
+  </div>
+);
+
+export interface SourcesStageProps {
   isDesktop: boolean;
   draftSources: PipelineSourceConfig[];
   enabledKinds: Set<PipelineSourceKind>;
   driveFolderName: string;
   vaultFolderFallback: string | null | undefined;
+  googleConnected: boolean;
+  googleClientId: string;
+  authBusy: boolean;
   onToggleSource: (kind: PipelineSourceKind) => void;
   onChangeDriveFolderName: (v: string) => void;
+  onBlurDriveFolderName: () => void;
   onPickDesktopFolder: (target: "source_drive" | "source_local") => void;
+  onChangeClientId: (v: string) => void;
+  onBlurClientId: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
-export const PipelineSourcesSection: React.FC<SourceStepSectionProps> = ({
+export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
   isDesktop,
   draftSources,
   enabledKinds,
   driveFolderName,
   vaultFolderFallback,
+  googleConnected,
+  googleClientId,
+  authBusy,
   onToggleSource,
   onChangeDriveFolderName,
+  onBlurDriveFolderName,
   onPickDesktopFolder,
+  onChangeClientId,
+  onBlurClientId,
+  onSignIn,
+  onSignOut,
 }) => {
   const sourceCards: Array<{
     kind: PipelineSourceKind;
@@ -49,32 +145,38 @@ export const PipelineSourcesSection: React.FC<SourceStepSectionProps> = ({
   }> = [
     {
       kind: "google_drive",
-      title: "image.canon / Google Drive",
-      desc: "Auto-pulls new 14-bit .CR3 RAWs straight from your camera vault. Always prefers .CR3 over JPEG.",
-      badge: "Prefers .CR3",
-      icon: <HardDrive size={18} />,
+      title: "image.canon / Drive",
+      desc: "Auto-pulls new 14-bit .CR3 RAWs from Google Drive.",
+      badge: ".CR3 First",
+      icon: <HardDrive size={17} />,
     },
     {
       kind: isDesktop ? "local_folder" : "device_picker",
-      title: isDesktop ? "Local Folder / SD Card" : "iPhone / Device Photos",
+      title: isDesktop ? "Local Folder / SD" : "iPhone / Device Photos",
       desc: isDesktop
-        ? "Pull Canon .CR3, DNG, HEIC, or JPEG folders from disk or memory card."
-        : "Pull photos, .CR3 RAWs, or HEICs from your iPhone Photos or Files app in 1 tap.",
-      badge: "Instant Offline",
-      icon: <FolderOpen size={18} />,
+        ? "Import .CR3, DNG, HEIC, or JPEG folders from disk."
+        : "Pick photos or .CR3 RAWs from Photos or Files.",
+      badge: "Offline",
+      icon: <FolderOpen size={17} />,
     },
     {
       kind: "google_photos",
-      title: "Google Photos Picker",
-      desc: "Pick shots from Google Photos — auto-upgraded to .CR3 when matched in your Drive Vault.",
-      badge: "Auto .CR3 Match",
-      icon: <Cloud size={18} />,
+      title: "Google Photos",
+      desc: "Pick cloud shots; upgrades to Drive .CR3 if matched.",
+      badge: ".CR3 Match",
+      icon: <Cloud size={17} />,
     },
   ];
 
+  const needsGoogle = enabledKinds.has("google_drive") || enabledKinds.has("google_photos");
+
   return (
-    <div className="pipeline-section">
-      <h2 className="pipeline-section-title">1. Sources (Select 1 or more)</h2>
+    <div className="pipeline-stage-panel" data-testid="pipeline-panel-sources">
+      <div className="pipeline-panel-head">
+        <h2>Photo Sources</h2>
+        <p>Select one or more inputs. Originals are never modified.</p>
+      </div>
+
       <div className="pipeline-cards-grid">
         {sourceCards.map((card) => {
           const active = enabledKinds.has(card.kind);
@@ -86,38 +188,44 @@ export const PipelineSourcesSection: React.FC<SourceStepSectionProps> = ({
               className={`pipeline-choice-card ${active ? "is-selected" : ""}`}
               onClick={() => onToggleSource(card.kind)}
             >
-              <div className="pipeline-card-top">
-                <span className="pipeline-card-icon">{card.icon}</span>
-                <span className="pipeline-card-badge">{card.badge}</span>
-                <span className={`pipeline-check ${active ? "is-on" : ""}`}>
-                  {active && <Check size={12} />}
+              <span className="pipeline-card-icon-well">{card.icon}</span>
+              <span className="pipeline-card-copy">
+                <span className="pipeline-card-title-row">
+                  <strong>{card.title}</strong>
+                  <span className="pipeline-card-badge">{card.badge}</span>
                 </span>
-              </div>
-              <h3>{card.title}</h3>
-              <p>{card.desc}</p>
+                <span className="pipeline-card-desc">{card.desc}</span>
+              </span>
+              <span className={`pipeline-check is-multi ${active ? "is-on" : ""}`}>
+                {active && <Check size={12} />}
+              </span>
             </button>
           );
         })}
       </div>
 
+      {enabledKinds.size === 0 && (
+        <p className="pipeline-inline-warn">Enable at least one photo source to sync.</p>
+      )}
+
       {enabledKinds.has("google_drive") && (
-        <div className="pipeline-subconfig">
+        <div className="pipeline-subpanel">
           {isDesktop ? (
-            <div className="pipeline-inline-row">
-              <span className="pipeline-field-label">
-                Drive Vault Folder:{" "}
+            <div className="pipeline-setting-row">
+              <div className="pipeline-setting-meta">
+                <strong>Drive Vault Folder</strong>
                 <code>
                   {draftSources.find((s) => s.kind === "google_drive")?.localPath ||
                     vaultFolderFallback ||
-                    "Not picked yet"}
+                    "Not selected yet"}
                 </code>
-              </span>
+              </div>
               <button
                 type="button"
                 className="dk-btn dk-btn-secondary"
                 onClick={() => onPickDesktopFolder("source_drive")}
               >
-                Choose Folder
+                Choose…
               </button>
             </div>
           ) : (
@@ -129,6 +237,7 @@ export const PipelineSourcesSection: React.FC<SourceStepSectionProps> = ({
                 data-testid="input-pipeline-drive-folder"
                 value={driveFolderName}
                 onChange={(e) => onChangeDriveFolderName(e.target.value)}
+                onBlur={onBlurDriveFolderName}
                 placeholder="image.canon"
               />
             </label>
@@ -137,15 +246,15 @@ export const PipelineSourcesSection: React.FC<SourceStepSectionProps> = ({
       )}
 
       {isDesktop && enabledKinds.has("local_folder") && (
-        <div className="pipeline-subconfig">
-          <div className="pipeline-inline-row">
-            <span className="pipeline-field-label">
-              Local Folder:{" "}
+        <div className="pipeline-subpanel">
+          <div className="pipeline-setting-row">
+            <div className="pipeline-setting-meta">
+              <strong>Local Source Folder</strong>
               <code>
                 {draftSources.find((s) => s.kind === "local_folder")?.localPath ||
-                  "Choose a folder"}
+                  "Not selected yet"}
               </code>
-            </span>
+            </div>
             <button
               type="button"
               className="dk-btn dk-btn-secondary"
@@ -156,28 +265,152 @@ export const PipelineSourcesSection: React.FC<SourceStepSectionProps> = ({
           </div>
         </div>
       )}
+
+      {needsGoogle && (
+        <PipelineGoogleAccountRow
+          isDesktop={isDesktop}
+          connected={googleConnected}
+          googleClientId={googleClientId}
+          authBusy={authBusy}
+          onChangeClientId={onChangeClientId}
+          onBlurClientId={onBlurClientId}
+          onSignIn={onSignIn}
+          onSignOut={onSignOut}
+        />
+      )}
     </div>
   );
 };
 
-export interface DestinationStepSectionProps {
+export interface AutoPolishStageProps {
+  defaultLook: InboxAutoLook;
+  autoEnhanceOnIngest: boolean;
+  preferCr3: boolean;
+  pendingCount: number;
+  onChangeDefaultLook: (look: InboxAutoLook) => void;
+  onToggleAutoEnhance: (enabled: boolean) => void;
+  onTogglePreferCr3: (enabled: boolean) => void;
+  onOpenReview: () => void;
+}
+
+export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
+  defaultLook,
+  autoEnhanceOnIngest,
+  preferCr3,
+  pendingCount,
+  onChangeDefaultLook,
+  onToggleAutoEnhance,
+  onTogglePreferCr3,
+  onOpenReview,
+}) => (
+  <div className="pipeline-stage-panel" data-testid="pipeline-panel-polish">
+    <div className="pipeline-panel-head">
+      <h2>Auto-Polish &amp; Review</h2>
+      <p>Applied automatically before each shot enters Swipe Review.</p>
+    </div>
+
+    <div className="pipeline-subpanel">
+      <div className="pipeline-subhead">
+        <Sparkles size={13} />
+        <span>Default Auto-Enhance Look</span>
+      </div>
+      <div className="pipeline-look-segmented" role="radiogroup" aria-label="Default Auto-Enhance Look">
+        {INBOX_AUTO_LOOKS.map((l) => (
+          <button
+            key={l.key}
+            type="button"
+            role="radio"
+            aria-checked={defaultLook === l.key}
+            data-testid={`pipeline-look-${l.key}`}
+            className={`pipeline-seg-btn ${defaultLook === l.key ? "is-active" : ""}`}
+            onClick={() => onChangeDefaultLook(l.key)}
+          >
+            {l.label}
+          </button>
+        ))}
+      </div>
+      <p className="pipeline-look-desc">{LOOK_DESCRIPTIONS[defaultLook]}</p>
+    </div>
+
+    <div className="pipeline-subpanel pipeline-switches-list">
+      <label className="pipeline-switch-row">
+        <span className="pipeline-setting-meta">
+          <strong>Auto-enhance on ingest</strong>
+          <span>Pre-grade incoming photos so Swipe Review opens ready.</span>
+        </span>
+        <input
+          type="checkbox"
+          className="dk-pill-switch"
+          checked={autoEnhanceOnIngest}
+          onChange={(e) => onToggleAutoEnhance(e.target.checked)}
+        />
+      </label>
+      <label className="pipeline-switch-row">
+        <span className="pipeline-setting-meta">
+          <strong>Prefer 14-bit .CR3 over JPEG</strong>
+          <span>Use camera RAW automatically when RAW+JPEG pairs arrive.</span>
+        </span>
+        <input
+          type="checkbox"
+          className="dk-pill-switch"
+          checked={preferCr3}
+          onChange={(e) => onTogglePreferCr3(e.target.checked)}
+        />
+      </label>
+    </div>
+
+    {pendingCount > 0 && (
+      <div className="pipeline-review-shortcut">
+        <span>
+          <strong>{pendingCount}</strong> photo{pendingCount === 1 ? "" : "s"} waiting in Swipe Review
+        </span>
+        <button type="button" className="pipeline-link-cta" onClick={onOpenReview}>
+          <span>Open Review</span>
+          <ArrowRight size={13} />
+        </button>
+      </div>
+    )}
+  </div>
+);
+
+export interface DestinationStageProps {
   isDesktop: boolean;
   draftDest: PipelineDestinationConfig;
   cfProxyInput: string;
+  cfProxyError: string | null;
+  googleConnected: boolean;
+  googleClientId: string;
+  authBusy: boolean;
   onSelectDestKind: (kind: PipelineDestinationKind) => void;
   onUpdateDest: (patch: Partial<PipelineDestinationConfig>) => void;
+  onBlurAlbum: () => void;
   onChangeCfProxy: (v: string) => void;
+  onBlurCfProxy: () => void;
   onPickDestFolder: () => void;
+  onChangeClientId: (v: string) => void;
+  onBlurClientId: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
-export const PipelineDestinationSection: React.FC<DestinationStepSectionProps> = ({
+export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
   isDesktop,
   draftDest,
   cfProxyInput,
+  cfProxyError,
+  googleConnected,
+  googleClientId,
+  authBusy,
   onSelectDestKind,
   onUpdateDest,
+  onBlurAlbum,
   onChangeCfProxy,
+  onBlurCfProxy,
   onPickDestFolder,
+  onChangeClientId,
+  onBlurClientId,
+  onSignIn,
+  onSignOut,
 }) => {
   const destCards: Array<{
     kind: PipelineDestinationKind;
@@ -190,39 +423,43 @@ export const PipelineDestinationSection: React.FC<DestinationStepSectionProps> =
         {
           kind: "google_photos",
           title: "Google Photos",
-          desc: "Auto-enhanced full-res Ultra HDR JPEG delivered straight to your album.",
-          badge: "Cloud Auto-Send",
-          icon: <CloudUpload size={18} />,
+          desc: "Auto-deliver full-res Ultra HDR JPEGs to your album.",
+          badge: "Cloud",
+          icon: <CloudUpload size={17} />,
         },
         {
           kind: "local_folder",
           title: "Local Export Folder",
-          desc: "Silent full-res export into a chosen folder on disk whenever you swipe Right.",
-          badge: "Local Disk",
-          icon: <FolderOpen size={18} />,
+          desc: "Silently export full-res copies when you approve a shot.",
+          badge: "Disk",
+          icon: <FolderOpen size={17} />,
         },
       ]
     : [
         {
           kind: "mobile_share",
-          title: "Save to iPhone / Device Photos",
-          desc: "Pre-renders every Right-Swipe in background so 1 tap saves all approved shots to Camera Roll.",
+          title: "Save to Device Photos",
+          desc: "Pre-renders approved shots for 1-tap Camera Roll save.",
           badge: "Zero Setup",
-          icon: <Share2 size={18} />,
+          icon: <Share2 size={17} />,
         },
         {
           kind: "google_photos",
           title: "Google Photos",
-          desc: "Auto-uploads approved full-res JPEGs via your $0 Cloudflare Worker directly to your album.",
-          badge: "Cloud Auto-Send",
-          icon: <CloudUpload size={18} />,
+          desc: "Auto-upload approved full-res JPEGs straight to your album.",
+          badge: "Cloud",
+          icon: <CloudUpload size={17} />,
         },
       ];
 
   return (
-    <div className="pipeline-section">
-      <h2 className="pipeline-section-title">2. Destination (Where approved shots go)</h2>
-      <div className="pipeline-cards-grid">
+    <div className="pipeline-stage-panel" data-testid="pipeline-panel-destination">
+      <div className="pipeline-panel-head">
+        <h2>Approved Destination</h2>
+        <p>Where shots flow the moment you swipe right to approve.</p>
+      </div>
+
+      <div className="pipeline-cards-grid is-two-col">
         {destCards.map((card) => {
           const active = draftDest.kind === card.kind;
           return (
@@ -233,23 +470,25 @@ export const PipelineDestinationSection: React.FC<DestinationStepSectionProps> =
               className={`pipeline-choice-card ${active ? "is-selected" : ""}`}
               onClick={() => onSelectDestKind(card.kind)}
             >
-              <div className="pipeline-card-top">
-                <span className="pipeline-card-icon">{card.icon}</span>
-                <span className="pipeline-card-badge">{card.badge}</span>
-                <span className={`pipeline-check ${active ? "is-on" : ""}`}>
-                  {active && <Check size={12} />}
+              <span className="pipeline-card-icon-well">{card.icon}</span>
+              <span className="pipeline-card-copy">
+                <span className="pipeline-card-title-row">
+                  <strong>{card.title}</strong>
+                  <span className="pipeline-card-badge">{card.badge}</span>
                 </span>
-              </div>
-              <h3>{card.title}</h3>
-              <p>{card.desc}</p>
+                <span className="pipeline-card-desc">{card.desc}</span>
+              </span>
+              <span className={`pipeline-check is-radio ${active ? "is-on" : ""}`}>
+                {active && <span className="radio-dot" />}
+              </span>
             </button>
           );
         })}
       </div>
 
-      <div className="pipeline-subconfig">
+      <div className="pipeline-subpanel">
         {draftDest.kind === "google_photos" && (
-          <div className="pipeline-fields-grid">
+          <>
             <label className="pipeline-field">
               <span>Target Album Name (optional)</span>
               <input
@@ -258,268 +497,87 @@ export const PipelineDestinationSection: React.FC<DestinationStepSectionProps> =
                 data-testid="input-pipeline-album"
                 value={draftDest.albumTitle ?? ""}
                 onChange={(e) => onUpdateDest({ albumTitle: e.target.value })}
+                onBlur={onBlurAlbum}
                 placeholder="DarkKnight"
               />
             </label>
             {!isDesktop && (
-              <label className="pipeline-field">
-                <span>Cloudflare Worker URL ($0 CORS proxy)</span>
-                <input
-                  type="url"
-                  className="dk-input"
-                  data-testid="input-pipeline-cf-proxy"
-                  value={cfProxyInput}
-                  onChange={(e) => onChangeCfProxy(e.target.value)}
-                  placeholder="https://darkknight-proxy.your-name.workers.dev"
-                />
-              </label>
+              <details className="pipeline-disclosure" open={!cfProxyInput.trim() || Boolean(cfProxyError)}>
+                <summary>
+                  <span>Upload Proxy URL</span>
+                  <span className="disclosure-hint">
+                    {cfProxyInput.trim() ? "Configured" : "Required on web"}
+                  </span>
+                </summary>
+                <div className="pipeline-disclosure-body">
+                  <input
+                    type="url"
+                    className="dk-input"
+                    data-testid="input-pipeline-cf-proxy"
+                    value={cfProxyInput}
+                    onChange={(e) => onChangeCfProxy(e.target.value)}
+                    onBlur={onBlurCfProxy}
+                    placeholder="https://darkknight-proxy.your-name.workers.dev"
+                  />
+                  {cfProxyError ? (
+                    <span className="pipeline-field-error">{cfProxyError}</span>
+                  ) : (
+                    <span className="pipeline-field-hint">
+                      Your stateless Cloudflare Worker for direct Google Photos uploads.
+                    </span>
+                  )}
+                </div>
+              </details>
             )}
-          </div>
+          </>
         )}
 
         {isDesktop && draftDest.kind === "local_folder" && (
-          <div className="pipeline-inline-row">
-            <span className="pipeline-field-label">
-              Export Folder: <code>{draftDest.outputDir || "Choose export folder"}</code>
-            </span>
-            <button
-              type="button"
-              className="dk-btn dk-btn-secondary"
-              onClick={onPickDestFolder}
-            >
-              Choose Folder…
+          <div className="pipeline-setting-row">
+            <div className="pipeline-setting-meta">
+              <strong>Export Folder</strong>
+              <code>{draftDest.outputDir || "Choose export folder"}</code>
+            </div>
+            <button type="button" className="dk-btn dk-btn-secondary" onClick={onPickDestFolder}>
+              Choose…
             </button>
           </div>
         )}
 
-        <label className="pipeline-toggle-row">
+        <label className="pipeline-switch-row">
+          <span className="pipeline-setting-meta">
+            <strong>
+              {draftDest.kind === "mobile_share"
+                ? "Background pre-render"
+                : "Auto-deliver after 5s Undo window"}
+            </strong>
+            <span>
+              {draftDest.kind === "mobile_share"
+                ? "Prepare approved shots immediately for 1-tap Camera Roll save."
+                : "Send automatically once the brief undo grace timer finishes."}
+            </span>
+          </span>
           <input
             type="checkbox"
+            className="dk-pill-switch"
             checked={draftDest.autoDeliverOnApprove}
             onChange={(e) => onUpdateDest({ autoDeliverOnApprove: e.target.checked })}
           />
-          <span>
-            {draftDest.kind === "mobile_share"
-              ? "Auto-render approved photos in background (instant 1-tap Save)"
-              : "Auto-send approved photos after 4-second Undo grace period"}
-          </span>
         </label>
       </div>
-    </div>
-  );
-};
 
-export interface PipelineGoogleAuthBoxProps {
-  isDesktop: boolean;
-  connected: boolean;
-  googleClientId: string;
-  authBusy: boolean;
-  onChangeClientId: (v: string) => void;
-  onSignIn: () => void;
-  onSignOut: () => void;
-}
-
-export const PipelineGoogleAuthBox: React.FC<PipelineGoogleAuthBoxProps> = ({
-  isDesktop,
-  connected,
-  googleClientId,
-  authBusy,
-  onChangeClientId,
-  onSignIn,
-  onSignOut,
-}) => (
-  <div className="pipeline-subconfig pipeline-auth-box">
-    <div className="pipeline-auth-head">
-      <strong>Google Sign-In (1-Tap GIS · Zero Server Secrets)</strong>
-      <span className={`pipeline-auth-pill ${connected ? "is-ok" : ""}`}>
-        {connected ? "Connected" : "Not signed in"}
-      </span>
-    </div>
-    {!isDesktop && (
-      <label className="pipeline-field">
-        <span>Google OAuth Web Client ID</span>
-        <input
-          type="text"
-          className="dk-input"
-          data-testid="input-pipeline-google-client-id"
-          value={googleClientId}
-          onChange={(e) => onChangeClientId(e.target.value)}
-          placeholder="123456789-xxxx.apps.googleusercontent.com"
+      {draftDest.kind === "google_photos" && (
+        <PipelineGoogleAccountRow
+          isDesktop={isDesktop}
+          connected={googleConnected}
+          googleClientId={googleClientId}
+          authBusy={authBusy}
+          onChangeClientId={onChangeClientId}
+          onBlurClientId={onBlurClientId}
+          onSignIn={onSignIn}
+          onSignOut={onSignOut}
         />
-      </label>
-    )}
-    <div className="pipeline-inline-row">
-      <button
-        type="button"
-        className="dk-btn dk-btn-primary"
-        data-testid="btn-pipeline-google-signin"
-        disabled={authBusy}
-        onClick={onSignIn}
-      >
-        {authBusy ? <Loader2 size={14} className="spin" /> : <Cloud size={14} />}
-        <span>{connected ? "Refresh Google Sign-In" : "Sign in with Google"}</span>
-      </button>
-      {!isDesktop && connected && (
-        <button type="button" className="dk-btn dk-btn-secondary" onClick={onSignOut}>
-          Sign Out
-        </button>
       )}
     </div>
-  </div>
-);
-
-export interface PipelinePrefsSectionProps {
-  isDesktop: boolean;
-  defaultLook: InboxAutoLook;
-  ledgerCounts: { delivered: number; skipped: number };
-  queueCounts: { pending: number; total: number; demo: number };
-  cleaningQueue: boolean;
-  showInstallApp: boolean;
-  onChangeDefaultLook: (look: InboxAutoLook) => void;
-  onRemoveDemoPhotos: () => void;
-  onClearPendingQueue: () => void;
-  onClearAllQueue: () => void;
-  onResetMemory: () => void;
-  onInstallApp: () => void;
-}
-
-export const PipelinePrefsSection: React.FC<PipelinePrefsSectionProps> = ({
-  isDesktop,
-  defaultLook,
-  ledgerCounts,
-  queueCounts,
-  cleaningQueue,
-  showInstallApp,
-  onChangeDefaultLook,
-  onRemoveDemoPhotos,
-  onClearPendingQueue,
-  onClearAllQueue,
-  onResetMemory,
-  onInstallApp,
-}) => {
-  const [confirmMode, setConfirmMode] = React.useState<"pending" | "all" | null>(null);
-  return (
-  <div className="pipeline-section pipeline-prefs-row">
-    <div className="pipeline-subconfig">
-      <div className="pipeline-inline-row">
-        <span className="pipeline-field-label">
-          <Sparkles size={14} /> Default Auto-Enhance Look
-        </span>
-        <div className="pipeline-look-pills">
-          {INBOX_AUTO_LOOKS.map((l) => (
-            <button
-              key={l.key}
-              type="button"
-              className={`inbox-look-pill ${defaultLook === l.key ? "is-active" : ""}`}
-              onClick={() => onChangeDefaultLook(l.key)}
-            >
-              {l.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="pipeline-inline-row pipeline-memory-row">
-        <span className="pipeline-field-label">
-          Input Queue: <strong>{queueCounts.pending}</strong> unreviewed ·{" "}
-          <strong>{queueCounts.total}</strong> total
-          {queueCounts.demo > 0 ? ` (${queueCounts.demo} sample)` : ""} — originals never deleted
-        </span>
-        <div className="pipeline-look-pills">
-          {queueCounts.demo > 0 && (
-            <button
-              type="button"
-              className="dk-btn dk-btn-secondary"
-              data-testid="btn-cleanup-remove-demos"
-              disabled={cleaningQueue}
-              onClick={onRemoveDemoPhotos}
-            >
-              <Trash2 size={13} />
-              <span>Remove {queueCounts.demo} Sample</span>
-            </button>
-          )}
-          {queueCounts.pending > 0 && (
-            confirmMode === "pending" ? (
-              <button
-                type="button"
-                className="dk-btn dk-btn-primary"
-                data-testid="btn-cleanup-confirm-pending"
-                disabled={cleaningQueue}
-                onClick={() => {
-                  setConfirmMode(null);
-                  onClearPendingQueue();
-                }}
-              >
-                <span>Confirm Clear {queueCounts.pending}?</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="dk-btn dk-btn-secondary"
-                data-testid="btn-cleanup-clear-pending"
-                disabled={cleaningQueue}
-                onClick={() => setConfirmMode("pending")}
-              >
-                <Trash2 size={13} />
-                <span>Clear Unreviewed ({queueCounts.pending})</span>
-              </button>
-            )
-          )}
-          {queueCounts.total > 0 && (
-            confirmMode === "all" ? (
-              <button
-                type="button"
-                className="dk-btn dk-btn-primary"
-                data-testid="btn-cleanup-confirm-all"
-                disabled={cleaningQueue}
-                onClick={() => {
-                  setConfirmMode(null);
-                  onClearAllQueue();
-                }}
-              >
-                <span>Confirm Clear All {queueCounts.total}?</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="dk-btn dk-btn-secondary"
-                data-testid="btn-cleanup-clear-all"
-                disabled={cleaningQueue}
-                onClick={() => setConfirmMode("all")}
-              >
-                <Trash2 size={13} />
-                <span>Clear All ({queueCounts.total})</span>
-              </button>
-            )
-          )}
-        </div>
-      </div>
-
-      <div className="pipeline-inline-row pipeline-memory-row">
-        <span className="pipeline-field-label">
-          Processed Memory: <strong>{ledgerCounts.delivered}</strong> delivered ·{" "}
-          <strong>{ledgerCounts.skipped}</strong> skipped (never re-shown on sync)
-        </span>
-        <button
-          type="button"
-          className="dk-btn dk-btn-secondary"
-          data-testid="btn-reset-pipeline-memory"
-          onClick={onResetMemory}
-        >
-          <Trash2 size={13} />
-          <span>Reset</span>
-        </button>
-      </div>
-      {!isDesktop && showInstallApp && (
-        <div className="pipeline-inline-row">
-          <span className="pipeline-field-label">Install DarkKnight as an app on this device</span>
-          <button type="button" className="dk-btn dk-btn-secondary" onClick={onInstallApp}>
-            <Smartphone size={13} />
-            <span>Install App</span>
-          </button>
-        </div>
-      )}
-    </div>
-  </div>
   );
 };
