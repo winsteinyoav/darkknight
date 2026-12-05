@@ -1,0 +1,221 @@
+import type { PhotoRecord } from "../types/darkknight";
+import type { OutboxItem, PipelineDestinationKind } from "../types/pipeline";
+import { renderEditedBlob } from "../engine/blobExporter";
+import type { BackendService } from "./backend/types";
+import { deleteRawOriginalFromIdb } from "./backend/browserIdbCache";
+import { saveOutboxBlobToIdb } from "./backend/browserOutboxBlobs";
+import { getCloudflareProxyUrl, publishBlobViaCloudflareProxy } from "./cloudflareBridge";
+import { getValidGoogleAccessToken } from "./googleWebAuth";
+import { isSampleSandboxActive, loadPipelineConfig } from "./pipelineConfig";
+import { recordProcessedPhoto } from "./processedLedger";
+import { normalizeMediaStem } from "./rawPairDedupe";
+
+export interface OutboxWorkerContext {
+  backend: BackendService;
+  getPhoto: (id: string) => PhotoRecord | null;
+  isCatalogReady?: () => boolean;
+  isDesktop: boolean;
+  onNotify?: (title: string, detail?: string, tone?: "info" | "success" | "error") => void;
+}
+
+export async function renderBrowserEditedJpeg(
+  photo: PhotoRecord,
+  backend: BackendService,
+  quality: number
+): Promise<Blob> {
+  const prev = await backend.getPhotoPreview(photo.id);
+  if (!prev?.dataUrl || prev.dataUrl.startsWith("data:image/svg+xml")) {
+    throw new Error("Preview image unavailable for export");
+  }
+  const rendered = await renderEditedBlob(
+    prev.dataUrl,
+    photo.edits,
+    "jpeg",
+    Math.max(60, Math.min(100, quality || 92))
+  );
+  return rendered.blob;
+}
+
+export async function executeOutboxDelivery(
+  item: OutboxItem,
+  ctx: OutboxWorkerContext,
+  updateItem: (photoId: string, patch: Partial<OutboxItem>) => void,
+  isStillActive: (photoId: string) => boolean,
+  computeEditHash: (edits: unknown) => string
+): Promise<void> {
+  if (!isStillActive(item.photoId)) return;
+  const photo = ctx.getPhoto(item.photoId);
+  if (!photo) {
+    updateItem(item.photoId, { status: "failed", lastError: "Photo no longer in catalog" });
+    return;
+  }
+
+  const renderedHash = computeEditHash(photo.edits);
+  const cfg = loadPipelineConfig(ctx.isDesktop);
+  const destKind: PipelineDestinationKind = cfg.destination?.kind ?? item.destinationKind;
+  const destAlbum = cfg.destination?.albumTitle ?? "DarkKnight";
+  const destQuality = cfg.destination?.quality ?? 92;
+
+  // Sample sandbox mode: simulate instant clean delivery without touching cloud or disk
+  if (isSampleSandboxActive()) {
+    updateItem(item.photoId, { status: "rendering", attempts: item.attempts + 1, editHash: renderedHash });
+    await new Promise((r) => setTimeout(r, 250));
+    if (!isStillActive(item.photoId)) return;
+    updateItem(item.photoId, {
+      status: "delivered",
+      deliveredAt: new Date().toISOString(),
+      editHash: renderedHash,
+      lastError: null,
+    });
+    return;
+  }
+
+  updateItem(item.photoId, {
+    status: "rendering",
+    attempts: item.attempts + 1,
+    editHash: renderedHash,
+    lastError: null,
+  });
+
+  try {
+    if (ctx.isDesktop && destKind === "google_photos") {
+      if (typeof ctx.backend.publishPhotosToGooglePhotos !== "function") {
+        throw new Error("Google Photos publisher unavailable");
+      }
+      updateItem(item.photoId, { status: "uploading" });
+      const res = await ctx.backend.publishPhotosToGooglePhotos({
+        photoIds: [photo.id],
+        format: cfg.destination?.format ?? "ultraHdrJpeg",
+        quality: destQuality,
+        albumTitle: destAlbum,
+        writeXmpSidecars: cfg.destination?.writeXmpSidecar ?? true,
+        skipUnchanged: false,
+      });
+      if (!isStillActive(item.photoId)) return;
+      const first = res.items?.[0];
+      if (!first?.ok) {
+        throw new Error(first?.error || "Google Photos upload failed");
+      }
+      updateItem(item.photoId, {
+        status: "delivered",
+        deliveredAt: new Date().toISOString(),
+        editHash: renderedHash,
+        remoteMediaId: first.mediaItemId ?? null,
+        remoteUrl: first.productUrl ?? null,
+        lastError: null,
+      });
+      recordProcessedPhoto(photo, "delivered", {
+        destinationKind: "google_photos",
+        editHash: renderedHash,
+      });
+      return;
+    }
+
+    if (ctx.isDesktop && destKind === "local_folder") {
+      const outputDir = cfg.destination?.outputDir?.trim();
+      if (!outputDir) {
+        throw new Error("Pick a Local Export Folder in Pipeline settings first");
+      }
+      updateItem(item.photoId, { status: "uploading" });
+      const stem = normalizeMediaStem(photo.fileName) || photo.id.slice(0, 8);
+      const fmt = cfg.destination?.format ?? "ultraHdrJpeg";
+      const ext = fmt === "webp" ? "webp" : fmt === "hdrAvif" ? "avif" : "jpg";
+      const sep = outputDir.includes("\\") ? "\\" : "/";
+      const cleanDir = outputDir.replace(/[\\/]+$/, "");
+      const outPath = `${cleanDir}${sep}${stem}_edited.${ext}`;
+      const res = await ctx.backend.exportPhoto(photo.id, {
+        format: fmt,
+        quality: destQuality,
+        outputPath: outPath,
+        includeExif: true,
+      });
+      if (!isStillActive(item.photoId)) return;
+      updateItem(item.photoId, {
+        status: "delivered",
+        deliveredAt: new Date().toISOString(),
+        editHash: renderedHash,
+        exportedPath: res.outputPath,
+        lastError: null,
+      });
+      recordProcessedPhoto(photo, "delivered", {
+        destinationKind: "local_folder",
+        editHash: renderedHash,
+      });
+      return;
+    }
+
+    // Browser / iPhone PWA path: render edited JPEG via WebGL/WASM
+    const jpegBlob = await renderBrowserEditedJpeg(photo, ctx.backend, destQuality);
+    if (!isStillActive(item.photoId)) return;
+    // Check if user edited the photo while it was rendering; if so, re-queue for fresh render!
+    const latest = ctx.getPhoto(item.photoId);
+    if (latest && computeEditHash(latest.edits) !== renderedHash) {
+      updateItem(item.photoId, {
+        status: "queued",
+        editHash: computeEditHash(latest.edits),
+        renderedBlobKey: null,
+      });
+      return;
+    }
+
+    const stem = normalizeMediaStem(photo.fileName) || photo.id.slice(0, 8);
+    const exportName = `${stem}_edited.jpg`;
+
+    if (destKind === "google_photos") {
+      const proxyUrl = getCloudflareProxyUrl();
+      if (!proxyUrl) {
+        throw new Error("Set your Cloudflare Worker URL in Pipeline → Destination");
+      }
+      const token = getValidGoogleAccessToken();
+      if (!token) {
+        throw new Error("Google sign-in expired — tap Reconnect Google & Retry in Outbox");
+      }
+      updateItem(item.photoId, { status: "uploading" });
+      const pub = await publishBlobViaCloudflareProxy(
+        proxyUrl,
+        token,
+        jpegBlob,
+        exportName,
+        "Edited with DarkKnight",
+        fetch,
+        destAlbum
+      );
+      if (!isStillActive(item.photoId)) return;
+      updateItem(item.photoId, {
+        status: "delivered",
+        deliveredAt: new Date().toISOString(),
+        editHash: renderedHash,
+        remoteMediaId: pub.mediaItemId,
+        remoteUrl: pub.productUrl,
+        lastError: null,
+      });
+      recordProcessedPhoto(photo, "delivered", {
+        destinationKind: "google_photos",
+        editHash: renderedHash,
+      });
+      // Free 30 MB RAW original from iPhone IDB once safely uploaded!
+      void deleteRawOriginalFromIdb(photo.id);
+      return;
+    }
+
+    // Mobile PWA local delivery (`mobile_share`): store pre-rendered JPEG in IDB + RAM LRU for 0ms 1-tap Share Sheet!
+    const blobKey = `outbox:${photo.id}`;
+    await saveOutboxBlobToIdb(blobKey, jpegBlob);
+    if (!isStillActive(item.photoId)) {
+      return;
+    }
+    updateItem(item.photoId, {
+      status: "ready_to_share",
+      editHash: renderedHash,
+      renderedBlobKey: blobKey,
+      lastError: null,
+    });
+  } catch (err) {
+    if (!isStillActive(item.photoId)) return;
+    const message = err instanceof Error ? err.message : String(err);
+    updateItem(item.photoId, {
+      status: "failed",
+      lastError: message,
+    });
+  }
+}

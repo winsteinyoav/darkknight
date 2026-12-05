@@ -189,6 +189,11 @@ export function useKeyboardShortcuts(): void {
       // Ignore other modified combos (Ctrl/Cmd/Alt)
       if (mod || e.altKey) return;
 
+      // Ignore single-key darkroom/triage shortcuts while configuring the Pipeline
+      if (ctx.activeModule === "pipeline") {
+        return;
+      }
+
       // In Inbox mode, InboxView owns Space/P/X/C/\/Arrows/D; allow G -> Picks & L -> Lights Out
       if (ctx.activeModule === "inbox") {
         const lower = e.key.toLowerCase();

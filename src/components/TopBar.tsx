@@ -1,26 +1,29 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Aperture,
-  CloudUpload,
+  ArrowLeft,
   Download,
-  FolderPlus,
+  Loader2,
   MoreHorizontal,
-  Smartphone,
+  Plus,
+  RefreshCw,
 } from "lucide-react";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
+import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
-import {
-  triggerPwaInstall,
-  usePwaInstall,
-} from "../services/pwaInstall";
+import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
+import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
+import { usePipelineConfig } from "../services/pipelineConfig";
+import { syncPipelineSources } from "../services/pipelineSync";
 import { CommandPaletteModal } from "./CommandPaletteModal";
-import { ImportSourcesHubModal } from "./ImportSourcesHubModal";
 import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
-import pkg from "../../package.json";
 
-const APP_SHORT_VERSION = `v${pkg.version.split(".").slice(0, 2).join(".")}`;
+export interface TopBarProps {
+  /** Tracks which non-Edit view the user drilled down from so `← Done` returns cleanly. */
+  returnModule?: "inbox" | "library" | "pipeline";
+}
 
-export const TopBar: React.FC = () => {
+export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const {
     isDesktop,
     activeModule,
@@ -36,23 +39,45 @@ export const TopBar: React.FC = () => {
     openDateShiftModal,
     setCatalogBackupModalOpen,
     toggleShortcutsModal,
+    showToast,
   } = useUi();
-  const { allPhotos, selectedPhotoId, importBrowserFiles } =
-    useCatalog();
-  const pendingInboxCount = allPhotos.filter((p) => p.flag === "none").length;
+  const { allPhotos, selectedPhoto, selectedPhotoId, importBrowserFiles } = useCatalog();
+  const { backend, bridgeRef } = useStoreInternals();
   const { publishModalOpen, openPublishModal } = useCloudPublish();
+  const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
+  const outbox = useOutbox();
   const { installMode } = usePwaInstall();
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [importHubOpen, setImportHubOpen] = useState(false);
   const [iosInstallOpen, setIosInstallOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  const pendingReviewCount = allPhotos.filter((p) => p.flag === "none").length;
+  const livePhotoIdSet = new Set(allPhotos.map((p) => p.id));
+  const livePendingOutbox = outbox.items.filter(
+    (it) => it.status !== "delivered" && livePhotoIdSet.has(it.photoId)
+  ).length;
+  const unenqueuedPicks = allPhotos.filter(
+    (p) => p.flag === "pick" && !outbox.byPhotoId.has(p.id)
+  ).length;
+  const outboxCount = livePendingOutbox + unenqueuedPicks;
   const canInstallApp = !isDesktop && installMode !== "hidden";
+  const hasAutoSyncSource =
+    isReady &&
+    config.sources.some(
+      (s) =>
+        s.enabled &&
+        (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath)))
+    );
+
+  const triggerDevicePicker = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
 
   const handleInstallApp = async () => {
     const outcome = await triggerPwaInstall();
-    if (outcome === "show-ios-guide") {
-      setIosInstallOpen(true);
-    }
+    if (outcome === "show-ios-guide") setIosInstallOpen(true);
   };
 
   useEffect(() => {
@@ -62,7 +87,6 @@ export const TopBar: React.FC = () => {
         exportModalOpen ||
         enhanceModalOpen ||
         publishModalOpen ||
-        importHubOpen ||
         iosInstallOpen
       ) {
         return;
@@ -72,158 +96,218 @@ export const TopBar: React.FC = () => {
         setPaletteOpen((prev) => !prev);
       }
     };
-    const onOpenImportHub = () => setImportHubOpen(true);
+    const onOpenPicker = () => fileInputRef.current?.click();
+    const onOpenPipeline = () => setActiveModule("pipeline");
+    const onOpenIosGuide = () => setIosInstallOpen(true);
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("dk-open-import-hub", onOpenImportHub);
+    window.addEventListener("dk-trigger-device-picker", onOpenPicker);
+    window.addEventListener("dk-open-import-hub", onOpenPipeline);
+    window.addEventListener("dk-open-ios-install-guide", onOpenIosGuide);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("dk-open-import-hub", onOpenImportHub);
+      window.removeEventListener("dk-trigger-device-picker", onOpenPicker);
+      window.removeEventListener("dk-open-import-hub", onOpenPipeline);
+      window.removeEventListener("dk-open-ios-install-guide", onOpenIosGuide);
     };
   }, [
     duplicateModalOpen,
     exportModalOpen,
     enhanceModalOpen,
     publishModalOpen,
-    importHubOpen,
     iosInstallOpen,
+    setActiveModule,
   ]);
 
-  const handleImportClick = useCallback(() => {
-    setImportHubOpen(true);
-  }, []);
-  const handleCloseImportHub = useCallback(() => {
-    setImportHubOpen(false);
-  }, []);
-  const handleTriggerBrowserFiles = useCallback(() => {
-    fileInputRef.current?.click();
-  }, []);
+  const handleQuickSyncOrPull = useCallback(async () => {
+    if (syncing) return;
+    if (isSandbox || !isReady) {
+      triggerDevicePicker();
+      return;
+    }
+    const enabled = config.sources.filter((s) => s.enabled);
+    const hasAuto = enabled.some(
+      (s) => s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
+    );
+    if (!hasAuto) {
+      triggerDevicePicker();
+      return;
+    }
+    setSyncing(true);
+    try {
+      const res = await syncPipelineSources({
+        config,
+        isDesktop,
+        backend,
+        existingPhotos: allPhotos,
+        importBrowserFiles: async (files) => {
+          await importBrowserFiles(files);
+        },
+        refreshCatalog: () => bridgeRef.current.refreshCatalog(),
+        triggerDevicePicker,
+        openGooglePhotosPicker: () => openPublishModal("publish"),
+        allowInteractiveAuth: true,
+      });
+      if (!res.triggeredDevicePicker) {
+        showToast(res.message, undefined, "success");
+      }
+    } catch (err) {
+      showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSyncing(false);
+    }
+  }, [
+    syncing,
+    isSandbox,
+    isReady,
+    config,
+    isDesktop,
+    backend,
+    allPhotos,
+    importBrowserFiles,
+    bridgeRef,
+    triggerDevicePicker,
+    openPublishModal,
+    showToast,
+  ]);
+
+  const handleDoneEditing = useCallback(async () => {
+    if (selectedPhotoId) {
+      await bridgeRef.current.flushPendingEdits(selectedPhotoId);
+      const fresh = bridgeRef.current.findPhotoById(selectedPhotoId) ?? selectedPhoto;
+      if (fresh) reconcileOutboxPhotoEdits(fresh);
+    }
+    setActiveModule(returnModule);
+  }, [selectedPhotoId, selectedPhoto, bridgeRef, setActiveModule, returnModule]);
+
+  const isEditDrilldown = activeModule === "develop";
 
   return (
     <>
-      <header className="top-bar">
-        <div className="top-bar-brand">
-          <Aperture size={18} className="brand-icon" />
-          <span className="brand-name">DarkKnight</span>
-          <span className="brand-badge">{APP_SHORT_VERSION}</span>
-        </div>
-
-        <nav className="module-tabs" aria-label="Primary Modules">
-          <button
-            type="button"
-            data-testid="nav-inbox"
-            className={`module-tab ${activeModule === "inbox" ? "is-active" : ""}`}
-            onClick={() => setActiveModule("inbox")}
-            title="Review & Filter New Photos (I)"
-          >
-            <span>Inbox</span>
-            {pendingInboxCount > 0 && (
-              <span className="nav-pending-badge tabular-nums">
-                {pendingInboxCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            data-testid="nav-library"
-            className={`module-tab ${activeModule === "library" ? "is-active" : ""}`}
-            onClick={() => setActiveModule("library")}
-            title="Picks & Catalog Grid (G / E)"
-          >
-            Picks
-          </button>
-          <button
-            type="button"
-            data-testid="nav-develop"
-            className={`module-tab ${activeModule === "develop" ? "is-active" : ""}`}
-            onClick={() => setActiveModule("develop")}
-            title="Full Develop Editor (D)"
-          >
-            Edit
-          </button>
-        </nav>
-
-        <div className="top-bar-actions">
-          <input
-            ref={fileInputRef}
-            type="file"
-            data-testid="browser-file-input"
-            className="sr-only-file-input"
-            accept=".cr3,.CR3,.dng,.DNG,.cr2,.CR2,.nef,.NEF,.arw,.ARW,.raf,.RAF,.orf,.ORF,.rw2,.RW2,.heic,.HEIC,.heif,.HEIF,.hif,.HIF,.jpg,.jpeg,.JPG,.JPEG,.png,.PNG,.webp,.WEBP,image/*"
-            multiple
-            onChange={(e) => {
-              const files = e.target.files ? Array.from(e.target.files) : [];
-              e.target.value = "";
-              if (files.length > 0) {
-                void importBrowserFiles(files);
-              }
-            }}
-          />
-          <button
-            type="button"
-            data-testid="btn-import-folder"
-            className="dk-btn dk-btn-secondary"
-            onClick={handleImportClick}
-            aria-label={isDesktop ? "Import Folder" : "Import Photos"}
-            title={
-              isDesktop
-                ? "Import local folder of photos"
-                : "Import Canon .CR3, RAW, HEIC, or JPEG/PNG photos"
+      <header className={`top-bar pipeline-top-bar ${isEditDrilldown ? "is-edit-mode" : ""}`}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          data-testid="browser-file-input"
+          className="sr-only-file-input"
+          accept=".cr3,.CR3,.dng,.DNG,.cr2,.CR2,.nef,.NEF,.arw,.ARW,.raf,.RAF,.orf,.ORF,.rw2,.RW2,.heic,.HEIC,.heif,.HEIF,.hif,.HIF,.jpg,.jpeg,.JPG,.JPEG,.png,.PNG,.webp,.WEBP,image/*"
+          multiple
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            if (files.length > 0) {
+              void importBrowserFiles(files).then((res) => {
+                if (!res || res.importedCount > 0) setActiveModule("inbox");
+              });
             }
-          >
-            <FolderPlus size={14} />
-            <span className="top-bar-btn-label">
-              {isDesktop ? "Import Folder" : "Import Photos"}
-            </span>
-          </button>
-          <button
-            type="button"
-            data-testid="btn-open-publish"
-            className="dk-btn dk-btn-secondary"
-            onClick={() => openPublishModal("publish")}
-            aria-label="Publish to Google Photos"
-            title="Publish to Google Photos & Google Drive Vault"
-          >
-            <CloudUpload size={14} />
-            <span className="top-bar-btn-label">Publish</span>
-          </button>
-          <button
-            type="button"
-            data-testid="btn-open-export"
-            className="dk-btn dk-btn-primary"
-            disabled={!selectedPhotoId}
-            onClick={openExportModal}
-            aria-label="Export selected photo"
-            title="Export selected photo (Ctrl/Cmd+Shift+E)"
-          >
-            <Download size={14} />
-            <span className="top-bar-btn-label">Export...</span>
-          </button>
-          {canInstallApp && (
+          }}
+        />
+
+        {isEditDrilldown ? (
+          <>
             <button
               type="button"
-              data-testid="btn-install-app"
-              className="dk-btn dk-btn-subtle top-bar-install-btn"
-              onClick={() => void handleInstallApp()}
-              aria-label="Install DarkKnight App"
-              title="Install DarkKnight as a standalone app"
+              className="dk-btn dk-btn-secondary edit-back-btn"
+              data-testid="btn-edit-done"
+              onClick={() => void handleDoneEditing()}
             >
-              <Smartphone size={14} />
-              <span className="top-bar-btn-label">Install</span>
+              <ArrowLeft size={14} />
+              <span>Done</span>
             </button>
-          )}
-          <button
-            type="button"
-            data-testid="btn-open-command-palette"
-            className="top-bar-more-btn"
-            onClick={() => setPaletteOpen((prev) => !prev)}
-            title="Tools & Command Palette (Ctrl/Cmd+K)"
-            aria-label="Tools and Command Palette"
-            aria-expanded={paletteOpen}
-          >
-            <MoreHorizontal size={16} />
-            <kbd className="top-bar-kbd">Ctrl+K</kbd>
-          </button>
-        </div>
+            <div className="edit-mode-title truncate">
+              {selectedPhoto?.fileName ?? "Edit"}
+            </div>
+            <div className="top-bar-actions">
+              <button
+                type="button"
+                data-testid="btn-open-export"
+                className="dk-btn dk-btn-primary"
+                disabled={!selectedPhotoId}
+                onClick={openExportModal}
+                title="Export local copy (Ctrl/Cmd+Shift+E)"
+              >
+                <Download size={14} />
+                <span className="top-bar-btn-label">Export</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="top-bar-brand">
+              <Aperture size={17} className="brand-icon" />
+              <span className="brand-name">DarkKnight</span>
+            </div>
+
+            <nav className="module-tabs pipeline-nav-tabs" aria-label="Pipeline Views">
+              <button
+                type="button"
+                data-testid="nav-inbox"
+                className={`module-tab ${activeModule === "inbox" ? "is-active" : ""}`}
+                onClick={() => setActiveModule("inbox")}
+                title="Tinder Review Deck (I)"
+              >
+                <span>Review</span>
+                {pendingReviewCount > 0 && (
+                  <span className="nav-pending-badge tabular-nums">{pendingReviewCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="nav-library"
+                className={`module-tab ${activeModule === "library" ? "is-active" : ""}`}
+                onClick={() => setActiveModule("library")}
+                title="Approved Uploadable Entities & Delivery Status (G)"
+              >
+                <span>Outbox</span>
+                {outboxCount > 0 && (
+                  <span className="nav-pending-badge is-outbox tabular-nums">{outboxCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="nav-pipeline"
+                className={`module-tab ${activeModule === "pipeline" ? "is-active" : ""}`}
+                onClick={() => setActiveModule("pipeline")}
+                title="Sources & Destination Pipeline Setup"
+              >
+                <span>Pipeline</span>
+                <span
+                  className={`pipeline-status-dot ${isReady ? "is-ready" : "is-sandbox"}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </nav>
+
+            <div className="top-bar-actions">
+              <button
+                type="button"
+                data-testid="btn-import-folder"
+                className="pipeline-sync-icon-btn"
+                disabled={syncing}
+                onClick={() => void handleQuickSyncOrPull()}
+                aria-label="Pull or Sync Photos"
+                title="Pull or Sync new photos into Review"
+              >
+                {syncing ? (
+                  <Loader2 size={15} className="spin" />
+                ) : hasAutoSyncSource ? (
+                  <RefreshCw size={15} />
+                ) : (
+                  <Plus size={16} />
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="btn-open-command-palette"
+                className="pipeline-sync-icon-btn"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="More tools & Command Palette (Ctrl/Cmd+K)"
+                title="More tools (Ctrl/Cmd+K)"
+              >
+                <MoreHorizontal size={15} />
+              </button>
+            </div>
+          </>
+        )}
       </header>
 
       <CommandPaletteModal
@@ -232,7 +316,7 @@ export const TopBar: React.FC = () => {
         hasSelection={Boolean(selectedPhotoId)}
         lightsOutMode={lightsOutMode}
         onClose={() => setPaletteOpen(false)}
-        onImport={handleImportClick}
+        onImport={triggerDevicePicker}
         onExport={openExportModal}
         onOpenGooglePhotos={() => openPublishModal("publish")}
         canInstallApp={canInstallApp}
@@ -246,12 +330,6 @@ export const TopBar: React.FC = () => {
         onOpenShortcuts={toggleShortcutsModal}
         onGoLibrary={() => setActiveModule("library")}
         onGoDevelop={() => setActiveModule("develop")}
-      />
-
-      <ImportSourcesHubModal
-        isOpen={importHubOpen}
-        onClose={handleCloseImportHub}
-        onTriggerBrowserFiles={handleTriggerBrowserFiles}
       />
 
       <PwaInstallGuideModal

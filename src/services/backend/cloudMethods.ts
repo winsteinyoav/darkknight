@@ -10,6 +10,9 @@ import type {
   SmartRelinkResult,
 } from "../../types/ipc";
 import type { BrowserBackendState } from "./browserState";
+import { renderEditedBlob } from "../../engine/blobExporter";
+import { getCloudflareProxyUrl, publishBlobViaCloudflareProxy } from "../cloudflareBridge";
+import { getValidGoogleAccessToken } from "../googleWebAuth";
 
 const DEFAULT_CLOUD_SETTINGS: CloudVaultSettings = {
   vaultFolder: null,
@@ -273,7 +276,10 @@ export function createBrowserCloudMethods(state: BrowserBackendState) {
       options: GooglePhotosPublishOptions
     ): Promise<GooglePhotosPublishResult> {
       await state.ensureInitialized();
-      if (!connected) {
+      const cfProxyUrl = getCloudflareProxyUrl();
+      const gisToken = getValidGoogleAccessToken();
+      const useRealCloudflare = Boolean(cfProxyUrl && gisToken);
+      if (!connected && !useRealCloudflare) {
         throw new Error("Google Photos is not connected — sign in first");
       }
       const skipUnchanged = options.skipUnchanged ?? true;
@@ -318,8 +324,48 @@ export function createBrowserCloudMethods(state: BrowserBackendState) {
           });
           continue;
         }
-        const mediaId = `gp_${pid}_${Date.now()}`;
-        const productUrl = `https://photos.google.com/lr/photo/${mediaId}`;
+        let mediaId = `gp_${pid}_${Date.now()}`;
+        let productUrl = `https://photos.google.com/lr/photo/${mediaId}`;
+        if (useRealCloudflare) {
+          try {
+            const media = await state.getImportedMediaAsync(pid);
+            if (!media?.previewDataUrl) {
+              throw new Error("Preview unavailable for browser publish");
+            }
+            const rendered = await renderEditedBlob(
+              media.previewDataUrl,
+              photo.edits,
+              "jpeg",
+              options.quality ?? 92
+            );
+            const stem = photo.fileName.replace(/\.[^.]+$/, "");
+            const pub = await publishBlobViaCloudflareProxy(
+              cfProxyUrl,
+              gisToken!,
+              rendered.blob,
+              `${stem}_edited.jpg`,
+              "Edited with DarkKnight",
+              fetch,
+              albumTitle
+            );
+            mediaId = pub.mediaItemId ?? mediaId;
+            productUrl = pub.productUrl ?? productUrl;
+          } catch (err) {
+            failedCount += 1;
+            items.push({
+              photoId: pid,
+              fileName: photo.fileName,
+              ok: false,
+              skipped: false,
+              mediaItemId: null,
+              productUrl: null,
+              prevProductUrl: prev ? prev.productUrl : null,
+              xmpWritten: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            continue;
+          }
+        }
         const prevUrl = prev ? prev.productUrl : null;
         publishMap.set(pid, {
           photoId: pid,

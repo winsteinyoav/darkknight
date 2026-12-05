@@ -273,4 +273,58 @@ describe("v0.69.0 Sprint 4: Stateless Cloudflare Worker Security & Bridge", () =
     expect(pub.mediaItemId).toBe("gp_new_1");
     expect(pub.productUrl).toBe("https://photos.google.com/lr/photo/gp_new_1");
   });
+
+  it("finds or creates target album when X-DarkKnight-Album-Title header is supplied", async () => {
+    let createdAlbumBody = "";
+    let batchCreateBody = "";
+    const upstreamMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://photoslibrary.googleapis.com/v1/uploads") {
+        return new Response("upload_tok_alb", { status: 200 });
+      }
+      if (url.startsWith("https://photoslibrary.googleapis.com/v1/albums") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ albums: [] }), { status: 200 });
+      }
+      if (url === "https://photoslibrary.googleapis.com/v1/albums" && init?.method === "POST") {
+        createdAlbumBody = String(init.body ?? "");
+        return new Response(JSON.stringify({ id: "alb_trip_1", title: "Iceland 2026" }), { status: 200 });
+      }
+      if (url === "https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate") {
+        batchCreateBody = String(init?.body ?? "");
+        return new Response(
+          JSON.stringify({
+            newMediaItemResults: [
+              { mediaItem: { id: "gp_alb_1", productUrl: "https://photos.google.com/lr/photo/gp_alb_1" } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const workerFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(String(input), {
+        ...init,
+        headers: {
+          ...(init?.headers as Record<string, string> | undefined),
+          Origin: "https://darkknight.pages.dev",
+        },
+      });
+      return handleWorkerRequest(req, ENV, upstreamMock);
+    }) as unknown as typeof fetch;
+
+    const pub = await publishBlobViaCloudflareProxy(
+      "https://darkknight-cloud-proxy.example.workers.dev",
+      "ya29.valid-test-token-12345",
+      new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: "image/jpeg" }),
+      "IMG_9901_edited.jpg",
+      "DarkKnight album shot",
+      workerFetch,
+      "Iceland 2026"
+    );
+    expect(pub.ok).toBe(true);
+    expect(createdAlbumBody).toContain("Iceland 2026");
+    expect(batchCreateBody).toContain("alb_trip_1");
+  });
 });

@@ -18,6 +18,7 @@ import {
   createCatalogImportExportActions,
 } from "./catalogImportExportActions";
 import { pushGlobalUndo } from "../engine/globalUndoStack";
+import { removeOutboxItem } from "../services/outboxStore";
 
 export interface CatalogLibraryActionDeps {
   backend: BackendService;
@@ -266,6 +267,7 @@ export function createCatalogLibraryActions(deps: CatalogLibraryActionDeps) {
       const removed = await backend.deletePhotoFromCatalog(targetId);
       setRemoveModalPhotoIdRaw(null);
       if (removed) {
+        removeOutboxItem(targetId);
         cache.evict(targetId);
         bridgeRef.current.evictPhotoHistory(targetId);
         await Promise.all([

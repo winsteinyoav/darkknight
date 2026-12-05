@@ -145,6 +145,7 @@ export async function listDriveImageFiles(options: {
   folderName?: string;
   preferRaw?: boolean;
   pageSize?: number;
+  modifiedAfterIso?: string | null;
   fetchImpl?: typeof fetch;
 }): Promise<{ files: DriveMediaFile[]; upgradedCount: number; folderMatched: boolean }> {
   const token = options.accessToken.trim();
@@ -163,6 +164,9 @@ export async function listDriveImageFiles(options: {
   const clauses = ["trashed = false", "mimeType != 'application/vnd.google-apps.folder'"];
   if (folderId) {
     clauses.push(`'${escapeDriveQueryLiteral(folderId)}' in parents`);
+  }
+  if (options.modifiedAfterIso && options.modifiedAfterIso.trim()) {
+    clauses.push(`modifiedTime > '${escapeDriveQueryLiteral(options.modifiedAfterIso.trim())}'`);
   }
   const q = clauses.join(" and ");
   const url =

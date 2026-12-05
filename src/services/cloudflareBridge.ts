@@ -286,18 +286,23 @@ export async function publishBlobViaCloudflareProxy(
   blob: Blob,
   fileName: string,
   description = "",
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  albumTitle?: string | null
 ): Promise<{ ok: boolean; mediaItemId: string | null; productUrl: string | null }> {
   const base = normalizeCloudflareProxyUrl(proxyUrl);
   if (!base) throw new Error("Cloudflare proxy URL is not configured");
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken.trim()}`,
+    "Content-Type": blob.type || "image/jpeg",
+    "X-DarkKnight-Filename": encodeURIComponent(fileName),
+    "X-DarkKnight-Description": encodeURIComponent(description),
+  };
+  if (albumTitle && albumTitle.trim()) {
+    headers["X-DarkKnight-Album-Title"] = encodeURIComponent(albumTitle.trim());
+  }
   const resp = await fetchImpl(`${base}/api/google-photos/publish`, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken.trim()}`,
-      "Content-Type": blob.type || "image/jpeg",
-      "X-DarkKnight-Filename": encodeURIComponent(fileName),
-      "X-DarkKnight-Description": encodeURIComponent(description),
-    },
+    headers,
     body: blob,
   });
   if (!resp.ok) {
@@ -321,9 +326,20 @@ export async function publishBlobViaCloudflareProxy(
   if (!first?.id) {
     throw new Error("Google Photos publish did not return a created mediaItem");
   }
+  let safeProductUrl: string | null = null;
+  if (first.productUrl) {
+    try {
+      const parsed = new URL(first.productUrl);
+      if (parsed.protocol === "https:" && parsed.hostname.toLowerCase() === "photos.google.com") {
+        safeProductUrl = parsed.toString();
+      }
+    } catch {
+      safeProductUrl = null;
+    }
+  }
   return {
     ok: true,
     mediaItemId: first.id,
-    productUrl: first.productUrl ?? null,
+    productUrl: safeProductUrl,
   };
 }

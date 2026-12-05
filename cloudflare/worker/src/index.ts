@@ -68,7 +68,7 @@ function buildCorsHeaders(origin: string | null): Headers {
   h.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   h.set(
     "Access-Control-Allow-Headers",
-    "Authorization, Content-Type, X-DarkKnight-Filename, X-DarkKnight-Description"
+    "Authorization, Content-Type, X-DarkKnight-Filename, X-DarkKnight-Description, X-DarkKnight-Album-Title"
   );
   h.set("Access-Control-Max-Age", "600");
   h.set("Cache-Control", "no-store");
@@ -115,7 +115,9 @@ function sanitizeUploadFilename(raw: string | null): string {
 
 function sanitizeImageContentType(raw: string | null): string {
   const mime = (raw ?? "").split(";")[0].trim().toLowerCase();
-  return mime.startsWith("image/") ? mime : "application/octet-stream";
+  return /^image\/(jpeg|png|webp|heic|heif|avif|gif|tiff)$/.test(mime)
+    ? mime
+    : "application/octet-stream";
 }
 
 async function readBoundedBytes(
@@ -325,10 +327,69 @@ export async function handleWorkerRequest(
       )
         .replace(/[\r\n]/g, " ")
         .slice(0, 500);
+      const albumTitle = safeDecodeHeader(
+        request.headers.get("X-DarkKnight-Album-Title")
+      )
+        .replace(/[\r\n]/g, " ")
+        .trim()
+        .slice(0, 120);
       const mimeType = sanitizeImageContentType(request.headers.get("Content-Type"));
       const bodyBytes = await readBoundedBytes(request, MAX_MEDIA_BYTES);
       if (bodyBytes.byteLength === 0) {
         return jsonResponse({ error: "Empty image upload body" }, 400, corsOrigin);
+      }
+
+      let albumId: string | undefined;
+      if (albumTitle) {
+        try {
+          let pageToken: string | undefined;
+          let listOk = false;
+          for (let page = 0; page < 5 && !albumId; page += 1) {
+            const qs = new URLSearchParams({
+              pageSize: "50",
+              excludeNonAppCreatedData: "true",
+            });
+            if (pageToken) qs.set("pageToken", pageToken);
+            const listResp = await fetchImpl(`${PHOTOS_API}/albums?${qs.toString()}`, {
+              method: "GET",
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!listResp.ok) {
+              listOk = false;
+              break;
+            }
+            listOk = true;
+            const listJson = (await listResp.json()) as {
+              albums?: Array<{ id?: string; title?: string; isWriteable?: boolean }>;
+              nextPageToken?: string;
+            };
+            const match = (listJson.albums ?? []).find(
+              (a) => a.title?.trim().toLowerCase() === albumTitle.toLowerCase() && a.isWriteable !== false
+            );
+            if (match?.id) {
+              albumId = match.id;
+              break;
+            }
+            if (!listJson.nextPageToken) break;
+            pageToken = listJson.nextPageToken;
+          }
+          if (listOk && !albumId) {
+            const mkResp = await fetchImpl(`${PHOTOS_API}/albums`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ album: { title: albumTitle } }),
+            });
+            if (mkResp.ok) {
+              const mkJson = (await mkResp.json()) as { id?: string };
+              if (mkJson?.id) albumId = mkJson.id;
+            }
+          }
+        } catch {
+          // Non-fatal: upload directly to library if album lookup fails
+        }
       }
 
       const uploadResp = await fetchImpl(`${PHOTOS_API}/uploads`, {
@@ -353,15 +414,18 @@ export async function handleWorkerRequest(
         return jsonResponse({ error: "Empty upload token from Google Photos" }, 502, corsOrigin);
       }
 
+      const createPayload: Record<string, unknown> = {
+        newMediaItems: [{ description, simpleMediaItem: { fileName, uploadToken } }],
+      };
+      if (albumId) createPayload.albumId = albumId;
+
       const createResp = await fetchImpl(`${PHOTOS_API}/mediaItems:batchCreate`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          newMediaItems: [{ description, simpleMediaItem: { fileName, uploadToken } }],
-        }),
+        body: JSON.stringify(createPayload),
       });
       const createdText = await createResp.text();
       const headers = buildCorsHeaders(corsOrigin);

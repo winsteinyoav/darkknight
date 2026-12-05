@@ -1,5 +1,9 @@
 import type { PhotoRecord } from "../types/darkknight";
 import type { BackendService } from "./backend/types";
+import {
+  forgetProcessedPhoto,
+  recordProcessedPhoto,
+} from "./processedLedger";
 
 const DISCARD_MEMORY_KEY = "dk_discard_memory_v1";
 const MAX_REMEMBERED_DISCARDS = 10_000;
@@ -156,6 +160,7 @@ export function rememberDiscardedPhoto(
     changed = true;
   }
   if (changed) scheduleSave();
+  recordProcessedPhoto(photo, "skipped");
 }
 
 export function forgetDiscardedPhoto(
@@ -184,6 +189,7 @@ export function forgetDiscardedPhoto(
     }
   }
   if (changed) scheduleSave();
+  forgetProcessedPhoto(photo);
 }
 
 export function isPhotoRememberedDiscarded(

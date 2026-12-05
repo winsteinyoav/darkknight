@@ -1,0 +1,280 @@
+import { useSyncExternalStore } from "react";
+import type {
+  PipelineConfig,
+  PipelineDestinationConfig,
+  PipelineSourceConfig,
+} from "../types/pipeline";
+
+const PIPELINE_CONFIG_KEY = "dk_pipeline_config_v1";
+
+export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig {
+  return {
+    schemaVersion: 1,
+    setupCompleted: false,
+    sources: [],
+    destination: isDesktop
+      ? {
+          kind: "google_photos",
+          albumTitle: "DarkKnight",
+          outputDir: null,
+          format: "ultraHdrJpeg",
+          quality: 92,
+          writeXmpSidecar: true,
+          autoDeliverOnApprove: true,
+        }
+      : {
+          kind: "mobile_share",
+          albumTitle: "DarkKnight",
+          outputDir: null,
+          format: "jpeg",
+          quality: 92,
+          writeXmpSidecar: false,
+          autoDeliverOnApprove: true,
+        },
+    autoEnhanceOnIngest: true,
+  };
+}
+
+let cachedConfig: PipelineConfig | null = null;
+let sampleSandboxActive = false;
+const listeners = new Set<() => void>();
+
+function emit(): void {
+  for (const fn of listeners) fn();
+}
+
+function isValidConfig(raw: unknown): raw is PipelineConfig {
+  if (!raw || typeof raw !== "object") return false;
+  const obj = raw as Partial<PipelineConfig>;
+  return obj.schemaVersion === 1 && Array.isArray(obj.sources);
+}
+
+/**
+ * Checks if this browser/desktop session already has real imported photos or legacy
+ * cloud settings, so returning users migrate seamlessly without losing access.
+ */
+function inferReturningUserConfig(isDesktop: boolean): PipelineConfig | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const rawCloud = localStorage.getItem("darkknight_cloud_settings_v1");
+    if (rawCloud) {
+      const c = JSON.parse(rawCloud) as {
+        vaultFolder?: string | null;
+        googleClientId?: string | null;
+        defaultAlbumTitle?: string | null;
+      };
+      if (c.vaultFolder || c.googleClientId) {
+        const sources: PipelineSourceConfig[] = [];
+        if (c.vaultFolder) {
+          sources.push({
+            id: "src-drive-vault",
+            kind: "google_drive",
+            enabled: true,
+            label: "image.canon / Drive Vault",
+            preferCr3: true,
+            localPath: c.vaultFolder,
+            driveFolderName: "image.canon",
+          });
+        } else {
+          sources.push({
+            id: "src-local",
+            kind: isDesktop ? "local_folder" : "device_picker",
+            enabled: true,
+            label: isDesktop ? "Local Folder" : "Device Photos",
+            preferCr3: true,
+          });
+        }
+        return {
+          schemaVersion: 1,
+          setupCompleted: true,
+          sources,
+          destination: {
+            kind: "google_photos",
+            albumTitle: c.defaultAlbumTitle ?? "DarkKnight",
+            outputDir: null,
+            format: isDesktop ? "ultraHdrJpeg" : "jpeg",
+            quality: 92,
+            writeXmpSidecar: isDesktop,
+            autoDeliverOnApprove: true,
+          },
+          autoEnhanceOnIngest: true,
+        };
+      }
+    }
+
+    const rawCatalog = localStorage.getItem("darkknight_catalog_v1");
+    if (rawCatalog) {
+      const photos = JSON.parse(rawCatalog) as Array<{ filePath?: string }>;
+      const hasRealPhotos =
+        Array.isArray(photos) &&
+        photos.some(
+          (p) =>
+            typeof p?.filePath === "string" &&
+            (p.filePath.startsWith("browser://") || !p.filePath.startsWith("demo://"))
+        );
+      if (hasRealPhotos) {
+        return {
+          schemaVersion: 1,
+          setupCompleted: true,
+          sources: [
+            {
+              id: "src-device",
+              kind: isDesktop ? "local_folder" : "device_picker",
+              enabled: true,
+              label: isDesktop ? "Local Folder" : "Device Photos",
+              preferCr3: true,
+            },
+          ],
+          destination: {
+            kind: isDesktop ? "local_folder" : "mobile_share",
+            albumTitle: "DarkKnight",
+            outputDir: null,
+            format: isDesktop ? "ultraHdrJpeg" : "jpeg",
+            quality: 92,
+            writeXmpSidecar: false,
+            autoDeliverOnApprove: true,
+          },
+          autoEnhanceOnIngest: true,
+        };
+      }
+    }
+  } catch {
+    // ignore parse errors
+  }
+  return null;
+}
+
+let cachedIsDesktop: boolean | null = null;
+let cachedFromStorage = false;
+
+export function loadPipelineConfig(isDesktop = false): PipelineConfig {
+  if (cachedConfig && (cachedFromStorage || cachedIsDesktop === isDesktop)) {
+    return cachedConfig;
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(PIPELINE_CONFIG_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (isValidConfig(parsed)) {
+          cachedConfig = parsed;
+          cachedIsDesktop = isDesktop;
+          cachedFromStorage = true;
+          return cachedConfig;
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const migrated = inferReturningUserConfig(isDesktop);
+  cachedConfig = migrated ?? createDefaultPipelineConfig(isDesktop);
+  cachedIsDesktop = isDesktop;
+  cachedFromStorage = Boolean(migrated);
+  return cachedConfig;
+}
+
+export function isPipelineReady(config: PipelineConfig): boolean {
+  const hasEnabledSource = config.sources.some((s) => s.enabled);
+  return config.setupCompleted && hasEnabledSource && config.destination !== null;
+}
+
+export function savePipelineConfig(next: PipelineConfig): PipelineConfig {
+  const hasEnabledSource = next.sources.some((s) => s.enabled);
+  const normalized: PipelineConfig = {
+    ...next,
+    schemaVersion: 1,
+    setupCompleted: Boolean(next.setupCompleted && hasEnabledSource && next.destination),
+  };
+  cachedConfig = normalized;
+  cachedFromStorage = true;
+  if (normalized.setupCompleted) {
+    sampleSandboxActive = false;
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(PIPELINE_CONFIG_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // ignore quota errors
+  }
+  emit();
+  return normalized;
+}
+
+export function updatePipelineDestination(
+  updater: (prev: PipelineDestinationConfig | null) => PipelineDestinationConfig | null,
+  isDesktop = false
+): PipelineConfig {
+  const cur = loadPipelineConfig(isDesktop);
+  return savePipelineConfig({
+    ...cur,
+    destination: updater(cur.destination),
+  });
+}
+
+export function updatePipelineSourceSyncCursor(sourceId: string, syncedAtIso: string): void {
+  const cur = loadPipelineConfig(cachedIsDesktop ?? false);
+  const idx = cur.sources.findIndex((s) => s.id === sourceId);
+  if (idx < 0) return;
+  const nextSources = cur.sources.slice();
+  nextSources[idx] = { ...nextSources[idx], lastSyncedAt: syncedAtIso };
+  savePipelineConfig({ ...cur, sources: nextSources });
+}
+
+export function enterSampleSandbox(): void {
+  sampleSandboxActive = true;
+  emit();
+}
+
+export function exitSampleSandbox(): void {
+  sampleSandboxActive = false;
+  emit();
+}
+
+export function isSampleSandboxActive(): boolean {
+  return sampleSandboxActive;
+}
+
+export function subscribePipelineConfig(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+export function usePipelineConfig(isDesktop = false): {
+  config: PipelineConfig;
+  isReady: boolean;
+  isSandbox: boolean;
+} {
+  const snapshot = useSyncExternalStore(
+    subscribePipelineConfig,
+    () => {
+      const cfg = loadPipelineConfig(isDesktop);
+      return `${cfg.setupCompleted ? 1 : 0}|${sampleSandboxActive ? 1 : 0}|${JSON.stringify(cfg)}`;
+    },
+    () => "0|0|{}"
+  );
+  // Snapshot string ensures re-render whenever config or sandbox flips
+  void snapshot;
+  const config = loadPipelineConfig(isDesktop);
+  return {
+    config,
+    isReady: isPipelineReady(config),
+    isSandbox: sampleSandboxActive,
+  };
+}
+
+export function resetPipelineConfigForTests(): void {
+  cachedConfig = null;
+  cachedIsDesktop = null;
+  cachedFromStorage = false;
+  sampleSandboxActive = false;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(PIPELINE_CONFIG_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  emit();
+}

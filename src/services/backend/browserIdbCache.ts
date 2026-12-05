@@ -46,9 +46,10 @@ export interface ImportedMediaLruStore {
 }
 
 const IDB_NAME = "darkknight_browser_media_v1";
-const IDB_VERSION = 2;
+const IDB_VERSION = 3;
 const IDB_STORE = "media";
 const IDB_RAW_STORE = "raw_originals";
+export const IDB_OUTBOX_BLOBS_STORE = "outbox_blobs";
 const rawStoreKey = (photoId: string) => `raw:${photoId}`;
 
 let idbQuotaExceededFlag = false;
@@ -183,7 +184,7 @@ export function createImportedMediaLru(
   };
 }
 
-function openMediaIdb(): Promise<IDBDatabase | null> {
+export function openMediaIdb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   if (sharedDbPromise && sharedDbFactory === indexedDB) return sharedDbPromise;
   const currentFactory = indexedDB;
@@ -199,9 +200,17 @@ function openMediaIdb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(IDB_RAW_STORE)) {
           db.createObjectStore(IDB_RAW_STORE);
         }
+        if (!db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) {
+          db.createObjectStore(IDB_OUTBOX_BLOBS_STORE);
+        }
       };
+      let blocked = false;
       req.onsuccess = () => {
         const db = req.result;
+        if (blocked) {
+          try { db.close(); } catch { /* ignore */ }
+          return;
+        }
         db.onclose = () => {
           if (sharedDbFactory === currentFactory) sharedDbPromise = null;
         };
@@ -216,6 +225,7 @@ function openMediaIdb(): Promise<IDBDatabase | null> {
         resolve(null);
       };
       req.onblocked = () => {
+        blocked = true;
         if (sharedDbFactory === currentFactory) sharedDbPromise = null;
         resolve(null);
       };
@@ -331,9 +341,9 @@ export async function deleteImportedMediaFromIdb(
   if (fallbackLastRaw?.photoId === photoId) fallbackLastRaw = null;
   const db = await openMediaIdb();
   if (!db) return;
-  const stores = db.objectStoreNames.contains(IDB_RAW_STORE)
-    ? [IDB_STORE, IDB_RAW_STORE]
-    : [IDB_STORE];
+  const stores = [IDB_STORE];
+  if (db.objectStoreNames.contains(IDB_RAW_STORE)) stores.push(IDB_RAW_STORE);
+  if (db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) stores.push(IDB_OUTBOX_BLOBS_STORE);
   await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -344,15 +354,10 @@ export async function deleteImportedMediaFromIdb(
     try {
       const tx = db.transaction(stores, "readwrite");
       tx.objectStore(IDB_STORE).delete(photoId);
-      if (stores.includes(IDB_RAW_STORE)) {
-        tx.objectStore(IDB_RAW_STORE).delete(rawStoreKey(photoId));
-      }
-      tx.oncomplete = finish;
-      tx.onerror = finish;
-      tx.onabort = finish;
-    } catch {
-      finish();
-    }
+      if (stores.includes(IDB_RAW_STORE)) tx.objectStore(IDB_RAW_STORE).delete(rawStoreKey(photoId));
+      if (stores.includes(IDB_OUTBOX_BLOBS_STORE)) tx.objectStore(IDB_OUTBOX_BLOBS_STORE).delete(`outbox:${photoId}`);
+      tx.oncomplete = finish; tx.onerror = finish; tx.onabort = finish;
+    } catch { finish(); }
   });
 }
 
@@ -411,6 +416,21 @@ export async function saveRawOriginalToIdb(
     fallbackLastRaw = null;
   }
   return retry.ok;
+}
+
+export async function deleteRawOriginalFromIdb(photoId: string): Promise<void> {
+  if (fallbackLastRaw?.photoId === photoId) fallbackLastRaw = null;
+  const db = await openMediaIdb();
+  if (!db || !db.objectStoreNames.contains(IDB_RAW_STORE)) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; resolve(); } };
+    try {
+      const tx = db.transaction(IDB_RAW_STORE, "readwrite");
+      tx.objectStore(IDB_RAW_STORE).delete(rawStoreKey(photoId));
+      tx.oncomplete = done; tx.onerror = done; tx.onabort = done;
+    } catch { done(); }
+  });
 }
 
 export function clearRawOriginalFallbackCache(): void {
@@ -539,7 +559,9 @@ export async function pruneOrphanedIdbMedia(
   const isValid = typeof validPhotoIds === "function" ? validPhotoIds : (id: string) => validPhotoIds.has(id);
   const db = await openMediaIdb();
   if (!db) return 0;
-  const stores = db.objectStoreNames.contains(IDB_RAW_STORE) ? [IDB_STORE, IDB_RAW_STORE] : [IDB_STORE];
+  const stores = [IDB_STORE];
+  if (db.objectStoreNames.contains(IDB_RAW_STORE)) stores.push(IDB_RAW_STORE);
+  if (db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) stores.push(IDB_OUTBOX_BLOBS_STORE);
   let removed = 0;
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -553,7 +575,12 @@ export async function pruneOrphanedIdbMedia(
           const cur = req.result;
           if (!cur) return;
           if (typeof cur.key === "string") {
-            const pid = storeName === IDB_RAW_STORE && cur.key.startsWith("raw:") ? cur.key.slice(4) : cur.key;
+            const pid =
+              storeName === IDB_RAW_STORE && cur.key.startsWith("raw:")
+                ? cur.key.slice(4)
+                : storeName === IDB_OUTBOX_BLOBS_STORE && cur.key.startsWith("outbox:")
+                  ? cur.key.slice(7)
+                  : cur.key;
             if (!isValid(pid)) { store.delete(cur.key); removed++; }
           }
           cur.continue();
@@ -566,14 +593,7 @@ export async function pruneOrphanedIdbMedia(
   return removed;
 }
 
-/**
- * Backward-compatible helper retained for external callers/tests.
- * Startup boot (`browserState.ts`) uses lazy `loadImportedMediaByIdFromIdb(photoId)`
- * + bounded 8-slot RAM LRU instead.
- */
-export async function loadAllImportedMediaFromIdb(): Promise<
-  Record<string, ImportedMediaEntry>
-> {
+export async function loadAllImportedMediaFromIdb(): Promise<Record<string, ImportedMediaEntry>> {
   const db = await openMediaIdb();
   if (!db) return {};
   return new Promise((resolve) => {
@@ -584,23 +604,12 @@ export async function loadAllImportedMediaFromIdb(): Promise<
       const req = tx.objectStore(IDB_STORE).openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
-        if (cursor) {
-          const normalized = normalizeIdbMediaEntry(
-            cursor.value as Partial<ImportedMediaEntry> | null | undefined
-          );
-          if (typeof cursor.key === "string" && normalized) {
-            out[cursor.key] = normalized;
-          }
-          cursor.continue();
-        } else {
-          finish();
-        }
+        if (!cursor) { finish(); return; }
+        const normalized = normalizeIdbMediaEntry(cursor.value as Partial<ImportedMediaEntry> | null | undefined);
+        if (typeof cursor.key === "string" && normalized) out[cursor.key] = normalized;
+        cursor.continue();
       };
-      req.onerror = finish;
-      tx.onerror = finish;
-      tx.onabort = finish;
-    } catch {
-      finish();
-    }
+      req.onerror = finish; tx.onerror = finish; tx.onabort = finish;
+    } catch { finish(); }
   });
 }

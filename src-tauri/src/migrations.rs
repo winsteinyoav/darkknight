@@ -14,7 +14,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// - v7: Sprint v0.50.0 Soft-Delete for Global Undo (`photos.deleted_at TEXT`)
 /// - v8: Sprint v0.62.0 Persistent SQLite Analysis Cache (`photo_analysis_cache` for dHash & sensor quality)
 /// - v9: Sprint v0.63.0 Google Drive Vault settings (`cloud_settings`) & Google Photos publish state (`photo_publish_state`)
-pub const CURRENT_SCHEMA_VERSION: i32 = 9;
+/// - v10: Sprint v0.70.0 Pipeline Outbox (`pipeline_outbox`) & Unified Processed Photo Ledger (`processed_photo_ledger`)
+pub const CURRENT_SCHEMA_VERSION: i32 = 10;
 
 /// Reads the current `PRAGMA user_version` from the SQLite connection.
 pub fn get_schema_version(conn: &Connection) -> Result<i32, String> {
@@ -249,6 +250,33 @@ fn ensure_auxiliary_tables(conn: &Connection) -> Result<(), String> {
             key TEXT PRIMARY KEY NOT NULL,
             value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS pipeline_outbox (
+            id TEXT PRIMARY KEY NOT NULL,
+            photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+            file_name TEXT NOT NULL,
+            destination_kind TEXT NOT NULL,
+            edit_hash TEXT NOT NULL,
+            status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            delivered_at TEXT,
+            remote_media_id TEXT,
+            remote_url TEXT,
+            exported_path TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS processed_photo_ledger (
+            ledger_key TEXT PRIMARY KEY NOT NULL,
+            name_size_key TEXT,
+            stem_day_key TEXT,
+            disposition TEXT NOT NULL,
+            destination_kind TEXT,
+            edit_hash TEXT,
+            processed_at TEXT NOT NULL
+        );
         ",
     )
     .map_err(|e| format!("Failed to ensure auxiliary catalog tables: {}", e))
@@ -283,6 +311,12 @@ fn ensure_v2_indexes(conn: &Connection) -> Result<(), String> {
             ON smart_collections(is_builtin DESC, name ASC);
         CREATE INDEX IF NOT EXISTS idx_export_presets_order
             ON export_presets(is_builtin DESC, name ASC);
+        CREATE INDEX IF NOT EXISTS idx_pipeline_outbox_photo_id
+            ON pipeline_outbox(photo_id);
+        CREATE INDEX IF NOT EXISTS idx_processed_ledger_name_size
+            ON processed_photo_ledger(name_size_key);
+        CREATE INDEX IF NOT EXISTS idx_processed_ledger_stem_day
+            ON processed_photo_ledger(stem_day_key);
         ",
     )
     .map_err(|e| format!("Failed to ensure catalog indexes: {}", e))

@@ -1,11 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderPlus, Sparkles } from "lucide-react";
+import { CheckCircle2, FolderPlus, RefreshCw, Sparkles, Undo2 } from "lucide-react";
 import type { CatalogScanReport } from "../types/ipc";
-import {
-  TriageFilterMode,
-  buildChronologicalTriageQueue,
-  filterTriageItems,
-} from "../engine/triageQueue";
+import type { PhotoRecord } from "../types/darkknight";
+import { buildChronologicalTriageQueue, filterTriageItems } from "../engine/triageQueue";
 import {
   InboxAutoLook,
   applyInboxAutoLook,
@@ -16,93 +13,92 @@ import {
   togglePhotoAutoEnhance,
   useTriageAutoEnhanceStatus,
 } from "../services/triageAutoEnhance";
+import { forgetDiscardedPhoto, rememberDiscardedPhoto } from "../services/discardMemory";
+import { enqueueApprovedPhoto, removeOutboxItem, useOutbox } from "../services/outboxStore";
+import { usePipelineConfig } from "../services/pipelineConfig";
+import { deleteRawOriginalFromIdb } from "../services/backend/browserIdbCache";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
-import { useCloudPublish } from "../store/CloudPublishContext";
-import { useViewportMode } from "../hooks/useViewportMode";
-import { InboxGroupRail } from "./InboxGroupRail";
 import { InboxStageCanvas } from "./InboxStageCanvas";
-import {
-  BurstSiblingThumb,
-  InboxActionDock,
-  InboxPolishStrip,
-  InboxTopStrip,
-} from "./InboxSubControls";
+import { BurstSiblingThumb, InboxActionDock, InboxLookPopover } from "./InboxSubControls";
 import { useInboxKeybindings } from "./useInboxKeybindings";
+
+interface LastSwipeUndo {
+  kind: "approve" | "skip";
+  photo: PhotoRecord;
+  autoSkippedSiblingIds: string[];
+  label: string;
+}
 
 export const InboxView: React.FC = () => {
   const { isDesktop, setActiveModule, showToast } = useUi();
   const {
     isLoading,
     allPhotos,
+    selectedPhotoId,
     selectPhoto,
     setFlag,
     ensureThumbnail,
     ensurePreview,
-    loadDemoGallery,
   } = useCatalog();
   const { backend, bridgeRef, cache } = useStoreInternals();
-  const { openPublishModal } = useCloudPublish();
-  const { isMobile } = useViewportMode();
+  const { config } = usePipelineConfig(isDesktop);
+  const outbox = useOutbox();
   const autoStatus = useTriageAutoEnhanceStatus();
 
   const [scanReport, setScanReport] = useState<CatalogScanReport | null>(null);
-  const [isScanning, setIsScanning] = useState(false);
-  const [filterMode, setFilterMode] = useState<TriageFilterMode>("all");
+  const [showAllReviewed, setShowAllReviewed] = useState(false);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [compareMode, setCompareMode] = useState(false);
+  const [lookOpen, setLookOpen] = useState(false);
   const [showBeforeKey, setShowBeforeKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const [lastUndo, setLastUndo] = useState<LastSwipeUndo | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const pendingRawPurgeRef = useRef<Set<string>>(new Set());
+  const restoredSelectionRef = useRef(false);
   const [lookByPhotoId, setLookByPhotoId] = useState<Record<string, InboxAutoLook>>({});
-  const [defaultLook, setDefaultLook] = useState<InboxAutoLook>(() =>
-    getPreferredAutoLook()
-  );
+  const [defaultLook, setDefaultLook] = useState<InboxAutoLook>(() => getPreferredAutoLook());
   const lastScannedKeyRef = useRef<string>("");
   const scanSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
   const allPhotosRef = useRef(allPhotos);
   allPhotosRef.current = allPhotos;
 
+  const flushDeferredRawPurges = useCallback(() => {
+    if (isDesktop || pendingRawPurgeRef.current.size === 0) return;
+    const ids = Array.from(pendingRawPurgeRef.current);
+    pendingRawPurgeRef.current.clear();
+    for (const id of ids) {
+      void deleteRawOriginalFromIdb(id).catch(() => {});
+    }
+  }, [isDesktop]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+      flushDeferredRawPurges();
     };
-  }, []);
+  }, [flushDeferredRawPurges]);
 
-  const photoById = useMemo(
-    () => new Map(allPhotos.map((p) => [p.id, p])),
-    [allPhotos]
-  );
-
-  const catalogIdsKey = useMemo(
-    () => allPhotos.map((p) => p.id).join(","),
-    [allPhotos]
-  );
+  const photoById = useMemo(() => new Map(allPhotos.map((p) => [p.id, p])), [allPhotos]);
+  const catalogIdsKey = useMemo(() => allPhotos.map((p) => p.id).join(","), [allPhotos]);
 
   const runBurstScan = useCallback(async () => {
     const seq = ++scanSeqRef.current;
     if (allPhotosRef.current.length < 2) {
       setScanReport(null);
-      setIsScanning(false);
       return;
     }
-    setIsScanning(true);
     try {
       const report = await backend.scanCatalogDuplicatesAndIntegrity(10);
-      if (mountedRef.current && scanSeqRef.current === seq) {
-        setScanReport(report);
-      }
+      if (mountedRef.current && scanSeqRef.current === seq) setScanReport(report);
     } catch {
-      if (mountedRef.current && scanSeqRef.current === seq) {
-        setScanReport(null);
-      }
-    } finally {
-      if (mountedRef.current && scanSeqRef.current === seq) {
-        setIsScanning(false);
-      }
+      if (mountedRef.current && scanSeqRef.current === seq) setScanReport(null);
     }
   }, [backend]);
 
@@ -118,8 +114,6 @@ export const InboxView: React.FC = () => {
     void runBurstScan();
   }, [catalogIdsKey, runBurstScan]);
 
-  // Pre-filtration Auto-Enhance: keyed on catalogIdsKey (NOT allPhotos ref!) so local
-  // patches & Keep/Discard flags never abort & restart the background batch!
   useEffect(() => {
     if (!catalogIdsKey) return;
     const controller = new AbortController();
@@ -129,11 +123,8 @@ export const InboxView: React.FC = () => {
         photos: allPhotosRef.current,
         backend,
         getCachedThumbUrl: (id) => cache.getThumbnail(id)?.dataUrl ?? null,
-        getLatestPhoto: (id) =>
-          allPhotosRef.current.find((p) => p.id === id) ?? null,
-        onPhotoEnhanced: (updated) => {
-          bridgeRef.current.patchLocalPhoto(updated);
-        },
+        getLatestPhoto: (id) => allPhotosRef.current.find((p) => p.id === id) ?? null,
+        onPhotoEnhanced: (updated) => bridgeRef.current.patchLocalPhoto(updated),
         signal: controller.signal,
       });
     }, 350);
@@ -147,11 +138,22 @@ export const InboxView: React.FC = () => {
     () => buildChronologicalTriageQueue(allPhotos, scanReport),
     [allPhotos, scanReport]
   );
-
   const visibleItems = useMemo(
-    () => filterTriageItems(allItems, filterMode),
-    [allItems, filterMode]
+    () => filterTriageItems(allItems, showAllReviewed ? "all" : "pending"),
+    [allItems, showAllReviewed]
   );
+
+  // Restore exact Review deck card after returning from Edit -> Done
+  useEffect(() => {
+    if (restoredSelectionRef.current || !selectedPhotoId || visibleItems.length === 0) return;
+    const match = visibleItems.find((i) => i.photoIds.includes(selectedPhotoId));
+    restoredSelectionRef.current = true;
+    if (match) {
+      setActiveItemId(match.id);
+      const idx = match.photoIds.indexOf(selectedPhotoId);
+      setActivePhotoIdx(idx >= 0 ? idx : 0);
+    }
+  }, [selectedPhotoId, visibleItems]);
 
   const activeItemIdx = useMemo(() => {
     if (visibleItems.length === 0) return -1;
@@ -159,8 +161,7 @@ export const InboxView: React.FC = () => {
       const found = visibleItems.findIndex((i) => i.id === activeItemId);
       if (found >= 0) return found;
     }
-    const firstPending = visibleItems.findIndex((i) => i.pendingCount > 0);
-    return firstPending >= 0 ? firstPending : 0;
+    return 0;
   }, [activeItemId, visibleItems]);
 
   const activeItem = activeItemIdx >= 0 ? visibleItems[activeItemIdx] : null;
@@ -168,58 +169,66 @@ export const InboxView: React.FC = () => {
   useEffect(() => {
     if (activeItem && activeItem.id !== activeItemId) {
       setActiveItemId(activeItem.id);
-      if (filterMode === "discarded" && activeItem.photoIds.length > 1) {
-        const rejIdx = activeItem.photoIds.findIndex(
-          (id) => (photoById.get(id)?.flag ?? "none") === "reject"
-        );
-        setActivePhotoIdx(rejIdx >= 0 ? rejIdx : 0);
-      } else {
-        setActivePhotoIdx(0);
-      }
+      setActivePhotoIdx(0);
       setCompareMode(false);
+      setLookOpen(false);
     }
-  }, [activeItem, activeItemId, filterMode, photoById]);
+  }, [activeItem, activeItemId]);
 
   const clampedPhotoIdx = activeItem
     ? Math.max(0, Math.min(activePhotoIdx, activeItem.photoIds.length - 1))
     : 0;
-
   const activePhotoId = activeItem?.photoIds[clampedPhotoIdx] ?? null;
   const activePhoto = activePhotoId ? photoById.get(activePhotoId) ?? null : null;
 
-  // Pair active photo cleanly for 2-Up: if viewing Best Pick, compare against Runner-Up (#2);
-  // if viewing a sibling, compare against Best Pick!
   const comparePartnerId = useMemo(() => {
     if (!activeItem || !activePhotoId || activeItem.photoIds.length < 2) return null;
     if (activePhotoId !== activeItem.bestPhotoId) return activeItem.bestPhotoId;
     return activeItem.photoIds.find((id) => id !== activePhotoId) ?? null;
   }, [activeItem, activePhotoId]);
-  const comparePartnerPhoto = comparePartnerId
-    ? photoById.get(comparePartnerId) ?? null
-    : null;
+  const comparePartnerPhoto = comparePartnerId ? photoById.get(comparePartnerId) ?? null : null;
 
   useEffect(() => {
-    if (activePhotoId) {
-      selectPhoto(activePhotoId);
-    }
+    if (activePhotoId) selectPhoto(activePhotoId);
   }, [activePhotoId, selectPhoto]);
+
+  const scheduleUndoPill = useCallback(
+    (action: LastSwipeUndo, deferRawPurgeIds: string[] = []) => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+        flushDeferredRawPurges();
+      }
+      for (const id of deferRawPurgeIds) pendingRawPurgeRef.current.add(id);
+      setLastUndo(action);
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        flushDeferredRawPurges();
+        if (mountedRef.current) setLastUndo(null);
+      }, 5000);
+    },
+    [flushDeferredRawPurges]
+  );
 
   const advanceToNext = useCallback(
     (delta: -1 | 1) => {
       if (visibleItems.length === 0 || activeItemIdx < 0) return;
-      const nextIdx = Math.max(
-        0,
-        Math.min(visibleItems.length - 1, activeItemIdx + delta)
-      );
-      const next = visibleItems[nextIdx];
+      const next = visibleItems[Math.max(0, Math.min(visibleItems.length - 1, activeItemIdx + delta))];
       if (next) {
         setActiveItemId(next.id);
         setActivePhotoIdx(0);
         setCompareMode(false);
+        setLookOpen(false);
       }
     },
     [activeItemIdx, visibleItems]
   );
+
+  const destShortLabel =
+    config.destination?.kind === "google_photos"
+      ? "Google Photos"
+      : config.destination?.kind === "local_folder"
+        ? "Local Folder"
+        : "Outbox";
 
   const handleKeep = useCallback(async () => {
     if (!activeItem || !activePhoto || busyRef.current) return;
@@ -227,30 +236,36 @@ export const InboxView: React.FC = () => {
     setBusy(true);
     try {
       await setFlag("pick", activePhoto.id);
+      enqueueApprovedPhoto(activePhoto, config.destination);
+      const autoSkippedSiblingIds: string[] = [];
       if (activeItem.photoIds.length > 1) {
         for (const siblingId of activeItem.photoIds) {
           if (siblingId === activePhoto.id) continue;
           const sib = photoById.get(siblingId);
           if (sib && sib.flag === "none") {
             await setFlag("reject", siblingId);
+            rememberDiscardedPhoto(sib);
+            autoSkippedSiblingIds.push(siblingId);
           }
         }
       }
-      if (mountedRef.current && activeItemIdx < visibleItems.length - 1) {
-        advanceToNext(1);
+      if (!mountedRef.current) return;
+      scheduleUndoPill(
+        { kind: "approve", photo: activePhoto, autoSkippedSiblingIds, label: `Approved → ${destShortLabel}` },
+        autoSkippedSiblingIds
+      );
+      if (showAllReviewed && activeItemIdx < visibleItems.length - 1) advanceToNext(1);
+    } catch (err) {
+      if (mountedRef.current) {
+        showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
       }
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   }, [
-    activeItem,
-    activeItemIdx,
-    activePhoto,
-    advanceToNext,
-    photoById,
-    setFlag,
-    visibleItems.length,
+    activeItem, activeItemIdx, activePhoto, advanceToNext, config.destination,
+    destShortLabel, photoById, scheduleUndoPill, setFlag, showAllReviewed, showToast, visibleItems.length,
   ]);
 
   const handleDiscard = useCallback(async () => {
@@ -259,34 +274,74 @@ export const InboxView: React.FC = () => {
     setBusy(true);
     try {
       await setFlag("reject", activePhoto.id);
+      rememberDiscardedPhoto(activePhoto);
       if (!mountedRef.current) return;
+      scheduleUndoPill(
+        { kind: "skip", photo: activePhoto, autoSkippedSiblingIds: [], label: "Skipped" },
+        [activePhoto.id]
+      );
       if (activeItem.photoIds.length > 1) {
         const nextSib = activeItem.photoIds.findIndex(
-          (id, idx) =>
-            idx !== clampedPhotoIdx && (photoById.get(id)?.flag ?? "none") !== "reject"
+          (id, idx) => idx !== clampedPhotoIdx && (photoById.get(id)?.flag ?? "none") !== "reject"
         );
         if (nextSib >= 0) {
           setActivePhotoIdx(nextSib);
           return;
         }
       }
-      if (activeItemIdx < visibleItems.length - 1) {
-        advanceToNext(1);
+      if (showAllReviewed && activeItemIdx < visibleItems.length - 1) advanceToNext(1);
+    } catch (err) {
+      if (mountedRef.current) {
+        showToast("Skip failed", err instanceof Error ? err.message : String(err), "error");
       }
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   }, [
-    activeItem,
-    activeItemIdx,
-    activePhoto,
-    advanceToNext,
-    clampedPhotoIdx,
-    photoById,
-    setFlag,
-    visibleItems.length,
+    activeItem, activeItemIdx, activePhoto, advanceToNext, clampedPhotoIdx,
+    photoById, scheduleUndoPill, setFlag, showAllReviewed, showToast, visibleItems.length,
   ]);
+
+  const handleUndoLast = useCallback(async () => {
+    if (!lastUndo || busyRef.current) return;
+    const action = lastUndo;
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    pendingRawPurgeRef.current.delete(action.photo.id);
+    for (const sibId of action.autoSkippedSiblingIds) pendingRawPurgeRef.current.delete(sibId);
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      if (action.kind === "approve") removeOutboxItem(action.photo.id);
+      else forgetDiscardedPhoto(action.photo);
+      await setFlag("none", action.photo.id);
+      for (const sibId of action.autoSkippedSiblingIds) {
+        const sib = photoById.get(sibId);
+        if (sib) forgetDiscardedPhoto(sib);
+        await setFlag("none", sibId);
+      }
+      const restoredItem = allItems.find((i) => i.photoIds.includes(action.photo.id));
+      if (mountedRef.current) {
+        setLastUndo(null);
+        if (restoredItem) {
+          setActiveItemId(restoredItem.id);
+          const idx = restoredItem.photoIds.indexOf(action.photo.id);
+          setActivePhotoIdx(idx >= 0 ? idx : 0);
+        }
+        showToast("Undone", action.photo.fileName, "info");
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        showToast("Undo failed", err instanceof Error ? err.message : String(err), "error");
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }, [allItems, lastUndo, photoById, setFlag, showToast]);
 
   const handleToggleAuto = useCallback(async () => {
     if (!activePhoto || busyRef.current) return;
@@ -312,6 +367,8 @@ export const InboxView: React.FC = () => {
         });
         showToast("Original restored", activePhoto.fileName, "info");
       }
+    } catch (err) {
+      if (mountedRef.current) showToast("Auto-Enhance failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
@@ -335,12 +392,14 @@ export const InboxView: React.FC = () => {
           setDefaultLook(look);
           setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: look }));
         }
+      } catch (err) {
+        if (mountedRef.current) showToast("Look failed", err instanceof Error ? err.message : String(err), "error");
       } finally {
         busyRef.current = false;
         if (mountedRef.current) setBusy(false);
       }
     },
-    [activePhoto, backend, bridgeRef, cache]
+    [activePhoto, backend, bridgeRef, cache, showToast]
   );
 
   const handleAutoLevel = useCallback(async () => {
@@ -356,13 +415,14 @@ export const InboxView: React.FC = () => {
       });
       if (!mountedRef.current) return;
       if (res.state === "leveled") {
-        const sign = res.angleDeg > 0 ? "+" : "";
-        showToast("Auto-Leveled", `${sign}${res.angleDeg.toFixed(1)}°`, "success");
+        showToast("Auto-Leveled", `${res.angleDeg > 0 ? "+" : ""}${res.angleDeg.toFixed(1)}°`, "success");
       } else if (res.state === "reset") {
         showToast("Level Reset", "0.0°", "info");
       } else {
         showToast("Already Level", "Horizon looks straight", "info");
       }
+    } catch (err) {
+      if (mountedRef.current) showToast("Auto-Level failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
@@ -370,7 +430,8 @@ export const InboxView: React.FC = () => {
   }, [activePhoto, backend, bridgeRef, cache, showToast]);
 
   const handleOpenEdit = useCallback(() => {
-    if (!activePhoto) return;
+    if (!activePhoto || busyRef.current) return;
+    setLookOpen(false);
     selectPhoto(activePhoto.id);
     setActiveModule("develop");
   }, [activePhoto, selectPhoto, setActiveModule]);
@@ -378,8 +439,10 @@ export const InboxView: React.FC = () => {
   useInboxKeybindings({
     hasActivePhoto: Boolean(activePhoto),
     isBurstItem: Boolean(activeItem && activeItem.photoIds.length > 1),
+    canUndo: Boolean(lastUndo),
     onKeep: () => void handleKeep(),
     onDiscard: () => void handleDiscard(),
+    onUndo: () => void handleUndoLast(),
     onNavigate: advanceToNext,
     onToggleCompare: () => setCompareMode((prev) => !prev),
     onToggleAuto: () => void handleToggleAuto(),
@@ -388,49 +451,28 @@ export const InboxView: React.FC = () => {
     onShowBeforeChange: setShowBeforeKey,
   });
 
-  const triggerImport = () => {
-    window.dispatchEvent(new Event("dk-open-import-hub"));
-  };
-
   if (isLoading) {
     return (
       <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
-        <p className="empty-subtitle">Preparing your review inbox...</p>
+        <p className="empty-subtitle">Preparing your review deck…</p>
       </div>
     );
   }
-
   if (allPhotos.length === 0) {
     return (
       <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
         <div className="empty-card inbox-empty-card">
-          <h2 className="empty-title">Review New Photos</h2>
+          <h2 className="empty-title">Ready for new photos</h2>
           <p className="empty-subtitle">
-            Import RAW (.CR3, .DNG) or JPEG photos. DarkKnight automatically
-            auto-enhances every shot, groups bursts chronologically, and helps you
-            pick keepers in minutes — never deleting your originals.
+            Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Outbox.
           </p>
           <div className="inbox-empty-actions">
-            <button
-              type="button"
-              data-testid="btn-inbox-import"
-              className="dk-btn dk-btn-primary inbox-empty-cta"
-              onClick={triggerImport}
-            >
-              <FolderPlus size={16} />
-              <span>Import Photos (Google Photos · Drive · Local)</span>
+            <button type="button" data-testid="btn-inbox-import" className="dk-btn dk-btn-primary inbox-empty-cta" onClick={() => window.dispatchEvent(new Event("dk-trigger-device-picker"))}>
+              <FolderPlus size={16} /><span>Pull Photos</span>
             </button>
-            {!isDesktop && (
-              <button
-                type="button"
-                data-testid="btn-inbox-demo"
-                className="dk-btn dk-btn-secondary inbox-empty-cta"
-                onClick={() => void loadDemoGallery()}
-              >
-                <Sparkles size={15} />
-                <span>Try Demo Gallery</span>
-              </button>
-            )}
+            <button type="button" className="dk-btn dk-btn-secondary inbox-empty-cta" onClick={() => setActiveModule("pipeline")}>
+              <RefreshCw size={15} /><span>Pipeline Settings</span>
+            </button>
           </div>
         </div>
       </div>
@@ -438,167 +480,135 @@ export const InboxView: React.FC = () => {
   }
 
   const isBurstItem = Boolean(activeItem && activeItem.photoIds.length > 1);
-  const isActiveBestPick = Boolean(
-    isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId
-  );
+  const isActiveBestPick = Boolean(isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId);
   const isActiveAutoEnhanced = activePhoto ? hasToneOrColorEdits(activePhoto.edits) : false;
   const activeLook: InboxAutoLook | null = activePhoto
     ? activePhoto.edits.bwEnabled
       ? "bw"
       : lookByPhotoId[activePhoto.id] ?? (isActiveAutoEnhanced ? defaultLook : null)
     : null;
+  const progressPct = stats.totalItems > 0 ? Math.round((stats.reviewedItems / stats.totalItems) * 100) : 0;
 
   return (
-    <div className="inbox-workspace" data-testid="inbox-view">
-      <InboxTopStrip
-        stats={stats}
-        filterMode={filterMode}
-        autoStatus={autoStatus}
-        isScanning={isScanning}
-        onChangeFilter={(nextMode) => {
-          setFilterMode(nextMode);
-          if (nextMode === "discarded" && activeItem && activeItem.photoIds.length > 1) {
-            const rejIdx = activeItem.photoIds.findIndex(
-              (id) => (photoById.get(id)?.flag ?? "none") === "reject"
-            );
-            if (rejIdx >= 0) setActivePhotoIdx(rejIdx);
-          }
-        }}
-        onRescan={() => void runBurstScan()}
-        onPublishKeepers={() => openPublishModal("publish")}
-      />
+    <div className="inbox-workspace is-clean-deck" data-testid="inbox-view">
+      <div className="deck-progress-hairline" aria-hidden="true">
+        <div className="deck-progress-fill" style={{ width: `${progressPct}%` }} />
+      </div>
 
-      <div className="inbox-body">
-        {!isMobile && (
-          <InboxGroupRail
-            items={visibleItems}
-            activeItemId={activeItem?.id ?? null}
-            photoById={photoById}
-            ensureThumbnail={ensureThumbnail}
-            onSelectItem={(id) => {
-              setActiveItemId(id);
-              setActivePhotoIdx(0);
-              setCompareMode(false);
-            }}
-          />
+      <div className="deck-floating-hud">
+        <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
+          {showAllReviewed ? `${Math.max(1, activeItemIdx + 1)} / ${visibleItems.length}` : `${stats.pendingItems} left`}
+          {autoStatus.active && (
+            <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
+              <Sparkles size={10} />
+            </span>
+          )}
+        </span>
+        {lastUndo && (
+          <button
+            type="button"
+            className="deck-undo-pill"
+            data-testid="btn-inbox-undo"
+            onClick={() => void handleUndoLast()}
+          >
+            <span className="deck-undo-label">{lastUndo.label}</span>
+            <span className="deck-undo-cta">
+              <Undo2 size={12} /> Undo
+            </span>
+          </button>
         )}
+      </div>
 
-        <div className="inbox-stage-column">
-          {activeItem && activePhoto ? (
-            <>
-              <InboxStageCanvas
-                activePhoto={activePhoto}
-                comparePartnerPhoto={comparePartnerPhoto}
-                compareMode={compareMode}
-                showBeforeExternal={showBeforeKey}
-                activeAssessment={activeItem.assessments[activePhoto.id] ?? null}
-                partnerAssessment={
-                  comparePartnerPhoto
-                    ? activeItem.assessments[comparePartnerPhoto.id] ?? null
-                    : null
-                }
-                isBestPick={isActiveBestPick}
-                partnerIsBestPick={Boolean(
-                  comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId
-                )}
-                hasPrev={activeItemIdx > 0}
-                hasNext={activeItemIdx < visibleItems.length - 1}
-                ensurePreview={ensurePreview}
-                onNavigate={advanceToNext}
-                onSwipeKeep={() => void handleKeep()}
-                onSwipeDiscard={() => void handleDiscard()}
-              />
+      <div className="inbox-stage-column is-clean-stage">
+        {activeItem && activePhoto ? (
+          <>
+            <InboxStageCanvas
+              activePhoto={activePhoto}
+              comparePartnerPhoto={comparePartnerPhoto}
+              compareMode={compareMode}
+              showBeforeExternal={showBeforeKey}
+              activeAssessment={activeItem.assessments[activePhoto.id] ?? null}
+              partnerAssessment={comparePartnerPhoto ? activeItem.assessments[comparePartnerPhoto.id] ?? null : null}
+              isBestPick={isActiveBestPick}
+              partnerIsBestPick={Boolean(comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId)}
+              hasPrev={activeItemIdx > 0}
+              hasNext={activeItemIdx < visibleItems.length - 1}
+              ensurePreview={ensurePreview}
+              onNavigate={advanceToNext}
+              onSwipeKeep={() => void handleKeep()}
+              onSwipeDiscard={() => void handleDiscard()}
+            />
 
-              {isBurstItem && (
-                <div className="inbox-burst-strip" data-testid="inbox-burst-strip">
-                  {activeItem.photoIds.map((pid, idx) => {
-                    const p = photoById.get(pid);
-                    if (!p) return null;
-                    return (
-                      <BurstSiblingThumb
-                        key={pid}
-                        photoId={pid}
-                        fileName={p.fileName}
-                        isSelected={idx === clampedPhotoIdx}
-                        isBest={pid === activeItem.bestPhotoId}
-                        flag={p.flag}
-                        ensureThumbnail={ensureThumbnail}
-                        onClick={() => setActivePhotoIdx(idx)}
-                      />
-                    );
-                  })}
-                </div>
+            {isBurstItem && (
+              <div className="inbox-burst-strip" data-testid="inbox-burst-strip">
+                {activeItem.photoIds.map((pid, idx) => {
+                  const p = photoById.get(pid);
+                  if (!p) return null;
+                  return (
+                    <BurstSiblingThumb
+                      key={pid}
+                      photoId={pid}
+                      fileName={p.fileName}
+                      isSelected={idx === clampedPhotoIdx}
+                      isBest={pid === activeItem.bestPhotoId}
+                      flag={p.flag}
+                      ensureThumbnail={ensureThumbnail}
+                      onClick={() => setActivePhotoIdx(idx)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="inbox-dock-anchor">
+              {lookOpen && (
+                <InboxLookPopover
+                  activeLook={activeLook}
+                  straightenDeg={activePhoto.edits.straighten}
+                  isAutoEnhanced={isActiveAutoEnhanced}
+                  busy={busy}
+                  onSelectLook={(look) => void handleSelectLook(look)}
+                  onToggleAuto={() => void handleToggleAuto()}
+                  onAutoLevel={() => void handleAutoLevel()}
+                  onClose={() => setLookOpen(false)}
+                />
               )}
-
-              <InboxPolishStrip
-                activeLook={activeLook}
-                straightenDeg={activePhoto.edits.straighten}
-                busy={busy}
-                onSelectLook={(look) => void handleSelectLook(look)}
-                onAutoLevel={() => void handleAutoLevel()}
-              />
-
               <InboxActionDock
                 activeFlag={activePhoto.flag}
                 isBurstItem={isBurstItem}
                 isBestPick={isActiveBestPick}
                 compareMode={compareMode}
                 isAutoEnhanced={isActiveAutoEnhanced}
+                lookOpen={lookOpen}
                 busy={busy}
                 onDiscard={() => void handleDiscard()}
                 onToggleCompare={() => setCompareMode((prev) => !prev)}
-                onToggleAuto={() => void handleToggleAuto()}
+                onToggleLook={() => setLookOpen((prev) => !prev)}
                 onKeep={() => void handleKeep()}
                 onOpenEdit={handleOpenEdit}
               />
-            </>
-          ) : (
-            <div className="inbox-filtered-empty" data-testid="inbox-filtered-empty">
-              <h3>
-                {filterMode === "pending"
-                  ? "All caught up!"
-                  : `No photos in "${filterMode}"`}
-              </h3>
-              <p className="empty-subtitle">
-                {stats.keptPhotos} kept · {stats.discardedPhotos} discarded (all
-                originals stay untouched).
-              </p>
-              <div className="inbox-empty-actions">
-                {filterMode !== "all" && (
-                  <button
-                    type="button"
-                    className="dk-btn dk-btn-secondary"
-                    onClick={() => setFilterMode("all")}
-                  >
-                    Show Full Timeline
-                  </button>
-                )}
-                {stats.keptPhotos > 0 && (
-                  <button
-                    type="button"
-                    data-testid="btn-inbox-empty-publish"
-                    className="dk-btn dk-btn-primary"
-                    onClick={() => openPublishModal("publish")}
-                  >
-                    Publish {stats.keptPhotos} Keepers → Google Photos
-                  </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="btn-inbox-go-picks"
-                  className={
-                    stats.keptPhotos > 0
-                      ? "dk-btn dk-btn-secondary"
-                      : "dk-btn dk-btn-primary"
-                  }
-                  onClick={() => setActiveModule("library")}
-                >
-                  View Picks
-                </button>
-              </div>
             </div>
-          )}
-        </div>
+          </>
+        ) : (
+          <div className="inbox-filtered-empty" data-testid="inbox-filtered-empty">
+            <CheckCircle2 size={32} className="outbox-empty-icon" />
+            <h3>All caught up!</h3>
+            <p className="empty-subtitle">{stats.keptPhotos} approved · {stats.discardedPhotos} skipped (originals stay untouched).</p>
+            <div className="inbox-empty-actions">
+              <button type="button" data-testid="btn-inbox-go-picks" className="dk-btn dk-btn-primary" onClick={() => setActiveModule("library")}>
+                Open Outbox {outbox.activePendingCount > 0 ? `(${outbox.activePendingCount})` : ""}
+              </button>
+              <button type="button" className="dk-btn dk-btn-secondary" onClick={() => window.dispatchEvent(new Event("dk-trigger-device-picker"))}>
+                Pull More Photos
+              </button>
+              {stats.totalItems > 0 && (
+                <button type="button" className="pipeline-sandbox-link" onClick={() => setShowAllReviewed(true)}>
+                  Browse reviewed photos
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,5 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   DarkKnightProvider,
   useCatalog,
@@ -7,24 +6,17 @@ import {
   useMediaCache,
   useUi,
 } from "./store/useDarkKnightStore";
+import { useStoreInternals } from "./store/UiContext";
 import { CloudPublishProvider, useCloudPublish } from "./store/CloudPublishContext";
 import { usePhotoPreview } from "./services/mediaCache";
 import { useViewportMode } from "./hooks/useViewportMode";
 import { TopBar } from "./components/TopBar";
-import { FilterBar } from "./components/FilterBar";
-import { LeftPanel } from "./components/LeftPanel";
-import { LibraryGrid } from "./components/LibraryGrid";
-import { LibraryLoupe } from "./components/LibraryLoupe";
 import { InboxView } from "./components/InboxView";
-import { InspectorPanel } from "./components/InspectorPanel";
+import { OutboxView } from "./components/OutboxView";
+import { PipelineSetupView } from "./components/PipelineSetupView";
 import { DevelopView } from "./components/DevelopView";
 import { DevelopPanel } from "./components/DevelopPanel";
-import { Filmstrip } from "./components/Filmstrip";
-import {
-  MobileDrawerKind,
-  MobileWorkspaceDevelopSheet,
-  MobileWorkspaceOverlays,
-} from "./components/MobileWorkspaceChrome";
+import { MobileWorkspaceDevelopSheet } from "./components/MobileWorkspaceChrome";
 import type { D14ExportColorSpace } from "./components/ExportPresetsBar";
 import type { ExportBorderOptionsLocal } from "./components/ExportBorderSection";
 import type { BatchExportOptions, ExportOptions } from "./types/darkknight";
@@ -33,13 +25,11 @@ import { CacheStatusIndicator } from "./components/CacheStatusIndicator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useKeyboardShortcuts } from "./components/KeyboardShortcuts";
 import { getBackend } from "./services/backend";
+import { savePipelineConfig, usePipelineConfig } from "./services/pipelineConfig";
+import { configureOutboxWorkerContext, pumpOutboxWorker } from "./services/outboxStore";
+import { syncPipelineSources } from "./services/pipelineSync";
+import { getValidGoogleAccessToken } from "./services/googleWebAuth";
 
-const LazyCompareView = lazy(() =>
-  import("./components/CompareView").then((m) => ({ default: m.CompareView }))
-);
-const LazySurveyView = lazy(() =>
-  import("./components/SurveyView").then((m) => ({ default: m.SurveyView }))
-);
 const LazyBatchExportModal = lazy(() =>
   import("./components/BatchExportModal").then((m) => ({
     default: m.BatchExportModal,
@@ -58,11 +48,6 @@ const LazyRemoveConfirmModal = lazy(() =>
 const LazyCopySettingsModal = lazy(() =>
   import("./components/CopySettingsModal").then((m) => ({
     default: m.CopySettingsModal,
-  }))
-);
-const LazySmartCollectionModal = lazy(() =>
-  import("./components/SmartCollectionModal").then((m) => ({
-    default: m.SmartCollectionModal,
   }))
 );
 const LazyCatalogBackupModal = lazy(() =>
@@ -132,10 +117,9 @@ const ExportModalConnected: React.FC = () => {
         onClose={closeExportModal}
         onBrowsePath={async (mode, defaultName, format) => {
           const backend = getBackend();
-          if (mode === "batch") {
-            return backend.pickExportDirectory();
-          }
-          return backend.pickExportPath(defaultName, format);
+          return mode === "batch"
+            ? backend.pickExportDirectory()
+            : backend.pickExportPath(defaultName, format);
         }}
         onExportSingle={async (photoId, opts) => {
           const colorSpace: D14ExportColorSpace = opts.colorSpace ?? "srgb";
@@ -179,14 +163,10 @@ const ExportModalConnected: React.FC = () => {
           }
         }}
         onExportBatch={async (options) => {
-          const batchPayload: BatchExportOptions & {
-            colorSpace?: D14ExportColorSpace;
-            border?: ExportBorderOptionsLocal | null;
-          } = {
+          const result = await exportBatchPhotos({
             ...options,
             colorSpace: options.colorSpace ?? "srgb",
-          };
-          const result = await exportBatchPhotos(batchPayload);
+          });
           return result ?? undefined;
         }}
         exportPresets={exportPresets}
@@ -230,26 +210,10 @@ const SuperResolutionModalConnected: React.FC = () => {
         onConfirm={async (options) => {
           if (!selectedPhoto) return;
           const result = await enhancePhotoSuperRes(options, selectedPhoto.id);
-          if (result) {
-            closeEnhanceModal();
-          }
+          if (result) closeEnhanceModal();
         }}
       />
     </Suspense>
-  );
-};
-
-const SuperResolutionModalHost: React.FC = () => {
-  const { enhanceModalOpen, closeEnhanceModal } = useUi();
-  if (!enhanceModalOpen) return null;
-  return (
-    <ErrorBoundary
-      panelName="Super Resolution Modal"
-      resetKey={enhanceModalOpen ? "open" : "closed"}
-      onReset={closeEnhanceModal}
-    >
-      <SuperResolutionModalConnected />
-    </ErrorBoundary>
   );
 };
 
@@ -257,7 +221,6 @@ const LazyDialogsHost: React.FC = () => {
   const {
     removeModalPhotoId,
     copySettingsModalOpen,
-    smartCollectionModalOpen,
     catalogBackupModalOpen,
     duplicateModalOpen,
     closeDuplicateModal,
@@ -266,10 +229,22 @@ const LazyDialogsHost: React.FC = () => {
     dateShiftModalOpen,
     closeDateShiftModal,
     shortcutsModalOpen,
+    enhanceModalOpen,
+    closeEnhanceModal,
   } = useUi();
+  const { publishModalOpen, closePublishModal } = useCloudPublish();
 
   return (
     <>
+      {enhanceModalOpen && (
+        <ErrorBoundary
+          panelName="Super Resolution Modal"
+          resetKey="open"
+          onReset={closeEnhanceModal}
+        >
+          <SuperResolutionModalConnected />
+        </ErrorBoundary>
+      )}
       {removeModalPhotoId && (
         <Suspense fallback={null}>
           <LazyRemoveConfirmModal />
@@ -280,44 +255,27 @@ const LazyDialogsHost: React.FC = () => {
           <LazyCopySettingsModal />
         </Suspense>
       )}
-      {smartCollectionModalOpen && (
-        <Suspense fallback={null}>
-          <LazySmartCollectionModal />
-        </Suspense>
-      )}
       {catalogBackupModalOpen && (
         <Suspense fallback={null}>
           <LazyCatalogBackupModal />
         </Suspense>
       )}
       {duplicateModalOpen && (
-        <ErrorBoundary
-          panelName="Duplicate Review Modal"
-          resetKey={duplicateModalOpen ? "open" : "closed"}
-          onReset={closeDuplicateModal}
-        >
+        <ErrorBoundary panelName="Duplicate Review" resetKey="open" onReset={closeDuplicateModal}>
           <Suspense fallback={null}>
             <LazyDuplicateReviewModal />
           </Suspense>
         </ErrorBoundary>
       )}
       {contactSheetModalOpen && (
-        <ErrorBoundary
-          panelName="Contact Sheet Modal"
-          resetKey={contactSheetModalOpen ? "open" : "closed"}
-          onReset={closeContactSheetModal}
-        >
+        <ErrorBoundary panelName="Contact Sheet" resetKey="open" onReset={closeContactSheetModal}>
           <Suspense fallback={null}>
             <LazyContactSheetModal />
           </Suspense>
         </ErrorBoundary>
       )}
       {dateShiftModalOpen && (
-        <ErrorBoundary
-          panelName="Edit Capture Time Modal"
-          resetKey={dateShiftModalOpen ? "open" : "closed"}
-          onReset={closeDateShiftModal}
-        >
+        <ErrorBoundary panelName="Date Shift" resetKey="open" onReset={closeDateShiftModal}>
           <Suspense fallback={null}>
             <LazyDateTimeShiftModal />
           </Suspense>
@@ -328,200 +286,235 @@ const LazyDialogsHost: React.FC = () => {
           <LazyShortcutsModal />
         </Suspense>
       )}
-      <GooglePhotosPublishModalHost />
+      {publishModalOpen && (
+        <ErrorBoundary panelName="Google Photos Setup" resetKey="open" onReset={closePublishModal}>
+          <Suspense fallback={null}>
+            <LazyGooglePhotosPublishModal />
+          </Suspense>
+        </ErrorBoundary>
+      )}
     </>
-  );
-};
-
-const GooglePhotosPublishModalHost: React.FC = () => {
-  const { publishModalOpen, closePublishModal } = useCloudPublish();
-  if (!publishModalOpen) return null;
-  return (
-    <ErrorBoundary
-      panelName="Google Photos Publish Modal"
-      resetKey={publishModalOpen ? "open" : "closed"}
-      onReset={closePublishModal}
-    >
-      <Suspense fallback={null}>
-        <LazyGooglePhotosPublishModal />
-      </Suspense>
-    </ErrorBoundary>
   );
 };
 
 const DarkKnightWorkspace: React.FC = () => {
   const {
+    isDesktop,
     activeModule,
-    libraryView,
     setActiveModule,
-    setLibraryView,
-    leftPanelCollapsed,
-    rightPanelCollapsed,
-    soloStageMode,
     lightsOutMode,
-    toggleLeftPanel,
-    toggleRightPanel,
+    showToast,
   } = useUi();
-  const { selectedPhotoId } = useCatalog();
-  const { mode: viewportMode, isMobile, isTablet } = useViewportMode();
-  const [mobileDrawer, setMobileDrawer] = useState<MobileDrawerKind>(null);
+  const { isLoading, allPhotos, selectedPhotoId, importBrowserFiles } = useCatalog();
+  const { backend, bridgeRef } = useStoreInternals();
+  const { cloudSettings } = useCloudPublish();
+  const { mode: viewportMode, isMobile } = useViewportMode();
+  const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
 
-  const isInbox = activeModule === "inbox";
-  const isLeftHidden = isInbox || soloStageMode || leftPanelCollapsed || isMobile || isTablet;
-  const isRightHidden = isInbox || soloStageMode || rightPanelCollapsed || isMobile;
-  const isFilmstripHidden = isInbox || soloStageMode || isMobile;
+  const [returnModule, setReturnModule] = useState<"inbox" | "library" | "pipeline">("inbox");
+  const allPhotosRef = useRef(allPhotos);
+  allPhotosRef.current = allPhotos;
+  const isLoadingRef = useRef(isLoading);
+  isLoadingRef.current = isLoading;
+  const lastAutoSyncRef = useRef(0);
+  const gateFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Track which tab the user drilled down from before entering Edit
+  useEffect(() => {
+    if (activeModule !== "develop") {
+      setReturnModule(activeModule);
+    }
+  }, [activeModule]);
+
+  // Auto-migrate returning Desktop (Tauri) users whose catalog/settings live in SQLite (not localStorage)
+  useEffect(() => {
+    if (!isDesktop || isLoading || config.setupCompleted || isSandbox) return;
+    const hasRealPhotos = allPhotos.some((p) => !p.filePath.startsWith("demo://"));
+    const hasCloudSetup = Boolean(cloudSettings?.vaultFolder || cloudSettings?.googleClientId);
+    if (!hasRealPhotos && !hasCloudSetup) return;
+    savePipelineConfig({
+      schemaVersion: 1,
+      setupCompleted: true,
+      sources: [
+        {
+          id: "src-google-drive",
+          kind: "google_drive",
+          enabled: true,
+          label: "image.canon / Google Drive",
+          preferCr3: true,
+          localPath: cloudSettings?.vaultFolder ?? null,
+          driveFolderName: "image.canon",
+        },
+        {
+          id: "src-local-folder",
+          kind: "local_folder",
+          enabled: true,
+          label: "Local Folder / SD Card",
+          preferCr3: true,
+          localPath: null,
+        },
+      ],
+      destination: {
+        kind: "google_photos",
+        albumTitle: cloudSettings?.defaultAlbumTitle ?? "DarkKnight",
+        outputDir: null,
+        format:
+          cloudSettings?.defaultPublishFormat === "jpeg" ||
+          cloudSettings?.defaultPublishFormat === "hdrAvif" ||
+          cloudSettings?.defaultPublishFormat === "webp"
+            ? cloudSettings.defaultPublishFormat
+            : "ultraHdrJpeg",
+        quality: 92,
+        writeXmpSidecar: cloudSettings?.autoWriteXmpOnPublish ?? true,
+        autoDeliverOnApprove: true,
+      },
+      autoEnhanceOnIngest: true,
+    });
+  }, [isDesktop, isLoading, config.setupCompleted, isSandbox, allPhotos, cloudSettings]);
+
+  // Wire Outbox delivery worker to live backend + catalog readiness (never fails cold-boot items!)
+  useEffect(() => {
+    configureOutboxWorkerContext({
+      backend,
+      isDesktop,
+      isCatalogReady: () => !isLoadingRef.current,
+      getPhoto: (id) => allPhotosRef.current.find((p) => p.id === id) ?? null,
+      onNotify: (msg, detail, type) => showToast(msg, detail, type ?? "info"),
+    });
+  }, [backend, isDesktop, showToast]);
+
+  // Pump any recovered queued Outbox items once catalog finishes hydrating
+  useEffect(() => {
+    if (!isLoading) {
+      void pumpOutboxWorker();
+    }
+  }, [isLoading]);
+
+  // Non-blocking foreground auto-sync for configured cloud/vault sources (throttled 90s)
+  useEffect(() => {
+    if (!isReady || isSandbox) return;
+    const hasAuto = config.sources.some(
+      (s) =>
+        s.enabled &&
+        (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath)))
+    );
+    if (!hasAuto) return;
+
+    const tryQuietSync = () => {
+      if (!isDesktop && !getValidGoogleAccessToken()) return;
+      const now = Date.now();
+      if (now - lastAutoSyncRef.current < 90_000) return;
+      lastAutoSyncRef.current = now;
+      void syncPipelineSources({
+        config,
+        isDesktop,
+        backend,
+        existingPhotos: allPhotosRef.current,
+        importBrowserFiles: async (files) => {
+          await importBrowserFiles(files);
+        },
+        refreshCatalog: () => bridgeRef.current.refreshCatalog(),
+        triggerDevicePicker: () => {},
+        allowInteractiveAuth: false,
+      }).catch(() => {});
+    };
+
+    tryQuietSync();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tryQuietSync();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [isReady, isSandbox, config, isDesktop, backend, importBrowserFiles, bridgeRef]);
+
+  const showGate = !isReady && !isSandbox;
+
+  if (showGate) {
+    return (
+      <div
+        className="darkknight-shell is-pipeline-gate"
+        data-testid="app-shell"
+        data-viewport-mode={viewportMode}
+      >
+        <input
+          ref={gateFileInputRef}
+          type="file"
+          data-testid="browser-file-input"
+          className="sr-only-file-input"
+          accept=".cr3,.CR3,.dng,.DNG,.cr2,.CR2,.nef,.NEF,.arw,.ARW,.raf,.RAF,.orf,.ORF,.rw2,.RW2,.heic,.HEIC,.heif,.HEIF,.hif,.HIF,.jpg,.jpeg,.JPG,.JPEG,.png,.PNG,.webp,.WEBP,image/*"
+          multiple
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            if (files.length > 0) void importBrowserFiles(files);
+          }}
+        />
+        <PipelineSetupView
+          isGate
+          onTriggerDevicePicker={() => gateFileInputRef.current?.click()}
+        />
+        <LazyDialogsHost />
+        <Toast />
+      </div>
+    );
+  }
+
+  const isEdit = activeModule === "develop";
 
   return (
     <div
-      className="darkknight-shell"
+      className="darkknight-shell is-clean-pipeline"
       data-testid="app-shell"
       data-viewport-mode={viewportMode}
-      data-left-collapsed={isLeftHidden ? "true" : "false"}
-      data-right-collapsed={isRightHidden ? "true" : "false"}
-      data-solo-stage={soloStageMode ? "true" : "false"}
+      data-left-collapsed="true"
+      data-right-collapsed={isEdit && !isMobile ? "false" : "true"}
+      data-solo-stage="false"
       data-lights-out={lightsOutMode}
     >
       <KeyboardShortcutsListener />
-      <TopBar />
-
-      {activeModule === "library" && <FilterBar />}
+      <TopBar returnModule={returnModule} />
 
       <div className="workspace-body">
-        {!isLeftHidden && <LeftPanel />}
-
         <main className="center-stage">
-          {isTablet && !isInbox && (
-            <button
-              type="button"
-              data-testid="btn-tablet-open-catalog"
-              className="tablet-drawer-toggle-btn"
-              onClick={() => setMobileDrawer("catalog")}
-              aria-label={
-                activeModule === "develop"
-                  ? "Open Presets and History drawer"
-                  : "Open Catalog and Collections drawer"
-              }
-              title={
-                activeModule === "develop"
-                  ? "Open Presets & History"
-                  : "Open Catalog & Collections"
-              }
-            >
-              <ChevronRight size={14} />
-            </button>
-          )}
-
-          {!isInbox && (
-            <button
-              type="button"
-              data-testid="btn-toggle-left-panel"
-              className={`panel-edge-toggle panel-edge-toggle-left ${
-                isLeftHidden ? "is-collapsed" : ""
-              }`}
-              aria-expanded={!isLeftHidden}
-              aria-label={
-                isLeftHidden ? "Expand Left Panel (F7)" : "Collapse Left Panel (F7)"
-              }
-              title="Toggle Left Panel (F7)"
-              onClick={toggleLeftPanel}
-            >
-              {isLeftHidden ? <ChevronRight size={11} /> : <ChevronLeft size={11} />}
-            </button>
-          )}
-
-          {isInbox ? (
+          {activeModule === "inbox" ? (
             <ErrorBoundary
-              panelName="Inbox Triage"
+              panelName="Review Deck"
               resetKey="inbox"
               onReturnToLibrary={() => setActiveModule("library")}
             >
               <InboxView />
             </ErrorBoundary>
           ) : activeModule === "library" ? (
-            libraryView === "grid" ? (
-              <ErrorBoundary panelName="Library Grid" resetKey={libraryView}>
-                <LibraryGrid />
-              </ErrorBoundary>
-            ) : libraryView === "compare" ? (
-              <ErrorBoundary
-                panelName="Compare View"
-                resetKey={selectedPhotoId}
-                onReturnToLibrary={() => setLibraryView("grid")}
-              >
-                <Suspense fallback={null}>
-                  <LazyCompareView />
-                </Suspense>
-              </ErrorBoundary>
-            ) : libraryView === "survey" ? (
-              <ErrorBoundary
-                panelName="Survey View"
-                resetKey={libraryView}
-                onReturnToLibrary={() => setLibraryView("grid")}
-              >
-                <Suspense fallback={null}>
-                  <LazySurveyView />
-                </Suspense>
-              </ErrorBoundary>
-            ) : (
-              <ErrorBoundary
-                panelName="Library Loupe"
-                resetKey={selectedPhotoId}
-                onReturnToLibrary={() => setLibraryView("grid")}
-              >
-                <LibraryLoupe />
-              </ErrorBoundary>
-            )
+            <ErrorBoundary panelName="Outbox" resetKey="outbox">
+              <OutboxView />
+            </ErrorBoundary>
+          ) : activeModule === "pipeline" ? (
+            <ErrorBoundary panelName="Pipeline Setup" resetKey="pipeline">
+              <PipelineSetupView
+                onTriggerDevicePicker={() =>
+                  window.dispatchEvent(new Event("dk-trigger-device-picker"))
+                }
+              />
+            </ErrorBoundary>
           ) : (
             <DevelopView />
           )}
-
-          {!isInbox && (
-            <button
-              type="button"
-              data-testid="btn-toggle-right-panel"
-              className={`panel-edge-toggle panel-edge-toggle-right ${
-                isRightHidden ? "is-collapsed" : ""
-              }`}
-              aria-expanded={!isRightHidden}
-              aria-label={
-                isRightHidden
-                  ? "Expand Right Panel (F8)"
-                  : "Collapse Right Panel (F8)"
-              }
-              title="Toggle Right Panel (F8)"
-              onClick={toggleRightPanel}
-            >
-              {isRightHidden ? <ChevronLeft size={11} /> : <ChevronRight size={11} />}
-            </button>
-          )}
         </main>
 
-        {!isRightHidden &&
-          (activeModule === "library" ? (
-            <InspectorPanel />
-          ) : (
-            <ErrorBoundary
-              panelName="Develop Panel"
-              resetKey={selectedPhotoId}
-              onReturnToLibrary={() => setActiveModule("library")}
-            >
-              <DevelopPanel />
-            </ErrorBoundary>
-          ))}
+        {isEdit && !isMobile && (
+          <ErrorBoundary
+            panelName="Develop Panel"
+            resetKey={selectedPhotoId}
+            onReturnToLibrary={() => setActiveModule(returnModule)}
+          >
+            <DevelopPanel />
+          </ErrorBoundary>
+        )}
 
-        <MobileWorkspaceDevelopSheet isMobile={isMobile} />
+        {isEdit && <MobileWorkspaceDevelopSheet isMobile={isMobile} />}
       </div>
 
-      <MobileWorkspaceOverlays
-        isMobile={isMobile}
-        isTablet={isTablet}
-        mobileDrawer={mobileDrawer}
-        setMobileDrawer={setMobileDrawer}
-      />
-
-      {!isFilmstripHidden && <Filmstrip />}
       <ExportModalHost />
-      <SuperResolutionModalHost />
       <LazyDialogsHost />
       <CacheStatusIndicator />
       <Toast />
@@ -529,14 +522,12 @@ const DarkKnightWorkspace: React.FC = () => {
   );
 };
 
-export const App: React.FC = () => {
-  return (
-    <DarkKnightProvider>
-      <CloudPublishProvider>
-        <DarkKnightWorkspace />
-      </CloudPublishProvider>
-    </DarkKnightProvider>
-  );
-};
+export const App: React.FC = () => (
+  <DarkKnightProvider>
+    <CloudPublishProvider>
+      <DarkKnightWorkspace />
+    </CloudPublishProvider>
+  </DarkKnightProvider>
+);
 
 export default App;

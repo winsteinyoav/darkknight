@@ -3,8 +3,10 @@ import { useEffect, useRef } from "react";
 export interface UseInboxKeybindingsOptions {
   hasActivePhoto: boolean;
   isBurstItem: boolean;
+  canUndo: boolean;
   onKeep: () => void;
   onDiscard: () => void;
+  onUndo: () => void;
   onNavigate: (delta: -1 | 1) => void;
   onToggleCompare: () => void;
   onToggleAuto: () => void;
@@ -30,10 +32,19 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         return;
       }
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const cur = optsRef.current;
       const key = e.key.toLowerCase();
+
+      // Intercept Ctrl/Cmd+Z in Review when a recent swipe can be undone so Outbox stays in sync
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "z" && cur.canUndo) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        cur.onUndo();
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.key === " ") {
         if (!cur.hasActivePhoto) return;
@@ -41,14 +52,18 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         if (e.repeat) return;
         e.preventDefault();
         cur.onKeep();
-      } else if (key === "p" && cur.hasActivePhoto) {
+      } else if ((key === "p" || key === "y") && cur.hasActivePhoto) {
         if (e.repeat) return;
         e.preventDefault();
         cur.onKeep();
-      } else if (key === "x" && cur.hasActivePhoto) {
+      } else if ((key === "x" || key === "n") && cur.hasActivePhoto) {
         if (e.repeat) return;
         e.preventDefault();
         cur.onDiscard();
+      } else if (key === "z" && cur.canUndo) {
+        if (e.repeat) return;
+        e.preventDefault();
+        cur.onUndo();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         cur.onNavigate(1);
@@ -84,12 +99,12 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
     const onVisChange = () => {
       if (document.hidden) optsRef.current.onShowBeforeChange(false);
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", clearBefore);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", clearBefore);
       document.removeEventListener("visibilitychange", onVisChange);

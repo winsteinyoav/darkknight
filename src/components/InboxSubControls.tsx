@@ -1,19 +1,15 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import {
   Check,
-  CloudUpload,
   Columns2,
   Compass,
-  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   X,
 } from "lucide-react";
-import type { TriageFilterMode, TriageSummaryStats } from "../engine/triageQueue";
 import {
   INBOX_AUTO_LOOKS,
   InboxAutoLook,
-  TriageAutoEnhanceStatus,
 } from "../services/triageAutoEnhance";
 import { usePhotoThumbnail } from "../services/mediaCache";
 import { useMediaCache } from "../store/useDarkKnightStore";
@@ -75,148 +71,65 @@ export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = ({
   );
 };
 
-export interface InboxTopStripProps {
-  stats: TriageSummaryStats;
-  filterMode: TriageFilterMode;
-  autoStatus: TriageAutoEnhanceStatus;
-  isScanning: boolean;
-  onChangeFilter: (mode: TriageFilterMode) => void;
-  onRescan: () => void;
-  onPublishKeepers?: () => void;
-}
-
-export const InboxTopStrip: React.FC<InboxTopStripProps> = ({
-  stats,
-  filterMode,
-  autoStatus,
-  isScanning,
-  onChangeFilter,
-  onRescan,
-  onPublishKeepers,
-}) => {
-  const progressPct =
-    stats.totalItems > 0
-      ? Math.round((stats.reviewedItems / stats.totalItems) * 100)
-      : 0;
-
-  const filterChips: ReadonlyArray<{
-    mode: TriageFilterMode;
-    label: string;
-    count: number;
-  }> = [
-    { mode: "all", label: "All", count: stats.totalItems },
-    { mode: "pending", label: "To Review", count: stats.pendingItems },
-    { mode: "bursts", label: "Bursts", count: stats.burstGroupCount },
-    { mode: "kept", label: "Kept", count: stats.keptItems },
-    { mode: "discarded", label: "Discarded", count: stats.discardedItems },
-  ];
-
-  return (
-    <div className="inbox-top-strip">
-      <div className="inbox-progress-group">
-        <span
-          className="inbox-progress-text tabular-nums"
-          data-testid="inbox-progress-text"
-        >
-          {stats.reviewedItems} / {stats.totalItems} reviewed
-        </span>
-        <span className="inbox-counts-sub tabular-nums">
-          {stats.keptPhotos} kept · {stats.discardedPhotos} discarded
-        </span>
-        <div className="inbox-progress-track" aria-hidden="true">
-          <div className="inbox-progress-fill" style={{ width: `${progressPct}%` }} />
-        </div>
-      </div>
-
-      <div className="inbox-filter-pills" role="tablist" aria-label="Inbox Filter">
-        {filterChips.map((chip) => (
-          <button
-            key={chip.mode}
-            type="button"
-            role="tab"
-            aria-selected={filterMode === chip.mode}
-            data-testid={`inbox-filter-${chip.mode}`}
-            className={`inbox-filter-pill ${filterMode === chip.mode ? "is-active" : ""}`}
-            onClick={() => onChangeFilter(chip.mode)}
-          >
-            <span>{chip.label}</span>
-            <span className="inbox-filter-count tabular-nums">{chip.count}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="inbox-top-meta">
-        {stats.keptPhotos > 0 && onPublishKeepers && (
-          <button
-            type="button"
-            className="inbox-publish-pill tabular-nums"
-            data-testid="btn-inbox-publish-keepers"
-            onClick={onPublishKeepers}
-            title="Publish your Kept photos to Google Photos"
-          >
-            <CloudUpload size={13} />
-            <span>
-              Publish {stats.keptPhotos}
-              <span className="inbox-publish-pill-label-full"> → Google Photos</span>
-            </span>
-          </button>
-        )}
-        {autoStatus.active ? (
-          <span
-            className="inbox-auto-badge is-running tabular-nums"
-            data-testid="inbox-auto-status"
-          >
-            <Sparkles size={12} />
-            <span>
-              Auto {autoStatus.completed}/{autoStatus.total}
-            </span>
-          </span>
-        ) : (
-          <span className="inbox-auto-badge" data-testid="inbox-auto-status">
-            <Sparkles size={12} />
-            <span>Auto Ready</span>
-          </span>
-        )}
-        <button
-          type="button"
-          className="inbox-rescan-btn"
-          data-testid="btn-inbox-rescan"
-          disabled={isScanning}
-          onClick={onRescan}
-          title="Rescan burst groups"
-          aria-label="Rescan burst groups"
-        >
-          <RefreshCw size={13} className={isScanning ? "spin" : ""} />
-        </button>
-      </div>
-    </div>
-  );
-};
-
-export interface InboxPolishStripProps {
+export interface InboxLookPopoverProps {
   activeLook: InboxAutoLook | null;
   straightenDeg: number;
+  isAutoEnhanced: boolean;
   busy: boolean;
   onSelectLook: (look: InboxAutoLook) => void;
+  onToggleAuto: () => void;
   onAutoLevel: () => void;
+  onClose: () => void;
 }
 
-export const InboxPolishStrip: React.FC<InboxPolishStripProps> = ({
+export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
   activeLook,
   straightenDeg,
+  isAutoEnhanced,
   busy,
   onSelectLook,
+  onToggleAuto,
   onAutoLevel,
+  onClose,
 }) => {
+  const popRef = useRef<HTMLDivElement | null>(null);
   const isLeveled = Math.abs(straightenDeg) > 0.05;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        popRef.current &&
+        target &&
+        !popRef.current.contains(target) &&
+        !target.closest('[data-testid="btn-inbox-look-toggle"]')
+      ) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [onClose]);
+
   return (
     <div
-      className="inbox-polish-strip"
+      ref={popRef}
+      className="inbox-look-popover"
       data-testid="inbox-polish-strip"
-      role="toolbar"
-      aria-label="Quick Auto Looks and Level"
+      role="dialog"
+      aria-label="Quick Look and Level"
     >
-      <div className="inbox-look-pills" role="group" aria-label="Auto Look">
+      <div className="inbox-look-popover-row" role="group" aria-label="Auto Look">
         {INBOX_AUTO_LOOKS.map((item) => {
           const isActive = activeLook === item.key;
           return (
@@ -234,23 +147,43 @@ export const InboxPolishStrip: React.FC<InboxPolishStripProps> = ({
           );
         })}
       </div>
-      <div className="inbox-polish-divider" aria-hidden="true" />
-      <button
-        type="button"
-        data-testid="btn-inbox-auto-level"
-        aria-pressed={isLeveled}
-        disabled={busy}
-        className={`inbox-level-btn ${isLeveled ? "is-active" : ""}`}
-        onClick={onAutoLevel}
-        title="1-Tap Auto-Level Horizon (H)"
-      >
-        <Compass size={13} />
-        <span className="tabular-nums">
-          {isLeveled
-            ? `${straightenDeg > 0 ? "+" : ""}${straightenDeg.toFixed(1)}°`
-            : "Level"}
-        </span>
-      </button>
+      <div className="inbox-look-popover-footer">
+        <button
+          type="button"
+          data-testid="btn-inbox-toggle-auto"
+          aria-pressed={isAutoEnhanced}
+          disabled={busy}
+          className={`inbox-level-btn ${isAutoEnhanced ? "is-active" : ""}`}
+          onClick={onToggleAuto}
+        >
+          <Sparkles size={13} />
+          <span>{isAutoEnhanced ? "Auto On" : "Auto Off"}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="btn-inbox-auto-level"
+          aria-pressed={isLeveled}
+          disabled={busy}
+          className={`inbox-level-btn ${isLeveled ? "is-active" : ""}`}
+          onClick={onAutoLevel}
+          title="1-Tap Auto-Level Horizon (H)"
+        >
+          <Compass size={13} />
+          <span className="tabular-nums">
+            {isLeveled
+              ? `${straightenDeg > 0 ? "+" : ""}${straightenDeg.toFixed(1)}°`
+              : "Level"}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="inbox-level-btn"
+          onClick={onClose}
+          aria-label="Close Look menu"
+        >
+          Done
+        </button>
+      </div>
     </div>
   );
 };
@@ -261,10 +194,11 @@ export interface InboxActionDockProps {
   isBestPick: boolean;
   compareMode: boolean;
   isAutoEnhanced: boolean;
+  lookOpen: boolean;
   busy: boolean;
   onDiscard: () => void;
   onToggleCompare: () => void;
-  onToggleAuto: () => void;
+  onToggleLook: () => void;
   onKeep: () => void;
   onOpenEdit: () => void;
 }
@@ -275,15 +209,16 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
   isBestPick,
   compareMode,
   isAutoEnhanced,
+  lookOpen,
   busy,
   onDiscard,
   onToggleCompare,
-  onToggleAuto,
+  onToggleLook,
   onKeep,
   onOpenEdit,
 }) => (
   <div
-    className="inbox-action-dock"
+    className="inbox-action-dock is-clean-tinder"
     data-testid="inbox-action-dock"
     role="toolbar"
     aria-label="Triage Actions"
@@ -296,10 +231,10 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       data-testid="btn-inbox-discard"
       disabled={busy}
       onClick={onDiscard}
-      title="Discard — remembered, never deleted from Google Drive (X)"
+      title="Skip — remembered forever, never deletes original (X / N)"
     >
-      <X size={17} />
-      <span>Discard</span>
+      <X size={18} />
+      <span>Skip</span>
     </button>
 
     {isBurstItem && (
@@ -318,15 +253,27 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
 
     <button
       type="button"
-      className={`inbox-dock-btn ${isAutoEnhanced ? "is-active" : ""}`}
-      data-testid="btn-inbox-toggle-auto"
+      className={`inbox-dock-btn ${lookOpen || isAutoEnhanced ? "is-active" : ""}`}
+      data-testid="btn-inbox-look-toggle"
       disabled={busy}
-      aria-pressed={isAutoEnhanced}
-      onClick={onToggleAuto}
-      title="Toggle Auto-Enhance on this photo"
+      aria-expanded={lookOpen}
+      onClick={onToggleLook}
+      title="Quick Auto Look & Horizon Level (A / H)"
     >
       <Sparkles size={16} />
-      <span>Auto</span>
+      <span>Look</span>
+    </button>
+
+    <button
+      type="button"
+      className="inbox-dock-btn"
+      data-testid="btn-inbox-edit"
+      disabled={busy}
+      onClick={onOpenEdit}
+      title="Fine-tune in full DarkKnight editor (E / D)"
+    >
+      <SlidersHorizontal size={16} />
+      <span>Edit</span>
     </button>
 
     <button
@@ -335,21 +282,10 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       data-testid="btn-inbox-keep"
       disabled={busy}
       onClick={onKeep}
-      title="Keep photo & advance (Space / P)"
+      title="Approve → send to destination Outbox (Space / P / Y)"
     >
-      <Check size={17} />
-      <span>{isBurstItem && isBestPick ? "Keep Best" : "Keep"}</span>
-    </button>
-
-    <button
-      type="button"
-      className="inbox-dock-btn"
-      data-testid="btn-inbox-edit"
-      onClick={onOpenEdit}
-      title="Dig into full DarkKnight editor (D)"
-    >
-      <SlidersHorizontal size={16} />
-      <span>Edit</span>
+      <Check size={18} />
+      <span>{isBurstItem && isBestPick ? "Best" : "Approve"}</span>
     </button>
   </div>
 );

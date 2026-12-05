@@ -34,6 +34,8 @@ import {
 } from "../../engine/rawWasmClient";
 import { isJsdomEnv } from "../../engine/previewImageCache";
 import { isPhotoRememberedDiscarded } from "../discardMemory";
+import { lookupProcessedPhoto } from "../processedLedger";
+import { dedupePreferCr3Batch } from "../rawPairDedupe";
 export {
   MAX_IMPORTED_MEDIA_RAM_ENTRIES,
   getImportedMediaCacheStats,
@@ -261,7 +263,11 @@ export function createBrowserCatalogMethods(
     async importBrowserFiles(
       files: File[] | FileList
     ): Promise<ImportFolderResult> {
-      const fileList = Array.from(files ?? []);
+      const rawList = Array.from(files ?? []);
+      const { selected: fileList } = dedupePreferCr3Batch(
+        rawList,
+        (f) => (f && typeof f.name === "string" ? f.name : "")
+      );
       await state.ensureInitialized();
       const added: PhotoRecord[] = [];
       let skippedCount = 0;
@@ -297,11 +303,19 @@ export function createBrowserCatalogMethods(
         } = decoded;
 
         const effectiveFileSize = file.size > 0 ? file.size : bytes.byteLength;
-        const rememberedDiscard = isPhotoRememberedDiscarded({
+        const ledgerHit = lookupProcessedPhoto({
           fileName: file.name,
           capturedAt,
           fileSize: effectiveFileSize,
         });
+        const rememberedDiscard =
+          ledgerHit?.disposition === "skipped" ||
+          isPhotoRememberedDiscarded({
+            fileName: file.name,
+            capturedAt,
+            fileSize: effectiveFileSize,
+          });
+        const rememberedDelivered = ledgerHit?.disposition === "delivered";
         const record: PhotoRecord = {
           id,
           filePath: `browser://${id}/${file.name}`,
@@ -314,7 +328,7 @@ export function createBrowserCatalogMethods(
           capturedAt,
           importedAt,
           rating: 0,
-          flag: rememberedDiscard ? "reject" : "none",
+          flag: rememberedDiscard ? "reject" : rememberedDelivered ? "pick" : "none",
           colorLabel: "none",
           exif,
           edits: createDefaultEditSettings(),
