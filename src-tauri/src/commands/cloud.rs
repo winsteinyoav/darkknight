@@ -11,6 +11,12 @@ use crate::cloud::oauth::{
     disconnect_google_photos as run_google_oauth_disconnect,
     get_auth_status as get_google_oauth_status, store_client_secret,
 };
+use crate::cloud::picker::{
+    create_picker_session as run_create_picker_session,
+    import_picker_session_items as run_import_picker_session,
+    poll_picker_session as run_poll_picker_session, GooglePhotosPickerImportResult,
+    GooglePhotosPickerSession,
+};
 use crate::cloud::relink::relink_exported_file_to_master;
 use crate::cloud::{
     compute_edit_hash, open_google_url_in_browser, GooglePhotosAuthStatus,
@@ -156,6 +162,27 @@ impl CatalogService {
     pub fn open_google_url(&self, url: &str) -> Result<(), String> {
         open_google_url_in_browser(url)
     }
+
+    pub fn create_google_photos_picker_session(
+        &self,
+        open_browser: bool,
+    ) -> Result<GooglePhotosPickerSession, String> {
+        run_create_picker_session(self, open_browser)
+    }
+
+    pub fn poll_google_photos_picker_session(
+        &self,
+        session_id: &str,
+    ) -> Result<GooglePhotosPickerSession, String> {
+        run_poll_picker_session(self, session_id)
+    }
+
+    pub fn import_google_photos_picker_session(
+        &self,
+        session_id: &str,
+    ) -> Result<GooglePhotosPickerImportResult, String> {
+        run_import_picker_session(self, session_id)
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -171,4 +198,7 @@ super::tauri_blocking_commands! {
     sync_drive_vault_folder() -> ImportFolderResult, "Sync Drive Vault folder" => |s| s.sync_drive_vault_folder();
     relink_exported_file(file_path: String) -> SmartRelinkResult, "Smart Relink exported file" => |s| s.relink_exported_file(&file_path);
     open_google_url(url: String) -> (), "Open Google URL" => |s| s.open_google_url(&url);
+    create_google_photos_picker_session(open_browser: bool) -> GooglePhotosPickerSession, "Create Google Photos Picker session" => |s| s.create_google_photos_picker_session(open_browser);
+    poll_google_photos_picker_session(session_id: String) -> GooglePhotosPickerSession, "Poll Google Photos Picker session" => |s| s.poll_google_photos_picker_session(&session_id);
+    import_google_photos_picker_session(session_id: String) -> GooglePhotosPickerImportResult, "Import Google Photos Picker session" => |s| s.import_google_photos_picker_session(&session_id);
 }

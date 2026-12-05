@@ -24,7 +24,7 @@ const KEYRING_SECRET_KEY: &str = "oauth_client_secret";
 const KEYRING_REFRESH_KEY: &str = "oauth_refresh_token";
 
 pub const GOOGLE_PHOTOS_SCOPES: &str =
-    "https://www.googleapis.com/auth/photoslibrary.appendonly https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata";
+    "https://www.googleapis.com/auth/photoslibrary.appendonly https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata https://www.googleapis.com/auth/photospicker.mediaitems.readonly";
 
 #[derive(Debug, Default)]
 struct CachedTokenState {

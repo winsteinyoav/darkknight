@@ -9,6 +9,8 @@
 
 pub mod google_photos;
 pub mod oauth;
+pub mod picker;
+pub mod picker_helpers;
 pub mod relink;
 
 use std::ops::Deref;
@@ -127,7 +129,8 @@ pub(crate) fn hex_prefix(bytes: &[u8], hex_chars: usize) -> String {
 pub fn is_allowed_external_google_url(url: &str) -> bool {
     let trimmed = url.trim();
     (trimmed.starts_with("https://accounts.google.com/")
-        || trimmed.starts_with("https://photos.google.com/"))
+        || trimmed.starts_with("https://photos.google.com/")
+        || trimmed.starts_with("https://photospicker.google.com/"))
         && !trimmed
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')

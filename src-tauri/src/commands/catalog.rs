@@ -191,6 +191,98 @@ impl CatalogService {
         })
     }
 
+    /// Imports a single local photo file (used by Google Photos Picker & `.CR3` Vault upgrade).
+    /// Returns `Ok(None)` if the canonical path is already in the catalog.
+    pub fn import_single_file(&self, path: &Path) -> Result<Option<PhotoRecord>, String> {
+        if !path.is_file() {
+            return Err(format!("File does not exist: '{}'", path.display()));
+        }
+        let format = imaging::supported_format_for_path(path)
+            .ok_or_else(|| format!("Unsupported photo format: '{}'", path.display()))?;
+        let canonical_file_path = imaging::normalize_path(path);
+        let known_paths = self.db.list_master_file_paths()?;
+        if known_paths.contains(&canonical_file_path) {
+            return Ok(None);
+        }
+        let (width, height) = imaging::read_image_dimensions(path)?;
+        if width == 0 || height == 0 {
+            return Err("Image has zero dimensions".to_string());
+        }
+        let file_size = fs::metadata(path)
+            .map(|m| m.len())
+            .map_err(|e| format!("Failed reading file metadata: {}", e))?;
+        let (exif, captured_at) = imaging::extract_exif(path);
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| canonical_file_path.clone());
+        let parent_folder = path
+            .parent()
+            .map(imaging::normalize_path)
+            .unwrap_or_default();
+
+        let mut record = PhotoRecord {
+            id: Uuid::new_v4().to_string(),
+            file_path: canonical_file_path,
+            file_name,
+            folder_path: parent_folder,
+            width,
+            height,
+            file_size,
+            format: format.to_string(),
+            captured_at,
+            imported_at: Utc::now().to_rfc3339(),
+            rating: 0,
+            flag: Flag::None,
+            color_label: ColorLabel::None,
+            exif,
+            edits: EditSettings::default(),
+            is_virtual_copy: false,
+            parent_photo_id: None,
+            copy_name: None,
+            keywords: Vec::new(),
+            iptc: None,
+            stack_id: None,
+            stack_order: 0,
+        };
+        let xmp_path = crate::xmp::sidecar_path_for_photo(&record.file_path);
+        if xmp_path.is_file() {
+            if let Ok(parsed) = crate::xmp::read_and_parse_xmp_sidecar(&record, None) {
+                if let Some(r) = parsed.rating {
+                    record.rating = r;
+                }
+                if let Some(cl) = parsed.color_label {
+                    record.color_label = cl;
+                }
+                if let Some(ed) = parsed.edits {
+                    record.edits = ed;
+                }
+                if let Some(iptc) = parsed.iptc {
+                    record.iptc = Some(iptc);
+                }
+                if parsed.has_keywords_section {
+                    record.keywords = parsed.keywords;
+                }
+            }
+        }
+        let kws = record.keywords.clone();
+        let mut inserted = self.db.insert_photos_batch(&[record])?;
+        let Some(mut photo) = inserted.pop() else {
+            return Ok(None);
+        };
+        if !kws.is_empty() {
+            if let Ok(updated) = self.db.replace_photo_keywords(&photo.id, &kws) {
+                photo = updated;
+            }
+        }
+        imaging::perceptual_hash::preindex_photos_dhash_background(
+            self.db.db_path().to_path_buf(),
+            self.cache_dir.clone(),
+            vec![photo.clone()],
+        );
+        Ok(Some(photo))
+    }
+
     pub fn list_photos(
         &self,
         filter: Option<ListPhotosFilter>,

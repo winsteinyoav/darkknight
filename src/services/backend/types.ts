@@ -152,6 +152,16 @@ export interface BackendService {
   relinkExportedFile?: (filePath: string) => Promise<import("../../types/ipc").SmartRelinkResult>;
   pickRelinkFile?: () => Promise<string | null>;
   openGoogleUrl?: (url: string) => Promise<void>;
+  // v0.68.0: Google Photos Picker API (photospicker.mediaitems.readonly) + Auto .CR3 Upgrade
+  createGooglePhotosPickerSession?: (
+    openBrowser?: boolean
+  ) => Promise<import("../../types/ipc").GooglePhotosPickerSession>;
+  pollGooglePhotosPickerSession?: (
+    sessionId: string
+  ) => Promise<import("../../types/ipc").GooglePhotosPickerSession>;
+  importGooglePhotosPickerSession?: (
+    sessionId: string
+  ) => Promise<import("../../types/ipc").GooglePhotosPickerImportResult>;
 }
 
 export interface BrowserBackendOptions {

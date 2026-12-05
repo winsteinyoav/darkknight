@@ -297,6 +297,9 @@ pub fn run() {
             commands::sync_drive_vault_folder,
             commands::relink_exported_file,
             commands::open_google_url,
+            commands::create_google_photos_picker_session,
+            commands::poll_google_photos_picker_session,
+            commands::import_google_photos_picker_session,
             commands::merge_hdr_bracket,
         ])
         .build(tauri::generate_context!())

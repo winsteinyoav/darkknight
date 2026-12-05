@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import {
   Check,
+  CloudUpload,
   Columns2,
   Compass,
   RefreshCw,
@@ -81,6 +82,7 @@ export interface InboxTopStripProps {
   isScanning: boolean;
   onChangeFilter: (mode: TriageFilterMode) => void;
   onRescan: () => void;
+  onPublishKeepers?: () => void;
 }
 
 export const InboxTopStrip: React.FC<InboxTopStripProps> = ({
@@ -90,6 +92,7 @@ export const InboxTopStrip: React.FC<InboxTopStripProps> = ({
   isScanning,
   onChangeFilter,
   onRescan,
+  onPublishKeepers,
 }) => {
   const progressPct =
     stats.totalItems > 0
@@ -143,6 +146,21 @@ export const InboxTopStrip: React.FC<InboxTopStripProps> = ({
       </div>
 
       <div className="inbox-top-meta">
+        {stats.keptPhotos > 0 && onPublishKeepers && (
+          <button
+            type="button"
+            className="inbox-publish-pill tabular-nums"
+            data-testid="btn-inbox-publish-keepers"
+            onClick={onPublishKeepers}
+            title="Publish your Kept photos to Google Photos"
+          >
+            <CloudUpload size={13} />
+            <span>
+              Publish {stats.keptPhotos}
+              <span className="inbox-publish-pill-label-full"> → Google Photos</span>
+            </span>
+          </button>
+        )}
         {autoStatus.active ? (
           <span
             className="inbox-auto-badge is-running tabular-nums"

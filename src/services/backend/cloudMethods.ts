@@ -1,6 +1,8 @@
 import type {
   CloudVaultSettings,
   GooglePhotosAuthStatus,
+  GooglePhotosPickerImportResult,
+  GooglePhotosPickerSession,
   GooglePhotosPublishOptions,
   GooglePhotosPublishResult,
   ImportFolderResult,
@@ -34,7 +36,8 @@ function isAllowedGoogleUrl(url: string): boolean {
   const trimmed = url.trim();
   return (
     (trimmed.startsWith("https://accounts.google.com/") ||
-      trimmed.startsWith("https://photos.google.com/")) &&
+      trimmed.startsWith("https://photos.google.com/") ||
+      trimmed.startsWith("https://photospicker.google.com/")) &&
     !/["'\r\n]/.test(trimmed)
   );
 }
@@ -121,6 +124,33 @@ export function createTauriCloudMethods(
       }
       await invokeCmd<void>("open_google_url", { url });
     },
+
+    async createGooglePhotosPickerSession(
+      openBrowser = true
+    ): Promise<GooglePhotosPickerSession> {
+      return invokeCmd<GooglePhotosPickerSession>(
+        "create_google_photos_picker_session",
+        { openBrowser }
+      );
+    },
+
+    async pollGooglePhotosPickerSession(
+      sessionId: string
+    ): Promise<GooglePhotosPickerSession> {
+      return invokeCmd<GooglePhotosPickerSession>(
+        "poll_google_photos_picker_session",
+        { sessionId }
+      );
+    },
+
+    async importGooglePhotosPickerSession(
+      sessionId: string
+    ): Promise<GooglePhotosPickerImportResult> {
+      return invokeCmd<GooglePhotosPickerImportResult>(
+        "import_google_photos_picker_session",
+        { sessionId }
+      );
+    },
   };
 }
 
@@ -163,6 +193,7 @@ export function createBrowserCloudMethods(state: BrowserBackendState) {
     scopes: [
       "https://www.googleapis.com/auth/photoslibrary.appendonly",
       "https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata",
+      "https://www.googleapis.com/auth/photospicker.mediaitems.readonly",
     ],
     tokenStorage: connected ? "Browser Session Preview" : "Not Connected",
   });

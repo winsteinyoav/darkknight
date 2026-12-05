@@ -430,3 +430,23 @@ export interface SmartRelinkResult {
   matchTier: "provenance_uid" | "exif_metadata" | "perceptual_dhash" | "none" | string;
   detail: string;
 }
+
+// --- Sprint v0.68.0: Google Photos Picker API + Auto .CR3 Vault Upgrade ---
+
+export interface GooglePhotosPickerSession {
+  sessionId: string;
+  pickerUri: string;
+  mediaItemsSet: boolean;
+  pollIntervalMs: number;
+  expireTime: string | null;
+}
+
+export interface GooglePhotosPickerImportResult {
+  totalPicked: number;
+  importedCount: number;
+  upgradedToRawCount: number;
+  skippedCount: number;
+  failedCount: number;
+  photos: PhotoRecord[];
+  errors: string[];
+}

@@ -18,6 +18,7 @@ import {
 } from "../services/triageAutoEnhance";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
+import { useCloudPublish } from "../store/CloudPublishContext";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { InboxGroupRail } from "./InboxGroupRail";
 import { InboxStageCanvas } from "./InboxStageCanvas";
@@ -38,10 +39,10 @@ export const InboxView: React.FC = () => {
     setFlag,
     ensureThumbnail,
     ensurePreview,
-    importFolderFlow,
     loadDemoGallery,
   } = useCatalog();
   const { backend, bridgeRef, cache } = useStoreInternals();
+  const { openPublishModal } = useCloudPublish();
   const { isMobile } = useViewportMode();
   const autoStatus = useTriageAutoEnhanceStatus();
 
@@ -388,16 +389,7 @@ export const InboxView: React.FC = () => {
   });
 
   const triggerImport = () => {
-    if (!isDesktop) {
-      const input = document.querySelector<HTMLInputElement>(
-        '[data-testid="browser-file-input"]'
-      );
-      if (input) {
-        input.click();
-        return;
-      }
-    }
-    void importFolderFlow();
+    window.dispatchEvent(new Event("dk-open-import-hub"));
   };
 
   if (isLoading) {
@@ -426,7 +418,7 @@ export const InboxView: React.FC = () => {
               onClick={triggerImport}
             >
               <FolderPlus size={16} />
-              <span>{isDesktop ? "Import Folder" : "Import Photos / RAW"}</span>
+              <span>Import Photos (Google Photos · Drive · Local)</span>
             </button>
             {!isDesktop && (
               <button
@@ -473,6 +465,7 @@ export const InboxView: React.FC = () => {
           }
         }}
         onRescan={() => void runBurstScan()}
+        onPublishKeepers={openPublishModal}
       />
 
       <div className="inbox-body">
@@ -578,10 +571,24 @@ export const InboxView: React.FC = () => {
                     Show Full Timeline
                   </button>
                 )}
+                {stats.keptPhotos > 0 && (
+                  <button
+                    type="button"
+                    data-testid="btn-inbox-empty-publish"
+                    className="dk-btn dk-btn-primary"
+                    onClick={openPublishModal}
+                  >
+                    Publish {stats.keptPhotos} Keepers → Google Photos
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="btn-inbox-go-picks"
-                  className="dk-btn dk-btn-primary"
+                  className={
+                    stats.keptPhotos > 0
+                      ? "dk-btn dk-btn-secondary"
+                      : "dk-btn dk-btn-primary"
+                  }
                   onClick={() => setActiveModule("library")}
                 >
                   View Picks

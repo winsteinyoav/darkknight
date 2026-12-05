@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Aperture,
   CloudUpload,
@@ -14,6 +14,7 @@ import {
   usePwaInstall,
 } from "../services/pwaInstall";
 import { CommandPaletteModal } from "./CommandPaletteModal";
+import { ImportSourcesHubModal } from "./ImportSourcesHubModal";
 import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
 import pkg from "../../package.json";
 
@@ -36,13 +37,14 @@ export const TopBar: React.FC = () => {
     setCatalogBackupModalOpen,
     toggleShortcutsModal,
   } = useUi();
-  const { allPhotos, selectedPhotoId, importFolderFlow, importBrowserFiles } =
+  const { allPhotos, selectedPhotoId, importBrowserFiles } =
     useCatalog();
   const pendingInboxCount = allPhotos.filter((p) => p.flag === "none").length;
   const { publishModalOpen, openPublishModal } = useCloudPublish();
   const { installMode } = usePwaInstall();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [importHubOpen, setImportHubOpen] = useState(false);
   const [iosInstallOpen, setIosInstallOpen] = useState(false);
   const canInstallApp = !isDesktop && installMode !== "hidden";
 
@@ -60,6 +62,7 @@ export const TopBar: React.FC = () => {
         exportModalOpen ||
         enhanceModalOpen ||
         publishModalOpen ||
+        importHubOpen ||
         iosInstallOpen
       ) {
         return;
@@ -69,17 +72,31 @@ export const TopBar: React.FC = () => {
         setPaletteOpen((prev) => !prev);
       }
     };
+    const onOpenImportHub = () => setImportHubOpen(true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [duplicateModalOpen, exportModalOpen, enhanceModalOpen, publishModalOpen, iosInstallOpen]);
+    window.addEventListener("dk-open-import-hub", onOpenImportHub);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("dk-open-import-hub", onOpenImportHub);
+    };
+  }, [
+    duplicateModalOpen,
+    exportModalOpen,
+    enhanceModalOpen,
+    publishModalOpen,
+    importHubOpen,
+    iosInstallOpen,
+  ]);
 
-  const handleImportClick = () => {
-    if (isDesktop) {
-      void importFolderFlow();
-    } else {
-      fileInputRef.current?.click();
-    }
-  };
+  const handleImportClick = useCallback(() => {
+    setImportHubOpen(true);
+  }, []);
+  const handleCloseImportHub = useCallback(() => {
+    setImportHubOpen(false);
+  }, []);
+  const handleTriggerBrowserFiles = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
 
   return (
     <>
@@ -229,6 +246,12 @@ export const TopBar: React.FC = () => {
         onOpenShortcuts={toggleShortcutsModal}
         onGoLibrary={() => setActiveModule("library")}
         onGoDevelop={() => setActiveModule("develop")}
+      />
+
+      <ImportSourcesHubModal
+        isOpen={importHubOpen}
+        onClose={handleCloseImportHub}
+        onTriggerBrowserFiles={handleTriggerBrowserFiles}
       />
 
       <PwaInstallGuideModal
