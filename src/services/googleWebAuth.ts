@@ -148,7 +148,7 @@ function loadGisScriptLazy(): Promise<void> {
       script.onerror = () => {
         script.remove();
         gisLoadPromise = null;
-        reject(new Error("Could not load Google Identity Services (check network/ad-blocker)"));
+        reject(new Error("Couldn't reach Google Sign-In. Check your connection or ad-blocker."));
       };
       document.head.appendChild(script);
     });
@@ -174,7 +174,7 @@ export async function signInWithGoogleWeb(options?: {
 }): Promise<string> {
   const clientId = (options?.clientId ?? getGoogleWebClientId()).trim();
   if (!clientId) {
-    const msg = "Enter your Google OAuth Client ID first (Web application client)";
+    const msg = "Paste your Google App ID below first, then tap Sign in.";
     lastError = msg;
     emit();
     throw new Error(msg);
@@ -216,7 +216,7 @@ export async function signInWithGoogleWeb(options?: {
       },
       error_callback: (err) => {
         finish(() => {
-          const msg = err?.message || err?.type || "Google sign-in popup blocked or closed";
+          const msg = err?.message || err?.type || "Google Sign-In window was closed or blocked. Try tapping Sign in again.";
           lastError = msg;
           emit();
           reject(new Error(msg));

@@ -227,12 +227,20 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       openPublishModal("setup");
       return;
     }
+    if (!googleClientId.trim()) {
+      showToast(
+        "Google App ID needed",
+        "Paste your Google App ID below first, then tap Sign in.",
+        "info"
+      );
+      return;
+    }
     setAuthBusy(true);
     try {
       await signInWithGoogleWeb({ clientId: googleClientId });
       showToast("Signed in with Google", "Drive & Google Photos ready (60m session)", "success");
     } catch (err) {
-      showToast("Google Sign-In failed", err instanceof Error ? err.message : String(err), "error");
+      showToast("Couldn't sign in", err instanceof Error ? err.message : String(err), "error");
     } finally {
       setAuthBusy(false);
     }

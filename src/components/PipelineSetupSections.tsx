@@ -78,9 +78,9 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
     {!isDesktop && (
       <details className="pipeline-disclosure" open={!googleClientId.trim() && !connected}>
         <summary>
-          <span>OAuth Web Client ID</span>
+          <span>Google App ID</span>
           <span className="disclosure-hint">
-            {googleClientId.trim() ? "Configured" : "Required on web"}
+            {googleClientId.trim() ? "Ready" : "Needed once"}
           </span>
         </summary>
         <div className="pipeline-disclosure-body">
@@ -91,8 +91,11 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
             value={googleClientId}
             onChange={(e) => onChangeClientId(e.target.value)}
             onBlur={onBlurClientId}
-            placeholder="123456789-xxxx.apps.googleusercontent.com"
+            placeholder="xxxx.apps.googleusercontent.com"
           />
+          <span className="pipeline-field-hint">
+            Paste your one-time ID from Google Cloud Console to enable the Google Sign-In popup.
+          </span>
         </div>
       </details>
     )}
