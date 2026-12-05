@@ -1,8 +1,8 @@
-// DarkKnight PWA Offline Service Worker (v0.72.0)
+// DarkKnight PWA Offline Service Worker (v0.73.1)
 // Network-first for HTML navigation; cache-first for immutable Vite hashed assets & WASM decoder.
 // Never registered inside Tauri Desktop or Vitest/jsdom.
 
-const CACHE_VERSION = "v0.72.0";
+const CACHE_VERSION = "v0.73.1";
 const SHELL_CACHE = `dk-shell-${CACHE_VERSION}`;
 const ASSET_CACHE = `dk-assets-${CACHE_VERSION}`;
 const PRECACHE_URLS = [

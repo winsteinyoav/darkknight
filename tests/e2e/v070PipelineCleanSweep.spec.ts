@@ -241,14 +241,18 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     const firstBurstPhotoId = await canvas.getAttribute("data-photo-id");
     expect(firstBurstPhotoId).toBeTruthy();
 
-    // Far-right edge tap MUST step to burst sibling #2 (not skip over it!)
-    await vp.dispatchEvent("pointerdown", { pointerId: 1, pointerType: "touch", clientX: 350, clientY: 260 });
-    await vp.dispatchEvent("pointerup", { pointerId: 1, pointerType: "touch", clientX: 350, clientY: 260 });
+    // Step across burst siblings using far-edge taps (handles starting at 1/2 or pinned 2/2)
+    const counterText = (await page.getByTestId("inbox-progress-text").textContent()) ?? "";
+    const startAtSecond = counterText.includes("2/2");
+    const firstTapX = startAtSecond ? 24 : 350;
+    const secondTapX = startAtSecond ? 350 : 24;
+
+    await vp.dispatchEvent("pointerdown", { pointerId: 1, pointerType: "touch", clientX: firstTapX, clientY: 260 });
+    await vp.dispatchEvent("pointerup", { pointerId: 1, pointerType: "touch", clientX: firstTapX, clientY: 260 });
     await expect(canvas).not.toHaveAttribute("data-photo-id", firstBurstPhotoId!);
 
-    // Far-left edge tap steps cleanly back to burst sibling #1!
-    await vp.dispatchEvent("pointerdown", { pointerId: 2, pointerType: "touch", clientX: 24, clientY: 260 });
-    await vp.dispatchEvent("pointerup", { pointerId: 2, pointerType: "touch", clientX: 24, clientY: 260 });
+    await vp.dispatchEvent("pointerdown", { pointerId: 2, pointerType: "touch", clientX: secondTapX, clientY: 260 });
+    await vp.dispatchEvent("pointerup", { pointerId: 2, pointerType: "touch", clientX: secondTapX, clientY: 260 });
     await expect(canvas).toHaveAttribute("data-photo-id", firstBurstPhotoId!);
   });
 });

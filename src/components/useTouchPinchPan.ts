@@ -215,12 +215,9 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       if (s.mode === "single") {
         const dx = e.clientX - s.startX;
         const dy = e.clientY - s.startY;
-        if (Math.hypot(dx, dy) > 8) {
+        if (Math.hypot(dx, dy) > 6) {
           s.moved = true;
           clearHoldTimer();
-          if (s.swipeAxis === "none") {
-            s.swipeAxis = Math.abs(dx) >= Math.abs(dy) ? "horizontal" : "vertical";
-          }
         }
         if (opts.isZoomed && s.moved) {
           let nextX = s.startPan.x + dx;
@@ -234,12 +231,8 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
             nextY = Math.max(-limY, Math.min(limY, nextY));
           }
           opts.setPanOffset({ x: nextX, y: nextY });
-        } else if (
-          !opts.isZoomed &&
-          s.moved &&
-          s.swipeAxis === "horizontal" &&
-          onSwipeDragRef.current
-        ) {
+        } else if (!opts.isZoomed && s.moved && onSwipeDragRef.current) {
+          // Free 2D card tracking: never lock out natural diagonal/curved one-handed thumb arcs!
           swipeDragActiveRef.current = true;
           onSwipeDragRef.current({ dx, dy, active: true });
         }
@@ -303,9 +296,12 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
           } else {
             lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
           }
-        } else if (!opts.isZoomed && opts.onSwipeCommit && s.swipeAxis === "horizontal") {
-          const pastDist = Math.abs(dx) >= 72;
-          const fastFlick = dt < 280 && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25;
+        } else if (!opts.isZoomed && opts.onSwipeCommit) {
+          // Commit natural diagonal/curved thumb swipes (up-right, down-right, up-left, down-left):
+          // - Distance commit: >= 68px horizontal travel regardless of vertical arc
+          // - Flick commit: quick flick >= 40px horizontal (up to ~57deg diagonal)
+          const pastDist = Math.abs(dx) >= 68;
+          const fastFlick = dt < 320 && Math.abs(dx) >= 40 && Math.abs(dx) >= Math.abs(dy) * 0.65;
           if (pastDist || fastFlick) {
             opts.onSwipeCommit(dx > 0 ? "right" : "left");
           }

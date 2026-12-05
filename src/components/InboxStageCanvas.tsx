@@ -233,18 +233,18 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const twoUpCap = showTwoUp && isMobile ? 1280 : undefined;
 
   const keepOpacity =
-    swipeDrag.active && swipeDrag.dx > 16
-      ? Math.min(1, (swipeDrag.dx - 16) / 68)
+    swipeDrag.active && swipeDrag.dx > 14
+      ? Math.min(1, (swipeDrag.dx - 14) / 56)
       : 0;
   const discardOpacity =
-    swipeDrag.active && swipeDrag.dx < -16
-      ? Math.min(1, (-swipeDrag.dx - 16) / 68)
+    swipeDrag.active && swipeDrag.dx < -14
+      ? Math.min(1, (-swipeDrag.dx - 14) / 56)
       : 0;
-  const cardTiltDeg = Math.max(-12, Math.min(12, swipeDrag.dx / 24));
+  const cardTiltDeg = Math.max(-14, Math.min(14, swipeDrag.dx / 22));
   const swipeCardStyle: React.CSSProperties | undefined =
-    zoom === "fit" && (swipeDrag.active || swipeDrag.dx !== 0)
+    zoom === "fit" && (swipeDrag.active || swipeDrag.dx !== 0 || swipeDrag.dy !== 0)
       ? {
-          transform: `translate3d(${swipeDrag.dx}px, ${Math.round(swipeDrag.dy * 0.14)}px, 0) rotate(${cardTiltDeg.toFixed(2)}deg)`,
+          transform: `translate3d(${swipeDrag.dx}px, ${Math.round(swipeDrag.dy * 0.55)}px, 0) rotate(${cardTiltDeg.toFixed(2)}deg)`,
           transition: swipeDrag.active
             ? "none"
             : "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",

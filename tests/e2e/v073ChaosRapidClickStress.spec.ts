@@ -159,6 +159,25 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     await page.getByTestId("btn-inbox-look-bw").click();
     await page.getByTestId("btn-inbox-look-toggle").click();
 
+    // Curved diagonal thumb swipes (starting mostly vertical then sweeping diagonally!)
+    // Down-right arc on Card #2 -> Approve
+    const vp = page.getByTestId("inbox-stage-viewport");
+    await vp.dispatchEvent("pointerdown", { pointerId: 21, pointerType: "touch", isPrimary: true, clientX: 110, clientY: 220 });
+    await vp.dispatchEvent("pointermove", { pointerId: 21, pointerType: "touch", isPrimary: true, clientX: 114, clientY: 230 }); // initial vertical start!
+    await vp.dispatchEvent("pointermove", { pointerId: 21, pointerType: "touch", isPrimary: true, clientX: 220, clientY: 295 }); // diagonal down-right!
+    await expect(page.getByTestId("inbox-swipe-stamp-keep")).toBeVisible();
+    await vp.dispatchEvent("pointerup", { pointerId: 21, pointerType: "touch", isPrimary: true, clientX: 220, clientY: 295 });
+    await expect(canvas).not.toHaveAttribute("data-photo-id", secondId!);
+    const afterDiagApproveId = await canvas.getAttribute("data-photo-id");
+
+    // Up-left arc -> Skip
+    await vp.dispatchEvent("pointerdown", { pointerId: 22, pointerType: "touch", isPrimary: true, clientX: 260, clientY: 320 });
+    await vp.dispatchEvent("pointermove", { pointerId: 22, pointerType: "touch", isPrimary: true, clientX: 256, clientY: 308 }); // initial upward start!
+    await vp.dispatchEvent("pointermove", { pointerId: 22, pointerType: "touch", isPrimary: true, clientX: 150, clientY: 245 }); // diagonal up-left!
+    await expect(page.getByTestId("inbox-swipe-stamp-discard")).toBeVisible();
+    await vp.dispatchEvent("pointerup", { pointerId: 22, pointerType: "touch", isPrimary: true, clientX: 150, clientY: 245 });
+    await expect(canvas).not.toHaveAttribute("data-photo-id", afterDiagApproveId!);
+
     for (let i = 0; i < 4; i += 1) {
       if (await page.getByTestId("btn-inbox-keep").isVisible().catch(() => false)) {
         await page.getByTestId(i % 2 === 0 ? "btn-inbox-keep" : "btn-inbox-discard").click();
