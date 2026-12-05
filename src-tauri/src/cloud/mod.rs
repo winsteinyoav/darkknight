@@ -11,11 +11,13 @@ pub mod google_photos;
 pub mod oauth;
 pub mod relink;
 
+use std::ops::Deref;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::db::PhotoPublishRecord;
 use crate::models::{EditSettings, ExportFormat, PhotoRecord};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,18 +71,16 @@ pub struct GooglePhotosPublishResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhotoPublishStatusItem {
-    pub photo_id: String,
-    pub provider: String,
-    pub media_item_id: String,
-    pub product_url: String,
-    pub album_id: Option<String>,
-    pub album_title: Option<String>,
-    pub published_format: String,
-    pub edit_hash: String,
-    pub master_uid: String,
-    pub published_at: String,
-    pub prev_product_url: Option<String>,
+    #[serde(flatten)]
+    pub record: PhotoPublishRecord,
     pub is_modified: bool,
+}
+
+impl Deref for PhotoPublishStatusItem {
+    type Target = PhotoPublishRecord;
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -39,14 +39,6 @@
   color: #ffffff;
 }
 
-.navigator-collapse-btn:focus-visible,
-.navigator-zoom-pill:focus-visible,
-.mask-brush-toggle-btn:focus-visible,
-.mask-brush-clear-btn:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
-}
-
 .navigator-zoom-pills {
   display: inline-flex;
   align-items: center;

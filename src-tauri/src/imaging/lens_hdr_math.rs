@@ -103,17 +103,3 @@ pub(super) fn validated_len(buf_len: usize, w: usize, h: usize) -> Option<usize>
     let expected = w.checked_mul(h)?.checked_mul(3)?;
     (expected > 0 && buf_len == expected).then_some(expected)
 }
-
-#[inline]
-pub(super) fn clamp_i(v: isize, max_i: isize) -> usize {
-    v.clamp(0, max_i) as usize
-}
-
-#[inline]
-pub(super) fn tri_idx(c: isize, step: isize, max_i: isize, scale: usize) -> [usize; 3] {
-    [
-        clamp_i(c - step, max_i) * scale,
-        clamp_i(c, max_i) * scale,
-        clamp_i(c + step, max_i) * scale,
-    ]
-}

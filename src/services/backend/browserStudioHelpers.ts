@@ -2,8 +2,8 @@ import {
   BUILT_IN_EXPORT_PRESETS, BUILT_IN_EXPORT_PRESET_IDS, BatchXmpExportItem, BatchXmpExportResult,
   CatalogBackupResult, CatalogRestoreResult, CatalogScanReport, ContactSheetOptions,
   ContactSheetResult, CreateExportPresetInput, DEFAULT_EDIT_SETTINGS, DkCatalogBackupFile,
-  ExportFormat, ExportPresetRecord, PhotoRecord, XmpSidecarResult, normalizeEditSettings,
-  normalizeIptcMetadata, normalizeKeywordsList, sanitizeOutputSharpeningOptions,
+  ExportPresetRecord, PhotoRecord, XmpSidecarResult, normalizeEditSettings,
+  normalizeIptcMetadata, normalizeKeywordsList,
 } from "../../types/darkknight";
 import { fuseExposureBracketRgba } from "../../engine/exposureFusion";
 import {
@@ -22,8 +22,7 @@ import {
 } from "./browserXmp";
 import {
   BackendService, cloneExportPreset, clonePreset, cloneRecord, cloneSnapshot,
-  generateUuid, loadDemoGalleryModule, resolveDemoSpecId, sanitizeExportWatermark,
-  sortExportPresets,
+  generateUuid, loadDemoGalleryModule, resolveDemoSpecId, sortExportPresets,
 } from "./types";
 
 const HDR_FALLBACK_PNG_DATA_URL =
@@ -155,52 +154,14 @@ export function createBrowserStudioHelperMethods(
       await state.ensureInitialized();
       const trimmedName = input.name.trim().slice(0, 64);
       if (!trimmedName) throw new Error("Export preset name cannot be empty");
-      const format: ExportFormat =
-        input.format === "png" ||
-        input.format === "webp" ||
-        input.format === "avif" ||
-        input.format === "tiff16" ||
-        input.format === "tiff32f" ||
-        input.format === "ultraHdrJpeg" ||
-        input.format === "hdrAvif"
-          ? input.format
-          : "jpeg";
-      const quality =
-        typeof input.quality === "number" && Number.isFinite(input.quality)
-          ? Math.max(1, Math.min(100, Math.round(input.quality)))
-          : 90;
-      const maxEdge =
-        typeof input.maxEdge === "number" &&
-        Number.isFinite(input.maxEdge) &&
-        input.maxEdge > 0
-          ? Math.round(input.maxEdge)
-          : null;
-      const namingTemplate =
-        typeof input.namingTemplate === "string" &&
-        input.namingTemplate.trim().length > 0
-          ? input.namingTemplate.trim()
-          : "{original}_edited";
-      const outputSharpening = sanitizeOutputSharpeningOptions(
-        input.outputSharpening
-      );
-      const rawCs = (input as { colorSpace?: string }).colorSpace;
-      const colorSpace =
-        rawCs === "displayP3" || rawCs === "adobeRgb" || rawCs === "srgb"
-          ? rawCs
-          : undefined;
-      const record: ExportPresetRecord = {
+      const record = cloneExportPreset({
+        ...input,
         id: generateUuid(),
         name: trimmedName,
         isBuiltin: false,
-        format,
-        quality,
-        maxEdge,
-        namingTemplate,
-        watermark: sanitizeExportWatermark(input.watermark ?? null),
-        ...(outputSharpening ? { outputSharpening } : {}),
-        ...(colorSpace ? { colorSpace } : {}),
+        watermark: input.watermark ?? null,
         createdAt: new Date().toISOString(),
-      } as ExportPresetRecord;
+      } as ExportPresetRecord);
       state.userExportPresets.push(record);
       state.persistExportPresets();
       return cloneExportPreset(record);

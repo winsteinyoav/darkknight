@@ -19,14 +19,8 @@ import {
 } from "../types/enhanceTypes";
 import { DEFAULT_EDIT_SETTINGS, EditSettings } from "../types/darkknight";
 import { DetailLoupePreview } from "./DetailLoupePreview";
+import { DevelopSliderRow } from "./DevelopSliderRow";
 import { NightDenoiseControls } from "./NightDenoiseControls";
-
-const ARROW_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-]);
 
 export interface NoiseReductionSectionProps {
   /** Current noise reduction + night denoise slice (directly assignable from EditSettings). */
@@ -156,62 +150,26 @@ export const NoiseReductionSection: React.FC<NoiseReductionSectionProps> = ({
             <div className="color-sliders-list nr-sliders-list">
               {NR_SLIDER_SPECS.map((spec) => {
                 const val = clamped[spec.key];
-                const isModified = Math.abs(val) > 1e-4;
-                const sliderId = `dk-slider-${spec.key}`;
-
                 return (
-                  <div
+                  <DevelopSliderRow
                     key={spec.key}
-                    className={`slider-row ${isModified ? "is-modified" : ""}`}
-                  >
-                    <div className="slider-row-top">
-                      <label
-                        htmlFor={sliderId}
-                        data-testid={`slider-label-${spec.key}`}
-                        className="slider-label"
-                        onDoubleClick={() => resetSingle(spec.key, spec.label)}
-                        title={`${spec.hint} — double-click to reset`}
-                      >
-                        {spec.label}
-                      </label>
-                      <span
-                        data-testid={`slider-value-${spec.key}`}
-                        className="slider-value tabular-nums"
-                        onDoubleClick={() => resetSingle(spec.key, spec.label)}
-                        title="Double-click to reset"
-                      >
-                        {formatNrValue(val)}
-                      </span>
-                    </div>
-
-                    <div className="slider-track-wrap">
-                      <input
-                        id={sliderId}
-                        type="range"
-                        data-testid={`slider-${spec.key}`}
-                        min={spec.min}
-                        max={spec.max}
-                        step={spec.step}
-                        value={val}
-                        disabled={disabled}
-                        className={`dk-range develop-range ${spec.trackClass ?? ""}`}
-                        onChange={(e) =>
-                          onChange({
-                            [spec.key]: clampNrValue(Number(e.target.value)),
-                          })
-                        }
-                        onPointerUp={() => onCommit(spec.label)}
-                        onMouseUp={() => onCommit(spec.label)}
-                        onBlur={() => onCommit(spec.label)}
-                        onKeyUp={(e) => {
-                          if (ARROW_KEYS.has(e.key)) {
-                            onCommit(spec.label);
-                          }
-                        }}
-                        onDoubleClick={() => resetSingle(spec.key, spec.label)}
-                      />
-                    </div>
-                  </div>
+                    fieldKey={spec.key}
+                    label={spec.label}
+                    labelTestId={`slider-label-${spec.key}`}
+                    labelTitle={`${spec.hint} — double-click to reset`}
+                    valueText={formatNrValue(val)}
+                    value={val}
+                    min={spec.min}
+                    max={spec.max}
+                    step={spec.step}
+                    modified={Math.abs(val) > 1e-4}
+                    disabled={disabled}
+                    commitLabel={spec.label}
+                    trackClass={spec.trackClass ?? ""}
+                    onChange={(raw) => onChange({ [spec.key]: clampNrValue(raw) })}
+                    onCommit={onCommit}
+                    onReset={() => resetSingle(spec.key, spec.label)}
+                  />
                 );
               })}
             </div>

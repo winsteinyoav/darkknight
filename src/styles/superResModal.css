@@ -370,17 +370,8 @@
   gap: 6px;
 }
 
-@keyframes superResSpin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .super-res-spin {
-  animation: superResSpin 0.9s linear infinite;
+  animation: dk-spin 0.9s linear infinite;
 }
 
 /* --------------------------------------------------------------------------

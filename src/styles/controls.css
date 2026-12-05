@@ -1,18 +1,8 @@
 /* Shared Darkroom Controls — Buttons, Sliders, Inputs, Accordions & Toasts */
 
-/* Global keyboard-only darkroom focus ring (WCAG 2.1 AA / AC-D3.5) */
-:is(
-  button,
-  a,
-  input,
-  select,
-  textarea,
-  [role="button"],
-  [role="slider"],
-  [tabindex]
-):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent);
-  outline-offset: var(--focus-ring-offset, 2px);
+@keyframes dk-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 /* ============================================================================
@@ -112,11 +102,6 @@
   height: 22px;
   padding: 0 8px;
   font-size: 11px;
-}
-
-.dk-btn-icon {
-  width: 28px;
-  padding: 0;
 }
 
 /* Custom precision darkroom range sliders */

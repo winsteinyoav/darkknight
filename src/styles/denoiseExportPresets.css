@@ -168,11 +168,6 @@
   color: #ffffff;
 }
 
-.export-preset-action-btn:focus-visible {
-  outline: 1.5px solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
-}
-
 .export-preset-action-btn.is-active {
   background: rgba(76, 139, 245, 0.16);
   border-color: var(--accent, #4c8bf5);

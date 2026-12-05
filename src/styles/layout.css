@@ -81,10 +81,6 @@
   color: var(--text-primary);
 }
 
-.module-tab:focus-visible {
-  outline-offset: -2px;
-}
-
 .module-tab.is-active {
   color: var(--text-primary);
 }
@@ -224,41 +220,6 @@
   border-top: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-size: 10.5px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.quick-photo-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.quick-photo-name {
-  font-weight: 600;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.quick-meta-row {
-  display: flex;
-  justify-content: space-between;
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
-.exif-compact-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
-.exif-compact-item {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -562,10 +523,6 @@
   .top-bar-actions .dk-btn {
     padding: 0 9px;
     font-size: 11.5px;
-  }
-
-  .top-bar-actions .dk-btn-icon {
-    padding: 0;
   }
 
   .side-panel-left {

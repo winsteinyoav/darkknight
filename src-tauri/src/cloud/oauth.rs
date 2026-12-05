@@ -15,6 +15,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use url::Url;
 
 use super::{open_google_url_in_browser, GooglePhotosAuthStatus};
 
@@ -161,66 +162,21 @@ pub fn generate_pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(&mut out, "%{:02X}", b);
-            }
-        }
-    }
-    out
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Parses `code` and `state` (or `error`) from the first HTTP request line of the loopback redirect.
 pub fn parse_oauth_callback_request(request_line: &str) -> Result<(String, String), String> {
     let target = request_line
         .split_whitespace()
         .nth(1)
         .ok_or_else(|| "Malformed OAuth callback request".to_string())?;
-    let query = target.split_once('?').map(|(_, q)| q).unwrap_or_default();
-    let mut code = None;
-    let mut state = None;
-    let mut err = None;
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            match k {
-                "code" => code = Some(percent_decode(v)),
-                "state" => state = Some(percent_decode(v)),
-                "error" => err = Some(percent_decode(v)),
-                _ => {}
-            }
+    let parsed = Url::parse(&format!("http://127.0.0.1{}", target))
+        .map_err(|_| "Malformed OAuth callback URL".to_string())?;
+    let (mut code, mut state, mut err) = (None, None, None);
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "code" => code = Some(v.into_owned()),
+            "state" => state = Some(v.into_owned()),
+            "error" => err = Some(v.into_owned()),
+            _ => {}
         }
     }
     if let Some(e) = err {
@@ -229,6 +185,14 @@ pub fn parse_oauth_callback_request(request_line: &str) -> Result<(String, Strin
     match (code, state) {
         (Some(c), Some(s)) if !c.is_empty() && !s.is_empty() => Ok((c, s)),
         _ => Err("Google OAuth callback missing code or state".to_string()),
+    }
+}
+
+fn cache_access_token(token: String, expires_in: Option<u64>) {
+    let ttl = expires_in.unwrap_or(3500).saturating_sub(60);
+    if let Ok(mut st) = token_cache().lock() {
+        st.access_token = Some(token);
+        st.expires_at = Some(Instant::now() + Duration::from_secs(ttl));
     }
 }
 
@@ -264,15 +228,22 @@ pub fn connect_google_photos(
     let (verifier, challenge) = generate_pkce_pair();
     let expected_state = uuid::Uuid::new_v4().simple().to_string();
 
-    let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&code_challenge={}&code_challenge_method=S256&state={}",
-        percent_encode(cid),
-        percent_encode(&redirect_uri),
-        percent_encode(GOOGLE_PHOTOS_SCOPES),
-        percent_encode(&challenge),
-        percent_encode(&expected_state),
-    );
-    open_google_url_in_browser(&auth_url)?;
+    let auth_url = Url::parse_with_params(
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        &[
+            ("client_id", cid),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("response_type", "code"),
+            ("scope", GOOGLE_PHOTOS_SCOPES),
+            ("access_type", "offline"),
+            ("prompt", "consent"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("state", expected_state.as_str()),
+        ],
+    )
+    .map_err(|e| format!("Failed to construct Google OAuth URL: {}", e))?;
+    open_google_url_in_browser(auth_url.as_str())?;
 
     listener
         .set_nonblocking(true)
@@ -363,12 +334,7 @@ pub fn connect_google_photos(
         return Err("Google did not return a refresh token — revoke DarkKnight in your Google Account security settings and reconnect once.".to_string());
     }
 
-    let ttl = tok.expires_in.unwrap_or(3500).saturating_sub(60);
-    if let Ok(mut st) = token_cache().lock() {
-        st.access_token = Some(tok.access_token);
-        st.expires_at = Some(Instant::now() + Duration::from_secs(ttl));
-    }
-
+    cache_access_token(tok.access_token, tok.expires_in);
     Ok(get_auth_status(Some(cid)))
 }
 
@@ -423,11 +389,7 @@ pub fn get_valid_access_token(saved_client_id: Option<&str>) -> Result<String, S
         store_refresh_token(rotated_refresh);
     }
 
-    let ttl = tok.expires_in.unwrap_or(3500).saturating_sub(60);
-    if let Ok(mut st) = token_cache().lock() {
-        st.access_token = Some(tok.access_token.clone());
-        st.expires_at = Some(Instant::now() + Duration::from_secs(ttl));
-    }
+    cache_access_token(tok.access_token.clone(), tok.expires_in);
     Ok(tok.access_token)
 }
 

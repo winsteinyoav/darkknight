@@ -7,7 +7,6 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
-  X,
 } from "lucide-react";
 import type {
   CatalogScanReport,
@@ -28,6 +27,7 @@ import {
 } from "../engine/photoQualityScore";
 import { DuplicateGroupCard } from "./DuplicateGroupCard";
 import { DuplicateFullscreenReview } from "./DuplicateFullscreenReview";
+import { ModalShell } from "./ModalShell";
 
 export type DuplicateGroupKindLocal = "duplicate" | "burst";
 export type DuplicateGroupLocal = DuplicateGroup;
@@ -68,7 +68,6 @@ export const DuplicateReviewModal: React.FC = () => {
   const [busyScope, setBusyScope] = useState<string | null>(null);
   const [report, setReport] = useState<CatalogScanReport | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const backdropMouseDownRef = useRef(false);
   const fullscreenClosedAtRef = useRef(0);
 
   const photoById = useMemo(() => new Map(allPhotos.map((p) => [p.id, p])), [allPhotos]);
@@ -290,42 +289,24 @@ export const DuplicateReviewModal: React.FC = () => {
 
   return (
     <>
-      <div
-        className="modal-backdrop"
-        onMouseDown={(e) => {
-          backdropMouseDownRef.current = e.target === e.currentTarget;
-        }}
-        onClick={(e) => {
-          const startedOnBackdrop = backdropMouseDownRef.current;
-          backdropMouseDownRef.current = false;
-          if (startedOnBackdrop && e.target === e.currentTarget && !isBusy && !fullscreenTarget) {
-            requestClose();
-          }
-        }}
+      <ModalShell
+        open={duplicateModalOpen}
+        onClose={requestClose}
+        busy={isBusy || Boolean(fullscreenTarget)}
+        escapeEnabled={false}
+        requireMouseDownOnBackdrop
+        cardClassName="modal-card modal-card-dup dup-cull-modal"
+        cardTestId="duplicate-review-modal"
+        titleId="duplicate-review-modal-title"
+        title={
+          <>
+            <CopyCheck size={16} />
+            <span>Assisted Quality Culling &amp; Duplicates</span>
+          </>
+        }
+        closeTestId="btn-close-duplicate-review"
+        closeAriaLabel="Close duplicate review modal"
       >
-        <div
-          className="modal-card modal-card-dup dup-cull-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="duplicate-review-modal-title"
-          data-testid="duplicate-review-modal"
-        >
-          <div className="modal-header">
-            <h2 id="duplicate-review-modal-title" className="modal-title">
-              <CopyCheck size={16} />
-              <span>Assisted Quality Culling &amp; Duplicates</span>
-            </h2>
-            <button
-              type="button"
-              data-testid="btn-close-duplicate-review"
-              className="modal-close-btn"
-              onClick={requestClose}
-              disabled={isBusy}
-              aria-label="Close duplicate review modal"
-            >
-              <X size={16} />
-            </button>
-          </div>
 
           <div className="modal-body">
             <div className="dup-controls-bar">
@@ -581,8 +562,7 @@ export const DuplicateReviewModal: React.FC = () => {
               </>
             )}
           </div>
-        </div>
-      </div>
+      </ModalShell>
 
       {fullscreenTarget && report && report.groups.length > 0 && (
         <DuplicateFullscreenReview

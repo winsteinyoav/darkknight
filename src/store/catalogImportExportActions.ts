@@ -15,13 +15,6 @@ import {
   ToastMessage,
 } from "./storeTypes";
 
-type StackBackendMethods = {
-  stackPhotos?: (photoIds: string[]) => Promise<StackOperationResultLocal>;
-  autoStackByCaptureTime?: (
-    thresholdSeconds?: number | null
-  ) => Promise<AutoStackResultLocal>;
-};
-
 export const catalogActionErrMsg = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
@@ -205,27 +198,7 @@ export function createCatalogImportExportActions(
       return null;
     }
     try {
-      const fn = (backend as unknown as StackBackendMethods).stackPhotos;
-      let res: StackOperationResultLocal;
-      if (typeof fn === "function") {
-        res = await fn(orderedIds);
-      } else {
-        const sid = `stack-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-        const source =
-          allPhotosRef.current.length > 0
-            ? allPhotosRef.current
-            : photosRef.current;
-        const byId = new Map(source.map((p) => [p.id, p]));
-        const updated = orderedIds
-          .map((id, idx) => {
-            const p = byId.get(id);
-            return p
-              ? ({ ...p, stackId: sid, stackOrder: idx } as PhotoWithStack)
-              : null;
-          })
-          .filter((p): p is PhotoWithStack => p !== null);
-        res = { stackId: sid, count: updated.length, photos: updated };
-      }
+      const res = await backend.stackPhotos(orderedIds);
       if (res.photos.length > 0) patchLocalPhotos(res.photos);
       setExpandedStackIds((prev) => {
         if (!prev.has(res.stackId)) return prev;
@@ -266,25 +239,9 @@ export function createCatalogImportExportActions(
     ];
     if (reordered.length < 2) return;
     try {
-      const fn = (backend as unknown as StackBackendMethods).stackPhotos;
-      let nextSid = sid;
-      let updated: PhotoRecord[];
-      if (typeof fn === "function") {
-        const res = await fn(reordered);
-        nextSid = res.stackId;
-        updated = res.photos;
-      } else {
-        const byId = new Map(members.map((m) => [m.id, m]));
-        updated = reordered
-          .map((id, idx) => {
-            const p = byId.get(id);
-            return p
-              ? ({ ...p, stackId: sid, stackOrder: idx } as PhotoWithStack)
-              : null;
-          })
-          .filter((p): p is PhotoWithStack => p !== null);
-      }
-      if (updated.length > 0) patchLocalPhotos(updated);
+      const res = await backend.stackPhotos(reordered);
+      const nextSid = res.stackId;
+      if (res.photos.length > 0) patchLocalPhotos(res.photos);
       setExpandedStackIds((prev) => {
         if (!prev.has(sid) && nextSid === sid) return prev;
         const next = new Set(prev);
@@ -305,54 +262,7 @@ export function createCatalogImportExportActions(
   ): Promise<AutoStackResultLocal | null> => {
     const threshold = Math.max(1, Math.round(thresholdSeconds));
     try {
-      const fn = (backend as unknown as StackBackendMethods)
-        .autoStackByCaptureTime;
-      let res: AutoStackResultLocal;
-      if (typeof fn === "function") {
-        res = await fn(threshold);
-      } else {
-        const source = (
-          allPhotosRef.current.length > 0
-            ? allPhotosRef.current
-            : photosRef.current
-        )
-          .map((p) => ({
-            p,
-            ms: p.capturedAt ? Date.parse(p.capturedAt) : NaN,
-          }))
-          .filter((x) => Number.isFinite(x.ms))
-          .sort((a, b) => a.ms - b.ms);
-        const updated: PhotoRecord[] = [];
-        let stacksCreated = 0;
-        let run: PhotoRecord[] = [];
-        const flushRun = () => {
-          if (run.length >= 2) {
-            const sid = `burst-${stacksCreated + 1}-${Date.now().toString(36)}`;
-            stacksCreated += 1;
-            run.forEach((item, idx) =>
-              updated.push({
-                ...item,
-                stackId: sid,
-                stackOrder: idx,
-              } as PhotoWithStack)
-            );
-          }
-          run = [];
-        };
-        for (let i = 0; i < source.length; i++) {
-          if (
-            run.length === 0 ||
-            source[i].ms - source[i - 1].ms <= threshold * 1000
-          ) {
-            run.push(source[i].p);
-          } else {
-            flushRun();
-            run = [source[i].p];
-          }
-        }
-        flushRun();
-        res = { stacksCreated, photosStacked: updated.length, photos: updated };
-      }
+      const res = await backend.autoStackByCaptureTime(threshold);
       if (res.photos.length > 0) {
         patchLocalPhotos(res.photos);
         const newSids = new Set(

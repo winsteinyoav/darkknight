@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, LayoutGrid, Star, X } from "lucide-react";
+import { Download, LayoutGrid, Star } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
 import { type MediaCache, usePhotoPreview, usePhotoThumbnail } from "../services/mediaCache";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { SafeImage } from "./SafeImage";
+import { ModalShell } from "./ModalShell";
 
 export type ContactSheetGridLocal = "2x2" | "3x3" | "4x4" | "5x5";
 export type ContactSheetPaperLocal = "letter" | "a4" | "square" | "uhd4k";
@@ -151,15 +152,6 @@ export const ContactSheetModal: React.FC = () => {
     for (const p of targetPhotos) ensureThumbnail(p.id);
   }, [contactSheetModalOpen, targetPhotos, ensureThumbnail]);
 
-  useEffect(() => {
-    if (!contactSheetModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isExporting) { e.preventDefault(); closeContactSheetModal(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [contactSheetModalOpen, isExporting, closeContactSheetModal]);
-
   const handleConfirm = useCallback(async () => {
     if (isExporting || targetPhotos.length === 0) return;
     setIsExporting(true);
@@ -194,17 +186,22 @@ export const ContactSheetModal: React.FC = () => {
   const slots = Array.from({ length: capacity }, (_, i) => targetPhotos[i] ?? null);
 
   return (
-    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget && !isExporting) closeContactSheetModal(); }}>
-      <div className="modal-card modal-card-contact-sheet" role="dialog" aria-modal="true" aria-labelledby="contact-sheet-modal-title" data-testid="contact-sheet-modal">
-        <div className="modal-header">
-          <h2 id="contact-sheet-modal-title" className="modal-title">
-            <LayoutGrid size={16} />
-            <span>Print Contact Sheet / Client Proof Sheet</span>
-          </h2>
-          <button type="button" data-testid="btn-close-contact-sheet" className="modal-close-btn" onClick={closeContactSheetModal} disabled={isExporting} aria-label="Close contact sheet modal">
-            <X size={16} />
-          </button>
-        </div>
+    <ModalShell
+      open={contactSheetModalOpen}
+      onClose={closeContactSheetModal}
+      busy={isExporting}
+      cardClassName="modal-card modal-card-contact-sheet"
+      cardTestId="contact-sheet-modal"
+      titleId="contact-sheet-modal-title"
+      title={
+        <>
+          <LayoutGrid size={16} />
+          <span>Print Contact Sheet / Client Proof Sheet</span>
+        </>
+      }
+      closeTestId="btn-close-contact-sheet"
+      closeAriaLabel="Close contact sheet modal"
+    >
 
         <div className="modal-body cs-modal-grid">
           <div className="cs-controls-col">
@@ -299,7 +296,6 @@ export const ContactSheetModal: React.FC = () => {
             <span>{isExporting ? "Rendering Sheet..." : "Export Contact Sheet"}</span>
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

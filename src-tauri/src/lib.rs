@@ -86,16 +86,34 @@ fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlush
 }
 
 #[cfg(feature = "desktop")]
-#[tauri::command]
-async fn merge_hdr_bracket(
-    photo_ids: Vec<String>,
-    align: Option<bool>,
-    state: tauri::State<'_, AppState>,
-) -> Result<crate::models::PhotoRecord, String> {
-    let service = Arc::clone(&state.0);
-    tauri::async_runtime::spawn_blocking(move || service.merge_hdr_bracket(&photo_ids, align))
-        .await
-        .map_err(|e| format!("Merge HDR bracket task failed: {}", e))?
+fn handle_close_flush<FPrevent, FFinish>(
+    app_handle: tauri::AppHandle,
+    emit_window: &impl Emitter<tauri::Wry>,
+    prevent: FPrevent,
+    finish: FFinish,
+) where
+    FPrevent: FnOnce(),
+    FFinish: Fn() + Send + 'static,
+{
+    let flush_state = app_handle.state::<CloseFlushState>();
+    match flush_state.begin_close_flush() {
+        CloseFlushAction::AllowImmediateClose => {}
+        CloseFlushAction::AlreadyFlushing => prevent(),
+        CloseFlushAction::StartFlush => {
+            prevent();
+            if emit_window.emit(FLUSH_BEFORE_CLOSE_EVENT, ()).is_err() {
+                flush_state.force_allow_close();
+                finish();
+                return;
+            }
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(CLOSE_FLUSH_TIMEOUT_MS));
+                if app_handle.state::<CloseFlushState>().expire_timeout() {
+                    finish();
+                }
+            });
+        }
+    }
 }
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
@@ -208,29 +226,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let flush_state = window.app_handle().state::<CloseFlushState>();
-                match flush_state.begin_close_flush() {
-                    CloseFlushAction::AllowImmediateClose => {}
-                    CloseFlushAction::AlreadyFlushing => {
-                        api.prevent_close();
-                    }
-                    CloseFlushAction::StartFlush => {
-                        api.prevent_close();
-                        if window.emit(FLUSH_BEFORE_CLOSE_EVENT, ()).is_err() {
-                            flush_state.force_allow_close();
-                            let _ = window.close();
-                            return;
-                        }
-                        let win_clone = window.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(CLOSE_FLUSH_TIMEOUT_MS));
-                            let state = win_clone.app_handle().state::<CloseFlushState>();
-                            if state.expire_timeout() {
-                                let _ = win_clone.close();
-                            }
-                        });
-                    }
-                }
+                let win_clone = window.clone();
+                handle_close_flush(
+                    window.app_handle().clone(),
+                    window,
+                    || api.prevent_close(),
+                    move || {
+                        let _ = win_clone.close();
+                    },
+                );
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -293,7 +297,7 @@ pub fn run() {
             commands::sync_drive_vault_folder,
             commands::relink_exported_file,
             commands::open_google_url,
-            merge_hdr_bracket,
+            commands::merge_hdr_bracket,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DarkKnight Tauri application");
@@ -301,32 +305,14 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {
             crate::imaging::cull_scan::cancel_background_cache_worker();
-            // Ensure Cmd+Q on macOS (or programmatic app exit) triggers the same
-            // flush-before-close handshake as clicking the window close button.
             if let Some(window) = app_handle.get_webview_window("main") {
-                let flush_state = app_handle.state::<CloseFlushState>();
-                match flush_state.begin_close_flush() {
-                    CloseFlushAction::AllowImmediateClose => {}
-                    CloseFlushAction::AlreadyFlushing => {
-                        api.prevent_exit();
-                    }
-                    CloseFlushAction::StartFlush => {
-                        api.prevent_exit();
-                        if window.emit(FLUSH_BEFORE_CLOSE_EVENT, ()).is_err() {
-                            flush_state.force_allow_close();
-                            app_handle.exit(0);
-                            return;
-                        }
-                        let handle_clone = app_handle.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(CLOSE_FLUSH_TIMEOUT_MS));
-                            let state = handle_clone.state::<CloseFlushState>();
-                            if state.expire_timeout() {
-                                handle_clone.exit(0);
-                            }
-                        });
-                    }
-                }
+                let exit_handle = app_handle.clone();
+                handle_close_flush(
+                    app_handle.clone(),
+                    &window,
+                    || api.prevent_exit(),
+                    move || exit_handle.exit(0),
+                );
             }
         }
     });

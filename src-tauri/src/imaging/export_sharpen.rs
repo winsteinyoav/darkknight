@@ -4,16 +4,13 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use chrono::Utc;
-use image::{DynamicImage, Rgb, RgbImage};
+use image::DynamicImage;
 
-use crate::imaging::watermark::apply_watermark_in_place;
 use crate::models::{
     ExportFormat, ExportWatermark, OutputSharpenAmount, OutputSharpenTarget,
     OutputSharpeningOptions,
 };
 
-const INV_255: f32 = 1.0 / 255.0;
-const INV_65535: f32 = 1.0 / 65_535.0;
 const HALO_CLAMP_EPS: f32 = 0.008;
 
 /// Returns the canonical post-resize Output Sharpening gain (`ARCH-052`) matching TS/Browser export:
@@ -96,8 +93,8 @@ fn compute_output_sharpen_deltas(
     deltas
 }
 
-fn apply_output_sharpening_u8_interleaved(
-    raw: &mut [u8],
+fn apply_output_sharpening_interleaved<T: crate::imaging::color_math::PixelSample>(
+    raw: &mut [T],
     width: u32,
     height: u32,
     ch: usize,
@@ -110,12 +107,12 @@ fn apply_output_sharpening_u8_interleaved(
     let y_buf: Vec<f32> = raw
         .chunks_exact(ch)
         .take(w * h)
-        .map(|px| (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32) * INV_255)
+        .map(|px| 0.2126 * px[0].to_unit() + 0.7152 * px[1].to_unit() + 0.0722 * px[2].to_unit())
         .collect();
     let deltas = compute_output_sharpen_deltas(&y_buf, w, h, opts);
     for (px, &d) in raw.chunks_exact_mut(ch).zip(deltas.iter()) {
         for chan in px.iter_mut().take(3) {
-            *chan = ((*chan as f32 * INV_255 + d).clamp(0.0, 1.0) * 255.0).round() as u8;
+            *chan = T::from_unit(chan.to_unit() + d);
         }
     }
 }
@@ -128,7 +125,7 @@ pub fn apply_output_sharpening_rgb8(
     height: u32,
     opts: &OutputSharpeningOptions,
 ) {
-    apply_output_sharpening_u8_interleaved(raw, width, height, 3, opts);
+    apply_output_sharpening_interleaved(raw, width, height, 3, opts);
 }
 
 /// Applies halo-clamped Rec.709 luminance post-resize Output Sharpening (`ARCH-052`)
@@ -139,24 +136,7 @@ pub fn apply_output_sharpening_rgb16(
     height: u32,
     opts: &OutputSharpeningOptions,
 ) {
-    let (w, h) = (width as usize, height as usize);
-    if !opts.enabled || w == 0 || h == 0 || raw.len() < w * h * 3 {
-        return;
-    }
-    let mut y_buf = Vec::with_capacity(w * h);
-    for px in raw.chunks_exact(3).take(w * h) {
-        let r = px[0] as f32 * INV_65535;
-        let g = px[1] as f32 * INV_65535;
-        let b = px[2] as f32 * INV_65535;
-        y_buf.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
-    }
-    let deltas = compute_output_sharpen_deltas(&y_buf, w, h, opts);
-    for (px, &d) in raw.chunks_exact_mut(3).zip(deltas.iter()) {
-        for chan in px.iter_mut() {
-            let v = (*chan as f32 * INV_65535 + d).clamp(0.0, 1.0);
-            *chan = (v * 65_535.0).round() as u16;
-        }
-    }
+    apply_output_sharpening_interleaved(raw, width, height, 3, opts);
 }
 
 pub(crate) fn apply_output_sharpening_dynamic(
@@ -169,14 +149,14 @@ pub(crate) fn apply_output_sharpening_dynamic(
     let (w, h) = (img.width(), img.height());
     match img {
         DynamicImage::ImageRgb8(buf) => {
-            apply_output_sharpening_u8_interleaved(buf.as_mut(), w, h, 3, opts);
+            apply_output_sharpening_interleaved(buf.as_mut(), w, h, 3, opts);
         }
         DynamicImage::ImageRgba8(buf) => {
-            apply_output_sharpening_u8_interleaved(buf.as_mut(), w, h, 4, opts);
+            apply_output_sharpening_interleaved(buf.as_mut(), w, h, 4, opts);
         }
         other => {
             let mut rgb = other.to_rgb8();
-            apply_output_sharpening_u8_interleaved(rgb.as_mut(), w, h, 3, opts);
+            apply_output_sharpening_interleaved(rgb.as_mut(), w, h, 3, opts);
             *other = DynamicImage::ImageRgb8(rgb);
         }
     }
@@ -188,26 +168,7 @@ pub(crate) fn apply_watermark_rgb16(
     height: u32,
     wm: &ExportWatermark,
 ) {
-    if !wm.enabled || wm.text.trim().is_empty() || width == 0 || height == 0 {
-        return;
-    }
-    let mut black = DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, Rgb([0, 0, 0])));
-    let mut white =
-        DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, Rgb([255, 255, 255])));
-    apply_watermark_in_place(&mut black, wm);
-    apply_watermark_in_place(&mut white, wm);
-    let b_raw = black.into_rgb8().into_raw();
-    let w_raw = white.into_rgb8().into_raw();
-    for i in 0..rgb16.len() {
-        let (b, w) = (b_raw[i], w_raw[i]);
-        if b == 0 && w == 255 {
-            continue;
-        }
-        let inv_a = ((w as f32) - (b as f32)).clamp(0.0, 255.0) / 255.0;
-        let color_term = (b as f32) / 255.0;
-        let src = (rgb16[i] as f32) / 65_535.0;
-        rgb16[i] = ((src * inv_a + color_term).clamp(0.0, 1.0) * 65_535.0).round() as u16;
-    }
+    crate::imaging::watermark::apply_watermark_rgb16_in_place(rgb16, width, height, wm);
 }
 
 pub(crate) fn format_extension(format: ExportFormat) -> &'static str {

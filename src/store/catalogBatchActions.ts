@@ -70,12 +70,6 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
     };
 
     try {
-      const iptcBackend = backend as unknown as {
-        updatePhotoIptcBatch?: (
-          ids: string[],
-          meta: IptcMetadataLocal
-        ) => Promise<PhotoRecord[]>;
-      };
       const sourceList =
         allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
       const beforeIptcById = new Map(
@@ -83,16 +77,7 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
           .filter((p) => uniqueIds.includes(p.id))
           .map((p) => [p.id, p.iptc ?? { title: null, caption: null, creator: null, copyright: null }])
       );
-
-      let updated: PhotoRecord[];
-      if (typeof iptcBackend.updatePhotoIptcBatch === "function") {
-        updated = await iptcBackend.updatePhotoIptcBatch(uniqueIds, cleanIptc);
-      } else {
-        const idSet = new Set(uniqueIds);
-        updated = sourceList
-          .filter((p) => idSet.has(p.id))
-          .map((p) => ({ ...p, iptc: cleanIptc }) as PhotoRecord);
-      }
+      const updated = await backend.updatePhotoIptcBatch(uniqueIds, cleanIptc);
 
       if (updated.length > 0) {
         patchLocalPhotos(updated);
@@ -114,18 +99,13 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
           undo: async () => {
             const restored: PhotoRecord[] = [];
             for (const [pid, prevMeta] of undoEntries) {
-              if (typeof iptcBackend.updatePhotoIptcBatch === "function") {
-                const res = await iptcBackend.updatePhotoIptcBatch([pid], prevMeta);
-                restored.push(...res);
-              }
+              restored.push(...(await backend.updatePhotoIptcBatch([pid], prevMeta)));
             }
             if (restored.length > 0) patchLocalPhotos(restored);
           },
           redo: async () => {
-            if (typeof iptcBackend.updatePhotoIptcBatch === "function") {
-              const res = await iptcBackend.updatePhotoIptcBatch(redoIds, cleanIptc);
-              if (res.length > 0) patchLocalPhotos(res);
-            }
+            const res = await backend.updatePhotoIptcBatch(redoIds, cleanIptc);
+            if (res.length > 0) patchLocalPhotos(res);
           },
         });
       }
@@ -145,35 +125,10 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
     const cleanOffset = Math.round(offsetSeconds);
     if (uniqueIds.length === 0 || !Number.isFinite(cleanOffset)) return null;
     try {
-      const fn = (backend as unknown as {
-        shiftCaptureTimeBatch?: (
-          ...args: [{ photoIds: string[]; offsetSeconds: number }] | [string[], number]
-        ) => Promise<ShiftCaptureTimeResultLocal | PhotoRecord[]>;
-      }).shiftCaptureTimeBatch;
-      let res: ShiftCaptureTimeResultLocal;
-      if (typeof fn === "function") {
-        const raw =
-          fn.length >= 2
-            ? await fn(uniqueIds, cleanOffset)
-            : await fn({ photoIds: uniqueIds, offsetSeconds: cleanOffset });
-        res = Array.isArray(raw) ? { updatedCount: raw.length, photos: raw } : raw;
-      } else {
-        const idSet = new Set(uniqueIds);
-        const source =
-          allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
-        const updated = source
-          .filter((p) => idSet.has(p.id))
-          .map((p) => {
-            const baseMs = Date.parse(p.capturedAt ?? p.importedAt);
-            return {
-              ...p,
-              capturedAt: new Date(
-                (Number.isFinite(baseMs) ? baseMs : Date.now()) + cleanOffset * 1000
-              ).toISOString(),
-            };
-          });
-        res = { updatedCount: updated.length, photos: updated };
-      }
+      const res = await backend.shiftCaptureTimeBatch({
+        photoIds: uniqueIds,
+        offsetSeconds: cleanOffset,
+      });
       patchLocalPhotos(res.photos);
       const abs = Math.abs(cleanOffset);
       const detail = `${cleanOffset >= 0 ? "+" : "-"}${Math.floor(abs / 3600)}h ${Math.floor((abs % 3600) / 60)}m`;
@@ -182,26 +137,24 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
         detail,
         "success"
       );
-      if (cleanOffset !== 0 && res.updatedCount > 0 && typeof fn === "function") {
+      if (cleanOffset !== 0 && res.updatedCount > 0) {
         const undoIds = [...uniqueIds];
         pushGlobalUndo({
           scope: "batch",
           label: `Shift Capture Time (${detail})`,
           photoIds: undoIds,
           undo: async () => {
-            const raw =
-              fn.length >= 2
-                ? await fn(undoIds, -cleanOffset)
-                : await fn({ photoIds: undoIds, offsetSeconds: -cleanOffset });
-            const rev = Array.isArray(raw) ? { updatedCount: raw.length, photos: raw } : raw;
+            const rev = await backend.shiftCaptureTimeBatch({
+              photoIds: undoIds,
+              offsetSeconds: -cleanOffset,
+            });
             patchLocalPhotos(rev.photos);
           },
           redo: async () => {
-            const raw =
-              fn.length >= 2
-                ? await fn(undoIds, cleanOffset)
-                : await fn({ photoIds: undoIds, offsetSeconds: cleanOffset });
-            const fwd = Array.isArray(raw) ? { updatedCount: raw.length, photos: raw } : raw;
+            const fwd = await backend.shiftCaptureTimeBatch({
+              photoIds: undoIds,
+              offsetSeconds: cleanOffset,
+            });
             patchLocalPhotos(fwd.photos);
           },
         });
@@ -222,20 +175,7 @@ export function createCatalogBatchActions(deps: CatalogBatchActionDeps) {
   ): Promise<StackOperationResultLocal | null> => {
     if (!stackId) return null;
     try {
-      const fn = (backend as unknown as {
-        unstackPhotos?: (sid: string) => Promise<StackOperationResultLocal>;
-      }).unstackPhotos;
-      let res: StackOperationResultLocal;
-      if (typeof fn === "function") {
-        res = await fn(stackId);
-      } else {
-        const source =
-          allPhotosRef.current.length > 0 ? allPhotosRef.current : photosRef.current;
-        const updated = source
-          .filter((p) => (p as PhotoWithStack).stackId === stackId)
-          .map((p) => ({ ...p, stackId: null, stackOrder: 0 }) as PhotoWithStack);
-        res = { stackId, count: updated.length, photos: updated };
-      }
+      const res = await backend.unstackPhotos(stackId);
       patchLocalPhotos(res.photos);
       setExpandedStackIds((prev) => {
         if (!prev.has(stackId)) return prev;

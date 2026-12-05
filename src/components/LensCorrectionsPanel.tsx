@@ -17,13 +17,7 @@ import { computeLensAutoScale } from "../engine/lensWatermarkMath";
 import { getSourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
 import { LensProfileBar } from "./LensProfileBar";
 import { PrecisionSlider } from "./PrecisionSlider";
-
-const ARROW_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-]);
+import { DevelopSliderRow } from "./DevelopSliderRow";
 
 export interface PerspectiveSlice {
   perspectiveVertical?: number;
@@ -227,68 +221,29 @@ export const LensCorrectionsPanel: React.FC<LensCorrectionsPanelProps> = ({
             <div className="color-sliders-list lens-sliders-list">
               {LENS_SLIDER_SPECS.map((spec) => {
                 const val = clamped[spec.key];
-                const isModified = Math.abs(val) > 1e-4;
-                const sliderId = `dk-slider-${spec.key}`;
-
                 return (
-                  <div
+                  <DevelopSliderRow
                     key={spec.key}
-                    className={`slider-row ${isModified ? "is-modified" : ""}`}
-                  >
-                    <div className="slider-row-top">
-                      <label
-                        htmlFor={sliderId}
-                        data-testid={`slider-label-${spec.key}`}
-                        className="slider-label"
-                        onDoubleClick={() => resetSingle(spec.key, spec.label)}
-                        title={`${spec.hint} — double-click to reset`}
-                      >
-                        {spec.label}
-                      </label>
-                      <span
-                        data-testid={`slider-value-${spec.key}`}
-                        className="slider-value tabular-nums"
-                        onDoubleClick={() => resetSingle(spec.key, spec.label)}
-                        title="Double-click to reset"
-                      >
-                        {formatLensValue(spec.key, val)}
-                      </span>
-                    </div>
-
-                    <div className="slider-track-wrap">
-                      {spec.signed && (
-                        <div className="slider-center-tick" aria-hidden="true" />
-                      )}
-                      <input
-                        id={sliderId}
-                        type="range"
-                        data-testid={`slider-${spec.key}`}
-                        min={spec.min}
-                        max={spec.max}
-                        step={spec.step}
-                        value={val}
-                        disabled={disabled}
-                        className={`dk-range develop-range ${spec.trackClass ?? ""}`}
-                        onChange={(e) =>
-                          onChange({
-                            [spec.key]: clampLensValue(
-                              spec.key,
-                              Number(e.target.value)
-                            ),
-                          })
-                        }
-                        onPointerUp={() => onCommit(spec.label)}
-                        onMouseUp={() => onCommit(spec.label)}
-                        onBlur={() => onCommit(spec.label)}
-                        onKeyUp={(e) => {
-                          if (ARROW_KEYS.has(e.key)) {
-                            onCommit(spec.label);
-                          }
-                        }}
-                        onDoubleClick={() => resetSingle(spec.key, spec.label)}
-                      />
-                    </div>
-                  </div>
+                    fieldKey={spec.key}
+                    label={spec.label}
+                    labelTestId={`slider-label-${spec.key}`}
+                    labelTitle={`${spec.hint} — double-click to reset`}
+                    valueText={formatLensValue(spec.key, val)}
+                    value={val}
+                    min={spec.min}
+                    max={spec.max}
+                    step={spec.step}
+                    modified={Math.abs(val) > 1e-4}
+                    disabled={disabled}
+                    commitLabel={spec.label}
+                    showCenterTick={Boolean(spec.signed)}
+                    trackClass={spec.trackClass ?? ""}
+                    onChange={(nextVal) =>
+                      onChange({ [spec.key]: clampLensValue(spec.key, nextVal) })
+                    }
+                    onCommit={onCommit}
+                    onReset={() => resetSingle(spec.key, spec.label)}
+                  />
                 );
               })}
             </div>

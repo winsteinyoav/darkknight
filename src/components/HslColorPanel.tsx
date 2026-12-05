@@ -10,6 +10,7 @@ import {
   hasHslEdits,
 } from "../types/colorTools";
 import { useOptionalViewport } from "../store/ViewportContext";
+import { DevelopSliderRow } from "./DevelopSliderRow";
 
 export type HslTab = "h" | "s" | "l" | "all";
 
@@ -29,13 +30,6 @@ const CHANNELS: ReadonlyArray<{ key: HslChannel; label: string }> = [
   { key: "s", label: "Saturation" },
   { key: "l", label: "Luminance" },
 ];
-
-const ARROW_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-]);
 
 export interface HslColorPanelProps {
   hsl: HslSettings;
@@ -169,99 +163,41 @@ export const HslColorPanel: React.FC<HslColorPanelProps> = ({
             <div className="color-sliders-list">
               {HSL_BANDS.map((band) => {
                 const val = hsl[band.key][ch.key];
-                const isModified = Math.abs(val) > 1e-4;
-                const sliderId = `dk-slider-hsl-${band.key}-${ch.key}`;
-
+                const fieldKey = `hsl-${band.key}-${ch.key}`;
                 return (
-                  <div
+                  <DevelopSliderRow
                     key={`${band.key}-${ch.key}`}
-                    className={`slider-row hsl-slider-row ${
-                      isModified ? "is-modified" : ""
-                    }`}
-                  >
-                    <div className="slider-row-top">
-                      <label
-                        htmlFor={sliderId}
-                        data-testid={`slider-label-hsl-${band.key}-${ch.key}`}
-                        className="slider-label hsl-band-label"
-                        onDoubleClick={() =>
-                          handleResetSingle(
-                            band.key,
-                            band.label,
-                            ch.key,
-                            ch.label
-                          )
-                        }
-                        title={`Double-click to reset ${band.label} ${ch.label}`}
-                      >
+                    fieldKey={fieldKey}
+                    rowClassName="hsl-slider-row"
+                    labelClassName="hsl-band-label"
+                    labelTestId={`slider-label-${fieldKey}`}
+                    label={
+                      <>
                         <span
                           className="hsl-swatch-dot"
                           style={{ backgroundColor: band.swatch }}
                           aria-hidden="true"
                         />
                         <span>{band.label}</span>
-                      </label>
-                      <span
-                        data-testid={`slider-value-hsl-${band.key}-${ch.key}`}
-                        className="slider-value tabular-nums"
-                        onDoubleClick={() =>
-                          handleResetSingle(
-                            band.key,
-                            band.label,
-                            ch.key,
-                            ch.label
-                          )
-                        }
-                        title="Double-click to reset"
-                      >
-                        {formatSignedInt(val)}
-                      </span>
-                    </div>
-
-                    <div className="slider-track-wrap">
-                      <div className="slider-center-tick" aria-hidden="true" />
-                      <input
-                        id={sliderId}
-                        type="range"
-                        data-testid={`slider-hsl-${band.key}-${ch.key}`}
-                        min={-100}
-                        max={100}
-                        step={1}
-                        value={val}
-                        disabled={disabled}
-                        className="dk-range develop-range"
-                        onChange={(e) =>
-                          handleSliderChange(
-                            band.key,
-                            ch.key,
-                            Number(e.target.value)
-                          )
-                        }
-                        onPointerUp={() =>
-                          onCommit(`HSL ${band.label} ${ch.label}`)
-                        }
-                        onMouseUp={() =>
-                          onCommit(`HSL ${band.label} ${ch.label}`)
-                        }
-                        onBlur={() =>
-                          onCommit(`HSL ${band.label} ${ch.label}`)
-                        }
-                        onKeyUp={(e) => {
-                          if (ARROW_KEYS.has(e.key)) {
-                            onCommit(`HSL ${band.label} ${ch.label}`);
-                          }
-                        }}
-                        onDoubleClick={() =>
-                          handleResetSingle(
-                            band.key,
-                            band.label,
-                            ch.key,
-                            ch.label
-                          )
-                        }
-                      />
-                    </div>
-                  </div>
+                      </>
+                    }
+                    labelTitle={`Double-click to reset ${band.label} ${ch.label}`}
+                    valueText={formatSignedInt(val)}
+                    value={val}
+                    min={-100}
+                    max={100}
+                    modified={Math.abs(val) > 1e-4}
+                    disabled={disabled}
+                    commitLabel={`HSL ${band.label} ${ch.label}`}
+                    showCenterTick
+                    onChange={(nextVal) =>
+                      handleSliderChange(band.key, ch.key, nextVal)
+                    }
+                    onCommit={onCommit}
+                    onReset={() =>
+                      handleResetSingle(band.key, band.label, ch.key, ch.label)
+                    }
+                  />
                 );
               })}
             </div>

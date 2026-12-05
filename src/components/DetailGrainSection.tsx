@@ -5,72 +5,9 @@ import {
   clampGrainSize,
   clampPercent,
 } from "../types/studioExport";
+import { DevelopSliderRow } from "./DevelopSliderRow";
 
-const ARROW_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
-
-function formatUnsignedInt(value: number): string {
-  return String(Math.abs(value) < 1e-6 ? 0 : Math.round(value));
-}
-
-interface DetailSliderRowProps {
-  fieldKey: string;
-  label: string;
-  title: string;
-  value: number;
-  min: number;
-  max: number;
-  modified: boolean;
-  disabled: boolean;
-  commitLabel: string;
-  onChange: (next: number) => void;
-  onCommit: (label: string) => void;
-  onReset: () => void;
-}
-
-const DetailSliderRow: React.FC<DetailSliderRowProps> = ({
-  fieldKey, label, title, value, min, max, modified, disabled,
-  commitLabel, onChange, onCommit, onReset,
-}) => (
-  <div className={`slider-row ${modified ? "is-modified" : ""}`}>
-    <div className="slider-row-top">
-      <label
-        htmlFor={`dk-slider-${fieldKey}`}
-        className="slider-label"
-        onDoubleClick={onReset}
-        title={title}
-      >
-        {label}
-      </label>
-      <span
-        data-testid={`slider-value-${fieldKey}`}
-        className="slider-value tabular-nums"
-        onDoubleClick={onReset}
-        title="Double-click to reset"
-      >
-        {formatUnsignedInt(value)}
-      </span>
-    </div>
-    <div className="slider-track-wrap">
-      <input
-        id={`dk-slider-${fieldKey}`}
-        type="range"
-        data-testid={`slider-${fieldKey}`}
-        min={min}
-        max={max}
-        step={1}
-        value={value}
-        disabled={disabled}
-        className="dk-range develop-range"
-        onChange={(e) => onChange(Number(e.target.value))}
-        onPointerUp={() => onCommit(commitLabel)}
-        onMouseUp={() => onCommit(commitLabel)}
-        onBlur={() => onCommit(commitLabel)}
-        onKeyUp={(e) => { if (ARROW_KEYS.has(e.key)) onCommit(commitLabel); }}
-        onDoubleClick={onReset}
-      />
-    </div>
-  </div>
-);
+const fmtInt = (v: number) => String(Math.abs(v) < 1e-6 ? 0 : Math.round(v));
 
 export interface DetailGrainSectionProps {
   isOpen: boolean;
@@ -149,10 +86,11 @@ export const DetailGrainSection: React.FC<DetailGrainSectionProps> = ({
         </div>
 
         <div className="color-sliders-list">
-          <DetailSliderRow
+          <DevelopSliderRow
             fieldKey="sharpness"
             label="Sharpness"
-            title="Unsharp mask edge crispness — double-click to reset"
+            labelTitle="Unsharp mask edge crispness — double-click to reset"
+            valueText={fmtInt(sharpness)}
             value={sharpness}
             min={0}
             max={100}
@@ -163,10 +101,11 @@ export const DetailGrainSection: React.FC<DetailGrainSectionProps> = ({
             onCommit={onCommit}
             onReset={() => onResetField("sharpness", 0, "Sharpness")}
           />
-          <DetailSliderRow
+          <DevelopSliderRow
             fieldKey="grainAmount"
             label="Grain Amount"
-            title="Organic midtone-weighted film grain — double-click to reset"
+            labelTitle="Organic midtone-weighted film grain — double-click to reset"
+            valueText={fmtInt(grainAmount)}
             value={grainAmount}
             min={0}
             max={100}
@@ -177,10 +116,11 @@ export const DetailGrainSection: React.FC<DetailGrainSectionProps> = ({
             onCommit={onCommit}
             onReset={() => onResetField("grainAmount", 0, "Film Grain")}
           />
-          <DetailSliderRow
+          <DevelopSliderRow
             fieldKey="grainSize"
             label="Grain Size"
-            title="Grain particle scale (1–100) — double-click to reset"
+            labelTitle="Grain particle scale (1–100) — double-click to reset"
+            valueText={fmtInt(grainSize)}
             value={grainSize}
             min={1}
             max={100}

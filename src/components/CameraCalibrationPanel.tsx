@@ -17,13 +17,7 @@ import {
   formatCalibrationValue,
   hasCalibrationEdits,
 } from "../types/masteryTools";
-
-const ARROW_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-]);
+import { DevelopSliderRow } from "./DevelopSliderRow";
 
 export interface CameraCalibrationPanelProps {
   /** Current Sprint 7 camera calibration slice (structurally compatible with EditSettings). */
@@ -143,77 +137,29 @@ export const CameraCalibrationPanel: React.FC<CameraCalibrationPanelProps> = ({
                     <div className="color-sliders-list calibration-sliders-list">
                       {groupSpecs.map((spec) => {
                         const val = clamped[spec.key];
-                        const isModified = Math.abs(val) > 1e-4;
-                        const sliderId = `dk-slider-${spec.key}`;
-                        const commitLabel = `${spec.group} ${spec.label}`;
-
                         return (
-                          <div
+                          <DevelopSliderRow
                             key={spec.key}
-                            className={`slider-row ${
-                              isModified ? "is-modified" : ""
-                            }`}
-                          >
-                            <div className="slider-row-top">
-                              <label
-                                htmlFor={sliderId}
-                                data-testid={`slider-label-${spec.key}`}
-                                className="slider-label"
-                                onDoubleClick={() =>
-                                  resetSingle(spec.key, spec.group, spec.label)
-                                }
-                                title={`${spec.hint} — double-click to reset`}
-                              >
-                                {spec.label}
-                              </label>
-                              <span
-                                data-testid={`slider-value-${spec.key}`}
-                                className="slider-value tabular-nums"
-                                onDoubleClick={() =>
-                                  resetSingle(spec.key, spec.group, spec.label)
-                                }
-                                title="Double-click to reset"
-                              >
-                                {formatCalibrationValue(val)}
-                              </span>
-                            </div>
-
-                            <div className="slider-track-wrap">
-                              <div
-                                className="slider-center-tick"
-                                aria-hidden="true"
-                              />
-                              <input
-                                id={sliderId}
-                                type="range"
-                                data-testid={`slider-${spec.key}`}
-                                min={spec.min}
-                                max={spec.max}
-                                step={spec.step}
-                                value={val}
-                                disabled={disabled}
-                                className={`dk-range develop-range ${spec.trackClass}`}
-                                onChange={(e) =>
-                                  onChange({
-                                    [spec.key]: clampCalibrationSigned100(
-                                      Number(e.target.value)
-                                    ),
-                                  })
-                                }
-                                onPointerUp={() => onCommit(commitLabel)}
-                                onMouseUp={() => onCommit(commitLabel)}
-                                onBlur={() => onCommit(commitLabel)}
-                                onKeyUp={(e) => {
-                                  if (ARROW_KEYS.has(e.key)) {
-                                    onCommit(commitLabel);
-                                  }
-                                }}
-                                onDoubleClick={() =>
-                                  resetSingle(spec.key, spec.group, spec.label)
-                                }
-                              />
-                            </div>
-                          </div>
+                            fieldKey={spec.key}
+                            label={spec.label}
+                            labelTestId={`slider-label-${spec.key}`}
+                            labelTitle={`${spec.hint} — double-click to reset`}
+                            valueText={formatCalibrationValue(val)}
+                            value={val}
+                            min={spec.min}
+                            max={spec.max}
+                            step={spec.step}
+                            modified={Math.abs(val) > 1e-4}
+                            disabled={disabled}
+                            commitLabel={`${spec.group} ${spec.label}`}
+                            showCenterTick
+                            trackClass={spec.trackClass}
+                            onChange={(raw) =>
+                              onChange({ [spec.key]: clampCalibrationSigned100(raw) })
+                            }
+                            onCommit={onCommit}
+                            onReset={() => resetSingle(spec.key, spec.group, spec.label)}
+                          />
                         );
                       })}
                     </div>

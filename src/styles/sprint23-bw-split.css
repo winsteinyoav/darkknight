@@ -43,14 +43,6 @@
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
-.bw-toggle-pill:focus-visible,
-.bw-action-btn:focus-visible,
-.mask-intersect-select:focus-visible,
-.split-divider:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
-}
-
 .bw-toggle-pill:disabled,
 .bw-action-btn:disabled {
   opacity: 0.35;

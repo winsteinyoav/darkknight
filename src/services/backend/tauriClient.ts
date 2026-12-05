@@ -275,47 +275,22 @@ export function createTauriClient(
       format: ExportFormat
     ): Promise<string | null> {
       const { save } = await import("@tauri-apps/plugin-dialog");
-      const ext =
-        format === "png"
-          ? "png"
-          : format === "webp"
-            ? "webp"
-            : format === "avif" || format === "hdrAvif"
-              ? "avif"
-              : format === "tiff16" || format === "tiff32f"
-                ? "tif"
-                : "jpg";
+      const meta: Record<ExportFormat, { ext: string; name: string; exts: string[] }> = {
+        jpeg: { ext: "jpg", name: "JPEG Image", exts: ["jpg", "jpeg"] },
+        ultraHdrJpeg: { ext: "jpg", name: "Ultra HDR Gain-Map JPEG", exts: ["jpg", "jpeg"] },
+        png: { ext: "png", name: "PNG Image", exts: ["png"] },
+        webp: { ext: "webp", name: "WebP Image", exts: ["webp"] },
+        avif: { ext: "avif", name: "AVIF Image", exts: ["avif"] },
+        hdrAvif: { ext: "avif", name: "10-Bit HDR AVIF Image", exts: ["avif"] },
+        tiff16: { ext: "tif", name: "16-Bit TIFF Image", exts: ["tif", "tiff"] },
+        tiff32f: { ext: "tif", name: "32-Bit Float HDR TIFF", exts: ["tif", "tiff"] },
+      };
+      const entry = meta[format] ?? meta.jpeg;
       const base = defaultFileName.replace(/\.[^.]+$/, "");
-      const filterName =
-        format === "png"
-          ? "PNG Image"
-          : format === "webp"
-            ? "WebP Image"
-            : format === "avif"
-              ? "AVIF Image"
-              : format === "hdrAvif"
-                ? "10-Bit HDR AVIF Image"
-                : format === "tiff16"
-                  ? "16-Bit TIFF Image"
-                  : format === "tiff32f"
-                    ? "32-Bit Float HDR TIFF"
-                    : format === "ultraHdrJpeg"
-                      ? "Ultra HDR Gain-Map JPEG"
-                      : "JPEG Image";
-      const filterExts =
-        format === "png"
-          ? ["png"]
-          : format === "webp"
-            ? ["webp"]
-            : format === "avif" || format === "hdrAvif"
-              ? ["avif"]
-              : format === "tiff16" || format === "tiff32f"
-                ? ["tif", "tiff"]
-                : ["jpg", "jpeg"];
       const chosen = await save({
         title: "Export Edited Photo",
-        defaultPath: `${base}_edited.${ext}`,
-        filters: [{ name: filterName, extensions: filterExts }],
+        defaultPath: `${base}_edited.${entry.ext}`,
+        filters: [{ name: entry.name, extensions: entry.exts }],
       });
       return typeof chosen === "string" && chosen.length > 0 ? chosen : null;
     },

@@ -29,12 +29,49 @@ import {
   formatSpotRadius,
 } from "../types/masteryTools";
 
-const ARROW_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-]);
+import { DevelopSliderRow } from "./DevelopSliderRow";
+
+const SPOT_MODE_SPECS: ReadonlyArray<{
+  mode: SpotMode;
+  label: string;
+  commitLabel: string;
+  title: string;
+  icon?: React.ReactNode;
+}> = [
+  {
+    mode: "remove",
+    label: "Remove",
+    commitLabel: "Content-Aware Remove",
+    title: "Remove — Non-generative PatchMatch content-aware fill",
+    icon: <Eraser size={11} />,
+  },
+  {
+    mode: "heal",
+    label: "Heal",
+    commitLabel: "Heal",
+    title: "Heal — preserves source texture while matching target tone & color",
+    icon: <Sparkles size={11} />,
+  },
+  {
+    mode: "clone",
+    label: "Clone",
+    commitLabel: "Clone",
+    title: "Clone — copies source pixels directly into target circle",
+    icon: <Crosshair size={11} />,
+  },
+  {
+    mode: "redeye",
+    label: "Red-Eye",
+    commitLabel: "Red-Eye",
+    title: "Red-Eye — removes crimson flash reflection while preserving catchlights",
+  },
+  {
+    mode: "peteye",
+    label: "Pet-Eye",
+    commitLabel: "Pet-Eye",
+    title: "Pet-Eye — suppresses bright tapetum flash glare with natural catchlight",
+  },
+];
 
 export interface SpotRemovalPanelProps {
   /** Current photo's Spot Removal pins (0..32). */
@@ -109,15 +146,7 @@ export const SpotRemovalPanel: React.FC<SpotRemovalPanelProps> = ({
     if (activeSpot && activeSpot.mode !== mode) {
       onUpdateSpot(activeSpot.id, { mode });
       const modeLabel =
-        mode === "remove"
-          ? "Content-Aware Remove"
-          : mode === "redeye"
-            ? "Red-Eye"
-            : mode === "peteye"
-              ? "Pet-Eye"
-              : mode === "clone"
-                ? "Clone"
-                : "Heal";
+        SPOT_MODE_SPECS.find((spec) => spec.mode === mode)?.commitLabel ?? "Heal";
       onCommit(`Spot Mode (${modeLabel})`);
     }
   };
@@ -244,233 +273,78 @@ export const SpotRemovalPanel: React.FC<SpotRemovalPanelProps> = ({
               aria-label="Spot Removal Mode"
               style={{ flexWrap: "wrap" }}
             >
-              <button
-                type="button"
-                data-testid="spot-mode-remove"
-                className={`spot-mode-btn ${
-                  currentMode === "remove" ? "is-active" : ""
-                }`}
-                aria-pressed={currentMode === "remove"}
-                disabled={disabled}
-                onClick={() => handleModeChange("remove")}
-                title="Remove — Non-generative PatchMatch content-aware fill"
-              >
-                <Eraser size={11} />
-                <span>Remove</span>
-              </button>
-              <button
-                type="button"
-                data-testid="spot-mode-heal"
-                className={`spot-mode-btn ${
-                  currentMode === "heal" ? "is-active" : ""
-                }`}
-                aria-pressed={currentMode === "heal"}
-                disabled={disabled}
-                onClick={() => handleModeChange("heal")}
-                title="Heal — preserves source texture while matching target tone & color"
-              >
-                <Sparkles size={11} />
-                <span>Heal</span>
-              </button>
-              <button
-                type="button"
-                data-testid="spot-mode-clone"
-                className={`spot-mode-btn ${
-                  currentMode === "clone" ? "is-active" : ""
-                }`}
-                aria-pressed={currentMode === "clone"}
-                disabled={disabled}
-                onClick={() => handleModeChange("clone")}
-                title="Clone — copies source pixels directly into target circle"
-              >
-                <Crosshair size={11} />
-                <span>Clone</span>
-              </button>
-              <button
-                type="button"
-                data-testid="spot-mode-redeye"
-                className={`spot-mode-btn ${
-                  currentMode === "redeye" ? "is-active" : ""
-                }`}
-                aria-pressed={currentMode === "redeye"}
-                disabled={disabled}
-                onClick={() => handleModeChange("redeye")}
-                title="Red-Eye — removes crimson flash reflection while preserving catchlights"
-              >
-                <span>Red-Eye</span>
-              </button>
-              <button
-                type="button"
-                data-testid="spot-mode-peteye"
-                className={`spot-mode-btn ${
-                  currentMode === "peteye" ? "is-active" : ""
-                }`}
-                aria-pressed={currentMode === "peteye"}
-                disabled={disabled}
-                onClick={() => handleModeChange("peteye")}
-                title="Pet-Eye — suppresses bright tapetum flash glare with natural catchlight"
-              >
-                <span>Pet-Eye</span>
-              </button>
+              {SPOT_MODE_SPECS.map((spec) => (
+                <button
+                  key={spec.mode}
+                  type="button"
+                  data-testid={`spot-mode-${spec.mode}`}
+                  className={`spot-mode-btn ${
+                    currentMode === spec.mode ? "is-active" : ""
+                  }`}
+                  aria-pressed={currentMode === spec.mode}
+                  disabled={disabled}
+                  onClick={() => handleModeChange(spec.mode)}
+                  title={spec.title}
+                >
+                  {spec.icon}
+                  <span>{spec.label}</span>
+                </button>
+              ))}
             </div>
 
             {/* Size / Feather / Opacity Sliders */}
             <div className="color-sliders-list spots-sliders-list">
-              {/* Size (Radius) */}
-              <div
-                className={`slider-row ${
-                  Math.abs(currentRadius - DEFAULT_SPOT_RADIUS) > 1e-4
-                    ? "is-modified"
-                    : ""
-                }`}
-              >
-                <div className="slider-row-top">
-                  <label
-                    htmlFor="dk-slider-spot-radius"
-                    data-testid="slider-label-spot-radius"
-                    className="slider-label"
-                    onDoubleClick={resetRadius}
-                    title="Brush radius relative to image height — double-click to reset"
-                  >
-                    Size
-                  </label>
-                  <span
-                    data-testid="slider-value-spot-radius"
-                    className="slider-value tabular-nums"
-                    onDoubleClick={resetRadius}
-                    title="Double-click to reset"
-                  >
-                    {formatSpotRadius(currentRadius)}
-                  </span>
-                </div>
-                <div className="slider-track-wrap">
-                  <input
-                    id="dk-slider-spot-radius"
-                    type="range"
-                    data-testid="slider-spot-radius"
-                    min={SPOT_RADIUS_MIN}
-                    max={SPOT_RADIUS_MAX}
-                    step={0.001}
-                    value={currentRadius}
-                    disabled={disabled}
-                    className="dk-range develop-range"
-                    onChange={(e) => handleRadiusChange(Number(e.target.value))}
-                    onPointerUp={() => commitIfActiveSpot("Spot Size")}
-                    onMouseUp={() => commitIfActiveSpot("Spot Size")}
-                    onBlur={() => commitIfActiveSpot("Spot Size")}
-                    onKeyUp={(e) => {
-                      if (ARROW_KEYS.has(e.key)) {
-                        commitIfActiveSpot("Spot Size");
-                      }
-                    }}
-                    onDoubleClick={resetRadius}
-                  />
-                </div>
-              </div>
-
-              {/* Feather */}
-              <div
-                className={`slider-row ${
-                  Math.abs(currentFeather - DEFAULT_SPOT_FEATHER) > 1e-4
-                    ? "is-modified"
-                    : ""
-                }`}
-              >
-                <div className="slider-row-top">
-                  <label
-                    htmlFor="dk-slider-spot-feather"
-                    data-testid="slider-label-spot-feather"
-                    className="slider-label"
-                    onDoubleClick={resetFeather}
-                    title="Radial edge softness — double-click to reset"
-                  >
-                    Feather
-                  </label>
-                  <span
-                    data-testid="slider-value-spot-feather"
-                    className="slider-value tabular-nums"
-                    onDoubleClick={resetFeather}
-                    title="Double-click to reset"
-                  >
-                    {currentFeather}
-                  </span>
-                </div>
-                <div className="slider-track-wrap">
-                  <input
-                    id="dk-slider-spot-feather"
-                    type="range"
-                    data-testid="slider-spot-feather"
-                    min={SPOT_FEATHER_MIN}
-                    max={SPOT_FEATHER_MAX}
-                    step={1}
-                    value={currentFeather}
-                    disabled={disabled}
-                    className="dk-range develop-range"
-                    onChange={(e) => handleFeatherChange(Number(e.target.value))}
-                    onPointerUp={() => commitIfActiveSpot("Spot Feather")}
-                    onMouseUp={() => commitIfActiveSpot("Spot Feather")}
-                    onBlur={() => commitIfActiveSpot("Spot Feather")}
-                    onKeyUp={(e) => {
-                      if (ARROW_KEYS.has(e.key)) {
-                        commitIfActiveSpot("Spot Feather");
-                      }
-                    }}
-                    onDoubleClick={resetFeather}
-                  />
-                </div>
-              </div>
-
-              {/* Opacity */}
-              <div
-                className={`slider-row ${
-                  Math.abs(currentOpacity - DEFAULT_SPOT_OPACITY) > 1e-4
-                    ? "is-modified"
-                    : ""
-                }`}
-              >
-                <div className="slider-row-top">
-                  <label
-                    htmlFor="dk-slider-spot-opacity"
-                    data-testid="slider-label-spot-opacity"
-                    className="slider-label"
-                    onDoubleClick={resetOpacity}
-                    title="Spot blend strength — double-click to reset"
-                  >
-                    Opacity
-                  </label>
-                  <span
-                    data-testid="slider-value-spot-opacity"
-                    className="slider-value tabular-nums"
-                    onDoubleClick={resetOpacity}
-                    title="Double-click to reset"
-                  >
-                    {currentOpacity}%
-                  </span>
-                </div>
-                <div className="slider-track-wrap">
-                  <input
-                    id="dk-slider-spot-opacity"
-                    type="range"
-                    data-testid="slider-spot-opacity"
-                    min={SPOT_OPACITY_MIN}
-                    max={SPOT_OPACITY_MAX}
-                    step={1}
-                    value={currentOpacity}
-                    disabled={disabled}
-                    className="dk-range develop-range"
-                    onChange={(e) => handleOpacityChange(Number(e.target.value))}
-                    onPointerUp={() => commitIfActiveSpot("Spot Opacity")}
-                    onMouseUp={() => commitIfActiveSpot("Spot Opacity")}
-                    onBlur={() => commitIfActiveSpot("Spot Opacity")}
-                    onKeyUp={(e) => {
-                      if (ARROW_KEYS.has(e.key)) {
-                        commitIfActiveSpot("Spot Opacity");
-                      }
-                    }}
-                    onDoubleClick={resetOpacity}
-                  />
-                </div>
-              </div>
+              <DevelopSliderRow
+                fieldKey="spot-radius"
+                label="Size"
+                labelTestId="slider-label-spot-radius"
+                labelTitle="Brush radius relative to image height — double-click to reset"
+                valueText={formatSpotRadius(currentRadius)}
+                value={currentRadius}
+                min={SPOT_RADIUS_MIN}
+                max={SPOT_RADIUS_MAX}
+                step={0.001}
+                modified={Math.abs(currentRadius - DEFAULT_SPOT_RADIUS) > 1e-4}
+                disabled={disabled}
+                commitLabel="Spot Size"
+                onChange={handleRadiusChange}
+                onCommit={commitIfActiveSpot}
+                onReset={resetRadius}
+              />
+              <DevelopSliderRow
+                fieldKey="spot-feather"
+                label="Feather"
+                labelTestId="slider-label-spot-feather"
+                labelTitle="Radial edge softness — double-click to reset"
+                valueText={String(currentFeather)}
+                value={currentFeather}
+                min={SPOT_FEATHER_MIN}
+                max={SPOT_FEATHER_MAX}
+                step={1}
+                modified={Math.abs(currentFeather - DEFAULT_SPOT_FEATHER) > 1e-4}
+                disabled={disabled}
+                commitLabel="Spot Feather"
+                onChange={handleFeatherChange}
+                onCommit={commitIfActiveSpot}
+                onReset={resetFeather}
+              />
+              <DevelopSliderRow
+                fieldKey="spot-opacity"
+                label="Opacity"
+                labelTestId="slider-label-spot-opacity"
+                labelTitle="Spot blend strength — double-click to reset"
+                valueText={`${currentOpacity}%`}
+                value={currentOpacity}
+                min={SPOT_OPACITY_MIN}
+                max={SPOT_OPACITY_MAX}
+                step={1}
+                modified={Math.abs(currentOpacity - DEFAULT_SPOT_OPACITY) > 1e-4}
+                disabled={disabled}
+                commitLabel="Spot Opacity"
+                onChange={handleOpacityChange}
+                onCommit={commitIfActiveSpot}
+                onReset={resetOpacity}
+              />
             </div>
 
             {atLimit && (

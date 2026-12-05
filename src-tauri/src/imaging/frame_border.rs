@@ -2,11 +2,8 @@
 
 use image::{DynamicImage, RgbImage};
 
-use crate::imaging::watermark::glyph_5x7;
 use crate::models::{ExifData, ExportBorderOptions, ExportBorderStyle, IptcMetadata};
 
-const GLYPH_COLS: usize = 5;
-const GLYPH_ROWS: usize = 7;
 const WARM_RAG_INNER: [u8; 3] = [0xD4, 0xCE, 0xC2];
 const EXIF_TEXT: [u8; 3] = [0x2B, 0x2B, 0x2B];
 
@@ -99,54 +96,22 @@ fn draw_centered_caption<F: FnMut(usize, usize, f32)>(
     y_start: usize,
     b_pad: usize,
     text: &str,
-    mut blend: F,
+    blend: F,
 ) {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() || b_pad < 10 || ow < 16 {
+    if b_pad < 10 || ow < 16 {
         return;
     }
-    let max_tw = (ow as f64 * 0.88).max(8.0);
-    let mut gh = ((b_pad as f64) * 0.34).round().clamp(10.0, 32.0) as i32;
-    let dims = |h: i32| {
-        let gw = ((h as f64) * (GLYPH_COLS as f64 / GLYPH_ROWS as f64))
-            .round()
-            .max(5.0) as i32;
-        let adv = gw + ((h as f64) * 0.24).round().max(1.0) as i32;
-        (gw, adv, (chars.len() as i32 - 1) * adv + gw)
-    };
-    let (mut gw, mut adv, mut tw) = dims(gh);
-    while gh > 7 && (tw as f64) > max_tw {
-        gh -= 1;
-        (gw, adv, tw) = dims(gh);
-    }
-    let ox = (ow as i32 - tw) / 2;
-    let oy = y_start as i32 + (b_pad as i32 - gh) / 2;
-    let (inv_gw, inv_gh) = (GLYPH_COLS as f32 / gw as f32, GLYPH_ROWS as f32 / gh as f32);
-
-    for (idx, &c) in chars.iter().enumerate() {
-        let bmp = glyph_5x7(c);
-        if bmp == [0; GLYPH_ROWS] {
-            continue;
-        }
-        let gx0 = ox + (idx as i32) * adv;
-        for py in oy.max(0)..(oy + gh).min(oh as i32) {
-            let ly = (py - oy) as f32;
-            for px in gx0.max(0)..(gx0 + gw).min(ow as i32) {
-                let lx = (px - gx0) as f32;
-                let mut hits = 0.0_f32;
-                for sy in [0.25_f32, 0.75_f32] {
-                    let row = bmp[(((ly + sy) * inv_gh).floor() as usize).min(GLYPH_ROWS - 1)];
-                    for sx in [0.25_f32, 0.75_f32] {
-                        let gc = (((lx + sx) * inv_gw).floor() as usize).min(GLYPH_COLS - 1);
-                        hits += (((row >> (GLYPH_COLS - 1 - gc)) & 1) as f32) * 0.25;
-                    }
-                }
-                if hits > 0.0 {
-                    blend(px as usize, py as usize, hits);
-                }
-            }
-        }
-    }
+    crate::imaging::watermark::rasterize_centered_text_5x7(
+        ow,
+        oh,
+        (0, y_start as i32, ow as i32, b_pad as i32),
+        text,
+        0.34,
+        0.88,
+        10.0,
+        32.0,
+        blend,
+    );
 }
 
 fn build_framed<T: Copy + Default, F: FnMut(&mut [T], usize, f32)>(

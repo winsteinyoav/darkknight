@@ -10,6 +10,46 @@ use crate::models::{CameraProfile, EditSettings};
 
 pub(crate) const CURVE_LUT_LEN: usize = 4096;
 
+/// Zero-cost monomorphized sample conversion shared across 8-bit (`u8`), 16-bit (`u16`),
+/// and normalized linear/sRGB `f32` imaging pipelines.
+pub(crate) trait PixelSample: Copy + Default + Send + Sync {
+    fn to_unit(self) -> f32;
+    fn from_unit(v: f32) -> Self;
+}
+
+impl PixelSample for u8 {
+    #[inline(always)]
+    fn to_unit(self) -> f32 {
+        (self as f32) * (1.0 / 255.0)
+    }
+    #[inline(always)]
+    fn from_unit(v: f32) -> Self {
+        (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+}
+
+impl PixelSample for u16 {
+    #[inline(always)]
+    fn to_unit(self) -> f32 {
+        (self as f32) * (1.0 / 65_535.0)
+    }
+    #[inline(always)]
+    fn from_unit(v: f32) -> Self {
+        (v.clamp(0.0, 1.0) * 65_535.0).round() as u16
+    }
+}
+
+impl PixelSample for f32 {
+    #[inline(always)]
+    fn to_unit(self) -> f32 {
+        self
+    }
+    #[inline(always)]
+    fn from_unit(v: f32) -> Self {
+        v
+    }
+}
+
 #[inline]
 pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let denom = edge1 - edge0;

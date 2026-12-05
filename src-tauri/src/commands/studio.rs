@@ -4,13 +4,9 @@ use std::path::Path;
 
 use chrono::Utc;
 use rayon::prelude::*;
-#[cfg(feature = "desktop")]
-use tauri::State;
 use uuid::Uuid;
 
 use super::CatalogService;
-#[cfg(feature = "desktop")]
-use super::{run_blocking, AppState};
 use crate::imaging;
 use crate::imaging::exposure_fusion::{fuse_exposure_bracket, ExposureFusionConfig};
 use crate::models::{
@@ -333,183 +329,22 @@ impl CatalogService {
 }
 
 #[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn list_collections(state: State<'_, AppState>) -> Result<Vec<CollectionRecord>, String> {
-    run_blocking(state, "List collections", |svc| svc.list_collections()).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn create_collection(
-    state: State<'_, AppState>,
-    input: CreateCollectionInput,
-) -> Result<CollectionRecord, String> {
-    run_blocking(state, "Create collection", move |svc| {
-        svc.create_collection(input)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn delete_collection(
-    state: State<'_, AppState>,
-    collection_id: String,
-) -> Result<bool, String> {
-    run_blocking(state, "Delete collection", move |svc| {
-        svc.delete_collection(&collection_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn add_to_collection(
-    state: State<'_, AppState>,
-    input: CollectionPhotosInput,
-) -> Result<CollectionRecord, String> {
-    run_blocking(state, "Add to collection", move |svc| {
-        svc.add_to_collection(input)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn remove_from_collection(
-    state: State<'_, AppState>,
-    input: CollectionPhotosInput,
-) -> Result<CollectionRecord, String> {
-    run_blocking(state, "Remove from collection", move |svc| {
-        svc.remove_from_collection(input)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn list_keywords(state: State<'_, AppState>) -> Result<Vec<KeywordRecord>, String> {
-    run_blocking(state, "List keywords", |svc| svc.list_keywords()).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn add_keywords(
-    state: State<'_, AppState>,
-    photo_id: String,
-    keywords: Vec<String>,
-) -> Result<PhotoRecord, String> {
-    run_blocking(state, "Add keywords", move |svc| {
-        svc.add_keywords(&photo_id, keywords)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn remove_keyword(
-    state: State<'_, AppState>,
-    photo_id: String,
-    keyword: String,
-) -> Result<PhotoRecord, String> {
-    run_blocking(state, "Remove keyword", move |svc| {
-        svc.remove_keyword(&photo_id, &keyword)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn list_smart_collections(
-    state: State<'_, AppState>,
-) -> Result<Vec<SmartCollectionRecord>, String> {
-    run_blocking(state, "List smart collections", |svc| {
-        svc.list_smart_collections()
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn create_smart_collection(
-    state: State<'_, AppState>,
-    input: CreateSmartCollectionInput,
-) -> Result<SmartCollectionRecord, String> {
-    run_blocking(state, "Create smart collection", move |svc| {
-        svc.create_smart_collection(input)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn delete_smart_collection(
-    state: State<'_, AppState>,
-    smart_collection_id: String,
-) -> Result<bool, String> {
-    run_blocking(state, "Delete smart collection", move |svc| {
-        svc.delete_smart_collection(&smart_collection_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn export_xmp_sidecar(
-    state: State<'_, AppState>,
-    photo_id: String,
-) -> Result<XmpSidecarResult, String> {
-    run_blocking(state, "Export XMP sidecar", move |svc| {
-        svc.export_xmp_sidecar(&photo_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn import_xmp_sidecar(
-    state: State<'_, AppState>,
-    photo_id: String,
-    xmp_xml: Option<String>,
-) -> Result<PhotoRecord, String> {
-    run_blocking(state, "Import XMP sidecar", move |svc| {
-        svc.import_xmp_sidecar(&photo_id, xmp_xml)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn backup_catalog(
-    state: State<'_, AppState>,
-    dest_path: String,
-) -> Result<CatalogBackupResult, String> {
-    run_blocking(state, "Backup catalog", move |svc| {
-        svc.backup_catalog(&dest_path)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn restore_catalog(
-    state: State<'_, AppState>,
-    source_path: String,
-) -> Result<CatalogRestoreResult, String> {
-    run_blocking(state, "Restore catalog", move |svc| {
-        svc.restore_catalog(&source_path)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn export_xmp_sidecars_batch(
-    state: State<'_, AppState>,
-    photo_ids: Vec<String>,
-) -> Result<BatchXmpExportResult, String> {
-    run_blocking(state, "Export XMP sidecars batch", move |svc| {
-        svc.export_xmp_sidecars_batch(photo_ids)
-    })
-    .await
+super::tauri_blocking_commands! {
+    list_collections() -> Vec<CollectionRecord>, "List collections" => |s| s.list_collections();
+    create_collection(input: CreateCollectionInput) -> CollectionRecord, "Create collection" => |s| s.create_collection(input);
+    delete_collection(collection_id: String) -> bool, "Delete collection" => |s| s.delete_collection(&collection_id);
+    add_to_collection(input: CollectionPhotosInput) -> CollectionRecord, "Add to collection" => |s| s.add_to_collection(input);
+    remove_from_collection(input: CollectionPhotosInput) -> CollectionRecord, "Remove from collection" => |s| s.remove_from_collection(input);
+    list_keywords() -> Vec<KeywordRecord>, "List keywords" => |s| s.list_keywords();
+    add_keywords(photo_id: String, keywords: Vec<String>) -> PhotoRecord, "Add keywords" => |s| s.add_keywords(&photo_id, keywords);
+    remove_keyword(photo_id: String, keyword: String) -> PhotoRecord, "Remove keyword" => |s| s.remove_keyword(&photo_id, &keyword);
+    list_smart_collections() -> Vec<SmartCollectionRecord>, "List smart collections" => |s| s.list_smart_collections();
+    create_smart_collection(input: CreateSmartCollectionInput) -> SmartCollectionRecord, "Create smart collection" => |s| s.create_smart_collection(input);
+    delete_smart_collection(smart_collection_id: String) -> bool, "Delete smart collection" => |s| s.delete_smart_collection(&smart_collection_id);
+    export_xmp_sidecar(photo_id: String) -> XmpSidecarResult, "Export XMP sidecar" => |s| s.export_xmp_sidecar(&photo_id);
+    import_xmp_sidecar(photo_id: String, xmp_xml: Option<String>) -> PhotoRecord, "Import XMP sidecar" => |s| s.import_xmp_sidecar(&photo_id, xmp_xml);
+    backup_catalog(dest_path: String) -> CatalogBackupResult, "Backup catalog" => |s| s.backup_catalog(&dest_path);
+    restore_catalog(source_path: String) -> CatalogRestoreResult, "Restore catalog" => |s| s.restore_catalog(&source_path);
+    export_xmp_sidecars_batch(photo_ids: Vec<String>) -> BatchXmpExportResult, "Export XMP sidecars batch" => |s| s.export_xmp_sidecars_batch(photo_ids);
+    merge_hdr_bracket(photo_ids: Vec<String>, align: Option<bool>) -> PhotoRecord, "Merge HDR bracket" => |s| s.merge_hdr_bracket(&photo_ids, align);
 }

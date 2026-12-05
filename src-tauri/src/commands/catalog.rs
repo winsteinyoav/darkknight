@@ -4,14 +4,10 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use rayon::prelude::*;
-#[cfg(feature = "desktop")]
-use tauri::State;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
 use super::CatalogService;
-#[cfg(feature = "desktop")]
-use super::{run_blocking, AppState};
 use crate::imaging;
 use crate::models::{
     AutoStackResult, CatalogScanReport, ColorLabel, EditSettings, Flag, ImageDataResponse,
@@ -298,171 +294,24 @@ impl CatalogService {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn import_folder(
-    state: State<'_, AppState>,
-    folder_path: String,
-) -> Result<ImportFolderResult, String> {
-    run_blocking(state, "Import", move |svc| svc.import_folder(&folder_path)).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn list_photos(
-    state: State<'_, AppState>,
-    filter: Option<ListPhotosFilter>,
-) -> Result<Vec<PhotoRecord>, String> {
-    run_blocking(state, "List photos", move |svc| svc.list_photos(filter)).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn get_photo_thumbnail(
-    state: State<'_, AppState>,
-    photo_id: String,
-) -> Result<ImageDataResponse, String> {
-    run_blocking(state, "Thumbnail generation", move |svc| {
-        svc.get_photo_thumbnail_fast(&photo_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn get_photo_preview(
-    state: State<'_, AppState>,
-    photo_id: String,
-) -> Result<ImageDataResponse, String> {
-    run_blocking(state, "Preview generation", move |svc| {
-        svc.get_photo_preview_fast(&photo_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn update_photo_metadata(
-    state: State<'_, AppState>,
-    photo_id: String,
-    patch: PhotoMetadataPatch,
-) -> Result<PhotoRecord, String> {
-    run_blocking(state, "Update metadata", move |svc| {
-        svc.update_photo_metadata(&photo_id, patch)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn delete_photo_from_catalog(
-    state: State<'_, AppState>,
-    photo_id: String,
-) -> Result<bool, String> {
-    run_blocking(state, "Delete photo", move |svc| {
-        svc.delete_photo_from_catalog(&photo_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn restore_photo_to_catalog(
-    state: State<'_, AppState>,
-    photo_id: String,
-) -> Result<Option<PhotoRecord>, String> {
-    run_blocking(state, "Restore photo", move |svc| {
-        svc.restore_photo_to_catalog(&photo_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn create_virtual_copy(
-    state: State<'_, AppState>,
-    photo_id: String,
-    copy_name: Option<String>,
-) -> Result<PhotoRecord, String> {
-    run_blocking(state, "Create virtual copy", move |svc| {
-        svc.create_virtual_copy(&photo_id, copy_name)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn update_photo_iptc_batch(
-    state: State<'_, AppState>,
-    photo_ids: Vec<String>,
-    iptc: IptcMetadata,
-) -> Result<Vec<PhotoRecord>, String> {
-    run_blocking(state, "Update IPTC batch", move |svc| {
-        svc.update_photo_iptc_batch(photo_ids, iptc)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn scan_catalog_duplicates_and_integrity(
-    state: State<'_, AppState>,
-    max_hamming_distance: Option<u32>,
-) -> Result<CatalogScanReport, String> {
-    run_blocking(state, "Scan catalog duplicates", move |svc| {
-        svc.scan_catalog_duplicates_and_integrity(max_hamming_distance)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
 pub fn get_background_cache_status() -> crate::imaging::cull_scan::BackgroundCacheStatus {
     crate::imaging::cull_scan::get_background_cache_status()
 }
 
 #[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn shift_capture_time_batch(
-    state: State<'_, AppState>,
-    input: ShiftCaptureTimeInput,
-) -> Result<ShiftCaptureTimeResult, String> {
-    run_blocking(state, "Shift capture time batch", move |svc| {
-        svc.shift_capture_time_batch(input)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn stack_photos(
-    state: State<'_, AppState>,
-    photo_ids: Vec<String>,
-) -> Result<StackOperationResult, String> {
-    run_blocking(state, "Stack photos", move |svc| {
-        svc.stack_photos(photo_ids)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn unstack_photos(
-    state: State<'_, AppState>,
-    stack_id: String,
-) -> Result<StackOperationResult, String> {
-    run_blocking(state, "Unstack photos", move |svc| {
-        svc.unstack_photos(&stack_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn auto_stack_by_capture_time(
-    state: State<'_, AppState>,
-    threshold_seconds: Option<u32>,
-) -> Result<AutoStackResult, String> {
-    run_blocking(state, "Auto-stack by capture time", move |svc| {
-        svc.auto_stack_by_capture_time(threshold_seconds)
-    })
-    .await
+super::tauri_blocking_commands! {
+    import_folder(folder_path: String) -> ImportFolderResult, "Import" => |s| s.import_folder(&folder_path);
+    list_photos(filter: Option<ListPhotosFilter>) -> Vec<PhotoRecord>, "List photos" => |s| s.list_photos(filter);
+    get_photo_thumbnail(photo_id: String) -> ImageDataResponse, "Thumbnail generation" => |s| s.get_photo_thumbnail_fast(&photo_id);
+    get_photo_preview(photo_id: String) -> ImageDataResponse, "Preview generation" => |s| s.get_photo_preview_fast(&photo_id);
+    update_photo_metadata(photo_id: String, patch: PhotoMetadataPatch) -> PhotoRecord, "Update metadata" => |s| s.update_photo_metadata(&photo_id, patch);
+    delete_photo_from_catalog(photo_id: String) -> bool, "Delete photo" => |s| s.delete_photo_from_catalog(&photo_id);
+    restore_photo_to_catalog(photo_id: String) -> Option<PhotoRecord>, "Restore photo" => |s| s.restore_photo_to_catalog(&photo_id);
+    create_virtual_copy(photo_id: String, copy_name: Option<String>) -> PhotoRecord, "Create virtual copy" => |s| s.create_virtual_copy(&photo_id, copy_name);
+    update_photo_iptc_batch(photo_ids: Vec<String>, iptc: IptcMetadata) -> Vec<PhotoRecord>, "Update IPTC batch" => |s| s.update_photo_iptc_batch(photo_ids, iptc);
+    scan_catalog_duplicates_and_integrity(max_hamming_distance: Option<u32>) -> CatalogScanReport, "Scan catalog duplicates" => |s| s.scan_catalog_duplicates_and_integrity(max_hamming_distance);
+    shift_capture_time_batch(input: ShiftCaptureTimeInput) -> ShiftCaptureTimeResult, "Shift capture time batch" => |s| s.shift_capture_time_batch(input);
+    stack_photos(photo_ids: Vec<String>) -> StackOperationResult, "Stack photos" => |s| s.stack_photos(photo_ids);
+    unstack_photos(stack_id: String) -> StackOperationResult, "Unstack photos" => |s| s.unstack_photos(&stack_id);
+    auto_stack_by_capture_time(threshold_seconds: Option<u32>) -> AutoStackResult, "Auto-stack by capture time" => |s| s.auto_stack_by_capture_time(threshold_seconds);
 }

@@ -47,11 +47,6 @@
   justify-content: center;
 }
 
-.grading-wheel-disc:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 2px;
-}
-
 .grading-wheel-disc.is-disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -127,19 +122,6 @@
   gap: 6px;
   padding-top: 4px;
   border-top: 1px solid #2e2e2e;
-}
-
-/* --- TopBar Compact Backup Button (Zero-Overflow @ 1024x680) --- */
-
-.top-bar-backup-btn {
-  padding-left: 8px;
-  padding-right: 8px;
-}
-
-@media (max-width: 1140px) {
-  .top-bar-backup-label {
-    display: none;
-  }
 }
 
 /* --- Catalog Backup / Restore & Batch XMP Modal --- */
@@ -246,11 +228,6 @@
   color: var(--text-primary, #e0e0e0);
   font-size: 11px;
   cursor: pointer;
-}
-
-.backup-file-input:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
 }
 
 .backup-section-actions {

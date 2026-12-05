@@ -17,6 +17,7 @@ import {
   useHasHistogram,
 } from "./CurveHistogramUnderlay";
 import { useOptionalViewport } from "../store/ViewportContext";
+import { DevelopSliderRow } from "./DevelopSliderRow";
 
 const SVG_WIDTH = 220;
 const SVG_HEIGHT = 140;
@@ -24,13 +25,6 @@ const PAD_X = 10;
 const PAD_Y = 10;
 const PLOT_W = SVG_WIDTH - PAD_X * 2;
 const PLOT_H = SVG_HEIGHT - PAD_Y * 2;
-
-const ARROW_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-]);
 
 interface DragSession {
   pointerId: number;
@@ -435,71 +429,32 @@ export const ToneCurvePanel: React.FC<ToneCurvePanelProps> = ({
       <div className="color-sliders-list">
         {PARAMETRIC_CURVE_SLIDERS.map((spec) => {
           const val = curve[spec.key];
-          const isModified = Math.abs(val) > 1e-4;
-          const isHighlighted = activeZone === spec.key;
-
           return (
-            <div
+            <DevelopSliderRow
               key={spec.key}
-              className={`slider-row ${isModified ? "is-modified" : ""} ${
-                isHighlighted ? "is-zone-highlighted" : ""
-              }`}
+              fieldKey={spec.key}
+              rowClassName={activeZone === spec.key ? "is-zone-highlighted" : ""}
+              label={spec.label}
+              labelTestId={`slider-label-${spec.key}`}
+              labelTitle={`Double-click to reset ${spec.label}`}
+              valueText={formatSignedInt(val)}
+              value={val}
+              min={-100}
+              max={100}
+              modified={Math.abs(val) > 1e-4}
+              disabled={disabled}
+              commitLabel={`Tone Curve (${spec.label})`}
+              showCenterTick
+              onChange={(v) => onChange({ [spec.key]: clampSigned100(v) })}
+              onCommit={onCommit}
+              onReset={() => resetSingleZone(spec.key, spec.label)}
               onMouseEnter={() => {
                 if (!dragRef.current) setHoveredZone(spec.key);
               }}
               onMouseLeave={() => {
                 if (!dragRef.current) setHoveredZone(null);
               }}
-            >
-              <div className="slider-row-top">
-                <label
-                  htmlFor={`dk-slider-${spec.key}`}
-                  data-testid={`slider-label-${spec.key}`}
-                  className="slider-label"
-                  onDoubleClick={() => resetSingleZone(spec.key, spec.label)}
-                  title={`Double-click to reset ${spec.label}`}
-                >
-                  {spec.label}
-                </label>
-                <span
-                  data-testid={`slider-value-${spec.key}`}
-                  className="slider-value tabular-nums"
-                  onDoubleClick={() => resetSingleZone(spec.key, spec.label)}
-                  title="Double-click to reset"
-                >
-                  {formatSignedInt(val)}
-                </span>
-              </div>
-
-              <div className="slider-track-wrap">
-                <div className="slider-center-tick" aria-hidden="true" />
-                <input
-                  id={`dk-slider-${spec.key}`}
-                  type="range"
-                  data-testid={`slider-${spec.key}`}
-                  min={-100}
-                  max={100}
-                  step={1}
-                  value={val}
-                  disabled={disabled}
-                  className="dk-range develop-range"
-                  onChange={(e) =>
-                    onChange({
-                      [spec.key]: clampSigned100(Number(e.target.value)),
-                    })
-                  }
-                  onPointerUp={() => onCommit(`Tone Curve (${spec.label})`)}
-                  onMouseUp={() => onCommit(`Tone Curve (${spec.label})`)}
-                  onBlur={() => onCommit(`Tone Curve (${spec.label})`)}
-                  onKeyUp={(e) => {
-                    if (ARROW_KEYS.has(e.key)) {
-                      onCommit(`Tone Curve (${spec.label})`);
-                    }
-                  }}
-                  onDoubleClick={() => resetSingleZone(spec.key, spec.label)}
-                />
-              </div>
-            </div>
+            />
           );
         })}
       </div>

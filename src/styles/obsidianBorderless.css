@@ -10,7 +10,6 @@
 .side-panel-left,
 .side-panel-right,
 .filmstrip,
-.develop-toolbar,
 .develop-reset-footer,
 .panel-section,
 .accordion-section,
@@ -89,12 +88,9 @@
 .masks-add-btn,
 .filter-pill,
 .filter-search-input,
-.develop-toolbar-btn,
 .auto-enhance-amount-row,
 .copy-source-bar,
 .mask-overlay-row,
-.sidebar-collapse-tab,
-.lens-profile-select,
 .spot-mode-btn {
   border-color: transparent !important;
 }
@@ -183,13 +179,10 @@ input[type="range"]:hover::-webkit-slider-thumb {
 /* Soften bright borders on Develop canvas chrome & overlays */
 .develop-stage,
 .develop-canvas-wrap,
-.histogram-box,
-.navigator-preview-box,
-.detail-loupe-box {
+.histogram-box {
   border-color: transparent !important;
 }
 
-.develop-toolbar-floating,
 .spot-hud {
   background: rgba(18, 18, 22, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.06) !important;
@@ -379,14 +372,9 @@ input[type="range"]:hover::-webkit-slider-thumb {
 }
 
 .dk-cache-spin {
-  animation: dk-cache-rotate 1s linear infinite;
+  animation: dk-spin 1s linear infinite;
   color: #93c5fd;
   flex-shrink: 0;
-}
-
-@keyframes dk-cache-rotate {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 .dk-cache-progress-track {

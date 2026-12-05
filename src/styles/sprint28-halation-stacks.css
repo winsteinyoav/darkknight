@@ -68,13 +68,6 @@
   font-weight: 600;
 }
 
-.date-shift-mode-btn:focus-visible,
-.date-shift-pill:focus-visible,
-.date-shift-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .date-shift-relative-panel,
 .date-shift-exact-panel {
   display: flex;
@@ -258,13 +251,6 @@
 .stack-action-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.stack-action-btn:focus-visible,
-.photo-card-stack-badge:focus-visible,
-.photo-card-promote-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .photo-card.is-stack-collapsed {

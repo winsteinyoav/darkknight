@@ -132,18 +132,6 @@ pub struct ExifData {
     pub as_shot_kelvin: Option<u32>,
 }
 
-pub(crate) fn default_one() -> f64 {
-    1.0
-}
-
-pub(crate) fn default_fifty() -> f64 {
-    50.0
-}
-
-pub(crate) fn default_halation_threshold() -> f64 {
-    82.0
-}
-
 pub(crate) fn default_sr_denoise() -> f64 {
     25.0
 }

@@ -259,26 +259,26 @@ pub fn apply_lens_color_px(
     (r, g, b)
 }
 
-/// Applies spatial Edge-Gated Purple & Green Axial Defringe (`ARCH-049`) across an 8-bit RGB/RGBA buffer.
-pub fn apply_edge_gated_defringe_u8(
-    raw: &mut Vec<u8>,
+fn apply_edge_gated_defringe_generic<T: crate::imaging::color_math::PixelSample>(
+    buf: &mut Vec<T>,
     w: usize,
     h: usize,
     ch: usize,
     lens_defringe: f32,
 ) {
-    if w == 0 || h == 0 || ch < 3 || lens_defringe <= 0.0 {
+    if w == 0 || h == 0 || ch < 3 || lens_defringe <= 0.0 || buf.len() < w * h * ch {
         return;
     }
     let stride = w * ch;
     let rad = defringe_radius_px(w, h);
     let (w_max, h_max) = (w - 1, h - 1);
-    let src: &[u8] = raw;
-    let mut dst = vec![0u8; raw.len()];
+    let src: &[T] = buf;
+    let mut dst = vec![T::default(); buf.len()];
 
-    let lum_u8 = |idx: usize| -> f32 {
-        (0.2126 * src[idx] as f32 + 0.7152 * src[idx + 1] as f32 + 0.0722 * src[idx + 2] as f32)
-            * INV_255
+    let lum = |idx: usize| -> f32 {
+        0.2126 * src[idx].to_unit()
+            + 0.7152 * src[idx + 1].to_unit()
+            + 0.0722 * src[idx + 2].to_unit()
     };
 
     dst.par_chunks_mut(stride)
@@ -291,67 +291,41 @@ pub fn apply_edge_gated_defringe_u8(
                 let i = x * ch;
                 let iw = x.saturating_sub(rad) * ch;
                 let ie = (x + rad).min(w_max) * ch;
-                let edge_contrast = (lum_u8(row + ie) - lum_u8(row + iw))
+                let edge_contrast = (lum(row + ie) - lum(row + iw))
                     .abs()
-                    .max((lum_u8(row_n + i) - lum_u8(row_s + i)).abs());
+                    .max((lum(row_n + i) - lum(row_s + i)).abs());
                 let (r, g, b) = apply_lens_defringe_v2_px(
-                    src[row + i] as f32 * INV_255,
-                    src[row + i + 1] as f32 * INV_255,
-                    src[row + i + 2] as f32 * INV_255,
+                    src[row + i].to_unit(),
+                    src[row + i + 1].to_unit(),
+                    src[row + i + 2].to_unit(),
                     lens_defringe,
                     edge_contrast,
                 );
-                dst_row[i] = to_u8(r);
-                dst_row[i + 1] = to_u8(g);
-                dst_row[i + 2] = to_u8(b);
+                dst_row[i] = T::from_unit(r);
+                dst_row[i + 1] = T::from_unit(g);
+                dst_row[i + 2] = T::from_unit(b);
                 if ch == 4 {
                     dst_row[i + 3] = src[row + i + 3];
                 }
             }
         });
-    *raw = dst;
+    *buf = dst;
+}
+
+/// Applies spatial Edge-Gated Purple & Green Axial Defringe (`ARCH-049`) across an 8-bit RGB/RGBA buffer.
+pub fn apply_edge_gated_defringe_u8(
+    raw: &mut Vec<u8>,
+    w: usize,
+    h: usize,
+    ch: usize,
+    lens_defringe: f32,
+) {
+    apply_edge_gated_defringe_generic(raw, w, h, ch, lens_defringe);
 }
 
 /// Applies spatial Edge-Gated Purple & Green Axial Defringe (`ARCH-049`) across a 3-channel `f32` HDR buffer.
 pub fn apply_edge_gated_defringe_f32(buf: &mut Vec<f32>, w: usize, h: usize, lens_defringe: f32) {
-    if w == 0 || h == 0 || lens_defringe <= 0.0 {
-        return;
-    }
-    let stride = w * 3;
-    let rad = defringe_radius_px(w, h);
-    let (w_max, h_max) = (w - 1, h - 1);
-    let src: &[f32] = buf;
-    let mut dst = vec![0.0_f32; buf.len()];
-
-    let lum_f32 =
-        |idx: usize| -> f32 { 0.2126 * src[idx] + 0.7152 * src[idx + 1] + 0.0722 * src[idx + 2] };
-
-    dst.par_chunks_mut(stride)
-        .enumerate()
-        .for_each(|(y, dst_row)| {
-            let row = y * stride;
-            let row_n = y.saturating_sub(rad) * stride;
-            let row_s = (y + rad).min(h_max) * stride;
-            for x in 0..w {
-                let i = x * 3;
-                let iw = x.saturating_sub(rad) * 3;
-                let ie = (x + rad).min(w_max) * 3;
-                let edge_contrast = (lum_f32(row + ie) - lum_f32(row + iw))
-                    .abs()
-                    .max((lum_f32(row_n + i) - lum_f32(row_s + i)).abs());
-                let (r, g, b) = apply_lens_defringe_v2_px(
-                    src[row + i],
-                    src[row + i + 1],
-                    src[row + i + 2],
-                    lens_defringe,
-                    edge_contrast,
-                );
-                dst_row[i] = r;
-                dst_row[i + 1] = g;
-                dst_row[i + 2] = b;
-            }
-        });
-    *buf = dst;
+    apply_edge_gated_defringe_generic(buf, w, h, 3, lens_defringe);
 }
 
 /// Monotonic-clamped 1D Catmull-Rom cubic interpolation (`[min(p1,p2), max(p1,p2)]`)

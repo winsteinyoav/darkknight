@@ -188,36 +188,7 @@ fn render_and_encode_photo(
         // Final-stage TPDF-dithered quantization to 8-bit ONLY at final JPEG/PNG/WebP encode!
         let final_8bit = DynamicImage::ImageRgb8(rgb16_to_rgb8_dithered(&rgb16, width, height));
         drop(rgb16);
-        let encoded_bytes = match params.format {
-            ExportFormat::Jpeg => {
-                let raw = encode_jpeg_bytes(&final_8bit, params.quality.clamp(1, 100))?;
-                inject_jpeg_metadata_with_iptc(
-                    &raw,
-                    Some(&photo.exif),
-                    photo.captured_at.as_deref(),
-                    photo.iptc.as_ref(),
-                    params.include_exif,
-                    params.color_space,
-                )
-            }
-            ExportFormat::Png => {
-                let raw = encode_png_bytes(&final_8bit)?;
-                inject_png_metadata_with_iptc(
-                    &raw,
-                    Some(&photo.exif),
-                    photo.captured_at.as_deref(),
-                    photo.iptc.as_ref(),
-                    params.include_exif,
-                    params.color_space,
-                )
-            }
-            ExportFormat::Webp => encode_webp_bytes(&final_8bit)?,
-            ExportFormat::Avif => encode_avif_bytes(&final_8bit, params.quality.clamp(1, 100))?,
-            ExportFormat::Tiff16
-            | ExportFormat::Tiff32f
-            | ExportFormat::UltraHdrJpeg
-            | ExportFormat::HdrAvif => unreachable!("HDR formats handled above"),
-        };
+        let encoded_bytes = encode_8bit_with_metadata(&final_8bit, photo, params)?;
         return Ok((encoded_bytes, width, height));
     }
 
@@ -240,38 +211,46 @@ fn render_and_encode_photo(
     let width = edited.width();
     let height = edited.height();
 
-    let encoded_bytes = match params.format {
+    let encoded_bytes = encode_8bit_with_metadata(&edited, photo, params)?;
+    drop(edited);
+    Ok((encoded_bytes, width, height))
+}
+
+fn encode_8bit_with_metadata(
+    img: &DynamicImage,
+    photo: &PhotoRecord,
+    params: &RenderExportParams<'_>,
+) -> Result<Vec<u8>, String> {
+    match params.format {
         ExportFormat::Jpeg => {
-            let raw = encode_jpeg_bytes(&edited, params.quality.clamp(1, 100))?;
-            inject_jpeg_metadata_with_iptc(
+            let raw = encode_jpeg_bytes(img, params.quality.clamp(1, 100))?;
+            Ok(inject_jpeg_metadata_with_iptc(
                 &raw,
                 Some(&photo.exif),
                 photo.captured_at.as_deref(),
                 photo.iptc.as_ref(),
                 params.include_exif,
                 params.color_space,
-            )
+            ))
         }
         ExportFormat::Png => {
-            let raw = encode_png_bytes(&edited)?;
-            inject_png_metadata_with_iptc(
+            let raw = encode_png_bytes(img)?;
+            Ok(inject_png_metadata_with_iptc(
                 &raw,
                 Some(&photo.exif),
                 photo.captured_at.as_deref(),
                 photo.iptc.as_ref(),
                 params.include_exif,
                 params.color_space,
-            )
+            ))
         }
-        ExportFormat::Webp => encode_webp_bytes(&edited)?,
-        ExportFormat::Avif => encode_avif_bytes(&edited, params.quality.clamp(1, 100))?,
+        ExportFormat::Webp => encode_webp_bytes(img),
+        ExportFormat::Avif => encode_avif_bytes(img, params.quality.clamp(1, 100)),
         ExportFormat::Tiff16
         | ExportFormat::Tiff32f
         | ExportFormat::UltraHdrJpeg
         | ExportFormat::HdrAvif => unreachable!("HDR formats handled above"),
-    };
-    drop(edited);
-    Ok((encoded_bytes, width, height))
+    }
 }
 
 /// Decodes full-resolution original, applies persisted `EditSettings` in-place via rayon,

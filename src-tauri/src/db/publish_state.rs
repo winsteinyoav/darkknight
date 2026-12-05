@@ -51,66 +51,46 @@ impl Default for CloudVaultSettings {
     }
 }
 
+const PUBLISH_STATE_COLS: &str = "photo_id, provider, media_item_id, product_url, album_id, album_title, published_format, edit_hash, master_uid, published_at, prev_product_url";
+
+fn row_to_publish_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoPublishRecord> {
+    Ok(PhotoPublishRecord {
+        photo_id: row.get(0)?,
+        provider: row.get(1)?,
+        media_item_id: row.get(2)?,
+        product_url: row.get(3)?,
+        album_id: row.get(4)?,
+        album_title: row.get(5)?,
+        published_format: row.get(6)?,
+        edit_hash: row.get(7)?,
+        master_uid: row.get(8)?,
+        published_at: row.get(9)?,
+        prev_product_url: row.get(10)?,
+    })
+}
+
 impl CatalogDb {
     pub fn list_publish_states(&self) -> Result<Vec<PhotoPublishRecord>, String> {
         let conn = self.lock_conn()?;
+        let sql = format!("SELECT {} FROM photo_publish_state", PUBLISH_STATE_COLS);
         let mut stmt = conn
-            .prepare(
-                "SELECT photo_id, provider, media_item_id, product_url, album_id, album_title, \
-                        published_format, edit_hash, master_uid, published_at, prev_product_url \
-                 FROM photo_publish_state",
-            )
+            .prepare(&sql)
             .map_err(|e| format!("Failed to prepare publish state query: {}", e))?;
         let rows = stmt
-            .query_map([], |row| {
-                Ok(PhotoPublishRecord {
-                    photo_id: row.get(0)?,
-                    provider: row.get(1)?,
-                    media_item_id: row.get(2)?,
-                    product_url: row.get(3)?,
-                    album_id: row.get(4)?,
-                    album_title: row.get(5)?,
-                    published_format: row.get(6)?,
-                    edit_hash: row.get(7)?,
-                    master_uid: row.get(8)?,
-                    published_at: row.get(9)?,
-                    prev_product_url: row.get(10)?,
-                })
-            })
+            .query_map([], row_to_publish_record)
             .map_err(|e| format!("Failed to query publish states: {}", e))?;
-
-        let mut out = Vec::new();
-        for r in rows.flatten() {
-            out.push(r);
-        }
-        Ok(out)
+        Ok(rows.flatten().collect())
     }
 
     pub fn get_publish_state(&self, photo_id: &str) -> Result<Option<PhotoPublishRecord>, String> {
         let conn = self.lock_conn()?;
-        conn.query_row(
-            "SELECT photo_id, provider, media_item_id, product_url, album_id, album_title, \
-                    published_format, edit_hash, master_uid, published_at, prev_product_url \
-             FROM photo_publish_state WHERE photo_id = ?1",
-            params![photo_id],
-            |row| {
-                Ok(PhotoPublishRecord {
-                    photo_id: row.get(0)?,
-                    provider: row.get(1)?,
-                    media_item_id: row.get(2)?,
-                    product_url: row.get(3)?,
-                    album_id: row.get(4)?,
-                    album_title: row.get(5)?,
-                    published_format: row.get(6)?,
-                    edit_hash: row.get(7)?,
-                    master_uid: row.get(8)?,
-                    published_at: row.get(9)?,
-                    prev_product_url: row.get(10)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| format!("Failed to read publish state for '{}': {}", photo_id, e))
+        let sql = format!(
+            "SELECT {} FROM photo_publish_state WHERE photo_id = ?1",
+            PUBLISH_STATE_COLS
+        );
+        conn.query_row(&sql, params![photo_id], row_to_publish_record)
+            .optional()
+            .map_err(|e| format!("Failed to read publish state for '{}': {}", photo_id, e))
     }
 
     pub fn upsert_publish_state(&self, rec: &PhotoPublishRecord) -> Result<(), String> {
@@ -211,27 +191,15 @@ impl CatalogDb {
     }
 
     pub fn save_cloud_settings(&self, cfg: &CloudVaultSettings) -> Result<(), String> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to start cloud_settings transaction: {}", e))?;
         let pairs: [(&str, String); 6] = [
             ("vault_folder", cfg.vault_folder.clone().unwrap_or_default()),
             (
                 "auto_sync_vault_on_startup",
-                if cfg.auto_sync_vault_on_startup {
-                    "true".to_string()
-                } else {
-                    "false".to_string()
-                },
+                cfg.auto_sync_vault_on_startup.to_string(),
             ),
             (
                 "auto_write_xmp_on_publish",
-                if cfg.auto_write_xmp_on_publish {
-                    "true".to_string()
-                } else {
-                    "false".to_string()
-                },
+                cfg.auto_write_xmp_on_publish.to_string(),
             ),
             (
                 "google_client_id",
@@ -243,7 +211,7 @@ impl CatalogDb {
             ),
             ("default_publish_format", cfg.default_publish_format.clone()),
         ];
-        {
+        self.with_immediate_tx("cloud_settings", |tx| {
             let mut stmt = tx
                 .prepare(
                     "INSERT INTO cloud_settings (key, value) VALUES (?1, ?2) \
@@ -254,8 +222,7 @@ impl CatalogDb {
                 stmt.execute(params![k, v])
                     .map_err(|e| format!("Failed to save cloud setting '{}': {}", k, e))?;
             }
-        }
-        tx.commit()
-            .map_err(|e| format!("Failed to commit cloud_settings: {}", e))
+            Ok(())
+        })
     }
 }

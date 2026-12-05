@@ -3,13 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chrono::Utc;
-#[cfg(feature = "desktop")]
-use tauri::State;
 use uuid::Uuid;
 
 use super::CatalogService;
-#[cfg(feature = "desktop")]
-use super::{run_blocking, AppState};
 use crate::imaging;
 use crate::models::{
     BatchExportOptions, BatchExportResult, ContactSheetOptions, ContactSheetResult,
@@ -214,83 +210,12 @@ impl CatalogService {
 }
 
 #[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn export_photo(
-    state: State<'_, AppState>,
-    photo_id: String,
-    options: ExportOptions,
-) -> Result<ExportResult, String> {
-    run_blocking(state, "Export photo", move |svc| {
-        svc.export_photo(&photo_id, options)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn export_batch(
-    state: State<'_, AppState>,
-    options: BatchExportOptions,
-) -> Result<BatchExportResult, String> {
-    run_blocking(state, "Batch export", move |svc| svc.export_batch(options)).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn list_export_presets(
-    state: State<'_, AppState>,
-) -> Result<Vec<ExportPresetRecord>, String> {
-    run_blocking(state, "List export presets", |svc| {
-        svc.list_export_presets()
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn create_export_preset(
-    state: State<'_, AppState>,
-    input: CreateExportPresetInput,
-) -> Result<ExportPresetRecord, String> {
-    run_blocking(state, "Create export preset", move |svc| {
-        svc.create_export_preset(input)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn delete_export_preset(
-    state: State<'_, AppState>,
-    preset_id: String,
-) -> Result<bool, String> {
-    run_blocking(state, "Delete export preset", move |svc| {
-        svc.delete_export_preset(&preset_id)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn enhance_photo_super_res(
-    state: State<'_, AppState>,
-    photo_id: String,
-    options: SuperResolutionOptions,
-) -> Result<SuperResolutionResult, String> {
-    run_blocking(state, "Super resolution", move |svc| {
-        svc.enhance_photo_super_res(&photo_id, options)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn export_contact_sheet(
-    state: State<'_, AppState>,
-    options: ContactSheetOptions,
-) -> Result<ContactSheetResult, String> {
-    run_blocking(state, "Export contact sheet", move |svc| {
-        svc.export_contact_sheet(options)
-    })
-    .await
+super::tauri_blocking_commands! {
+    export_photo(photo_id: String, options: ExportOptions) -> ExportResult, "Export photo" => |s| s.export_photo(&photo_id, options);
+    export_batch(options: BatchExportOptions) -> BatchExportResult, "Batch export" => |s| s.export_batch(options);
+    list_export_presets() -> Vec<ExportPresetRecord>, "List export presets" => |s| s.list_export_presets();
+    create_export_preset(input: CreateExportPresetInput) -> ExportPresetRecord, "Create export preset" => |s| s.create_export_preset(input);
+    delete_export_preset(preset_id: String) -> bool, "Delete export preset" => |s| s.delete_export_preset(&preset_id);
+    enhance_photo_super_res(photo_id: String, options: SuperResolutionOptions) -> SuperResolutionResult, "Super resolution" => |s| s.enhance_photo_super_res(&photo_id, options);
+    export_contact_sheet(options: ContactSheetOptions) -> ContactSheetResult, "Export contact sheet" => |s| s.export_contact_sheet(options);
 }

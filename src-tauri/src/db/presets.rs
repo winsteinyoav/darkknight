@@ -108,29 +108,7 @@ impl CatalogDb {
     }
 
     pub fn delete_preset(&self, preset_id: &str) -> Result<bool, String> {
-        let conn = self.lock_conn()?;
-        let is_builtin: Option<i64> = conn
-            .query_row(
-                "SELECT is_builtin FROM presets WHERE id = ?1",
-                params![preset_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("Failed to look up preset '{}': {}", preset_id, e))?;
-
-        match is_builtin {
-            None => Ok(false),
-            Some(flag) if flag != 0 => Err("Cannot delete built-in preset".to_string()),
-            Some(_) => {
-                let deleted = conn
-                    .execute(
-                        "DELETE FROM presets WHERE id = ?1 AND is_builtin = 0",
-                        params![preset_id],
-                    )
-                    .map_err(|e| format!("Failed to delete preset '{}': {}", preset_id, e))?;
-                Ok(deleted > 0)
-            }
-        }
+        self.delete_user_row("presets", "preset", preset_id)
     }
 
     pub fn list_snapshots(&self, photo_id: &str) -> Result<Vec<SnapshotRecord>, String> {
@@ -297,31 +275,7 @@ impl CatalogDb {
     }
 
     pub fn delete_export_preset(&self, preset_id: &str) -> Result<bool, String> {
-        let conn = self.lock_conn()?;
-        let is_builtin: Option<i64> = conn
-            .query_row(
-                "SELECT is_builtin FROM export_presets WHERE id = ?1",
-                params![preset_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("Failed to look up export preset '{}': {}", preset_id, e))?;
-
-        match is_builtin {
-            None => Ok(false),
-            Some(flag) if flag != 0 => Err("Cannot delete built-in export preset".to_string()),
-            Some(_) => {
-                let deleted = conn
-                    .execute(
-                        "DELETE FROM export_presets WHERE id = ?1 AND is_builtin = 0",
-                        params![preset_id],
-                    )
-                    .map_err(|e| {
-                        format!("Failed to delete export preset '{}': {}", preset_id, e)
-                    })?;
-                Ok(deleted > 0)
-            }
-        }
+        self.delete_user_row("export_presets", "export preset", preset_id)
     }
 }
 

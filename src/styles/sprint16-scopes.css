@@ -52,11 +52,6 @@
   color: #f0f0f0;
 }
 
-.histogram-scope-btn:focus-visible {
-  outline: 2px solid var(--accent, #4c8bf5);
-  outline-offset: -2px;
-}
-
 .histogram-scope-btn.is-active {
   background: rgba(76, 139, 245, 0.28);
   color: #dbeafe;

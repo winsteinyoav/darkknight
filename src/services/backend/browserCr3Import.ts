@@ -1,3 +1,4 @@
+import { parseCr3Buffer } from "../../engine/cr3Parser";
 import { ExifData } from "../../types/darkknight";
 
 export {
@@ -39,28 +40,6 @@ export function registerCr3Parser(parser: Cr3BufferParserFn | null): void {
   registeredCr3Parser = parser;
 }
 
-// Canon ISOBMFF UUIDs (Section 3.2)
-const CANON_META_UUID = "85c0b687820f11e08111f4ce462b6a48";
-const CANON_PRVW_UUID = "eaf42b5e1c984b88b9fbb7dc406e4d16";
-
-function bytesToAscii(bytes: Uint8Array, start: number, len: number): string {
-  const end = Math.min(bytes.length, start + len);
-  let out = "";
-  for (let i = start; i < end; i++) {
-    const ch = bytes[i];
-    if (ch === 0) break;
-    out += String.fromCharCode(ch);
-  }
-  return out;
-}
-
-function bytesToHex(bytes: Uint8Array, start: number, len: number): string {
-  const end = Math.min(bytes.length, start + len);
-  let out = "";
-  for (let i = start; i < end; i++) out += bytes[i].toString(16).padStart(2, "0");
-  return out;
-}
-
 function readU16(bytes: Uint8Array, off: number, le: boolean): number {
   if (off < 0 || off + 2 > bytes.length) return 0;
   return le ? bytes[off] | (bytes[off + 1] << 8) : (bytes[off] << 8) | bytes[off + 1];
@@ -71,138 +50,6 @@ function readU32(bytes: Uint8Array, off: number, le: boolean): number {
   return le
     ? (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)) >>> 0
     : ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
-}
-
-interface IsoBox {
-  type: string;
-  start: number;
-  payloadStart: number;
-  end: number;
-}
-
-function walkIsoBoxes(bytes: Uint8Array, start: number, end: number): IsoBox[] {
-  const boxes: IsoBox[] = [];
-  let offset = start;
-  const limit = Math.min(bytes.length, end);
-
-  while (offset + 8 <= limit) {
-    const rawSize = readU32(bytes, offset, false);
-    const type = bytesToAscii(bytes, offset + 4, 4);
-    let headerSize = 8;
-    let boxSize = rawSize;
-
-    if (rawSize === 1) {
-      if (offset + 16 > limit) break;
-      boxSize = readU32(bytes, offset + 8, false) * 4294967296 + readU32(bytes, offset + 12, false);
-      headerSize = 16;
-    } else if (rawSize === 0) {
-      boxSize = limit - offset;
-    }
-
-    if (boxSize < headerSize || offset + boxSize > limit) break;
-    boxes.push({ type, start: offset, payloadStart: offset + headerSize, end: offset + boxSize });
-    offset += boxSize;
-  }
-
-  return boxes;
-}
-
-function formatShutterSpeed(num: number, den: number): string | null {
-  if (den <= 0 || num <= 0) return null;
-  if (num < den) {
-    const inv = Math.round(den / num);
-    return inv > 1 ? `1/${inv}` : `${+(num / den).toFixed(2)}s`;
-  }
-  const sec = num / den;
-  return Number.isInteger(sec) ? `${sec}s` : `${+sec.toFixed(2)}s`;
-}
-
-function exifDateToIso(raw: string): string | null {
-  const m = /^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})/.exec(raw.trim());
-  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.000Z` : null;
-}
-
-interface TiffParseTarget {
-  exif: ExifData;
-  capturedAt: string | null;
-  width: number;
-  height: number;
-  orientation: number;
-}
-
-function parseTiffIfd(
-  bytes: Uint8Array,
-  tiffStart: number,
-  tiffEnd: number,
-  ifdRelOffset: number,
-  le: boolean,
-  target: TiffParseTarget
-): void {
-  const ifdAbs = tiffStart + ifdRelOffset;
-  if (ifdAbs + 2 > tiffEnd) return;
-  const count = readU16(bytes, ifdAbs, le);
-  let cursor = ifdAbs + 2;
-
-  for (let i = 0; i < count; i++) {
-    if (cursor + 12 > tiffEnd) break;
-    const tag = readU16(bytes, cursor, le);
-    const type = readU16(bytes, cursor + 2, le);
-    const numValues = readU32(bytes, cursor + 4, le);
-    const valFieldOff = cursor + 8;
-    cursor += 12;
-
-    const unitSize =
-      type === 1 || type === 2 || type === 7 ? 1
-        : type === 3 ? 2
-          : type === 4 || type === 9 ? 4
-            : type === 5 || type === 10 ? 8 : 0;
-    if (unitSize === 0 || numValues === 0) continue;
-
-    const totalBytes = unitSize * numValues;
-    const dataOff = totalBytes <= 4 ? valFieldOff : tiffStart + readU32(bytes, valFieldOff, le);
-    if (dataOff < tiffStart || dataOff + totalBytes > tiffEnd) continue;
-
-    const readAscii = () => bytesToAscii(bytes, dataOff, totalBytes).trim();
-    const readInt = () => (type === 3 ? readU16(bytes, dataOff, le) : readU32(bytes, dataOff, le));
-    const readRat = (): [number, number] => [readU32(bytes, dataOff, le), readU32(bytes, dataOff + 4, le)];
-
-    switch (tag) {
-      case 0x010f: { const s = readAscii(); if (s) target.exif.cameraMake = s; break; }
-      case 0x0110: { const s = readAscii(); if (s) target.exif.cameraModel = s; break; }
-      case 0x0112: { const v = readInt(); if (v >= 1 && v <= 8) target.orientation = v; break; }
-      case 0x0132: { const iso = exifDateToIso(readAscii()); if (iso && !target.capturedAt) target.capturedAt = iso; break; }
-      case 0x829a: { const ss = formatShutterSpeed(...readRat()); if (ss) target.exif.shutterSpeed = ss; break; }
-      case 0x829d: { const [n, d] = readRat(); if (d > 0) target.exif.aperture = Math.round((n / d) * 10) / 10; break; }
-      case 0x8827: { const v = readInt(); if (v > 0) target.exif.iso = v; break; }
-      case 0x9003: { const iso = exifDateToIso(readAscii()); if (iso) target.capturedAt = iso; break; }
-      case 0x920a: { const [n, d] = readRat(); if (d > 0) target.exif.focalLength = Math.round((n / d) * 10) / 10; break; }
-      case 0xa434: { const s = readAscii(); if (s) target.exif.lens = s; break; }
-      case 0xa002: { const w = readInt(); if (w > 0) target.width = w; break; }
-      case 0xa003: { const h = readInt(); if (h > 0) target.height = h; break; }
-      case 0x8769: {
-        const subOff = readInt();
-        if (subOff > 0 && tiffStart + subOff < tiffEnd) {
-          parseTiffIfd(bytes, tiffStart, tiffEnd, subOff, le, target);
-        }
-        break;
-      }
-    }
-  }
-}
-
-function parseTiffBlock(
-  bytes: Uint8Array,
-  start: number,
-  end: number,
-  target: TiffParseTarget
-): void {
-  if (end - start < 8) return;
-  const b0 = bytes[start], b1 = bytes[start + 1];
-  const le = b0 === 0x49 && b1 === 0x49 ? true : b0 === 0x4d && b1 === 0x4d ? false : null;
-  if (le === null || readU16(bytes, start + 2, le) !== 42) return;
-  const ifd0 = readU32(bytes, start + 4, le);
-  if (ifd0 < 8 || start + ifd0 >= end) return;
-  parseTiffIfd(bytes, start, end, ifd0, le, target);
 }
 
 /**
@@ -276,6 +123,13 @@ export function extractEmbeddedJpeg(
   }
 
   return bestEnd > bestStart ? bytes.slice(bestStart, bestEnd) : null;
+}
+
+function bytesToAscii(bytes: Uint8Array, offset: number, length: number): string {
+  let out = "";
+  const end = Math.min(bytes.length, offset + length);
+  for (let i = offset; i < end; i++) out += String.fromCharCode(bytes[i]);
+  return out;
 }
 
 /** Extracts natural image dimensions from JPEG (SOF0/SOF2), PNG (IHDR), or WebP headers. */
@@ -425,96 +279,27 @@ export function shouldApplyManualOrientation(
 }
 
 /**
- * Pure-TS CR3 ISOBMFF fallback parser. Extracts Canon `CMT1`/`CMT2` EXIF and
- * embedded `PRVW`/`THMB` JPEG previews cleanly without throwing on malformed input.
+ * Pure-TS CR3 ISOBMFF fallback parser — delegates directly to the canonical `cr3Parser` engine.
  */
 export function fallbackParseCr3Buffer(
   input: ArrayBuffer | Uint8Array
 ): BrowserCr3ParseResult {
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  const target: TiffParseTarget = {
-    exif: {
-      cameraMake: null, cameraModel: null, lens: null,
-      iso: null, shutterSpeed: null, aperture: null, focalLength: null,
-    },
-    capturedAt: null,
-    width: 0,
-    height: 0,
-    orientation: 1,
-  };
-
-  let isCr3 = false;
-  let previewJpeg: Uint8Array | null = null;
-  let thumbnailJpeg: Uint8Array | null = null;
-
-  for (const box of walkIsoBoxes(bytes, 0, bytes.length)) {
-    if (box.type === "ftyp") {
-      if (bytesToAscii(bytes, box.payloadStart, 4) === "crx ") {
-        isCr3 = true;
-      } else {
-        for (let p = box.payloadStart + 8; p + 4 <= box.end; p += 4) {
-          if (bytesToAscii(bytes, p, 4) === "crx ") { isCr3 = true; break; }
+  const parsed = parseCr3Buffer(input);
+  if (parsed.isCr3 && !parsed.previewJpeg && !parsed.thumbnailJpeg) {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const jpeg = extractEmbeddedJpeg(bytes);
+    if (jpeg) {
+      parsed.previewJpeg = jpeg;
+      if (parsed.width === 0 || parsed.height === 0) {
+        const dims = sniffImageDimensions(jpeg);
+        if (dims) {
+          parsed.width = parsed.width || dims.width;
+          parsed.height = parsed.height || dims.height;
         }
-      }
-    } else if (box.type === "moov") {
-      for (const mc of walkIsoBoxes(bytes, box.payloadStart, box.end)) {
-        if (mc.type === "uuid" && mc.end - mc.payloadStart >= 16 && bytesToHex(bytes, mc.payloadStart, 16) === CANON_META_UUID) {
-          isCr3 = true;
-          for (const mb of walkIsoBoxes(bytes, mc.payloadStart + 16, mc.end)) {
-            if (mb.type === "CMT1" || mb.type === "CMT2") {
-              parseTiffBlock(bytes, mb.payloadStart, mb.end, target);
-            } else if (mb.type === "THMB") {
-              const jpg = extractEmbeddedJpeg(bytes, mb.payloadStart, mb.end);
-              if (jpg) thumbnailJpeg = jpg;
-            }
-          }
-        }
-      }
-    } else if (
-      box.type === "uuid" &&
-      box.end - box.payloadStart >= 16 &&
-      bytesToHex(bytes, box.payloadStart, 16) === CANON_PRVW_UUID
-    ) {
-      isCr3 = true;
-      const direct = walkIsoBoxes(bytes, box.payloadStart + 16, box.end);
-      const children =
-        direct.length > 0
-          ? direct
-          : box.payloadStart + 24 < box.end
-            ? walkIsoBoxes(bytes, box.payloadStart + 24, box.end)
-            : [];
-      for (const pc of children) {
-        if (pc.type === "PRVW") {
-          const jpg = extractEmbeddedJpeg(bytes, pc.payloadStart, pc.end);
-          if (jpg) previewJpeg = jpg;
-        }
-      }
-      if (!previewJpeg) {
-        previewJpeg = extractEmbeddedJpeg(bytes, box.payloadStart + 16, box.end);
       }
     }
   }
-
-  if (!previewJpeg && !thumbnailJpeg && isCr3) {
-    previewJpeg = extractEmbeddedJpeg(bytes, 0, bytes.length);
-  }
-
-  const dimSource = previewJpeg ?? thumbnailJpeg;
-  if ((target.width <= 0 || target.height <= 0) && dimSource) {
-    const dims = sniffImageDimensions(dimSource);
-    if (dims) { target.width = dims.width; target.height = dims.height; }
-  }
-
-  return {
-    isCr3,
-    width: target.width,
-    height: target.height,
-    orientation: target.orientation,
-    exif: target.exif,
-    capturedAt: target.capturedAt,
-    previewJpeg,
-    thumbnailJpeg,
-  };
+  return parsed;
 }
 
 export function parseCr3BytesForBrowser(

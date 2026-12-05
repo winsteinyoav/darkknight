@@ -4,19 +4,6 @@
    Strict keyboard focus-visible rings across all interactive controls
    ============================================================================ */
 
-/* --- TopBar Compact D17 Action Buttons (Zero-Overflow @ 1024x680) --- */
-
-.top-bar-compact-btn {
-  padding-left: 8px;
-  padding-right: 8px;
-}
-
-@media (max-width: 1320px) {
-  .top-bar-compact-label {
-    display: none;
-  }
-}
-
 /* --- Broadcast BT.709 Vectorscope (ARCH-070) --- */
 
 .vectorscope-stage {
@@ -135,25 +122,13 @@
   font-size: 11.5px;
 }
 
-.dup-select:focus-visible,
-.cs-select:focus-visible,
-.cs-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .dup-scan-btn {
   height: 29px;
   flex-shrink: 0;
 }
 
 .dup-spin {
-  animation: dk-d17-spin 900ms linear infinite;
-}
-
-@keyframes dk-d17-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+  animation: dk-spin 900ms linear infinite;
 }
 
 .dup-metrics-strip {
@@ -287,12 +262,6 @@
   color: var(--text-secondary);
 }
 
-.dup-keep-best-btn {
-  font-size: 11px;
-  height: 26px;
-  padding: 0 9px;
-}
-
 .dup-thumb-strip {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
@@ -339,30 +308,6 @@
   width: 100%;
   height: 100%;
   background: #232323;
-}
-
-.dup-badge-best,
-.dup-badge-reject {
-  position: absolute;
-  top: 3px;
-  padding: 1px 4px;
-  border-radius: 2px;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.dup-badge-best {
-  left: 3px;
-  background: rgba(76, 175, 110, 0.9);
-  color: #0e1e14;
-}
-
-.dup-badge-reject {
-  right: 3px;
-  background: rgba(217, 74, 74, 0.88);
-  color: #ffffff;
 }
 
 .dup-tile-name {
@@ -415,11 +360,6 @@
   font-size: 11.5px;
   color: var(--text-primary);
   cursor: pointer;
-}
-
-.cs-checkbox-row input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .cs-meta-pill {

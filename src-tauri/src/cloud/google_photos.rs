@@ -76,16 +76,22 @@ fn format_ext_and_mime(fmt: ExportFormat) -> (&'static str, &'static str) {
     }
 }
 
-fn format_name(fmt: ExportFormat) -> &'static str {
-    match fmt {
-        ExportFormat::UltraHdrJpeg => "ultraHdrJpeg",
-        ExportFormat::Jpeg => "jpeg",
-        ExportFormat::HdrAvif => "hdrAvif",
-        ExportFormat::Avif => "avif",
-        ExportFormat::Png => "png",
-        ExportFormat::Webp => "webp",
-        ExportFormat::Tiff16 => "tiff16",
-        ExportFormat::Tiff32f => "tiff32f",
+fn failed_publish_item(
+    photo_id: String,
+    file_name: String,
+    xmp_written: bool,
+    err: String,
+) -> GooglePhotosPublishItemResult {
+    GooglePhotosPublishItemResult {
+        photo_id,
+        file_name,
+        ok: false,
+        skipped: false,
+        media_item_id: None,
+        product_url: None,
+        prev_product_url: None,
+        xmp_written,
+        error: Some(err),
     }
 }
 
@@ -262,7 +268,7 @@ pub fn publish_photos_to_google_photos(
     // Verify OAuth credentials/token upfront before rendering
     let _ = get_valid_access_token(cfg.google_client_id.as_deref())?;
     let fmt = options.format.unwrap_or(ExportFormat::UltraHdrJpeg);
-    let fmt_str = format_name(fmt);
+    let fmt_str = fmt.as_str();
     let quality = options.quality.unwrap_or(92).clamp(60, 100);
     let write_xmp = options
         .write_xmp_sidecars
@@ -289,37 +295,19 @@ pub fn publish_photos_to_google_photos(
     let mut failed_count = 0usize;
 
     for (idx, photo_id) in options.photo_ids.iter().enumerate() {
-        let photo = match svc.get_photo(photo_id) {
-            Ok(Some(p)) => p,
-            Ok(None) => {
-                failed_count += 1;
-                items.push(GooglePhotosPublishItemResult {
-                    photo_id: photo_id.clone(),
-                    file_name: photo_id.clone(),
-                    ok: false,
-                    skipped: false,
-                    media_item_id: None,
-                    product_url: None,
-                    prev_product_url: None,
-                    xmp_written: false,
-                    error: Some("Photo not found in catalog".to_string()),
-                });
-                set_background_progress(true, idx + 1, total, "Publishing");
-                continue;
-            }
+        let photo = match svc
+            .get_photo(photo_id)
+            .and_then(|o| o.ok_or_else(|| "Photo not found in catalog".to_string()))
+        {
+            Ok(p) => p,
             Err(e) => {
                 failed_count += 1;
-                items.push(GooglePhotosPublishItemResult {
-                    photo_id: photo_id.clone(),
-                    file_name: photo_id.clone(),
-                    ok: false,
-                    skipped: false,
-                    media_item_id: None,
-                    product_url: None,
-                    prev_product_url: None,
-                    xmp_written: false,
-                    error: Some(e),
-                });
+                items.push(failed_publish_item(
+                    photo_id.clone(),
+                    photo_id.clone(),
+                    false,
+                    e,
+                ));
                 set_background_progress(true, idx + 1, total, "Publishing");
                 continue;
             }
@@ -442,17 +430,12 @@ pub fn publish_photos_to_google_photos(
             }
             Err(err) => {
                 failed_count += 1;
-                items.push(GooglePhotosPublishItemResult {
-                    photo_id: photo.id,
-                    file_name: photo.file_name,
-                    ok: false,
-                    skipped: false,
-                    media_item_id: None,
-                    product_url: None,
-                    prev_product_url: None,
+                items.push(failed_publish_item(
+                    photo.id,
+                    photo.file_name,
                     xmp_written,
-                    error: Some(err),
-                });
+                    err,
+                ));
             }
         }
         set_background_progress(true, idx + 1, total, "Publishing");

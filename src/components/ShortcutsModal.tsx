@@ -1,6 +1,7 @@
 import React from "react";
-import { Keyboard, X } from "lucide-react";
+import { Keyboard } from "lucide-react";
 import { useUi } from "../store/useDarkKnightStore";
+import { ModalShell } from "./ModalShell";
 
 interface ShortcutItem {
   keys: string;
@@ -94,53 +95,38 @@ export const ShortcutsModal: React.FC = () => {
   if (!shortcutsModalOpen) return null;
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="shortcuts-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeShortcutsModal();
-      }}
+    <ModalShell
+      open={shortcutsModalOpen}
+      onClose={closeShortcutsModal}
+      cardClassName="modal-card modal-card-wide"
+      cardTestId="shortcuts-modal"
+      titleId="shortcuts-modal-title"
+      title={
+        <>
+          <Keyboard size={16} />
+          <span>Keyboard Shortcuts</span>
+        </>
+      }
+      closeTestId="btn-close-shortcuts"
+      closeAriaLabel="Close keyboard shortcuts"
     >
-      <div
-        className="modal-card modal-card-wide"
-        data-testid="shortcuts-modal"
-      >
-        <div className="modal-header">
-          <h2 id="shortcuts-modal-title" className="modal-title">
-            <Keyboard size={16} />
-            <span>Keyboard Shortcuts</span>
-          </h2>
-          <button
-            type="button"
-            data-testid="btn-close-shortcuts"
-            className="modal-close-btn"
-            onClick={closeShortcutsModal}
-            aria-label="Close keyboard shortcuts"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="modal-body">
-          <div className="shortcuts-grid">
-            {SHORTCUT_SECTIONS.map((section) => (
-              <div key={section.title} className="shortcuts-section">
-                <div className="shortcuts-section-title">{section.title}</div>
-                <div className="shortcuts-section-list">
-                  {section.items.map((item) => (
-                    <div key={item.keys} className="shortcuts-modal-row">
-                      <span className="shortcuts-desc">{item.desc}</span>
-                      <kbd className="shortcuts-kbd">{item.keys}</kbd>
-                    </div>
-                  ))}
-                </div>
+      <div className="modal-body">
+        <div className="shortcuts-grid">
+          {SHORTCUT_SECTIONS.map((section) => (
+            <div key={section.title} className="shortcuts-section">
+              <div className="shortcuts-section-title">{section.title}</div>
+              <div className="shortcuts-section-list">
+                {section.items.map((item) => (
+                  <div key={item.keys} className="shortcuts-modal-row">
+                    <span className="shortcuts-desc">{item.desc}</span>
+                    <kbd className="shortcuts-kbd">{item.keys}</kbd>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 };

@@ -44,42 +44,55 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool, String> {
     Ok(found.is_some())
 }
 
-fn photos_has_column(conn: &Connection, col_name: &str) -> Result<bool, String> {
+const PHOTOS_TABLE_COLUMNS_DDL: &str = "
+    id TEXT PRIMARY KEY NOT NULL,
+    file_path TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    folder_path TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    file_size INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    captured_at TEXT,
+    imported_at TEXT NOT NULL,
+    rating INTEGER NOT NULL DEFAULT 0,
+    flag TEXT NOT NULL DEFAULT 'none',
+    color_label TEXT NOT NULL DEFAULT 'none',
+    exif_json TEXT NOT NULL,
+    edits_json TEXT NOT NULL,
+    is_virtual_copy INTEGER NOT NULL DEFAULT 0,
+    parent_photo_id TEXT,
+    copy_name TEXT,
+    iptc_json TEXT,
+    stack_id TEXT,
+    stack_order INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT
+";
+
+fn photos_table_columns(conn: &Connection) -> Result<std::collections::HashSet<String>, String> {
     let mut stmt = conn
         .prepare("PRAGMA table_info(photos)")
         .map_err(|e| format!("Failed to inspect photos table schema: {}", e))?;
-    let cols: Vec<String> = stmt
+    let cols = stmt
         .query_map([], |row| row.get::<_, String>(1))
         .map_err(|e| format!("Failed to read photos table columns: {}", e))?
         .filter_map(Result::ok)
         .collect();
-    Ok(cols.iter().any(|c| c == col_name))
+    Ok(cols)
 }
 
-fn ensure_iptc_column_v5(conn: &Connection) -> Result<(), String> {
-    if !photos_has_column(conn, "iptc_json")? {
-        conn.execute_batch("ALTER TABLE photos ADD COLUMN iptc_json TEXT;")
-            .map_err(|e| format!("Failed to add iptc_json column in v5 migration: {}", e))?;
-    }
-    Ok(())
-}
-
-fn ensure_stack_columns_v6(conn: &Connection) -> Result<(), String> {
-    if !photos_has_column(conn, "stack_id")? {
-        conn.execute_batch("ALTER TABLE photos ADD COLUMN stack_id TEXT;")
-            .map_err(|e| format!("Failed to add stack_id column in v6 migration: {}", e))?;
-    }
-    if !photos_has_column(conn, "stack_order")? {
-        conn.execute_batch("ALTER TABLE photos ADD COLUMN stack_order INTEGER NOT NULL DEFAULT 0;")
-            .map_err(|e| format!("Failed to add stack_order column in v6 migration: {}", e))?;
-    }
-    Ok(())
-}
-
-fn ensure_deleted_at_column_v7(conn: &Connection) -> Result<(), String> {
-    if !photos_has_column(conn, "deleted_at")? {
-        conn.execute_batch("ALTER TABLE photos ADD COLUMN deleted_at TEXT;")
-            .map_err(|e| format!("Failed to add deleted_at column in v7 migration: {}", e))?;
+fn ensure_photos_columns(conn: &Connection) -> Result<(), String> {
+    let existing = photos_table_columns(conn)?;
+    for (col, ddl) in [
+        ("iptc_json", "TEXT"),
+        ("stack_id", "TEXT"),
+        ("stack_order", "INTEGER NOT NULL DEFAULT 0"),
+        ("deleted_at", "TEXT"),
+    ] {
+        if !existing.contains(col) {
+            conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {} {};", col, ddl))
+                .map_err(|e| format!("Failed to add {} column to photos table: {}", col, e))?;
+        }
     }
     Ok(())
 }
@@ -128,34 +141,10 @@ pub fn create_pre_migration_backup(
 }
 
 fn create_full_v2_tables(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS photos (
-            id TEXT PRIMARY KEY NOT NULL,
-            file_path TEXT NOT NULL,
-            file_name TEXT NOT NULL,
-            folder_path TEXT NOT NULL,
-            width INTEGER NOT NULL,
-            height INTEGER NOT NULL,
-            file_size INTEGER NOT NULL,
-            format TEXT NOT NULL,
-            captured_at TEXT,
-            imported_at TEXT NOT NULL,
-            rating INTEGER NOT NULL DEFAULT 0,
-            flag TEXT NOT NULL DEFAULT 'none',
-            color_label TEXT NOT NULL DEFAULT 'none',
-            exif_json TEXT NOT NULL,
-            edits_json TEXT NOT NULL,
-            is_virtual_copy INTEGER NOT NULL DEFAULT 0,
-            parent_photo_id TEXT,
-            copy_name TEXT,
-            iptc_json TEXT,
-            stack_id TEXT,
-            stack_order INTEGER NOT NULL DEFAULT 0,
-            deleted_at TEXT
-        );
-        ",
-    )
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS photos ({});",
+        PHOTOS_TABLE_COLUMNS_DDL
+    ))
     .map_err(|e| format!("Failed to create photos table: {}", e))?;
     ensure_auxiliary_tables(conn)
 }
@@ -414,34 +403,11 @@ fn rebuild_photos_table_v2(conn: &Connection) -> Result<(), String> {
     conn.execute_batch("PRAGMA foreign_keys = OFF;")
         .map_err(|e| format!("Failed to pause foreign_keys for v2 migration: {}", e))?;
 
-    let migration_res = conn.execute_batch(
+    let migration_res = conn.execute_batch(&format!(
         "
         BEGIN IMMEDIATE;
         DROP INDEX IF EXISTS idx_photos_file_path;
-        CREATE TABLE photos_v2 (
-            id TEXT PRIMARY KEY NOT NULL,
-            file_path TEXT NOT NULL,
-            file_name TEXT NOT NULL,
-            folder_path TEXT NOT NULL,
-            width INTEGER NOT NULL,
-            height INTEGER NOT NULL,
-            file_size INTEGER NOT NULL,
-            format TEXT NOT NULL,
-            captured_at TEXT,
-            imported_at TEXT NOT NULL,
-            rating INTEGER NOT NULL DEFAULT 0,
-            flag TEXT NOT NULL DEFAULT 'none',
-            color_label TEXT NOT NULL DEFAULT 'none',
-            exif_json TEXT NOT NULL,
-            edits_json TEXT NOT NULL,
-            is_virtual_copy INTEGER NOT NULL DEFAULT 0,
-            parent_photo_id TEXT,
-            copy_name TEXT,
-            iptc_json TEXT,
-            stack_id TEXT,
-            stack_order INTEGER NOT NULL DEFAULT 0,
-            deleted_at TEXT
-        );
+        CREATE TABLE photos_v2 ({});
         INSERT INTO photos_v2 (
             id, file_path, file_name, folder_path,
             width, height, file_size, format,
@@ -462,7 +428,8 @@ fn rebuild_photos_table_v2(conn: &Connection) -> Result<(), String> {
         ALTER TABLE photos_v2 RENAME TO photos;
         COMMIT;
         ",
-    );
+        PHOTOS_TABLE_COLUMNS_DDL
+    ));
 
     if let Err(err) = migration_res {
         let _ = conn.execute_batch("ROLLBACK;");
@@ -493,28 +460,17 @@ pub fn run_migrations(conn: &Connection, db_path: &Path) -> Result<i32, String> 
 
     let current_version = get_schema_version(conn)?;
     let has_photos_table = table_exists(conn, "photos")?;
-
-    if current_version >= CURRENT_SCHEMA_VERSION && has_photos_table {
-        ensure_auxiliary_tables(conn)?;
-        ensure_iptc_column_v5(conn)?;
-        ensure_stack_columns_v6(conn)?;
-        ensure_deleted_at_column_v7(conn)?;
-        ensure_v2_indexes(conn)?;
-        seed_builtin_smart_collections(conn)?;
-        seed_builtin_export_presets(conn)?;
-        return Ok(current_version);
-    }
+    let already_current = current_version >= CURRENT_SCHEMA_VERSION && has_photos_table;
 
     if has_photos_table {
-        // Existing non-empty catalog upgrading from pre-versioned or older schema -> back up first.
-        create_pre_migration_backup(conn, db_path, current_version)?;
+        if !already_current {
+            create_pre_migration_backup(conn, db_path, current_version)?;
+        }
         ensure_auxiliary_tables(conn)?;
-        if !photos_has_column(conn, "is_virtual_copy")? {
+        if !already_current && !photos_table_columns(conn)?.contains("is_virtual_copy") {
             rebuild_photos_table_v2(conn)?;
         }
-        ensure_iptc_column_v5(conn)?;
-        ensure_stack_columns_v6(conn)?;
-        ensure_deleted_at_column_v7(conn)?;
+        ensure_photos_columns(conn)?;
     } else {
         create_full_v2_tables(conn)?;
     }
@@ -522,6 +478,10 @@ pub fn run_migrations(conn: &Connection, db_path: &Path) -> Result<i32, String> 
     ensure_v2_indexes(conn)?;
     seed_builtin_smart_collections(conn)?;
     seed_builtin_export_presets(conn)?;
-    set_schema_version(conn, CURRENT_SCHEMA_VERSION)?;
-    Ok(CURRENT_SCHEMA_VERSION)
+    if already_current {
+        Ok(current_version)
+    } else {
+        set_schema_version(conn, CURRENT_SCHEMA_VERSION)?;
+        Ok(CURRENT_SCHEMA_VERSION)
+    }
 }

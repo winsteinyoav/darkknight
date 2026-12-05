@@ -4,12 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-#[cfg(feature = "desktop")]
-use tauri::State;
-
 use super::CatalogService;
-#[cfg(feature = "desktop")]
-use super::{run_blocking, AppState};
 use crate::cloud::google_photos::publish_photos_to_google_photos as run_google_photos_publish;
 use crate::cloud::oauth::{
     connect_google_photos as run_google_oauth_connect,
@@ -70,23 +65,13 @@ impl CatalogService {
             .collect();
 
         let mut out = Vec::with_capacity(records.len());
-        for rec in records {
-            let Some(current_hash) = hash_by_id.get(&rec.photo_id) else {
+        for record in records {
+            let Some(current_hash) = hash_by_id.get(&record.photo_id) else {
                 continue;
             };
-            let is_modified = current_hash != &rec.edit_hash;
+            let is_modified = current_hash != &record.edit_hash;
             out.push(PhotoPublishStatusItem {
-                photo_id: rec.photo_id,
-                provider: rec.provider,
-                media_item_id: rec.media_item_id,
-                product_url: rec.product_url,
-                album_id: rec.album_id,
-                album_title: rec.album_title,
-                published_format: rec.published_format,
-                edit_hash: rec.edit_hash,
-                master_uid: rec.master_uid,
-                published_at: rec.published_at,
-                prev_product_url: rec.prev_product_url,
+                record,
                 is_modified,
             });
         }
@@ -174,119 +159,16 @@ impl CatalogService {
 }
 
 #[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn get_cloud_settings(state: State<'_, AppState>) -> Result<CloudVaultSettings, String> {
-    run_blocking(state, "Get cloud settings", |s| s.get_cloud_settings()).await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn save_cloud_settings(
-    settings: CloudVaultSettings,
-    state: State<'_, AppState>,
-) -> Result<CloudVaultSettings, String> {
-    run_blocking(state, "Save cloud settings", move |s| {
-        s.save_cloud_settings(settings)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn list_photo_publish_states(
-    state: State<'_, AppState>,
-) -> Result<Vec<PhotoPublishStatusItem>, String> {
-    run_blocking(state, "List photo publish states", |s| {
-        s.list_photo_publish_states()
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn get_google_photos_auth_status(
-    state: State<'_, AppState>,
-) -> Result<GooglePhotosAuthStatus, String> {
-    run_blocking(state, "Get Google Photos auth status", |s| {
-        s.get_google_photos_auth_status()
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn save_google_photos_credentials(
-    client_id: String,
-    client_secret: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<GooglePhotosAuthStatus, String> {
-    run_blocking(state, "Save Google Photos credentials", move |s| {
-        s.save_google_photos_credentials(&client_id, client_secret.as_deref())
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn connect_google_photos(
-    client_id: String,
-    client_secret: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<GooglePhotosAuthStatus, String> {
-    run_blocking(state, "Connect Google Photos", move |s| {
-        s.connect_google_photos(&client_id, client_secret.as_deref())
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn disconnect_google_photos(
-    state: State<'_, AppState>,
-) -> Result<GooglePhotosAuthStatus, String> {
-    run_blocking(state, "Disconnect Google Photos", |s| {
-        s.disconnect_google_photos()
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn publish_photos_to_google_photos(
-    options: GooglePhotosPublishOptions,
-    state: State<'_, AppState>,
-) -> Result<GooglePhotosPublishResult, String> {
-    run_blocking(state, "Publish to Google Photos", move |s| {
-        s.publish_photos_to_google_photos(options)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn sync_drive_vault_folder(
-    state: State<'_, AppState>,
-) -> Result<ImportFolderResult, String> {
-    run_blocking(state, "Sync Drive Vault folder", |s| {
-        s.sync_drive_vault_folder()
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn relink_exported_file(
-    file_path: String,
-    state: State<'_, AppState>,
-) -> Result<SmartRelinkResult, String> {
-    run_blocking(state, "Smart Relink exported file", move |s| {
-        s.relink_exported_file(&file_path)
-    })
-    .await
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn open_google_url(url: String, state: State<'_, AppState>) -> Result<(), String> {
-    run_blocking(state, "Open Google URL", move |s| s.open_google_url(&url)).await
+super::tauri_blocking_commands! {
+    get_cloud_settings() -> CloudVaultSettings, "Get cloud settings" => |s| s.get_cloud_settings();
+    save_cloud_settings(settings: CloudVaultSettings) -> CloudVaultSettings, "Save cloud settings" => |s| s.save_cloud_settings(settings);
+    list_photo_publish_states() -> Vec<PhotoPublishStatusItem>, "List photo publish states" => |s| s.list_photo_publish_states();
+    get_google_photos_auth_status() -> GooglePhotosAuthStatus, "Get Google Photos auth status" => |s| s.get_google_photos_auth_status();
+    save_google_photos_credentials(client_id: String, client_secret: Option<String>) -> GooglePhotosAuthStatus, "Save Google Photos credentials" => |s| s.save_google_photos_credentials(&client_id, client_secret.as_deref());
+    connect_google_photos(client_id: String, client_secret: Option<String>) -> GooglePhotosAuthStatus, "Connect Google Photos" => |s| s.connect_google_photos(&client_id, client_secret.as_deref());
+    disconnect_google_photos() -> GooglePhotosAuthStatus, "Disconnect Google Photos" => |s| s.disconnect_google_photos();
+    publish_photos_to_google_photos(options: GooglePhotosPublishOptions) -> GooglePhotosPublishResult, "Publish to Google Photos" => |s| s.publish_photos_to_google_photos(options);
+    sync_drive_vault_folder() -> ImportFolderResult, "Sync Drive Vault folder" => |s| s.sync_drive_vault_folder();
+    relink_exported_file(file_path: String) -> SmartRelinkResult, "Smart Relink exported file" => |s| s.relink_exported_file(&file_path);
+    open_google_url(url: String) -> (), "Open Google URL" => |s| s.open_google_url(&url);
 }

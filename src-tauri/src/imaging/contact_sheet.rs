@@ -12,17 +12,13 @@ use crate::imaging::metadata_inject::{
     inject_jpeg_metadata_with_color_space, inject_png_metadata_with_color_space,
 };
 use crate::imaging::pipeline::apply_edits_to_image_owned;
-use crate::imaging::watermark::glyph_5x7;
 use crate::imaging::{
-    encode_image_for_format, encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes,
-    normalize_path, open_dynamic_image,
+    encode_image_for_format, encode_jpeg_bytes, encode_png_bytes, normalize_path,
+    open_dynamic_image,
 };
 use crate::models::{
     ContactSheetOptions, ContactSheetResult, ExportColorSpace, ExportFormat, PhotoRecord,
 };
-
-const GLYPH_COLS: usize = 5;
-const GLYPH_ROWS: usize = 7;
 
 fn draw_centered_text(
     canvas: &mut RgbImage,
@@ -32,60 +28,26 @@ fn draw_centered_text(
     color: [u8; 3],
 ) {
     let (bx, by, bw, bh) = rect;
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() || bw < 12 || bh < 8 {
-        return;
-    }
-    let (cw, ch) = (canvas.width() as i32, canvas.height() as i32);
-    let max_tw = (bw as f64 * 0.92).max(8.0);
-    let mut gh = ((bh as f64) * 0.56).round().clamp(9.0, max_gh as f64) as i32;
-    let measure = |h: i32| {
-        let gw = ((h as f64) * (GLYPH_COLS as f64 / GLYPH_ROWS as f64))
-            .round()
-            .max(5.0) as i32;
-        let adv = gw + ((h as f64) * 0.24).round().max(1.0) as i32;
-        (gw, adv, (chars.len() as i32 - 1) * adv + gw)
-    };
-    let (mut gw, mut adv, mut tw) = measure(gh);
-    while gh > 7 && (tw as f64) > max_tw {
-        gh -= 1;
-        (gw, adv, tw) = measure(gh);
-    }
-    let (ox, oy) = (
-        bx as i32 + (bw as i32 - tw) / 2,
-        by as i32 + (bh as i32 - gh) / 2,
-    );
-    let (inv_gw, inv_gh) = (GLYPH_COLS as f32 / gw as f32, GLYPH_ROWS as f32 / gh as f32);
-    let stride = canvas.width() as usize * 3;
+    let (cw, ch) = (canvas.width() as usize, canvas.height() as usize);
+    let stride = cw * 3;
     let raw = canvas.as_mut();
-
-    for (idx, &c) in chars.iter().enumerate() {
-        let bmp = glyph_5x7(c);
-        if bmp == [0; GLYPH_ROWS] {
-            continue;
-        }
-        let gx0 = ox + (idx as i32) * adv;
-        for py in oy.max(0)..(oy + gh).min(ch) {
-            let (ly, row_off) = ((py - oy) as f32, (py as usize) * stride);
-            for px in gx0.max(0)..(gx0 + gw).min(cw) {
-                let (lx, mut hits) = ((px - gx0) as f32, 0.0_f32);
-                for sy in [0.25_f32, 0.75_f32] {
-                    let row = bmp[(((ly + sy) * inv_gh).floor() as usize).min(GLYPH_ROWS - 1)];
-                    for sx in [0.25_f32, 0.75_f32] {
-                        let gc = (((lx + sx) * inv_gw).floor() as usize).min(GLYPH_COLS - 1);
-                        hits += (((row >> (GLYPH_COLS - 1 - gc)) & 1) as f32) * 0.25;
-                    }
-                }
-                if hits > 0.0 {
-                    let off = row_off + (px as usize) * 3;
-                    for chan in 0..3 {
-                        let v = raw[off + chan] as f32 * (1.0 - hits) + color[chan] as f32 * hits;
-                        raw[off + chan] = v.round() as u8;
-                    }
-                }
+    crate::imaging::watermark::rasterize_centered_text_5x7(
+        cw,
+        ch,
+        (bx as i32, by as i32, bw as i32, bh as i32),
+        text,
+        0.56,
+        0.92,
+        9.0,
+        max_gh as f64,
+        |px, py, hits| {
+            let off = py * stride + px * 3;
+            for chan in 0..3 {
+                let v = raw[off + chan] as f32 * (1.0 - hits) + color[chan] as f32 * hits;
+                raw[off + chan] = v.round() as u8;
             }
-        }
-    }
+        },
+    );
 }
 
 fn draw_rect_outline(canvas: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: [u8; 3]) {
@@ -280,22 +242,10 @@ pub fn export_contact_sheet_to_file(
             let raw = encode_png_bytes(&dyn_img)?;
             inject_png_metadata_with_color_space(&raw, None, None, false, ExportColorSpace::Srgb)
         }
-        ExportFormat::Webp => encode_webp_bytes(&dyn_img)?,
-        ExportFormat::Avif => {
-            encode_image_for_format(&dyn_img, ExportFormat::Avif, options.quality.clamp(1, 100))?
+        ExportFormat::Tiff16 | ExportFormat::Tiff32f => {
+            encode_image_for_format(&dyn_img, options.format, 100)?
         }
-        ExportFormat::Tiff16 => encode_image_for_format(&dyn_img, ExportFormat::Tiff16, 100)?,
-        ExportFormat::Tiff32f => encode_image_for_format(&dyn_img, ExportFormat::Tiff32f, 100)?,
-        ExportFormat::UltraHdrJpeg => encode_image_for_format(
-            &dyn_img,
-            ExportFormat::UltraHdrJpeg,
-            options.quality.clamp(1, 100),
-        )?,
-        ExportFormat::HdrAvif => encode_image_for_format(
-            &dyn_img,
-            ExportFormat::HdrAvif,
-            options.quality.clamp(1, 100),
-        )?,
+        other => encode_image_for_format(&dyn_img, other, options.quality.clamp(1, 100))?,
     };
 
     write_bytes_atomically(dest_path, &encoded)?;

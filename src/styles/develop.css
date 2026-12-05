@@ -388,15 +388,6 @@
   margin-bottom: 0;
 }
 
-.preset-group-label {
-  font-size: 9.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: #777777;
-  padding: 3px 8px 2px;
-}
-
 .history-row.is-redo-future {
   opacity: 0.45;
   color: var(--text-secondary);

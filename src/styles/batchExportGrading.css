@@ -174,11 +174,6 @@
   justify-content: center;
 }
 
-/* 3-column Format Grid (JPEG / PNG / WebP) */
-.format-toggle-row-3 {
-  grid-template-columns: repeat(3, 1fr);
-}
-
 /* Resize Longest Edge Controls */
 .export-resize-header {
   display: flex;

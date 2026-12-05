@@ -83,6 +83,60 @@ pub fn unescape_xml(input: &str) -> String {
     out
 }
 
+type CrsNumericField = (
+    &'static str,
+    fn(&EditSettings) -> f64,
+    fn(&mut EditSettings, f64),
+);
+
+const CRS_NUMERIC_FIELDS: &[CrsNumericField] = &[
+    ("crs:Contrast2012", |e| e.contrast, |e, v| e.contrast = v),
+    (
+        "crs:Highlights2012",
+        |e| e.highlights,
+        |e, v| e.highlights = v,
+    ),
+    ("crs:Shadows2012", |e| e.shadows, |e, v| e.shadows = v),
+    ("crs:Whites2012", |e| e.whites, |e, v| e.whites = v),
+    ("crs:Blacks2012", |e| e.blacks, |e, v| e.blacks = v),
+    (
+        "crs:Temperature",
+        |e| e.temperature,
+        |e, v| e.temperature = v,
+    ),
+    ("crs:Tint", |e| e.tint, |e, v| e.tint = v),
+    ("crs:Vibrance", |e| e.vibrance, |e, v| e.vibrance = v),
+    ("crs:Saturation", |e| e.saturation, |e, v| e.saturation = v),
+    ("crs:Clarity2012", |e| e.clarity, |e, v| e.clarity = v),
+    ("crs:Dehaze", |e| e.dehaze, |e, v| e.dehaze = v),
+    (
+        "crs:PostCropVignetteAmount",
+        |e| e.vignette,
+        |e, v| e.vignette = v,
+    ),
+    ("crs:Sharpness", |e| e.sharpness, |e, v| e.sharpness = v),
+    (
+        "crs:GrainAmount",
+        |e| e.grain_amount,
+        |e, v| e.grain_amount = v,
+    ),
+    (
+        "crs:LensManualDistortionAmount",
+        |e| e.lens_distortion,
+        |e, v| e.lens_distortion = v,
+    ),
+    (
+        "crs:DefringePurpleAmount",
+        |e| e.lens_defringe,
+        |e, v| e.lens_defringe = v,
+    ),
+    (
+        "crs:VignetteAmount",
+        |e| e.lens_vignette,
+        |e, v| e.lens_vignette = v,
+    ),
+];
+
 /// Serializes a `PhotoRecord` into a standards-aligned Adobe-compatible RDF/XMP XML packet
 /// containing `xmp:Rating`, `xmp:Label`, `dc:subject` keywords, `crs:*` Basic tags, and
 /// lossless `dk:EditSettingsJson`.
@@ -91,29 +145,9 @@ pub fn serialize_xmp_sidecar(photo: &PhotoRecord) -> Result<String, String> {
     let edits_json = serde_json::to_string(&c)
         .map_err(|e| format!("Failed to serialize EditSettings for XMP: {}", e))?;
 
-    let crs_attrs = [
-        ("crs:Contrast2012", c.contrast),
-        ("crs:Highlights2012", c.highlights),
-        ("crs:Shadows2012", c.shadows),
-        ("crs:Whites2012", c.whites),
-        ("crs:Blacks2012", c.blacks),
-        ("crs:Temperature", c.temperature),
-        ("crs:Tint", c.tint),
-        ("crs:Vibrance", c.vibrance),
-        ("crs:Saturation", c.saturation),
-        ("crs:Clarity2012", c.clarity),
-        ("crs:Dehaze", c.dehaze),
-        ("crs:PostCropVignetteAmount", c.vignette),
-        ("crs:Sharpness", c.sharpness),
-        ("crs:GrainAmount", c.grain_amount),
-        ("crs:LensManualDistortionAmount", c.lens_distortion),
-        ("crs:DefringePurpleAmount", c.lens_defringe),
-        ("crs:VignetteAmount", c.lens_vignette),
-    ];
-
     let mut crs_block = String::with_capacity(512);
-    for (k, v) in crs_attrs {
-        crs_block.push_str(&format!("\n      {}=\"{:.2}\"", k, v));
+    for &(k, get, _) in CRS_NUMERIC_FIELDS {
+        crs_block.push_str(&format!("\n      {}=\"{:.2}\"", k, get(&c)));
     }
 
     let mut subjects = String::new();
@@ -321,22 +355,36 @@ fn extract_attribute_value(xml: &str, attr_name: &str) -> Option<String> {
     None
 }
 
+fn extract_rdf_li_items(inner: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut cursor = inner;
+    while let Some(open_idx) = cursor.find("<rdf:li") {
+        let after_open = &cursor[open_idx + "<rdf:li".len()..];
+        let Some(gt_idx) = after_open.find('>') else {
+            break;
+        };
+        let rest = &after_open[gt_idx + 1..];
+        if after_open[..gt_idx].trim_end().ends_with('/') {
+            cursor = rest;
+            continue;
+        }
+        let Some(close_idx) = rest.find("</rdf:li>") else {
+            break;
+        };
+        let val = unescape_xml(&rest[..close_idx]);
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            items.push(trimmed.to_string());
+        }
+        cursor = &rest[close_idx + "</rdf:li>".len()..];
+    }
+    items
+}
+
 fn extract_dc_text(xml: &str, tag: &str) -> Option<String> {
     if let Some(inner) = extract_element_raw(xml, tag) {
-        if let Some(open_idx) = inner.find("<rdf:li") {
-            let after_open = &inner[open_idx + "<rdf:li".len()..];
-            if let Some(gt_idx) = after_open.find('>') {
-                if !after_open[..gt_idx].trim_end().ends_with('/') {
-                    let rest = &after_open[gt_idx + 1..];
-                    if let Some(close_idx) = rest.find("</rdf:li>") {
-                        let val = unescape_xml(&rest[..close_idx]);
-                        let t = val.trim();
-                        if !t.is_empty() {
-                            return Some(t.to_string());
-                        }
-                    }
-                }
-            }
+        if let Some(first) = extract_rdf_li_items(&inner).into_iter().next() {
+            return Some(first);
         }
         let plain = unescape_xml(&inner);
         let trimmed = plain.trim();
@@ -351,75 +399,32 @@ fn extract_dc_text(xml: &str, tag: &str) -> Option<String> {
 }
 
 fn extract_dc_subject_keywords(xml: &str) -> (bool, Vec<String>) {
-    let Some(subject_inner) = extract_element_raw(xml, "dc:subject") else {
-        return (false, Vec::new());
-    };
-    let mut keywords = Vec::new();
-    let mut cursor = subject_inner.as_str();
-    while let Some(open_idx) = cursor.find("<rdf:li") {
-        let after_open = &cursor[open_idx + "<rdf:li".len()..];
-        let Some(gt_idx) = after_open.find('>') else {
-            break;
-        };
-        let is_self_closing = after_open[..gt_idx].trim_end().ends_with('/');
-        let content_and_rest = &after_open[gt_idx + 1..];
-        if is_self_closing {
-            cursor = content_and_rest;
-            continue;
-        }
-        let Some(close_idx) = content_and_rest.find("</rdf:li>") else {
-            break;
-        };
-        let val = unescape_xml(&content_and_rest[..close_idx]);
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            keywords.push(trimmed.to_string());
-        }
-        cursor = &content_and_rest[close_idx + "</rdf:li>".len()..];
+    match extract_element_raw(xml, "dc:subject") {
+        Some(inner) => (true, extract_rdf_li_items(&inner)),
+        None => (false, Vec::new()),
     }
-    (true, keywords)
 }
 
 fn parse_crs_fallback_edits(xml: &str) -> Option<EditSettings> {
-    type CrsFieldSetter = fn(&mut EditSettings, f64);
     let mut edits = EditSettings::default();
     let mut found_any = false;
-    let fields: [(&str, CrsFieldSetter); 18] = [
-        ("crs:Exposure2012", |e, v| e.exposure = v),
-        ("crs:Contrast2012", |e, v| e.contrast = v),
-        ("crs:Highlights2012", |e, v| e.highlights = v),
-        ("crs:Shadows2012", |e, v| e.shadows = v),
-        ("crs:Whites2012", |e, v| e.whites = v),
-        ("crs:Blacks2012", |e, v| e.blacks = v),
-        ("crs:Temperature", |e, v| e.temperature = v),
-        ("crs:Tint", |e, v| e.tint = v),
-        ("crs:Vibrance", |e, v| e.vibrance = v),
-        ("crs:Saturation", |e, v| e.saturation = v),
-        ("crs:Clarity2012", |e, v| e.clarity = v),
-        ("crs:Dehaze", |e, v| e.dehaze = v),
-        ("crs:PostCropVignetteAmount", |e, v| e.vignette = v),
-        ("crs:Sharpness", |e, v| e.sharpness = v),
-        ("crs:GrainAmount", |e, v| e.grain_amount = v),
-        ("crs:LensManualDistortionAmount", |e, v| {
-            e.lens_distortion = v
-        }),
-        ("crs:DefringePurpleAmount", |e, v| e.lens_defringe = v),
-        ("crs:VignetteAmount", |e, v| e.lens_vignette = v),
-    ];
-
-    for (tag, setter) in fields {
+    if let Some(v) =
+        extract_tag_or_attr(xml, "crs:Exposure2012").and_then(|s| s.trim().parse::<f64>().ok())
+    {
+        edits.exposure = v;
+        found_any = true;
+    }
+    for &(tag, _, setter) in CRS_NUMERIC_FIELDS {
         if let Some(v) = extract_tag_or_attr(xml, tag).and_then(|s| s.trim().parse::<f64>().ok()) {
             setter(&mut edits, v);
             found_any = true;
         }
     }
-
     if let Some(profile) =
         extract_tag_or_attr(xml, "crs:CameraProfile").and_then(|s| CameraProfile::from_xmp_str(&s))
     {
         edits.camera_profile = profile;
         found_any = true;
     }
-
     found_any.then(|| edits.clamped())
 }

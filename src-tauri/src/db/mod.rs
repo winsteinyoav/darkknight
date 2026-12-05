@@ -297,6 +297,51 @@ impl CatalogDb {
             .map_err(|_| "Catalog database mutex poisoned".to_string())
     }
 
+    pub(super) fn with_immediate_tx<T>(
+        &self,
+        op: &str,
+        f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to begin {} transaction: {}", op, e))?;
+        let res = f(&tx)?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit {} transaction: {}", op, e))?;
+        Ok(res)
+    }
+
+    pub(super) fn delete_user_row(
+        &self,
+        table: &str,
+        entity: &str,
+        id: &str,
+    ) -> Result<bool, String> {
+        let conn = self.lock_conn()?;
+        let is_builtin: Option<i64> = conn
+            .query_row(
+                &format!("SELECT is_builtin FROM {} WHERE id = ?1", table),
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to look up {} '{}': {}", entity, id, e))?;
+        match is_builtin {
+            None => Ok(false),
+            Some(flag) if flag != 0 => Err(format!("Cannot delete built-in {}", entity)),
+            Some(_) => {
+                let deleted = conn
+                    .execute(
+                        &format!("DELETE FROM {} WHERE id = ?1 AND is_builtin = 0", table),
+                        params![id],
+                    )
+                    .map_err(|e| format!("Failed to delete {} '{}': {}", entity, id, e))?;
+                Ok(deleted > 0)
+            }
+        }
+    }
+
     pub(super) fn get_photo_with_conn(
         conn: &Connection,
         photo_id: &str,

@@ -1,8 +1,7 @@
 use rayon::prelude::*;
 
-use crate::imaging::color_math::{mix, smoothstep};
+use crate::imaging::color_math::{mix, smoothstep, PixelSample};
 
-const INV_255: f32 = 1.0 / 255.0;
 const SP5_1D: [f32; 5] = [0.606_530_66, 0.882_496_9, 1.0, 0.882_496_9, 0.606_530_66];
 
 fn star_ring_radius_px(w: usize, h: usize) -> usize {
@@ -10,9 +9,6 @@ fn star_ring_radius_px(w: usize, h: usize) -> usize {
 }
 fn chroma_guide_sigma_y(y_val: f32) -> f32 {
     0.03 + 0.085 * y_val.max(0.0).sqrt()
-}
-fn to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 fn sanitize(v: f32, fallback: f32) -> f32 {
     if v.is_finite() {
@@ -36,11 +32,12 @@ fn bilerp_coord(p: usize, scale: f32, max_i: usize) -> (usize, usize, f32) {
     let c0 = clamp_i(g.floor() as isize, max_i as isize);
     (c0, (c0 + 1).min(max_i), (g - c0 as f32).clamp(0.0, 1.0))
 }
-fn read_rgb(src: &[u8], idx: usize) -> (f32, f32, f32) {
+#[inline(always)]
+fn read_rgb<T: PixelSample>(src: &[T], idx: usize) -> (f32, f32, f32) {
     (
-        src[idx] as f32 * INV_255,
-        src[idx + 1] as f32 * INV_255,
-        src[idx + 2] as f32 * INV_255,
+        src[idx].to_unit(),
+        src[idx + 1].to_unit(),
+        src[idx + 2].to_unit(),
     )
 }
 fn validated_total(raw_len: usize, w: usize, h: usize, ch: usize) -> Option<usize> {
@@ -87,7 +84,7 @@ pub fn ycbcr_to_rgb(y: f32, cb: f32, cr: f32) -> (f32, f32, f32) {
 }
 
 /// Shared Sprint 8 parallel 5-tap cross-stencil pass preserving alpha when `ch == 4`.
-fn run_5tap_pass<F>(src: &[u8], dst: &mut [u8], dims: (usize, usize, usize), op: F)
+fn run_5tap_pass<T: PixelSample, F>(src: &[T], dst: &mut [T], dims: (usize, usize, usize), op: F)
 where
     F: Fn((f32, f32, f32), [(f32, f32, f32); 4]) -> (f32, f32, f32) + Sync,
 {
@@ -114,7 +111,8 @@ where
                     read_rgb(src, row_dn + i),
                 ];
                 let (or, og, ob) = op(read_rgb(src, row + i), nb);
-                (dst_row[i], dst_row[i + 1], dst_row[i + 2]) = (to_u8(or), to_u8(og), to_u8(ob));
+                (dst_row[i], dst_row[i + 1], dst_row[i + 2]) =
+                    (T::from_unit(or), T::from_unit(og), T::from_unit(ob));
                 if ch == 4 {
                     dst_row[i + 3] = src[row + i + 3];
                 }
@@ -123,7 +121,12 @@ where
 }
 
 /// Pass A (Sprint 8): BT.601 YCbCr 5-tap cross chrominance smoothing preserving center luminance `Y`.
-fn apply_color_nr_pass(src: &[u8], dst: &mut [u8], dims: (usize, usize, usize), nr_color: f32) {
+fn apply_color_nr_pass<T: PixelSample>(
+    src: &[T],
+    dst: &mut [T],
+    dims: (usize, usize, usize),
+    nr_color: f32,
+) {
     let blend_c = (nr_color / 100.0) * 0.85;
     run_5tap_pass(src, dst, dims, |p0, nb| {
         let (y0, cb0, cr0) = rgb_to_ycbcr(p0.0, p0.1, p0.2);
@@ -142,7 +145,12 @@ fn apply_color_nr_pass(src: &[u8], dst: &mut [u8], dims: (usize, usize, usize), 
 }
 
 /// Pass B (Sprint 8): Edge-preserving 5-tap cross Rec.709 bilateral luminance denoising.
-fn apply_luminance_nr_pass(src: &[u8], dst: &mut [u8], dims: (usize, usize, usize), nr_luma: f32) {
+fn apply_luminance_nr_pass<T: PixelSample>(
+    src: &[T],
+    dst: &mut [T],
+    dims: (usize, usize, usize),
+    nr_luma: f32,
+) {
     let (blend_l, sigma_r) = ((nr_luma / 100.0) * 0.85, 0.03 + (nr_luma / 100.0) * 0.18);
     let inv_sig2 = 1.0 / (sigma_r * sigma_r);
     let luma = |p: (f32, f32, f32)| 0.2126 * p.0 + 0.7152 * p.1 + 0.0722 * p.2;
@@ -437,11 +445,9 @@ fn apply_patch_nlm_luminance(
     y_out
 }
 
-/// Applies Sprint 8 Noise Reduction (`nr_night_mode == false`) or v0.33.0
-/// Multi-Scale Chroma Pyramid + Shadow-Adaptive Patch-NLM Night Denoise (`nr_night_mode == true`).
 #[allow(clippy::too_many_arguments)]
-pub fn apply_denoise_in_place_with_options(
-    raw: &mut [u8],
+fn apply_denoise_generic_with_options<T: PixelSample>(
+    raw: &mut [T],
     w: usize,
     h: usize,
     ch: usize,
@@ -452,7 +458,7 @@ pub fn apply_denoise_in_place_with_options(
     nr_night_mode: bool,
 ) {
     if !nr_night_mode {
-        apply_denoise_in_place(raw, w, h, ch, nr_luminance, nr_color);
+        apply_denoise_generic(raw, w, h, ch, nr_luminance, nr_color);
         return;
     }
     let Some(total) = validated_total(raw.len(), w, h, ch) else {
@@ -495,14 +501,13 @@ pub fn apply_denoise_in_place_with_options(
         for x in 0..w {
             let (p, i) = (y * w + x, x * ch);
             let (r, g, b) = ycbcr_to_rgb(y_final[p], cb_buf[p], cr_buf[p]);
-            (row[i], row[i + 1], row[i + 2]) = (to_u8(r), to_u8(g), to_u8(b));
+            (row[i], row[i + 1], row[i + 2]) = (T::from_unit(r), T::from_unit(g), T::from_unit(b));
         }
     });
 }
 
-/// Applies Sprint 8 Noise Reduction in-place via `rayon` (preserving alpha when `ch == 4`).
-pub fn apply_denoise_in_place(
-    raw: &mut [u8],
+fn apply_denoise_generic<T: PixelSample>(
+    raw: &mut [T],
     w: usize,
     h: usize,
     ch: usize,
@@ -518,7 +523,7 @@ pub fn apply_denoise_in_place(
     }
     let (buf, dims) = (&mut raw[..total], (w, h, ch));
     if c_str > 0.0 && l_str > 0.0 {
-        let mut scratch = vec![0u8; total];
+        let mut scratch = vec![T::default(); total];
         apply_color_nr_pass(buf, &mut scratch, dims, c_str);
         apply_luminance_nr_pass(&scratch, buf, dims, l_str);
     } else if c_str > 0.0 {
@@ -528,6 +533,65 @@ pub fn apply_denoise_in_place(
         let scratch = buf.to_vec();
         apply_luminance_nr_pass(&scratch, buf, dims, l_str);
     }
+}
+
+/// Applies Sprint 8 Noise Reduction (`nr_night_mode == false`) or v0.33.0
+/// Multi-Scale Chroma Pyramid + Shadow-Adaptive Patch-NLM Night Denoise (`nr_night_mode == true`).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_denoise_in_place_with_options(
+    raw: &mut [u8],
+    w: usize,
+    h: usize,
+    ch: usize,
+    nr_luminance: f32,
+    nr_color: f32,
+    nr_detail: f32,
+    nr_smoothness: f32,
+    nr_night_mode: bool,
+) {
+    apply_denoise_generic_with_options(
+        raw,
+        w,
+        h,
+        ch,
+        nr_luminance,
+        nr_color,
+        nr_detail,
+        nr_smoothness,
+        nr_night_mode,
+    );
+}
+
+/// Full-precision `f32` Noise Reduction (standard 5-tap + 2-level Night Mode pyramid) for 16-bit HDR.
+pub(crate) fn apply_denoise_f32_with_settings(
+    buf: &mut [f32],
+    w: usize,
+    h: usize,
+    e: &crate::models::EditSettings,
+) {
+    apply_denoise_generic_with_options(
+        buf,
+        w,
+        h,
+        3,
+        e.nr_luminance as f32,
+        e.nr_color as f32,
+        e.nr_detail as f32,
+        e.nr_smoothness as f32,
+        e.nr_night_mode,
+    );
+}
+
+/// Applies Sprint 8 Noise Reduction in-place via `rayon` (preserving alpha when `ch == 4`).
+pub fn apply_denoise_in_place(
+    raw: &mut [u8],
+    w: usize,
+    h: usize,
+    ch: usize,
+    nr_luminance: f32,
+    nr_color: f32,
+) {
+    apply_denoise_generic(raw, w, h, ch, nr_luminance, nr_color);
 }
 
 /// Alias matching Section 2 naming (`denoise::apply_noise_reduction`).

@@ -1,50 +1,30 @@
 import {
+  AutoStackResult,
   CollectionRecord,
   ColorLabel,
   CreateSmartCollectionInput,
   Flag,
   ImportFolderResult,
+  IptcMetadata,
   KeywordRecord,
   ListPhotosFilter,
   PhotoMetadataPatch,
   PhotoRecord,
+  ShiftCaptureTimeResult,
   SmartCollectionRecord,
+  StackOperationResult,
   SuperResolutionOptions,
   SuperResolutionResult,
 } from "../types/darkknight";
 import { SelectionModifiers } from "./selectionHelpers";
 import { hasMetadataFacetFilter } from "./catalogMetadataFacets";
 
-export interface IptcMetadataLocal {
-  title: string | null;
-  caption: string | null;
-  creator: string | null;
-  copyright: string | null;
-}
-
-export interface PhotoStackFields {
-  stackId?: string | null;
-  stackOrder?: number;
-}
-
-export type PhotoWithStack = PhotoRecord & PhotoStackFields;
-
-export interface ShiftCaptureTimeResultLocal {
-  updatedCount: number;
-  photos: PhotoRecord[];
-}
-
-export interface StackOperationResultLocal {
-  stackId: string;
-  count: number;
-  photos: PhotoRecord[];
-}
-
-export interface AutoStackResultLocal {
-  stacksCreated: number;
-  photosStacked: number;
-  photos: PhotoRecord[];
-}
+export type IptcMetadataLocal = IptcMetadata;
+export type PhotoStackFields = Pick<PhotoRecord, "stackId" | "stackOrder">;
+export type PhotoWithStack = PhotoRecord;
+export type ShiftCaptureTimeResultLocal = ShiftCaptureTimeResult;
+export type StackOperationResultLocal = StackOperationResult;
+export type AutoStackResultLocal = AutoStackResult;
 
 // --- Slice 3: Catalog State & Actions ---
 

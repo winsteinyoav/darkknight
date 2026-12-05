@@ -221,39 +221,7 @@ impl CatalogDb {
     }
 
     pub fn delete_smart_collection(&self, smart_collection_id: &str) -> Result<bool, String> {
-        let conn = self.lock_conn()?;
-        let is_builtin: Option<i64> = conn
-            .query_row(
-                "SELECT is_builtin FROM smart_collections WHERE id = ?1",
-                params![smart_collection_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| {
-                format!(
-                    "Failed to look up smart collection '{}': {}",
-                    smart_collection_id, e
-                )
-            })?;
-
-        match is_builtin {
-            None => Ok(false),
-            Some(flag) if flag != 0 => Err("Cannot delete built-in smart collection".to_string()),
-            Some(_) => {
-                let deleted = conn
-                    .execute(
-                        "DELETE FROM smart_collections WHERE id = ?1 AND is_builtin = 0",
-                        params![smart_collection_id],
-                    )
-                    .map_err(|e| {
-                        format!(
-                            "Failed to delete smart collection '{}': {}",
-                            smart_collection_id, e
-                        )
-                    })?;
-                Ok(deleted > 0)
-            }
-        }
+        self.delete_user_row("smart_collections", "smart collection", smart_collection_id)
     }
 
     pub(super) fn get_smart_collection_spec(

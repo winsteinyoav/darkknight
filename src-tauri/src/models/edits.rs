@@ -1,15 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::Lut3dSettings;
-use super::{
-    default_fifty, default_halation_threshold, default_identity_curve, default_one,
-    is_identity_curve, CurvePoint, MaskLayer, SpotRemoval, MAX_MASK_LAYERS,
-};
+use super::{is_identity_curve, CurvePoint, MaskLayer, SpotRemoval, MAX_MASK_LAYERS};
 
 #[path = "edits_defaults.rs"]
 mod defaults;
 
-pub use defaults::{default_legacy_process_version_v1, default_true};
+pub use defaults::default_legacy_process_version_v1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -120,9 +117,7 @@ pub struct EditSettings {
     // --- Sprint 3 Crop & Geometry ---
     pub crop_x: f64,
     pub crop_y: f64,
-    #[serde(default = "default_one")]
     pub crop_w: f64,
-    #[serde(default = "default_one")]
     pub crop_h: f64,
     pub straighten: f64,
     pub rotation: i32,
@@ -158,20 +153,15 @@ pub struct EditSettings {
     // --- Sprint 6 & v0.30 Optical Lens Corrections ---
     pub lens_distortion: f64,
     pub lens_distortion_k2: f64,
-    #[serde(default = "default_true")]
     pub lens_constrain_crop: bool,
     pub lens_chromatic_aberration: f64,
     pub lens_defringe: f64,
     pub lens_vignette: f64,
 
     // --- Sprint 7 Pro Darkroom Mastery ---
-    #[serde(default = "default_identity_curve")]
     pub point_curve_rgb: Vec<CurvePoint>,
-    #[serde(default = "default_identity_curve")]
     pub point_curve_red: Vec<CurvePoint>,
-    #[serde(default = "default_identity_curve")]
     pub point_curve_green: Vec<CurvePoint>,
-    #[serde(default = "default_identity_curve")]
     pub point_curve_blue: Vec<CurvePoint>,
     pub spots: Vec<SpotRemoval>,
     pub cal_shadow_tint: f64,
@@ -190,9 +180,7 @@ pub struct EditSettings {
     pub camera_profile: CameraProfile,
 
     // --- Sprint 10 Multi-Scale Night Denoise ---
-    #[serde(default = "default_fifty")]
     pub nr_detail: f64,
-    #[serde(default = "default_fifty")]
     pub nr_smoothness: f64,
     pub nr_night_mode: bool,
 
@@ -210,7 +198,6 @@ pub struct EditSettings {
     pub split_shadow_lum: f64,
     pub split_midtone_lum: f64,
     pub split_highlight_lum: f64,
-    #[serde(default = "default_fifty")]
     pub split_blending: f64,
 
     // --- Deepening Sprint D11 Band-Pass Micro-Contrast Texture (-100.0..=100.0) ---
@@ -225,9 +212,7 @@ pub struct EditSettings {
 
     // --- Deepening Sprint D18 Physical Film Halation (ARCH-074) ---
     pub halation_amount: f64,
-    #[serde(default = "default_halation_threshold")]
     pub halation_threshold: f64,
-    #[serde(default = "default_fifty")]
     pub halation_spread: f64,
 }
 

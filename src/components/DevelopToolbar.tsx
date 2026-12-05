@@ -51,231 +51,222 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
     const hasSpots = spotList.length > 0;
     const noPhotoOrCrop = !selectedPhoto || vp.cropMode;
 
+    type ToolSpec = {
+      key: string;
+      testId?: string;
+      className: string;
+      disabled: boolean;
+      onClick: () => void;
+      ariaPressed?: boolean;
+      ariaLabel: string;
+      title: string;
+      dataActive?: string;
+      dataOrientation?: string;
+      icon: React.ReactNode;
+      label: string;
+    };
+
+    const renderTool = (t: ToolSpec) => (
+      <button
+        key={t.key}
+        type="button"
+        data-testid={t.testId}
+        data-active={t.dataActive}
+        data-orientation={t.dataOrientation}
+        className={t.className}
+        disabled={t.disabled}
+        onClick={t.onClick}
+        aria-pressed={t.ariaPressed}
+        aria-label={t.ariaLabel}
+        title={t.title}
+      >
+        {t.icon}
+        <span className="toolbar-btn-label">{t.label}</span>
+      </button>
+    );
+
+    const primaryTools: ToolSpec[] = [
+      {
+        key: "wb",
+        testId: "btn-wb-eyedropper",
+        className: toolBtnClass(vp.wbPickerMode),
+        disabled: noPhotoOrCrop,
+        onClick: vp.toggleWbPickerMode,
+        ariaPressed: vp.wbPickerMode,
+        ariaLabel: "White Balance Eyedropper (W)",
+        title: "White Balance Eyedropper (W)",
+        icon: <Pipette size={13} />,
+        label: "WB (W)",
+      },
+      {
+        key: "crop",
+        testId: "btn-crop-mode",
+        className: toolBtnClass(vp.cropMode, cropActive),
+        disabled: !selectedPhoto,
+        onClick: vp.toggleCropMode,
+        ariaLabel: "Crop & Straighten Overlay (R)",
+        title: "Crop & Straighten Overlay (R)",
+        icon: <Crop size={13} />,
+        label: "Crop (R)",
+      },
+      {
+        key: "spot",
+        testId: "btn-spot-mode",
+        className: toolBtnClass(vp.spotMode, hasSpots),
+        disabled: !selectedPhoto,
+        onClick: vp.toggleSpotMode,
+        ariaLabel: hasSpots
+          ? `Retouch — Remove / Heal / Clone / Red-Eye (${spotList.length} spots)`
+          : "Retouch — Remove / Heal / Clone / Red-Eye (Q)",
+        title: "Retouch — Remove / Heal / Clone / Red-Eye (Q)",
+        icon: <Eraser size={13} />,
+        label: hasSpots ? `Retouch (${spotList.length})` : "Retouch (Q)",
+      },
+      {
+        key: "mask",
+        testId: "btn-mask-mode",
+        className: toolBtnClass(vp.maskMode, hasMasks),
+        disabled: !selectedPhoto,
+        onClick: vp.toggleMaskMode,
+        ariaLabel: hasMasks
+          ? `Toggle Masking Mode (${maskList.length} masks)`
+          : "Toggle Masking Mode (M)",
+        title: "Toggle Masking Mode (M) • Shift+M adds Radial Gradient",
+        icon: <CircleDot size={13} />,
+        label: hasMasks ? `Masks (${maskList.length})` : "Masks (M)",
+      },
+      {
+        key: "overlay",
+        testId: "btn-mask-overlay",
+        className: `dk-btn dk-btn-sm dk-btn-secondary${effectiveMaskOverlay ? " btn-mask-overlay-active" : ""}`,
+        disabled: !selectedPhoto || !activeMask || vp.cropMode,
+        onClick: vp.toggleMaskOverlay,
+        ariaPressed: effectiveMaskOverlay,
+        ariaLabel: "Toggle Ruby-Red Mask Overlay (O)",
+        title: "Toggle Ruby-Red Mask Overlay (O)",
+        icon: <Eye size={13} />,
+        label: "Overlay (O)",
+      },
+      {
+        key: "before-after",
+        testId: "btn-before-after",
+        className: toolBtnClass(vp.showBefore && !vp.cropMode),
+        disabled: noPhotoOrCrop,
+        onClick: vp.toggleShowBefore,
+        ariaLabel: "Toggle Before / After (\\)",
+        title: "Toggle Before / After (\\)",
+        icon: <Columns2 size={13} />,
+        label: "Before / After (\\)",
+      },
+      {
+        key: "split",
+        testId: "btn-split-view",
+        className: toolBtnClass(isSplit),
+        disabled: noPhotoOrCrop,
+        onClick: vp.toggleSplitView,
+        ariaLabel: "Toggle Split-Screen Before / After (Y)",
+        title: "Toggle Split-Screen Before / After (Y)",
+        icon: <SplitSquareHorizontal size={13} />,
+        label: "Split (Y)",
+      },
+      ...(isSplit
+        ? [
+            {
+              key: "split-orient",
+              testId: "btn-split-orientation",
+              dataOrientation: vp.splitOrientation,
+              className: `dk-btn dk-btn-sm split-orientation-btn ${
+                vp.splitOrientation === "horizontal" ? "dk-btn-primary" : "dk-btn-secondary"
+              }`,
+              disabled: noPhotoOrCrop,
+              onClick: vp.toggleSplitOrientation,
+              ariaPressed: vp.splitOrientation === "horizontal",
+              ariaLabel:
+                vp.splitOrientation === "vertical"
+                  ? "Switch to Horizontal (Top/Bottom) Split"
+                  : "Switch to Vertical (Left/Right) Split",
+              title:
+                vp.splitOrientation === "vertical"
+                  ? "Split: Vertical (Left/Right) — Click for Horizontal (Top/Bottom)"
+                  : "Split: Horizontal (Top/Bottom) — Click for Vertical (Left/Right)",
+              icon:
+                vp.splitOrientation === "vertical" ? (
+                  <SplitSquareHorizontal size={13} />
+                ) : (
+                  <SplitSquareVertical size={13} />
+                ),
+              label: vp.splitOrientation === "vertical" ? "L/R" : "T/B",
+            },
+          ]
+        : []),
+      {
+        key: "clipping",
+        testId: "btn-toggle-clipping",
+        className: `dk-btn dk-btn-sm dk-btn-secondary${showClipping ? " btn-clipping-active" : ""}`,
+        disabled: !selectedPhoto,
+        onClick: vp.toggleClippingOverlays,
+        ariaPressed: showClipping,
+        ariaLabel: "Toggle Highlight & Shadow Clipping Warning (J)",
+        title:
+          "Toggle Highlight & Shadow Clipping Warning (J) • Hold Alt + drag Tone sliders for threshold mask",
+        icon: <AlertTriangle size={13} />,
+        label: "Clipping (J)",
+      },
+      {
+        key: "proof",
+        testId: "btn-soft-proof",
+        dataActive: vp.softProofMode ? "true" : "false",
+        className: `dk-btn dk-btn-sm dk-btn-secondary${vp.softProofMode ? " btn-soft-proof-active" : ""}`,
+        disabled: noPhotoOrCrop,
+        onClick: vp.toggleSoftProofMode,
+        ariaPressed: vp.softProofMode,
+        ariaLabel: "Toggle Soft-Proofing Print-CMYK Gamut Warning (Shift+S)",
+        title: "Toggle Soft-Proofing Print-CMYK Gamut Warning (Shift+S)",
+        icon: <Printer size={13} />,
+        label: "Proof (Shift+S)",
+      },
+      {
+        key: "ref",
+        testId: "btn-reference-view",
+        className: toolBtnClass(showReferenceSplit),
+        disabled: noPhotoOrCrop,
+        onClick: vp.toggleReferenceView,
+        ariaPressed: showReferenceSplit,
+        ariaLabel: "Toggle Side-by-Side Reference View (Shift+R)",
+        title: "Toggle Side-by-Side Reference View (Shift+R)",
+        icon: <PanelLeft size={13} />,
+        label: "Ref (Shift+R)",
+      },
+    ];
+
     return (
       <div className="stage-bottom-toolbar">
-        <button
-          type="button"
-          data-testid="btn-wb-eyedropper"
-          className={toolBtnClass(vp.wbPickerMode)}
-          disabled={noPhotoOrCrop}
-          onClick={vp.toggleWbPickerMode}
-          aria-pressed={vp.wbPickerMode}
-          aria-label="White Balance Eyedropper (W)"
-          title="White Balance Eyedropper (W)"
-        >
-          <Pipette size={13} />
-          <span className="toolbar-btn-label">WB (W)</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-crop-mode"
-          className={toolBtnClass(vp.cropMode, cropActive)}
-          disabled={!selectedPhoto}
-          onClick={vp.toggleCropMode}
-          aria-label="Crop & Straighten Overlay (R)"
-          title="Crop & Straighten Overlay (R)"
-        >
-          <Crop size={13} />
-          <span className="toolbar-btn-label">Crop (R)</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-spot-mode"
-          className={toolBtnClass(vp.spotMode, hasSpots)}
-          disabled={!selectedPhoto}
-          onClick={vp.toggleSpotMode}
-          aria-label={
-            hasSpots
-              ? `Retouch — Remove / Heal / Clone / Red-Eye (${spotList.length} spots)`
-              : "Retouch — Remove / Heal / Clone / Red-Eye (Q)"
-          }
-          title="Retouch — Remove / Heal / Clone / Red-Eye (Q)"
-        >
-          <Eraser size={13} />
-          <span className="toolbar-btn-label">
-            {hasSpots ? `Retouch (${spotList.length})` : "Retouch (Q)"}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-mask-mode"
-          className={toolBtnClass(vp.maskMode, hasMasks)}
-          disabled={!selectedPhoto}
-          onClick={vp.toggleMaskMode}
-          aria-label={
-            hasMasks
-              ? `Toggle Masking Mode (${maskList.length} masks)`
-              : "Toggle Masking Mode (M)"
-          }
-          title="Toggle Masking Mode (M) • Shift+M adds Radial Gradient"
-        >
-          <CircleDot size={13} />
-          <span className="toolbar-btn-label">
-            {hasMasks ? `Masks (${maskList.length})` : "Masks (M)"}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-mask-overlay"
-          className={`dk-btn dk-btn-sm ${
-            effectiveMaskOverlay
-              ? "dk-btn-secondary btn-mask-overlay-active"
-              : "dk-btn-secondary"
-          }`}
-          disabled={!selectedPhoto || !activeMask || vp.cropMode}
-          onClick={vp.toggleMaskOverlay}
-          aria-pressed={effectiveMaskOverlay}
-          aria-label="Toggle Ruby-Red Mask Overlay (O)"
-          title="Toggle Ruby-Red Mask Overlay (O)"
-        >
-          <Eye size={13} />
-          <span className="toolbar-btn-label">Overlay (O)</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-before-after"
-          className={toolBtnClass(vp.showBefore && !vp.cropMode)}
-          disabled={noPhotoOrCrop}
-          onClick={vp.toggleShowBefore}
-          aria-label="Toggle Before / After (\)"
-          title="Toggle Before / After (\)"
-        >
-          <Columns2 size={13} />
-          <span className="toolbar-btn-label">Before / After (\)</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-split-view"
-          className={toolBtnClass(isSplit)}
-          disabled={noPhotoOrCrop}
-          onClick={vp.toggleSplitView}
-          aria-label="Toggle Split-Screen Before / After (Y)"
-          title="Toggle Split-Screen Before / After (Y)"
-        >
-          <SplitSquareHorizontal size={13} />
-          <span className="toolbar-btn-label">Split (Y)</span>
-        </button>
-
-        {isSplit && (
-          <button
-            type="button"
-            data-testid="btn-split-orientation"
-            data-orientation={vp.splitOrientation}
-            className={`dk-btn dk-btn-sm split-orientation-btn ${
-              vp.splitOrientation === "horizontal"
-                ? "dk-btn-primary"
-                : "dk-btn-secondary"
-            }`}
-            disabled={noPhotoOrCrop}
-            onClick={vp.toggleSplitOrientation}
-            aria-pressed={vp.splitOrientation === "horizontal"}
-            aria-label={
-              vp.splitOrientation === "vertical"
-                ? "Switch to Horizontal (Top/Bottom) Split"
-                : "Switch to Vertical (Left/Right) Split"
-            }
-            title={
-              vp.splitOrientation === "vertical"
-                ? "Split: Vertical (Left/Right) — Click for Horizontal (Top/Bottom)"
-                : "Split: Horizontal (Top/Bottom) — Click for Vertical (Left/Right)"
-            }
-          >
-            {vp.splitOrientation === "vertical" ? (
-              <SplitSquareHorizontal size={13} />
-            ) : (
-              <SplitSquareVertical size={13} />
-            )}
-            <span className="toolbar-btn-label">
-              {vp.splitOrientation === "vertical" ? "L/R" : "T/B"}
-            </span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          data-testid="btn-toggle-clipping"
-          className={`dk-btn dk-btn-sm ${
-            showClipping
-              ? "dk-btn-secondary btn-clipping-active"
-              : "dk-btn-secondary"
-          }`}
-          disabled={!selectedPhoto}
-          onClick={vp.toggleClippingOverlays}
-          aria-pressed={showClipping}
-          aria-label="Toggle Highlight & Shadow Clipping Warning (J)"
-          title="Toggle Highlight & Shadow Clipping Warning (J) • Hold Alt + drag Tone sliders for threshold mask"
-        >
-          <AlertTriangle size={13} />
-          <span className="toolbar-btn-label">Clipping (J)</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-soft-proof"
-          data-active={vp.softProofMode ? "true" : "false"}
-          className={`dk-btn dk-btn-sm ${
-            vp.softProofMode
-              ? "dk-btn-secondary btn-soft-proof-active"
-              : "dk-btn-secondary"
-          }`}
-          disabled={noPhotoOrCrop}
-          onClick={vp.toggleSoftProofMode}
-          aria-pressed={vp.softProofMode}
-          aria-label="Toggle Soft-Proofing Print-CMYK Gamut Warning (Shift+S)"
-          title="Toggle Soft-Proofing Print-CMYK Gamut Warning (Shift+S)"
-        >
-          <Printer size={13} />
-          <span className="toolbar-btn-label">Proof (Shift+S)</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="btn-reference-view"
-          className={toolBtnClass(showReferenceSplit)}
-          disabled={noPhotoOrCrop}
-          onClick={vp.toggleReferenceView}
-          aria-pressed={showReferenceSplit}
-          aria-label="Toggle Side-by-Side Reference View (Shift+R)"
-          title="Toggle Side-by-Side Reference View (Shift+R)"
-        >
-          <PanelLeft size={13} />
-          <span className="toolbar-btn-label">Ref (Shift+R)</span>
-        </button>
-
+        {primaryTools.map(renderTool)}
         <div className="toolbar-divider" />
-
-        <button
-          type="button"
-          data-testid="btn-open-enhance"
-          className="dk-btn dk-btn-sm dk-btn-secondary btn-enhance-accent"
-          disabled={!selectedPhoto}
-          onClick={openEnhanceModal}
-          aria-label="Enhance & Super Resolution 2× / 4× (Ctrl/Cmd+Shift+I)"
-          title="Enhance & Super Resolution 2× / 4× (Ctrl/Cmd+Shift+I)"
-        >
-          <Sparkles size={13} />
-          <span className="toolbar-btn-label">Enhance</span>
-        </button>
+        {renderTool({
+          key: "enhance",
+          testId: "btn-open-enhance",
+          className: "dk-btn dk-btn-sm dk-btn-secondary btn-enhance-accent",
+          disabled: !selectedPhoto,
+          onClick: openEnhanceModal,
+          ariaLabel: "Enhance & Super Resolution 2× / 4× (Ctrl/Cmd+Shift+I)",
+          title: "Enhance & Super Resolution 2× / 4× (Ctrl/Cmd+Shift+I)",
+          icon: <Sparkles size={13} />,
+          label: "Enhance",
+        })}
 
         <div className="toolbar-group">
-          <button
-            type="button"
-            data-testid="btn-zoom-toggle"
-            className={toolBtnClass(isZoomed)}
-            disabled={noPhotoOrCrop}
-            onClick={vp.toggleZoomFit100}
-            aria-label={isZoomed ? "Zoom to Fit (Z)" : "Zoom to 100% (Z)"}
-            title="Toggle Zoom Fit / 100% (Z)"
-          >
-            {isZoomed ? <ZoomOut size={13} /> : <ZoomIn size={13} />}
-            <span className="toolbar-btn-label">{isZoomed ? "Fit" : "1:1"}</span>
-          </button>
+          {renderTool({
+            key: "zoom",
+            testId: "btn-zoom-toggle",
+            className: toolBtnClass(isZoomed),
+            disabled: noPhotoOrCrop,
+            onClick: vp.toggleZoomFit100,
+            ariaLabel: isZoomed ? "Zoom to Fit (Z)" : "Zoom to 100% (Z)",
+            title: "Toggle Zoom Fit / 100% (Z)",
+            icon: isZoomed ? <ZoomOut size={13} /> : <ZoomIn size={13} />,
+            label: isZoomed ? "Fit" : "1:1",
+          })}
 
           <select
             data-testid="zoom-select"
@@ -301,29 +292,26 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
           </select>
         </div>
 
-        <button
-          type="button"
-          className="dk-btn dk-btn-sm dk-btn-ghost"
-          disabled={!selectedPhoto || !edited}
-          onClick={() => void resetAllEdits()}
-          aria-label="Reset all adjustments"
-          title="Reset all adjustments"
-        >
-          <RotateCcw size={13} />
-          <span className="toolbar-btn-label">Reset</span>
-        </button>
-
-        <button
-          type="button"
-          className="dk-btn dk-btn-sm dk-btn-ghost"
-          disabled={!selectedPhoto}
-          onClick={openExportModal}
-          aria-label="Export edited photo (Ctrl/Cmd+Shift+E)"
-          title="Export edited photo (Ctrl/Cmd+Shift+E)"
-        >
-          <Download size={13} />
-          <span className="toolbar-btn-label">Export...</span>
-        </button>
+        {renderTool({
+          key: "reset",
+          className: "dk-btn dk-btn-sm dk-btn-ghost",
+          disabled: !selectedPhoto || !edited,
+          onClick: () => void resetAllEdits(),
+          ariaLabel: "Reset all adjustments",
+          title: "Reset all adjustments",
+          icon: <RotateCcw size={13} />,
+          label: "Reset",
+        })}
+        {renderTool({
+          key: "export",
+          className: "dk-btn dk-btn-sm dk-btn-ghost",
+          disabled: !selectedPhoto,
+          onClick: openExportModal,
+          ariaLabel: "Export edited photo (Ctrl/Cmd+Shift+E)",
+          title: "Export edited photo (Ctrl/Cmd+Shift+E)",
+          icon: <Download size={13} />,
+          label: "Export...",
+        })}
 
         <div className="toolbar-spacer" />
 

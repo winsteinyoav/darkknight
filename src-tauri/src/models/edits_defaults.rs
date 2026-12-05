@@ -16,10 +16,6 @@ pub fn default_legacy_process_version_v1() -> u8 {
     1
 }
 
-pub fn default_true() -> bool {
-    true
-}
-
 impl HslBandValues {
     pub fn clamped(&self) -> Self {
         Self {
@@ -30,7 +26,7 @@ impl HslBandValues {
     }
 
     pub fn is_identity(&self) -> bool {
-        self.h == 0.0 && self.s == 0.0 && self.l == 0.0
+        *self == Self::default()
     }
 }
 
@@ -49,14 +45,7 @@ impl HslAdjustments {
     }
 
     pub fn is_identity(&self) -> bool {
-        self.red.is_identity()
-            && self.orange.is_identity()
-            && self.yellow.is_identity()
-            && self.green.is_identity()
-            && self.aqua.is_identity()
-            && self.blue.is_identity()
-            && self.purple.is_identity()
-            && self.magenta.is_identity()
+        *self == Self::default()
     }
 }
 
@@ -75,14 +64,7 @@ impl BwMixAdjustments {
     }
 
     pub fn is_identity(&self) -> bool {
-        self.red == 0.0
-            && self.orange == 0.0
-            && self.yellow == 0.0
-            && self.green == 0.0
-            && self.aqua == 0.0
-            && self.blue == 0.0
-            && self.purple == 0.0
-            && self.magenta == 0.0
+        *self == Self::default()
     }
 }
 

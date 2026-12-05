@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
-  Archive, CheckCircle2, Download, FileCode2, ShieldAlert, Upload, X,
+  Archive, CheckCircle2, Download, FileCode2, ShieldAlert, Upload,
 } from "lucide-react";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { INITIAL_FILTERS } from "../store/storeTypes";
+import { ModalShell } from "./ModalShell";
 
 type StatusTone = "idle" | "success" | "error" | "info";
 interface ModalStatus { tone: StatusTone; text: string; }
@@ -51,15 +52,6 @@ export const CatalogBackupModal: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const closeModal = useCallback(() => setCatalogBackupModalOpen(false), [setCatalogBackupModalOpen]);
-
-  useEffect(() => {
-    if (!catalogBackupModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); closeModal(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [catalogBackupModalOpen, closeModal]);
 
   const xmpTargetIds = useMemo(
     () => (selectedPhotoIds.length >= 2 ? selectedPhotoIds : allPhotos.map((p) => p.id)),
@@ -180,30 +172,22 @@ export const CatalogBackupModal: React.FC = () => {
       : `all ${allPhotos.length} catalog photo${allPhotos.length === 1 ? "" : "s"}`;
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="catalog-backup-modal-title"
-      onClick={(e) => { if (e.target === e.currentTarget && !isBusy) closeModal(); }}
+    <ModalShell
+      open={catalogBackupModalOpen}
+      onClose={closeModal}
+      busy={isBusy}
+      cardClassName="modal-card modal-card-backup"
+      cardTestId="catalog-backup-modal"
+      titleId="catalog-backup-modal-title"
+      title={
+        <>
+          <Archive size={16} />
+          <span>Catalog Backup &amp; XMP Sidecars</span>
+        </>
+      }
+      closeTestId="btn-close-catalog-backup"
+      closeAriaLabel="Close catalog backup modal"
     >
-      <div className="modal-card modal-card-backup" data-testid="catalog-backup-modal">
-        <div className="modal-header">
-          <h2 id="catalog-backup-modal-title" className="modal-title">
-            <Archive size={16} />
-            <span>Catalog Backup &amp; XMP Sidecars</span>
-          </h2>
-          <button
-            type="button"
-            data-testid="btn-close-catalog-backup"
-            className="modal-close-btn"
-            onClick={closeModal}
-            disabled={isBusy}
-            aria-label="Close catalog backup modal"
-          >
-            <X size={16} />
-          </button>
-        </div>
 
         <div className="modal-body">
           {status.text && (
@@ -312,7 +296,6 @@ export const CatalogBackupModal: React.FC = () => {
             Done
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

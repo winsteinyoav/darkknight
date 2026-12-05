@@ -1,12 +1,6 @@
 use rayon::prelude::*;
 
-const INV_255: f32 = 1.0 / 255.0;
 const INV_9: f32 = 1.0 / 9.0;
-
-#[inline]
-fn to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
-}
 
 /// Resolution-normalized Dark Channel Prior (DCP) spatial stencil radius (`ARCH-050`):
 /// `rad = clamp(round(0.004 * max(w, h)), 2, 10)`.
@@ -58,27 +52,31 @@ fn soft_dark_channel_9(taps: [f32; 9]) -> f32 {
     min_m + (mean_m - min_m) * 0.35
 }
 
-#[inline]
-fn tap_min_u8(src: &[u8], off: usize) -> f32 {
-    src[off].min(src[off + 1]).min(src[off + 2]) as f32 * INV_255
-}
+use crate::imaging::color_math::PixelSample;
 
 #[inline]
-fn tap_min_f32(src: &[f32], off: usize) -> f32 {
-    src[off].min(src[off + 1]).min(src[off + 2])
+fn tap_min<T: PixelSample>(src: &[T], off: usize) -> f32 {
+    src[off]
+        .to_unit()
+        .min(src[off + 1].to_unit())
+        .min(src[off + 2].to_unit())
 }
 
-/// Applies 9-tap Spatial Dark Channel Prior Atmospheric Dehaze in-place on an interleaved
-/// 8-bit RGB/RGBA buffer (`ch == 3` or `ch == 4`), preserving alpha unchanged.
-pub fn apply_dcp_dehaze_u8(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, dehaze: f32) {
-    if w == 0 || h == 0 || ch < 3 || dehaze == 0.0 || raw.len() < w * h * ch {
+fn apply_dcp_dehaze_generic<T: PixelSample>(
+    buf: &mut Vec<T>,
+    w: usize,
+    h: usize,
+    ch: usize,
+    dehaze: f32,
+) {
+    if w == 0 || h == 0 || ch < 3 || dehaze == 0.0 || buf.len() < w * h * ch {
         return;
     }
     let stride = w * ch;
     let rad = dcp_dehaze_radius_px(w, h);
     let (w_max, h_max) = (w - 1, h - 1);
-    let src: &[u8] = raw;
-    let mut dst = vec![0u8; raw.len()];
+    let src: &[T] = buf;
+    let mut dst = vec![T::default(); buf.len()];
 
     dst.par_chunks_mut(stride)
         .enumerate()
@@ -91,80 +89,43 @@ pub fn apply_dcp_dehaze_u8(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, deh
                 let il = x.saturating_sub(rad) * ch;
                 let ir = (x + rad).min(w_max) * ch;
                 let j_dark = soft_dark_channel_9([
-                    tap_min_u8(src, row + i),
-                    tap_min_u8(src, row + il),
-                    tap_min_u8(src, row + ir),
-                    tap_min_u8(src, row_up + i),
-                    tap_min_u8(src, row_dn + i),
-                    tap_min_u8(src, row_up + il),
-                    tap_min_u8(src, row_up + ir),
-                    tap_min_u8(src, row_dn + il),
-                    tap_min_u8(src, row_dn + ir),
+                    tap_min(src, row + i),
+                    tap_min(src, row + il),
+                    tap_min(src, row + ir),
+                    tap_min(src, row_up + i),
+                    tap_min(src, row_dn + i),
+                    tap_min(src, row_up + il),
+                    tap_min(src, row_up + ir),
+                    tap_min(src, row_dn + il),
+                    tap_min(src, row_dn + ir),
                 ]);
                 let (r, g, b) = apply_dcp_dehaze_px(
-                    src[row + i] as f32 * INV_255,
-                    src[row + i + 1] as f32 * INV_255,
-                    src[row + i + 2] as f32 * INV_255,
+                    src[row + i].to_unit(),
+                    src[row + i + 1].to_unit(),
+                    src[row + i + 2].to_unit(),
                     j_dark,
                     dehaze,
                 );
-                dst_row[i] = to_u8(r);
-                dst_row[i + 1] = to_u8(g);
-                dst_row[i + 2] = to_u8(b);
+                dst_row[i] = T::from_unit(r);
+                dst_row[i + 1] = T::from_unit(g);
+                dst_row[i + 2] = T::from_unit(b);
                 if ch == 4 {
                     dst_row[i + 3] = src[row + i + 3];
                 }
             }
         });
 
-    *raw = dst;
+    *buf = dst;
+}
+
+/// Applies 9-tap Spatial Dark Channel Prior Atmospheric Dehaze in-place on an interleaved
+/// 8-bit RGB/RGBA buffer (`ch == 3` or `ch == 4`), preserving alpha unchanged.
+pub fn apply_dcp_dehaze_u8(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, dehaze: f32) {
+    apply_dcp_dehaze_generic(raw, w, h, ch, dehaze);
 }
 
 /// Applies 9-tap Spatial Dark Channel Prior Atmospheric Dehaze in-place on a packed
 /// normalized RGB `f32` buffer (`ch == 3`, 16-bit HDR pipeline).
 pub fn apply_dcp_dehaze_f32(buf: &mut Vec<f32>, w: usize, h: usize, dehaze: f32) {
-    if w == 0 || h == 0 || dehaze == 0.0 || buf.len() < w * h * 3 {
-        return;
-    }
-    let stride = w * 3;
-    let rad = dcp_dehaze_radius_px(w, h);
-    let (w_max, h_max) = (w - 1, h - 1);
-    let src: &[f32] = buf;
-    let mut dst = vec![0.0_f32; buf.len()];
-
-    dst.par_chunks_mut(stride)
-        .enumerate()
-        .for_each(|(y, dst_row)| {
-            let row = y * stride;
-            let row_up = y.saturating_sub(rad) * stride;
-            let row_dn = (y + rad).min(h_max) * stride;
-            for x in 0..w {
-                let i = x * 3;
-                let il = x.saturating_sub(rad) * 3;
-                let ir = (x + rad).min(w_max) * 3;
-                let j_dark = soft_dark_channel_9([
-                    tap_min_f32(src, row + i),
-                    tap_min_f32(src, row + il),
-                    tap_min_f32(src, row + ir),
-                    tap_min_f32(src, row_up + i),
-                    tap_min_f32(src, row_dn + i),
-                    tap_min_f32(src, row_up + il),
-                    tap_min_f32(src, row_up + ir),
-                    tap_min_f32(src, row_dn + il),
-                    tap_min_f32(src, row_dn + ir),
-                ]);
-                let (r, g, b) = apply_dcp_dehaze_px(
-                    src[row + i],
-                    src[row + i + 1],
-                    src[row + i + 2],
-                    j_dark,
-                    dehaze,
-                );
-                dst_row[i] = r;
-                dst_row[i + 1] = g;
-                dst_row[i + 2] = b;
-            }
-        });
-
-    *buf = dst;
+    apply_dcp_dehaze_generic(buf, w, h, 3, dehaze);
 }

@@ -2,10 +2,10 @@ use image::{DynamicImage, ImageBuffer, Rgb};
 use rayon::prelude::*;
 
 use crate::imaging::color_math::{
-    apply_color_stages_clamped, apply_tone_curve_channel, mix, SplitTonePrecomp, CURVE_LUT_LEN,
+    apply_color_stages_clamped, apply_tone_curve_channel, SplitTonePrecomp, CURVE_LUT_LEN,
 };
 use crate::imaging::dehaze_dcp;
-use crate::imaging::denoise::{denoise_radius_px, rgb_to_ycbcr, ycbcr_to_rgb};
+use crate::imaging::denoise::apply_denoise_f32_with_settings;
 use crate::imaging::geometry::{apply_geometry_owned, perspective_rgb16};
 use crate::imaging::halation;
 use crate::imaging::lens_hdr;
@@ -95,77 +95,8 @@ fn has_rgb16_pixel_stages(e: &EditSettings, include_lens: bool) -> bool {
         || e.has_active_masks()
 }
 
-fn run_5tap_f32<F>(buf: &mut Vec<f32>, w: usize, h: usize, rad: usize, op: F)
-where
-    F: Fn([f32; 3], [[f32; 3]; 4]) -> (f32, f32, f32) + Sync,
-{
-    let (stride, w_max, h_max, src) = (w * 3, w - 1, h - 1, buf.as_slice());
-    let px = |o: usize| [src[o], src[o + 1], src[o + 2]];
-    let mut dst = vec![0.0_f32; buf.len()];
-    dst.par_chunks_mut(stride).enumerate().for_each(|(y, out)| {
-        let (row, r_u, r_d) = (
-            y * stride,
-            y.saturating_sub(rad) * stride,
-            (y + rad).min(h_max) * stride,
-        );
-        for x in 0..w {
-            let (i, il, ir) = (x * 3, x.saturating_sub(rad) * 3, (x + rad).min(w_max) * 3);
-            let nb = [px(row + il), px(row + ir), px(r_u + i), px(r_d + i)];
-            let (r, g, b) = op(px(row + i), nb);
-            (out[i], out[i + 1], out[i + 2]) = (r, g, b);
-        }
-    });
-    *buf = dst;
-}
-
-/// Full-precision `f32` Noise Reduction stage for 16-bit HDR exports (zero 8-bit truncation).
-fn apply_denoise_f32(buf: &mut Vec<f32>, w: usize, h: usize, e: &EditSettings) {
-    let (c_str, l_str) = (
-        (e.nr_color as f32).clamp(0.0, 100.0),
-        (e.nr_luminance as f32).clamp(0.0, 100.0),
-    );
-    if w == 0 || h == 0 || (c_str <= 0.0 && l_str <= 0.0) {
-        return;
-    }
-    if e.nr_night_mode {
-        lens_hdr::apply_night_denoise_f32(buf, w, h, e);
-        return;
-    }
-    let rad = denoise_radius_px(w, h);
-    if c_str > 0.0 {
-        let blend = (c_str / 100.0) * 0.85;
-        run_5tap_f32(buf, w, h, rad, |p0, nb| {
-            let (y0, cb0, cr0) = rgb_to_ycbcr(p0[0], p0[1], p0[2]);
-            let (mut scb, mut scr) = (cb0, cr0);
-            for q in nb {
-                let (_, cb, cr) = rgb_to_ycbcr(q[0], q[1], q[2]);
-                scb += cb;
-                scr += cr;
-            }
-            ycbcr_to_rgb(y0, mix(cb0, 0.2 * scb, blend), mix(cr0, 0.2 * scr, blend))
-        });
-    }
-    if l_str > 0.0 {
-        let sigma = 0.03 + (l_str / 100.0) * 0.18;
-        let (blend, inv_sig2) = ((l_str / 100.0) * 0.85, 1.0 / (sigma * sigma).max(1e-5));
-        let luma = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
-        run_5tap_f32(buf, w, h, rad, |p0, nb| {
-            let (lum0, mut sw, mut sr, mut sg, mut sb) = (luma(p0), 1.0_f32, p0[0], p0[1], p0[2]);
-            for q in nb {
-                let wq = (-(luma(q) - lum0).powi(2) * inv_sig2).exp();
-                sw += wq;
-                sr += wq * q[0];
-                sg += wq * q[1];
-                sb += wq * q[2];
-            }
-            let inv_w = 1.0 / sw.max(1e-6);
-            (
-                mix(p0[0], sr * inv_w, blend).clamp(0.0, 1.0),
-                mix(p0[1], sg * inv_w, blend).clamp(0.0, 1.0),
-                mix(p0[2], sb * inv_w, blend).clamp(0.0, 1.0),
-            )
-        });
-    }
+fn apply_denoise_f32(buf: &mut [f32], w: usize, h: usize, e: &EditSettings) {
+    apply_denoise_f32_with_settings(buf, w, h, e);
 }
 
 /// True full-precision `f32 -> u16` non-destructive pipeline for 16-bit TIFF export (`ARCH-026`).

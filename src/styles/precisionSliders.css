@@ -38,11 +38,6 @@
   line-height: 16px;
 }
 
-.precision-slider-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .precision-slider-track-wrap { position: relative; }
 .precision-slider-origin-tick { left: var(--slider-origin, 50%); }
 .precision-slider-range { position: relative; z-index: 3; }
@@ -93,11 +88,6 @@
 .panel-bypass-switch:disabled {
   opacity: 0.35;
   cursor: not-allowed;
-}
-
-.panel-bypass-switch:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .panel-bypass-track {

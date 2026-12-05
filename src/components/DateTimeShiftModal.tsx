@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowRight, CalendarClock, Clock, X } from "lucide-react";
+import { ArrowRight, CalendarClock, Clock } from "lucide-react";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
+import { ModalShell } from "./ModalShell";
 
 type ShiftMode = "relative" | "exact";
 type RelativeParts = { days: string; hours: string; minutes: string; seconds: string };
@@ -73,15 +74,6 @@ export const DateTimeShiftModal: React.FC = () => {
     setExactDatetime(toDatetimeLocalValue(heroBaseMs));
   }, [dateShiftModalOpen, heroBaseMs]);
 
-  useEffect(() => {
-    if (!dateShiftModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isApplying) { e.preventDefault(); closeDateShiftModal(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dateShiftModalOpen, isApplying, closeDateShiftModal]);
-
   const offsetSeconds = useMemo(() => {
     if (mode === "relative") {
       return (
@@ -113,35 +105,27 @@ export const DateTimeShiftModal: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget && !isApplying) closeDateShiftModal(); }}>
-      <div
-        className="modal-card modal-card-date-shift"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="date-shift-modal-title"
-        data-testid="date-shift-modal"
-      >
-        <div className="modal-header">
-          <div className="export-header-title-row">
-            <h2 id="date-shift-modal-title" className="modal-title">
-              <CalendarClock size={16} />
-              <span>Edit Capture Time</span>
-            </h2>
-            <span className={`export-count-badge tabular-nums ${isBatch ? "is-batch" : ""}`}>
-              {isBatch ? `${targetPhotos.length} selected photos` : "1 photo"}
-            </span>
-          </div>
-          <button
-            type="button"
-            data-testid="btn-close-date-shift"
-            className="modal-close-btn"
-            onClick={closeDateShiftModal}
-            disabled={isApplying}
-            aria-label="Close Edit Capture Time modal"
-          >
-            <X size={16} />
-          </button>
-        </div>
+    <ModalShell
+      open={dateShiftModalOpen}
+      onClose={closeDateShiftModal}
+      busy={isApplying}
+      cardClassName="modal-card modal-card-date-shift"
+      cardTestId="date-shift-modal"
+      titleId="date-shift-modal-title"
+      title={
+        <>
+          <CalendarClock size={16} />
+          <span>Edit Capture Time</span>
+        </>
+      }
+      headerExtra={
+        <span className={`export-count-badge tabular-nums ${isBatch ? "is-batch" : ""}`}>
+          {isBatch ? `${targetPhotos.length} selected photos` : "1 photo"}
+        </span>
+      }
+      closeTestId="btn-close-date-shift"
+      closeAriaLabel="Close Edit Capture Time modal"
+    >
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="modal-body date-shift-body">
@@ -252,7 +236,6 @@ export const DateTimeShiftModal: React.FC = () => {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

@@ -158,87 +158,60 @@ export interface StoredListLoadResult<T> {
   shouldPersist: boolean;
 }
 
-export function loadStoredUserPresets(
-  storage: Storage
-): StoredListLoadResult<PresetRecord> {
-  const presetRead = safeReadJson<unknown[]>(
-    storage,
-    STORAGE_PRESETS_KEY,
-    isUnknownArray,
-    [],
-    { quarantineOnCorrupt: true }
-  );
-  if (!presetRead.found) {
-    return { items: null, shouldPersist: false };
-  }
-  const valid: PresetRecord[] = [];
+function loadStoredList<T>(
+  storage: Storage,
+  key: string,
+  parseItem: (item: unknown) => T | null
+): StoredListLoadResult<T> {
+  const read = safeReadJson<unknown[]>(storage, key, isUnknownArray, [], {
+    quarantineOnCorrupt: true,
+  });
+  if (!read.found) return { items: null, shouldPersist: false };
+  const valid: T[] = [];
   let dropped = 0;
-  for (const item of presetRead.value) {
-    if (
-      isValidPresetRecord(item) &&
-      !item.isBuiltin &&
-      !BUILTIN_PRESET_IDS.has(item.id)
-    ) {
-      valid.push(clonePreset(item));
-    } else {
-      dropped++;
-    }
-  }
-  return { items: valid, shouldPersist: dropped > 0 };
-}
-
-export function loadStoredSnapshots(
-  storage: Storage
-): StoredListLoadResult<SnapshotRecord> {
-  const snapRead = safeReadJson<unknown[]>(
-    storage,
-    STORAGE_SNAPSHOTS_KEY,
-    isUnknownArray,
-    [],
-    { quarantineOnCorrupt: true }
-  );
-  if (!snapRead.found) {
-    return { items: null, shouldPersist: false };
-  }
-  const valid: SnapshotRecord[] = [];
-  let dropped = 0;
-  for (const item of snapRead.value) {
-    if (isValidSnapshotRecord(item)) valid.push(cloneSnapshot(item));
+  for (const item of read.value) {
+    const parsed = parseItem(item);
+    if (parsed !== null) valid.push(parsed);
     else dropped++;
   }
   return { items: valid, shouldPersist: dropped > 0 };
 }
 
+export function loadStoredUserPresets(
+  storage: Storage
+): StoredListLoadResult<PresetRecord> {
+  return loadStoredList(storage, STORAGE_PRESETS_KEY, (item) =>
+    isValidPresetRecord(item) &&
+    !item.isBuiltin &&
+    !BUILTIN_PRESET_IDS.has(item.id)
+      ? clonePreset(item)
+      : null
+  );
+}
+
+export function loadStoredSnapshots(
+  storage: Storage
+): StoredListLoadResult<SnapshotRecord> {
+  return loadStoredList(storage, STORAGE_SNAPSHOTS_KEY, (item) =>
+    isValidSnapshotRecord(item) ? cloneSnapshot(item) : null
+  );
+}
+
 export function loadStoredCollections(
   storage: Storage
 ): StoredListLoadResult<StoredCollectionRecord> {
-  const colRead = safeReadJson<unknown[]>(
-    storage,
-    STORAGE_COLLECTIONS_KEY,
-    isUnknownArray,
-    [],
-    { quarantineOnCorrupt: true }
+  return loadStoredList(storage, STORAGE_COLLECTIONS_KEY, (item) =>
+    isValidStoredCollection(item)
+      ? {
+          id: item.id,
+          name: item.name,
+          createdAt:
+            typeof item.createdAt === "string"
+              ? item.createdAt
+              : new Date().toISOString(),
+        }
+      : null
   );
-  if (!colRead.found) {
-    return { items: null, shouldPersist: false };
-  }
-  const valid: StoredCollectionRecord[] = [];
-  let dropped = 0;
-  for (const item of colRead.value) {
-    if (isValidStoredCollection(item)) {
-      valid.push({
-        id: item.id,
-        name: item.name,
-        createdAt:
-          typeof item.createdAt === "string"
-            ? item.createdAt
-            : new Date().toISOString(),
-      });
-    } else {
-      dropped++;
-    }
-  }
-  return { items: valid, shouldPersist: dropped > 0 };
 }
 
 export function loadStoredCollectionPhotos(
@@ -266,39 +239,22 @@ export function loadStoredCollectionPhotos(
 export function loadStoredSmartCollections(
   storage: Storage
 ): StoredListLoadResult<SmartCollectionRecord> {
-  const smartRead = safeReadJson<unknown[]>(
-    storage,
-    STORAGE_SMART_COLLECTIONS_KEY,
-    isUnknownArray,
-    [],
-    { quarantineOnCorrupt: true }
+  return loadStoredList(storage, STORAGE_SMART_COLLECTIONS_KEY, (item) =>
+    isValidSmartCollectionRecord(item) &&
+    !item.isBuiltin &&
+    !BUILTIN_SMART_COLLECTION_IDS.has(item.id)
+      ? {
+          ...item,
+          isBuiltin: false,
+          photoCount: 0,
+          rules: item.rules.map((r) => ({ ...r })),
+          createdAt:
+            typeof item.createdAt === "string"
+              ? item.createdAt
+              : new Date().toISOString(),
+        }
+      : null
   );
-  if (!smartRead.found) {
-    return { items: null, shouldPersist: false };
-  }
-  const valid: SmartCollectionRecord[] = [];
-  let dropped = 0;
-  for (const item of smartRead.value) {
-    if (
-      isValidSmartCollectionRecord(item) &&
-      !item.isBuiltin &&
-      !BUILTIN_SMART_COLLECTION_IDS.has(item.id)
-    ) {
-      valid.push({
-        ...item,
-        isBuiltin: false,
-        photoCount: 0,
-        rules: item.rules.map((r) => ({ ...r })),
-        createdAt:
-          typeof item.createdAt === "string"
-            ? item.createdAt
-            : new Date().toISOString(),
-      });
-    } else {
-      dropped++;
-    }
-  }
-  return { items: valid, shouldPersist: dropped > 0 };
 }
 
 export function loadStoredXmpCache(
@@ -323,30 +279,13 @@ export function loadStoredXmpCache(
 export function loadStoredExportPresets(
   storage: Storage
 ): StoredListLoadResult<ExportPresetRecord> {
-  const exportPresetRead = safeReadJson<unknown[]>(
-    storage,
-    STORAGE_EXPORT_PRESETS_KEY,
-    isUnknownArray,
-    [],
-    { quarantineOnCorrupt: true }
+  return loadStoredList(storage, STORAGE_EXPORT_PRESETS_KEY, (item) =>
+    isValidExportPresetRecord(item) &&
+    !item.isBuiltin &&
+    !BUILT_IN_EXPORT_PRESET_IDS.has(item.id)
+      ? cloneExportPreset({ ...item, isBuiltin: false })
+      : null
   );
-  if (!exportPresetRead.found) {
-    return { items: null, shouldPersist: false };
-  }
-  const valid: ExportPresetRecord[] = [];
-  let dropped = 0;
-  for (const item of exportPresetRead.value) {
-    if (
-      isValidExportPresetRecord(item) &&
-      !item.isBuiltin &&
-      !BUILT_IN_EXPORT_PRESET_IDS.has(item.id)
-    ) {
-      valid.push(cloneExportPreset({ ...item, isBuiltin: false }));
-    } else {
-      dropped++;
-    }
-  }
-  return { items: valid, shouldPersist: dropped > 0 };
 }
 
 export function isStorageAlreadySeeded(storage: Storage | null): boolean {

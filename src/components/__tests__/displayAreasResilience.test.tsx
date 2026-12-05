@@ -22,7 +22,7 @@ import {
   type CatalogScanReportLocal,
   DuplicateReviewModal,
 } from "../DuplicateReviewModal";
-import { ExportModal } from "../ExportModal";
+import { BatchExportModal } from "../BatchExportModal";
 import { ExportFormatSection } from "../ExportFormatSection";
 import { LibraryLoupe } from "../LibraryLoupe";
 import { CompareView } from "../CompareView";
@@ -275,7 +275,13 @@ describe("Display Areas Resilience — Test 3: Full Image Display-Area Matrix", 
     });
 
     const MatrixHarness: React.FC = () => {
-      const { openExportModal, openContactSheetModal, openDuplicateModal } = useUi();
+      const {
+        exportModalOpen,
+        closeExportModal,
+        openExportModal,
+        openContactSheetModal,
+        openDuplicateModal,
+      } = useUi();
       const { photos, enterSurveyView, selectPhoto } = useCatalog();
       const initializedRef = useRef(false);
       useEffect(() => {
@@ -309,7 +315,11 @@ describe("Display Areas Resilience — Test 3: Full Image Display-Area Matrix", 
           <Filmstrip />
           <NavigatorPanel />
           <SurveyView />
-          <ExportModal />
+          <BatchExportModal
+            isOpen={exportModalOpen}
+            photos={[target]}
+            onClose={closeExportModal}
+          />
           <ContactSheetModal />
           <DuplicateReviewModal />
         </div>

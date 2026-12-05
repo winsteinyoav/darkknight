@@ -1,3 +1,23 @@
+#[cfg(feature = "desktop")]
+macro_rules! tauri_blocking_commands {
+    ($(
+        $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty, $label:expr => |$svc:ident| $body:expr;
+    )*) => {
+        $(
+            #[tauri::command]
+            pub async fn $name(
+                state: tauri::State<'_, crate::commands::AppState>,
+                $($arg: $ty),*
+            ) -> Result<$ret, String> {
+                crate::commands::run_blocking(state, $label, move |$svc| $body).await
+            }
+        )*
+    };
+}
+
+#[cfg(feature = "desktop")]
+pub(super) use tauri_blocking_commands;
+
 pub mod catalog;
 pub mod cloud;
 pub mod develop;

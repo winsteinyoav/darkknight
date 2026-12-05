@@ -81,6 +81,29 @@ function readInitialPanelsState(): PanelsLayoutState {
   };
 }
 
+type ModalKey =
+  | "export"
+  | "copySettings"
+  | "shortcuts"
+  | "smartCollection"
+  | "enhance"
+  | "catalogBackup"
+  | "duplicate"
+  | "contactSheet"
+  | "dateShift";
+
+const INITIAL_MODALS: Record<ModalKey, boolean> = {
+  export: false,
+  copySettings: false,
+  shortcuts: false,
+  smartCollection: false,
+  enhance: false,
+  catalogBackup: false,
+  duplicate: false,
+  contactSheet: false,
+  dateShift: false,
+};
+
 export interface StoreInternals {
   backend: BackendService;
   cache: MediaCache;
@@ -90,9 +113,6 @@ export interface StoreInternals {
   setExportModalOpenRaw: React.Dispatch<React.SetStateAction<boolean>>;
   setRemoveModalPhotoIdRaw: React.Dispatch<React.SetStateAction<string | null>>;
   setCopySettingsModalOpenRaw: React.Dispatch<React.SetStateAction<boolean>>;
-  setCopySettingsModalModeRaw: React.Dispatch<
-    React.SetStateAction<CopySettingsModalMode>
-  >;
   setSmartCollectionModalOpenRaw: React.Dispatch<React.SetStateAction<boolean>>;
   setEnhanceModalOpenRaw: React.Dispatch<React.SetStateAction<boolean>>;
   removeModalPhotoIdRef: React.MutableRefObject<string | null>;
@@ -183,22 +203,21 @@ export const UiProvider: React.FC<UiProviderProps> = ({
   const panelsStateRef = useRef<PanelsLayoutState>(panelsState);
   panelsStateRef.current = panelsState;
 
-  const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [removeModalPhotoId, setRemoveModalPhotoId] = useState<string | null>(
-    null
-  );
-  const [copySettingsModalOpen, setCopySettingsModalOpen] = useState(false);
+  const [modals, setModals] = useState<Record<ModalKey, boolean>>(INITIAL_MODALS);
+  const [removeModalPhotoId, setRemoveModalPhotoId] = useState<string | null>(null);
   const [copySettingsModalMode, setCopySettingsModalMode] =
     useState<CopySettingsModalMode>("copy");
-  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
-  const [smartCollectionModalOpen, setSmartCollectionModalOpen] =
-    useState(false);
-  const [enhanceModalOpen, setEnhanceModalOpen] = useState(false);
-  const [catalogBackupModalOpen, setCatalogBackupModalOpen] = useState(false);
-  const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
-  const [contactSheetModalOpen, setContactSheetModalOpen] = useState(false);
-  const [dateShiftModalOpen, setDateShiftModalOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const setModal = useCallback(
+    (key: ModalKey, next: React.SetStateAction<boolean>) => {
+      setModals((prev) => {
+        const val = typeof next === "function" ? next(prev[key]) : next;
+        return prev[key] === val ? prev : { ...prev, [key]: val };
+      });
+    },
+    []
+  );
 
   const bridgeRef = useRef<StoreBridge>(createNoopBridge());
   const removeModalPhotoIdRef = useRef<string | null>(removeModalPhotoId);
@@ -276,14 +295,6 @@ export const UiProvider: React.FC<UiProviderProps> = ({
     setLibraryViewState(view);
   }, []);
 
-  const toggleAutoAdvance = useCallback(() => {
-    setAutoAdvanceState((prev) => !prev);
-  }, []);
-
-  const setAutoAdvance = useCallback((enabled: boolean) => {
-    setAutoAdvanceState(Boolean(enabled));
-  }, []);
-
   const updatePanelsState = useCallback(
     (updater: (prev: PanelsLayoutState) => PanelsLayoutState) => {
       const next = updater(panelsStateRef.current);
@@ -294,172 +305,105 @@ export const UiProvider: React.FC<UiProviderProps> = ({
     []
   );
 
-  const toggleLeftPanel = useCallback(() => {
-    updatePanelsState((prev) =>
-      prev.soloStageMode
-        ? {
-            leftPanelCollapsed: false,
-            rightPanelCollapsed: true,
-            soloStageMode: false,
-          }
-        : {
-            ...prev,
-            leftPanelCollapsed: !prev.leftPanelCollapsed,
-          }
-    );
-  }, [updatePanelsState]);
-
-  const toggleRightPanel = useCallback(() => {
-    updatePanelsState((prev) =>
-      prev.soloStageMode
-        ? {
-            leftPanelCollapsed: true,
-            rightPanelCollapsed: false,
-            soloStageMode: false,
-          }
-        : {
-            ...prev,
-            rightPanelCollapsed: !prev.rightPanelCollapsed,
-          }
-    );
-  }, [updatePanelsState]);
-
-  const toggleBothPanels = useCallback(() => {
-    updatePanelsState((prev) => {
-      if (
-        prev.soloStageMode ||
-        (prev.leftPanelCollapsed && prev.rightPanelCollapsed)
-      ) {
-        return {
-          leftPanelCollapsed: false,
-          rightPanelCollapsed: false,
-          soloStageMode: false,
-        };
-      }
-      return {
-        leftPanelCollapsed: true,
-        rightPanelCollapsed: true,
-        soloStageMode: false,
-      };
-    });
-  }, [updatePanelsState]);
-
-  const toggleSoloStage = useCallback(() => {
-    updatePanelsState((prev) =>
-      prev.soloStageMode
-        ? {
-            leftPanelCollapsed: false,
-            rightPanelCollapsed: false,
-            soloStageMode: false,
-          }
-        : {
-            leftPanelCollapsed: true,
-            rightPanelCollapsed: true,
-            soloStageMode: true,
-          }
-    );
-  }, [updatePanelsState]);
-
-  const cycleLightsOut = useCallback((direction: 1 | -1 = 1) => {
-    setLightsOutMode((prev) => {
-      const idx = LIGHTS_OUT_SEQUENCE.indexOf(prev);
-      const nextIdx = (idx + direction + LIGHTS_OUT_SEQUENCE.length) % LIGHTS_OUT_SEQUENCE.length;
-      return LIGHTS_OUT_SEQUENCE[nextIdx];
-    });
-  }, []);
-
-  const resetLightsOut = useCallback(() => {
-    setLightsOutMode("normal");
-  }, []);
-
-  const openExportModal = useCallback(() => {
-    const selectedId = bridgeRef.current.getSelectedPhotoId();
-    if (!selectedId) return;
-    void bridgeRef.current.flushPendingEdits(selectedId);
-    setExportModalOpen(true);
-  }, []);
-
-  const closeExportModal = useCallback(() => {
-    setExportModalOpen(false);
-  }, []);
-
-  const requestRemovePhoto = useCallback((photoId: string) => {
-    setRemoveModalPhotoId(photoId);
-  }, []);
-
-  const cancelRemovePhoto = useCallback(() => {
-    setRemoveModalPhotoId(null);
-  }, []);
-
-  const openCopySettingsModal = useCallback(() => {
-    if (!bridgeRef.current.getSelectedPhotoId()) return;
-    bridgeRef.current.commitPendingSliderHistory();
-    setCopySettingsModalMode("copy");
-    setCopySettingsModalOpen(true);
-  }, []);
-
-  const openSyncSettingsModal = useCallback(() => {
-    const selectedId = bridgeRef.current.getSelectedPhotoId();
-    if (!selectedId) return;
-    const selectedIds = bridgeRef.current.getSelectedPhotoIds();
-    const uniqueSelected = new Set(selectedIds);
-    uniqueSelected.add(selectedId);
-    if (uniqueSelected.size < 2) {
-      showToast(
-        "Select 2 or more photos to Sync Settings",
-        "Use Shift+Click or Ctrl/Cmd+Click in Grid or Filmstrip",
-        "info"
-      );
-      return;
-    }
-    bridgeRef.current.commitPendingSliderHistory();
-    setCopySettingsModalMode("sync");
-    setCopySettingsModalOpen(true);
-  }, [showToast]);
-
-  const closeCopySettingsModal = useCallback(() => {
-    setCopySettingsModalOpen(false);
-  }, []);
-
-  const openShortcutsModal = useCallback(() => setShortcutsModalOpen(true), []);
-  const closeShortcutsModal = useCallback(() => setShortcutsModalOpen(false), []);
-  const toggleShortcutsModal = useCallback(
-    () => setShortcutsModalOpen((prev) => !prev),
-    []
+  const actions = useMemo(
+    () => ({
+      setThumbSize,
+      setGridColumnCount,
+      toggleAutoAdvance: () => setAutoAdvanceState((prev) => !prev),
+      setAutoAdvance: (enabled: boolean) => setAutoAdvanceState(Boolean(enabled)),
+      toggleLeftPanel: () =>
+        updatePanelsState((prev) =>
+          prev.soloStageMode
+            ? { leftPanelCollapsed: false, rightPanelCollapsed: true, soloStageMode: false }
+            : { ...prev, leftPanelCollapsed: !prev.leftPanelCollapsed }
+        ),
+      toggleRightPanel: () =>
+        updatePanelsState((prev) =>
+          prev.soloStageMode
+            ? { leftPanelCollapsed: true, rightPanelCollapsed: false, soloStageMode: false }
+            : { ...prev, rightPanelCollapsed: !prev.rightPanelCollapsed }
+        ),
+      toggleBothPanels: () =>
+        updatePanelsState((prev) =>
+          prev.soloStageMode || (prev.leftPanelCollapsed && prev.rightPanelCollapsed)
+            ? { leftPanelCollapsed: false, rightPanelCollapsed: false, soloStageMode: false }
+            : { leftPanelCollapsed: true, rightPanelCollapsed: true, soloStageMode: false }
+        ),
+      toggleSoloStage: () =>
+        updatePanelsState((prev) =>
+          prev.soloStageMode
+            ? { leftPanelCollapsed: false, rightPanelCollapsed: false, soloStageMode: false }
+            : { leftPanelCollapsed: true, rightPanelCollapsed: true, soloStageMode: true }
+        ),
+      cycleLightsOut: (direction: 1 | -1 = 1) =>
+        setLightsOutMode((prev) => {
+          const idx = LIGHTS_OUT_SEQUENCE.indexOf(prev);
+          return LIGHTS_OUT_SEQUENCE[
+            (idx + direction + LIGHTS_OUT_SEQUENCE.length) % LIGHTS_OUT_SEQUENCE.length
+          ];
+        }),
+      resetLightsOut: () => setLightsOutMode("normal"),
+      openExportModal: () => {
+        const selectedId = bridgeRef.current.getSelectedPhotoId();
+        if (!selectedId) return;
+        void bridgeRef.current.flushPendingEdits(selectedId);
+        setModal("export", true);
+      },
+      closeExportModal: () => setModal("export", false),
+      requestRemovePhoto: (photoId: string) => setRemoveModalPhotoId(photoId),
+      cancelRemovePhoto: () => setRemoveModalPhotoId(null),
+      openCopySettingsModal: () => {
+        if (!bridgeRef.current.getSelectedPhotoId()) return;
+        bridgeRef.current.commitPendingSliderHistory();
+        setCopySettingsModalMode("copy");
+        setModal("copySettings", true);
+      },
+      openSyncSettingsModal: () => {
+        const selectedId = bridgeRef.current.getSelectedPhotoId();
+        if (!selectedId) return;
+        const uniqueSelected = new Set(bridgeRef.current.getSelectedPhotoIds());
+        uniqueSelected.add(selectedId);
+        if (uniqueSelected.size < 2) {
+          showToast(
+            "Select 2 or more photos to Sync Settings",
+            "Use Shift+Click or Ctrl/Cmd+Click in Grid or Filmstrip",
+            "info"
+          );
+          return;
+        }
+        bridgeRef.current.commitPendingSliderHistory();
+        setCopySettingsModalMode("sync");
+        setModal("copySettings", true);
+      },
+      closeCopySettingsModal: () => setModal("copySettings", false),
+      openShortcutsModal: () => setModal("shortcuts", true),
+      closeShortcutsModal: () => setModal("shortcuts", false),
+      toggleShortcutsModal: () => setModal("shortcuts", (prev) => !prev),
+      openSmartCollectionModal: () => setModal("smartCollection", true),
+      closeSmartCollectionModal: () => setModal("smartCollection", false),
+      openEnhanceModal: () => {
+        const selectedId = bridgeRef.current.getSelectedPhotoId();
+        if (!selectedId) return;
+        void bridgeRef.current.flushPendingEdits(selectedId);
+        setModal("enhance", true);
+      },
+      closeEnhanceModal: () => setModal("enhance", false),
+      setCatalogBackupModalOpen: (next: boolean) => setModal("catalogBackup", next),
+      openDuplicateModal: () => setModal("duplicate", true),
+      closeDuplicateModal: () => setModal("duplicate", false),
+      openContactSheetModal: () => {
+        void bridgeRef.current.flushPendingEdits();
+        setModal("contactSheet", true);
+      },
+      closeContactSheetModal: () => setModal("contactSheet", false),
+      openDateShiftModal: () => {
+        if (!bridgeRef.current.getSelectedPhotoId()) return;
+        setModal("dateShift", true);
+      },
+      closeDateShiftModal: () => setModal("dateShift", false),
+    }),
+    [setModal, showToast, updatePanelsState]
   );
-
-  const openSmartCollectionModal = useCallback(
-    () => setSmartCollectionModalOpen(true),
-    []
-  );
-  const closeSmartCollectionModal = useCallback(
-    () => setSmartCollectionModalOpen(false),
-    []
-  );
-
-  const openEnhanceModal = useCallback(() => {
-    const selectedId = bridgeRef.current.getSelectedPhotoId();
-    if (!selectedId) return;
-    void bridgeRef.current.flushPendingEdits(selectedId);
-    setEnhanceModalOpen(true);
-  }, []);
-
-  const closeEnhanceModal = useCallback(() => {
-    setEnhanceModalOpen(false);
-  }, []);
-
-  const openDuplicateModal = useCallback(() => setDuplicateModalOpen(true), []);
-  const closeDuplicateModal = useCallback(() => setDuplicateModalOpen(false), []);
-  const openContactSheetModal = useCallback(() => {
-    void bridgeRef.current.flushPendingEdits();
-    setContactSheetModalOpen(true);
-  }, []);
-  const closeContactSheetModal = useCallback(() => setContactSheetModalOpen(false), []);
-  const openDateShiftModal = useCallback(() => {
-    if (!bridgeRef.current.getSelectedPhotoId()) return;
-    setDateShiftModalOpen(true);
-  }, []);
-  const closeDateShiftModal = useCallback(() => setDateShiftModalOpen(false), []);
 
   const internals = useMemo<StoreInternals>(
     () => ({
@@ -468,17 +412,16 @@ export const UiProvider: React.FC<UiProviderProps> = ({
       bridgeRef,
       setActiveModuleRaw: setActiveModuleState,
       setLibraryViewRaw: setLibraryViewState,
-      setExportModalOpenRaw: setExportModalOpen,
+      setExportModalOpenRaw: (next) => setModal("export", next),
       setRemoveModalPhotoIdRaw: setRemoveModalPhotoId,
-      setCopySettingsModalOpenRaw: setCopySettingsModalOpen,
-      setCopySettingsModalModeRaw: setCopySettingsModalMode,
-      setSmartCollectionModalOpenRaw: setSmartCollectionModalOpen,
-      setEnhanceModalOpenRaw: setEnhanceModalOpen,
+      setCopySettingsModalOpenRaw: (next) => setModal("copySettings", next),
+      setSmartCollectionModalOpenRaw: (next) => setModal("smartCollection", next),
+      setEnhanceModalOpenRaw: (next) => setModal("enhance", next),
       removeModalPhotoIdRef,
       showToast,
       dismissToast,
     }),
-    [backend, cache, showToast, dismissToast]
+    [backend, cache, setModal, showToast, dismissToast]
   );
 
   const value = useMemo<UiContextValue>(
@@ -493,68 +436,29 @@ export const UiProvider: React.FC<UiProviderProps> = ({
       rightPanelCollapsed: panelsState.rightPanelCollapsed,
       soloStageMode: panelsState.soloStageMode,
       lightsOutMode,
-      exportModalOpen,
+      exportModalOpen: modals.export,
       removeModalPhotoId,
-      copySettingsModalOpen,
+      copySettingsModalOpen: modals.copySettings,
       copySettingsModalMode,
-      shortcutsModalOpen,
-      smartCollectionModalOpen,
-      enhanceModalOpen,
-      catalogBackupModalOpen,
-      duplicateModalOpen,
-      contactSheetModalOpen,
-      dateShiftModalOpen,
+      shortcutsModalOpen: modals.shortcuts,
+      smartCollectionModalOpen: modals.smartCollection,
+      enhanceModalOpen: modals.enhance,
+      catalogBackupModalOpen: modals.catalogBackup,
+      duplicateModalOpen: modals.duplicate,
+      contactSheetModalOpen: modals.contactSheet,
+      dateShiftModalOpen: modals.dateShift,
       toast,
       setActiveModule,
       setLibraryView,
-      setThumbSize,
-      setGridColumnCount,
-      toggleAutoAdvance,
-      setAutoAdvance,
-      toggleLeftPanel,
-      toggleRightPanel,
-      toggleBothPanels,
-      toggleSoloStage,
-      cycleLightsOut,
-      resetLightsOut,
-      openExportModal,
-      closeExportModal,
-      requestRemovePhoto,
-      cancelRemovePhoto,
-      openCopySettingsModal,
-      openSyncSettingsModal,
-      closeCopySettingsModal,
-      openShortcutsModal,
-      closeShortcutsModal,
-      toggleShortcutsModal,
-      openSmartCollectionModal,
-      closeSmartCollectionModal,
-      openEnhanceModal,
-      closeEnhanceModal,
-      setCatalogBackupModalOpen,
-      openDuplicateModal,
-      closeDuplicateModal,
-      openContactSheetModal,
-      closeContactSheetModal,
-      openDateShiftModal,
-      closeDateShiftModal,
       dismissToast,
       showToast,
+      ...actions,
     }),
     [
       isDesktop, activeModule, libraryView, thumbSize, gridColumnCount, autoAdvance,
       panelsState.leftPanelCollapsed, panelsState.rightPanelCollapsed, panelsState.soloStageMode,
-      lightsOutMode, exportModalOpen, removeModalPhotoId, copySettingsModalOpen,
-      copySettingsModalMode, shortcutsModalOpen, smartCollectionModalOpen, enhanceModalOpen,
-      catalogBackupModalOpen, duplicateModalOpen, contactSheetModalOpen, dateShiftModalOpen,
-      toast, setActiveModule, setLibraryView, toggleAutoAdvance, setAutoAdvance,
-      toggleLeftPanel, toggleRightPanel, toggleBothPanels, toggleSoloStage,
-      cycleLightsOut, resetLightsOut, openExportModal, closeExportModal,
-      requestRemovePhoto, cancelRemovePhoto, openCopySettingsModal, openSyncSettingsModal,
-      closeCopySettingsModal, openShortcutsModal, closeShortcutsModal, toggleShortcutsModal,
-      openSmartCollectionModal, closeSmartCollectionModal, openEnhanceModal, closeEnhanceModal,
-      openDuplicateModal, closeDuplicateModal, openContactSheetModal, closeContactSheetModal,
-      openDateShiftModal, closeDateShiftModal, dismissToast, showToast,
+      lightsOutMode, modals, removeModalPhotoId, copySettingsModalMode, toast,
+      setActiveModule, setLibraryView, dismissToast, showToast, actions,
     ]
   );
 

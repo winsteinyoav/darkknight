@@ -18,6 +18,7 @@ import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
 import { GooglePhotosSetupTab } from "./GooglePhotosSetupTab";
+import { ModalShell } from "./ModalShell";
 
 const DEFAULT_SETTINGS: CloudVaultSettings = {
   vaultFolder: null,
@@ -91,21 +92,6 @@ export const GooglePhotosPublishModal: React.FC = () => {
     setAlbumTitle(cloudSettings.defaultAlbumTitle ?? "");
     setWriteXmp(cloudSettings.autoWriteXmpOnPublish);
   }, [publishModalOpen, cloudSettings]);
-
-  // Escape closes cleanly without leaking into underlying workspace shortcuts
-  useEffect(() => {
-    if (!publishModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        if (!busy) closePublishModal();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [publishModalOpen, busy, closePublishModal]);
 
   const selectedTargets = useMemo(() => {
     if (selectedPhotoIds.length > 1) {
@@ -323,19 +309,15 @@ export const GooglePhotosPublishModal: React.FC = () => {
       : "";
 
   return (
-    <div
-      className="modal-backdrop"
-      data-testid="google-photos-publish-modal"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) closePublishModal();
-      }}
-    >
-      <div
-        className="dk-gp-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Google Photos Publish and Drive Vault"
-      >
+    <ModalShell
+      open={publishModalOpen}
+      onClose={closePublishModal}
+      busy={busy}
+      captureEscape
+      backdropTestId="google-photos-publish-modal"
+      cardClassName="dk-gp-modal"
+      ariaLabel="Google Photos Publish and Drive Vault"
+      customHeader={
         <header className="dk-gp-header">
           <div className="dk-gp-header-title">
             <CloudUpload size={17} />
@@ -356,6 +338,8 @@ export const GooglePhotosPublishModal: React.FC = () => {
             <X size={16} />
           </button>
         </header>
+      }
+    >
 
         <div className="dk-gp-tabs" role="tablist">
           <button
@@ -608,7 +592,6 @@ export const GooglePhotosPublishModal: React.FC = () => {
             )}
           </div>
         </footer>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

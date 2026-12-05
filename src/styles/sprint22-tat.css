@@ -51,11 +51,6 @@
   box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.35);
 }
 
-.tat-toggle-btn:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
-}
-
 .tat-toggle-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;

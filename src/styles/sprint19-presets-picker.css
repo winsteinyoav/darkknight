@@ -57,11 +57,6 @@
   box-shadow: 0 0 0 1px rgba(76, 139, 245, 0.35);
 }
 
-.mask-color-picker-btn:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
-}
-
 .mask-color-picker-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -133,11 +128,6 @@
   color: var(--text-primary, #e0e0e0);
 }
 
-.preset-search-clear:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
-}
-
 /* --- Collapsible Preset Category Headers --- */
 
 .preset-category-header {
@@ -162,11 +152,6 @@
 .preset-category-header:hover {
   background: rgba(255, 255, 255, 0.04);
   color: var(--text-primary, #e0e0e0);
-}
-
-.preset-category-header:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
 }
 
 .preset-category-title {
@@ -219,9 +204,4 @@
 
 .preset-favorite-btn.is-favorited {
   color: #e6b83a;
-}
-
-.preset-favorite-btn:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
 }

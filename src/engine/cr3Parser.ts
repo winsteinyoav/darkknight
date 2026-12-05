@@ -143,17 +143,19 @@ function tiffTypeSize(type: number): number {
   return 0;
 }
 
+type TiffTagVisitor = (
+  tag: number,
+  readStr: () => string,
+  readInt: () => number | null,
+  readRat: () => [number, number] | null
+) => void;
+
 function parseTiffIfd(
   bytes: Uint8Array,
   view: DataView,
   start: number,
   end: number,
-  onTag: (
-    tag: number,
-    readStr: () => string,
-    readInt: () => number | null,
-    readRat: () => [number, number] | null
-  ) => void
+  onTag: TiffTagVisitor
 ): void {
   if (end - start < 10) return;
   const b0 = bytes[start];
@@ -163,7 +165,19 @@ function parseTiffIfd(
 
   const ifdPos = start + view.getUint32(start + 4, le);
   if (ifdPos < start + 8 || ifdPos + 2 > end) return;
+  parseTiffIfdAt(bytes, view, start, end, ifdPos, le, onTag, true);
+}
 
+function parseTiffIfdAt(
+  bytes: Uint8Array,
+  view: DataView,
+  start: number,
+  end: number,
+  ifdPos: number,
+  le: boolean,
+  onTag: TiffTagVisitor,
+  recurseExif: boolean
+): void {
   const entryCount = view.getUint16(ifdPos, le);
   for (let i = 0; i < entryCount; i++) {
     const entryPos = ifdPos + 2 + i * 12;
@@ -177,6 +191,15 @@ function parseTiffIfd(
     const valPos =
       totalBytes <= 4 ? entryPos + 8 : start + view.getUint32(entryPos + 8, le);
     if (valPos < start || valPos + totalBytes > end) continue;
+
+    if (recurseExif && tag === 0x8769 && (type === 3 || type === 4)) {
+      const subIfdOff = type === 3 ? view.getUint16(valPos, le) : view.getUint32(valPos, le);
+      const subPos = start + subIfdOff;
+      if (subPos >= start + 8 && subPos + 2 <= end && subPos !== ifdPos) {
+        parseTiffIfdAt(bytes, view, start, end, subPos, le, onTag, false);
+      }
+      continue;
+    }
 
     const readStr = () => readAscii(bytes, valPos, totalBytes).trim();
     const readInt = (): number | null => {
@@ -309,16 +332,15 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
 
   const parseMetaChildren = (start: number, end: number) => {
     walkBoxes(bytes, view, start, end, (child) => {
-      if (child.type === "CMT1") {
-        parseTiffIfd(bytes, view, child.payloadStart, child.end, (tag, str, int) => {
+      if (child.type === "CMT1" || child.type === "CMT2") {
+        parseTiffIfd(bytes, view, child.payloadStart, child.end, (tag, str, int, rat) => {
           if (tag === 0x010f) result.exif.cameraMake = str() || null;
           else if (tag === 0x0110) result.exif.cameraModel = str() || null;
-          else if (tag === 0x0112) result.orientation = int() ?? 1;
-          else if (tag === 0x0132) fallbackDate = formatExifDate(str());
-        });
-      } else if (child.type === "CMT2") {
-        parseTiffIfd(bytes, view, child.payloadStart, child.end, (tag, str, int, rat) => {
-          if (tag === 0x829a) {
+          else if (tag === 0x0112) {
+            const o = int();
+            if (o !== null && o >= 1 && o <= 8) result.orientation = o;
+          } else if (tag === 0x0132) fallbackDate = formatExifDate(str());
+          else if (tag === 0x829a) {
             const r = rat();
             if (r) result.exif.shutterSpeed = formatShutterSpeed(r[0], r[1]);
           } else if (tag === 0x829d) {

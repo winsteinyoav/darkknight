@@ -180,11 +180,3 @@
   flex-direction: column;
   gap: 5px;
 }
-
-.metadata-facets-toggle-btn:focus-visible,
-.metadata-facet-item:focus-visible,
-.metadata-facet-col-clear:focus-visible,
-.export-color-space-field .export-preset-select:focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--accent, #4c8bf5);
-  outline-offset: 1px;
-}
