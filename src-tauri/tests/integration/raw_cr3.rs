@@ -1566,3 +1566,101 @@ fn test_v040_worldwide_raw_o1_embedded_preview_and_exif_orientation_fast_path() 
         assert_eq!(supported_format_for_path(p), Some(expected));
     }
 }
+
+#[test]
+fn test_desktop_jpeg_exif_orientation_and_cr3_portrait_thumbnail_orientation() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Synthetic 64x32 JPEG with EXIF Orientation=6 (Rotate 90° CW -> upright 32x64)
+    let raw_img = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(64, 32, |x, y| {
+        image::Rgb([x as u8 * 3, y as u8 * 6, 128])
+    }));
+    let mut jpg_bytes = Vec::new();
+    raw_img
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpg_bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    // Inject minimal APP1 Exif\0\0 TIFF IFD0 with Orientation = 6 (Rotate90)
+    let mut app1: Vec<u8> = Vec::new();
+    app1.extend_from_slice(b"Exif\0\0II");
+    app1.extend_from_slice(&42u16.to_le_bytes());
+    app1.extend_from_slice(&8u32.to_le_bytes());
+    app1.extend_from_slice(&1u16.to_le_bytes()); // 1 IFD entry
+    app1.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+    app1.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+    app1.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+    app1.extend_from_slice(&6u16.to_le_bytes()); // value = 6
+    app1.extend_from_slice(&0u16.to_le_bytes());
+    app1.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+    let seg_len = (app1.len() + 2) as u16;
+    let mut oriented_jpg = Vec::with_capacity(jpg_bytes.len() + app1.len() + 4);
+    oriented_jpg.extend_from_slice(&jpg_bytes[0..2]); // SOI
+    oriented_jpg.extend_from_slice(&[0xFF, 0xE1]);
+    oriented_jpg.extend_from_slice(&seg_len.to_be_bytes());
+    oriented_jpg.extend_from_slice(&app1);
+    oriented_jpg.extend_from_slice(&jpg_bytes[2..]);
+
+    let jpg_path = tmp.path().join("portrait_exif6.jpg");
+    fs::write(&jpg_path, &oriented_jpg).unwrap();
+
+    let dims = darkknight_lib::imaging::read_image_dimensions(&jpg_path).unwrap();
+    assert_eq!(
+        dims,
+        (32, 64),
+        "read_image_dimensions must return upright (32, 64) for EXIF orientation 6"
+    );
+
+    let decoded = darkknight_lib::imaging::open_dynamic_image_hdr(&jpg_path).unwrap();
+    assert_eq!(
+        (decoded.width(), decoded.height()),
+        (32, 64),
+        "open_dynamic_image must apply EXIF orientation 6 so portrait JPEGs are upright"
+    );
+
+    // 2. Synthetic portrait CR3 (Orientation=8, sensor 64x32 THMB -> upright 32x64 thumbnail)
+    let mut cr3_bytes =
+        darkknight_lib::imaging::build_synthetic_cr3_fixture(false, &jpg_bytes, &jpg_bytes, 64, 32);
+    // Patch CMT1 TIFF IFD entry for Orientation (0x0112, SHORT, count=1, value=1 -> 8)
+    let needle = [0x12u8, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00];
+    let pos = cr3_bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("synthetic CR3 must contain CMT1 orientation tag");
+    cr3_bytes[pos + 8] = 8;
+    let cr3_path = tmp.path().join("portrait_thumb_ori8.cr3");
+    fs::write(&cr3_path, &cr3_bytes).unwrap();
+    let cache_dir = tmp.path().join("cache");
+    let rec = PhotoRecord {
+        id: "cr3-ori8-thumb-test".to_string(),
+        file_path: cr3_path.to_string_lossy().to_string(),
+        file_name: "portrait_thumb_ori8.cr3".to_string(),
+        folder_path: tmp.path().to_string_lossy().to_string(),
+        width: 32,
+        height: 64,
+        file_size: cr3_bytes.len() as u64,
+        format: "cr3".to_string(),
+        captured_at: None,
+        imported_at: "2025-04-01T10:00:00Z".to_string(),
+        rating: 0,
+        flag: darkknight_lib::models::Flag::None,
+        color_label: darkknight_lib::models::ColorLabel::None,
+        exif: Default::default(),
+        iptc: Default::default(),
+        edits: EditSettings::default(),
+        is_virtual_copy: false,
+        parent_photo_id: None,
+        copy_name: None,
+        keywords: vec![],
+        stack_id: None,
+        stack_order: 0,
+    };
+    let thumb = darkknight_lib::imaging::get_or_generate_thumbnail(&rec, &cache_dir).unwrap();
+    assert!(
+        thumb.height > thumb.width,
+        "Portrait CR3 thumbnail (orientation=8) must be upright (height > width), got {}x{}",
+        thumb.width,
+        thumb.height
+    );
+}

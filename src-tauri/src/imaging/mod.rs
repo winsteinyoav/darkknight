@@ -47,6 +47,7 @@ pub(crate) mod super_res_tensor;
 pub mod watermark;
 
 use std::fs;
+use std::io::Read as _;
 use std::path::Path;
 
 use image::codecs::avif::AvifEncoder;
@@ -54,7 +55,8 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageReader};
+use image::metadata::Orientation as ImageOrientation;
+use image::{DynamicImage, ImageDecoder, ImageReader};
 
 use crate::models::ExportFormat;
 use crate::raw;
@@ -222,7 +224,28 @@ pub fn normalize_path(path: &Path) -> String {
     }
 }
 
-/// Reads natural `(width, height)` from image header (or pure-Rust RAW decoder for RAW files).
+/// Sniffs container magic bytes (`ftypcrx `, `ftypheic`/`mif1`) so files with mismatched
+/// extensions (e.g. iOS Photos exporting Canon `.CR3` or `.HEIC` bytes as `.jpeg`) still decode.
+fn sniff_mismatched_container(path: &Path) -> Option<&'static str> {
+    let mut header = [0u8; 16];
+    let n = fs::File::open(path).ok()?.read(&mut header).ok()?;
+    if n >= 12 && &header[4..8] == b"ftyp" {
+        let brand = &header[8..12];
+        if brand == b"crx " || brand == b"crx\0" {
+            return Some("cr3");
+        }
+        if matches!(
+            brand,
+            b"heic" | b"heix" | b"mif1" | b"msf1" | b"hevc" | b"hevx"
+        ) {
+            return Some("heif");
+        }
+    }
+    None
+}
+
+/// Reads upright natural `(width, height)` from image header (applying EXIF orientation
+/// swap for 90°/270° rotated raster images, pure-Rust RAW header, or ISOBMFF HEIF `ispe`+`irot`).
 pub fn read_image_dimensions(path: &Path) -> Result<(u32, u32), String> {
     if raw::is_raw_path(path) {
         return raw::read_raw_dimensions(path);
@@ -230,13 +253,33 @@ pub fn read_image_dimensions(path: &Path) -> Result<(u32, u32), String> {
     if heif_native::is_heif_path(path) {
         return heif_native::read_heif_dimensions(path);
     }
-    let reader = ImageReader::open(path)
+    match sniff_mismatched_container(path) {
+        Some("cr3") => {
+            if let Some(dims) = cr3::read_cr3_metadata_dimensions(path) {
+                return Ok(dims);
+            }
+            return raw::read_raw_dimensions(path);
+        }
+        Some("heif") => return heif_native::read_heif_dimensions(path),
+        _ => {}
+    }
+    let mut decoder = ImageReader::open(path)
         .map_err(|e| format!("Failed to open image '{}': {}", path.display(), e))?
         .with_guessed_format()
-        .map_err(|e| format!("Failed to detect format for '{}': {}", path.display(), e))?;
-    reader
-        .into_dimensions()
-        .map_err(|e| format!("Failed to read dimensions of '{}': {}", path.display(), e))
+        .map_err(|e| format!("Failed to detect format for '{}': {}", path.display(), e))?
+        .into_decoder()
+        .map_err(|e| format!("Failed to read dimensions of '{}': {}", path.display(), e))?;
+    let (w, h) = decoder.dimensions();
+    let ori = decoder
+        .orientation()
+        .unwrap_or(ImageOrientation::NoTransforms);
+    match ori {
+        ImageOrientation::Rotate90
+        | ImageOrientation::Rotate270
+        | ImageOrientation::Rotate90FlipH
+        | ImageOrientation::Rotate270FlipH => Ok((h, w)),
+        _ => Ok((w, h)),
+    }
 }
 
 pub(crate) fn open_dynamic_image(path: &Path) -> Result<DynamicImage, String> {
@@ -246,12 +289,24 @@ pub(crate) fn open_dynamic_image(path: &Path) -> Result<DynamicImage, String> {
     if heif_native::is_heif_path(path) {
         return heif_native::decode_heif_native(path);
     }
-    ImageReader::open(path)
+    match sniff_mismatched_container(path) {
+        Some("cr3") => return raw::decode_raw_image(path),
+        Some("heif") => return heif_native::decode_heif_native(path),
+        _ => {}
+    }
+    let mut decoder = ImageReader::open(path)
         .map_err(|e| format!("Failed to open image '{}': {}", path.display(), e))?
         .with_guessed_format()
         .map_err(|e| format!("Failed to detect format for '{}': {}", path.display(), e))?
-        .decode()
-        .map_err(|e| format!("Failed to decode image '{}': {}", path.display(), e))
+        .into_decoder()
+        .map_err(|e| format!("Failed to decode image '{}': {}", path.display(), e))?;
+    let ori = decoder
+        .orientation()
+        .unwrap_or(ImageOrientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("Failed to decode image '{}': {}", path.display(), e))?;
+    img.apply_orientation(ori);
+    Ok(img)
 }
 
 /// High-precision 16-bit image loader (v0.48.0): decodes camera RAW files directly into

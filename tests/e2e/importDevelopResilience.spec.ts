@@ -965,6 +965,7 @@ test.describe("DarkKnight v0.28.1 QA Escapee Gate — Real Binary Import, Zero-B
       // Allow IndexedDB & catalog persistence to flush cleanly, then reload page
       await page.waitForTimeout(450);
       await page.reload();
+      await page.getByTestId("nav-library").click();
       await expect(page.getByTestId("library-grid")).toBeVisible();
       await expect(
         photoCardByFileName(page, "qa_crimson_reload.png")

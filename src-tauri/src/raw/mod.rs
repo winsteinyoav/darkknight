@@ -260,7 +260,7 @@ fn compute_cropped_dimensions(raw: &RawImage) -> (u32, u32) {
 }
 
 pub(crate) fn resolve_raw_orientation(path: &Path, raw: &RawImage) -> Orientation {
-    let is_cr3 = raw_format_for_path(path) == Some("cr3");
+    let is_cr3 = raw_format_for_path(path) == Some("cr3") || raw.make.eq_ignore_ascii_case("canon");
     if is_cr3 && matches!(raw.orientation, Orientation::Normal | Orientation::Unknown) {
         let meta = cr3::parse_cr3_metadata_from_path(path);
         if meta.is_cr3 && meta.orientation > 1 {

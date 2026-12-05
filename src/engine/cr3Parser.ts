@@ -123,14 +123,19 @@ function formatShutterSpeed(num: number, den: number): string | null {
   return inv >= 1 ? `1/${inv}` : `${Number(seconds.toFixed(2))}s`;
 }
 
-function formatExifDate(raw: string): string | null {
+function formatExifDate(raw: string, tzOffset?: string | null): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const match = trimmed.match(
     /^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/
   );
   if (match) {
-    return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}`;
+    const base = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}`;
+    const tz = tzOffset?.trim();
+    if (tz && (tz === "Z" || /^[+-]\d{2}:\d{2}$/.test(tz))) {
+      return `${base}${tz}`;
+    }
+    return base;
   }
   return trimmed;
 }
@@ -309,6 +314,105 @@ function parseJpegDimensions(jpeg: Uint8Array): { width: number; height: number 
     pos += segLen;
   }
   return null;
+}
+
+export interface ParsedTiffExifBlock {
+  exif: ExifData;
+  capturedAt: string | null;
+  orientation: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Parses a standard TIFF EXIF block (`II*\0` or `MM\0*`) within `bytes[start..end)`
+ * into DarkKnight `ExifData`, ISO-8601 `capturedAt`, EXIF orientation (`1..8`),
+ * and optional pixel dimensions (`ImageWidth`/`ImageLength` or `PixelXDimension`/`PixelYDimension`).
+ */
+export function parseTiffExifBlock(
+  bytes: Uint8Array,
+  start = 0,
+  end = bytes.length
+): ParsedTiffExifBlock {
+  const limit = Math.min(bytes.length, end);
+  const exif = emptyExif();
+  let orientation = 1;
+  let ifdW = 0;
+  let ifdH = 0;
+  let exifW = 0;
+  let exifH = 0;
+  let rawDateOriginal: string | null = null;
+  let rawDateDigitized: string | null = null;
+  let rawDateTime: string | null = null;
+  let tzOffset: string | null = null;
+  let fallbackIso: number | null = null;
+
+  if (limit - start >= 10) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    parseTiffIfd(bytes, view, start, limit, (tag, str, int, rat) => {
+      if (tag === 0x010f) exif.cameraMake = str() || exif.cameraMake;
+      else if (tag === 0x0110) exif.cameraModel = str() || exif.cameraModel;
+      else if (tag === 0x0112) {
+        const o = int();
+        if (o !== null && o >= 1 && o <= 8) orientation = o;
+      } else if (tag === 0x0100) {
+        const w = int();
+        if (w !== null && w > 0) ifdW = w;
+      } else if (tag === 0x0101) {
+        const h = int();
+        if (h !== null && h > 0) ifdH = h;
+      } else if (tag === 0x0132) {
+        rawDateTime = str() || rawDateTime;
+      } else if (tag === 0x829a) {
+        const r = rat();
+        if (r) exif.shutterSpeed = formatShutterSpeed(r[0], r[1]);
+      } else if (tag === 0x829d) {
+        const r = rat();
+        if (r && r[1] > 0) exif.aperture = Number((r[0] / r[1]).toFixed(1));
+      } else if (tag === 0x8827) {
+        const v = int();
+        if (v !== null && v > 0) exif.iso = v;
+      } else if (tag === 0x8832) {
+        const v = int();
+        if (v !== null && v > 0) fallbackIso = v;
+      } else if (tag === 0x9003) {
+        rawDateOriginal = str() || rawDateOriginal;
+      } else if (tag === 0x9004) {
+        rawDateDigitized = str() || rawDateDigitized;
+      } else if (tag === 0x9011) {
+        tzOffset = str() || tzOffset;
+      } else if (tag === 0x920a) {
+        const r = rat();
+        if (r && r[1] > 0) exif.focalLength = Number((r[0] / r[1]).toFixed(1));
+      } else if (tag === 0xa434) {
+        exif.lens = str() || exif.lens;
+      } else if (tag === 0xa002) {
+        const w = int();
+        if (w !== null && w > 0) exifW = w;
+      } else if (tag === 0xa003) {
+        const h = int();
+        if (h !== null && h > 0) exifH = h;
+      }
+    });
+  }
+
+  // Pair (width, height) coherently so mismatched IFD0/ExifIFD orientations never mix into a square
+  let width = 0;
+  let height = 0;
+  const ifdArea = ifdW > 0 && ifdH > 0 ? ifdW * ifdH : 0;
+  const exifArea = exifW > 0 && exifH > 0 ? exifW * exifH : 0;
+  if (exifArea >= ifdArea && exifArea > 0) {
+    width = exifW;
+    height = exifH;
+  } else if (ifdArea > 0) {
+    width = ifdW;
+    height = ifdH;
+  }
+
+  if (exif.iso === null && fallbackIso !== null) exif.iso = fallbackIso;
+  const rawDate = rawDateOriginal ?? rawDateDigitized ?? rawDateTime;
+  const capturedAt = rawDate ? formatExifDate(rawDate, tzOffset) : null;
+  return { exif, capturedAt, orientation, width, height };
 }
 
 function emptyExif(): ExifData {

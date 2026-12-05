@@ -137,6 +137,7 @@ export function createBrowserBackendState(
   let initialized = false;
   let initPromise: Promise<void> | null = null;
   const importedMediaLru = createImportedMediaLru(MAX_IMPORTED_MEDIA_RAM_ENTRIES);
+  const inFlightMediaWrites = new Set<string>();
   setActiveImportedMediaRamCounter(() => importedMediaLru.size());
 
   const persistSingleMediaEntryToStorage = (
@@ -209,10 +210,15 @@ export function createBrowserBackendState(
       photoId: string,
       entry: ImportedMediaEntry
     ): Promise<void> {
-      setActiveImportedMediaRamCounter(() => importedMediaLru.size());
-      importedMediaLru.set(photoId, entry);
-      persistSingleMediaEntryToStorage(photoId, entry);
-      await saveImportedMediaToIdb(photoId, entry, writeOpts?.onQuotaExceeded);
+      inFlightMediaWrites.add(photoId);
+      try {
+        setActiveImportedMediaRamCounter(() => importedMediaLru.size());
+        importedMediaLru.set(photoId, entry);
+        persistSingleMediaEntryToStorage(photoId, entry);
+        await saveImportedMediaToIdb(photoId, entry, writeOpts?.onQuotaExceeded);
+      } finally {
+        inFlightMediaWrites.delete(photoId);
+      }
     },
 
     async getImportedMediaAsync(
@@ -390,15 +396,16 @@ export function createBrowserBackendState(
       state.persist();
     }
 
-    // Idle sweep of orphaned IDB media / raw_originals computed from LIVE catalog at sweep time
+    // Idle sweep of orphaned IDB media / raw_originals using a live predicate so in-flight
+    // imports and RAM-LRU entries can never be deleted mid-import.
     if (typeof window !== "undefined" && typeof indexedDB !== "undefined") {
       window.setTimeout(() => {
-        const liveValidIds = new Set<string>();
-        for (const p of state.catalog) {
-          liveValidIds.add(p.id);
-          if (p.parentPhotoId) liveValidIds.add(p.parentPhotoId);
-        }
-        void pruneOrphanedIdbMedia(liveValidIds).catch(() => {});
+        if (inFlightMediaWrites.size > 0) return;
+        const isLivePhotoId = (pid: string): boolean => {
+          if (inFlightMediaWrites.has(pid) || importedMediaLru.has(pid)) return true;
+          return state.catalog.some((p) => p.id === pid || p.parentPhotoId === pid);
+        };
+        void pruneOrphanedIdbMedia(isLivePhotoId).catch(() => {});
       }, 4000);
     }
   }

@@ -341,10 +341,11 @@ function extractTiffRawPreview(bytes: Uint8Array): WorldwideRawPreviewResult | n
  */
 export function extractWorldwideRawPreviewFromBytes(
   bytes: Uint8Array,
-  fileName: string
+  fileName: string,
+  effectiveExt?: string
 ): WorldwideRawPreviewResult | null {
   if (!bytes || bytes.byteLength < 16) return null;
-  const ext = getExtensionLower(fileName);
+  const ext = (effectiveExt || getExtensionLower(fileName)).toLowerCase();
   if (!WORLDWIDE_RAW_PREVIEW_EXTENSIONS.has(ext)) return null;
   if (ext === "raf") {
     return extractRafPreview(bytes);

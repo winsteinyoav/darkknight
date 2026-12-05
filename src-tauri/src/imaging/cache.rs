@@ -271,7 +271,8 @@ fn open_thumbnail_source_image(source_path: &Path) -> Result<DynamicImage, Strin
         if let Some(embedded) = cr3::extract_cr3_thumbnail_jpeg_from_path(source_path)
             .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
         {
-            return Ok(embedded);
+            let ori = cr3::parse_cr3_metadata_from_path(source_path).orientation;
+            return Ok(raw::apply_exif_orientation(embedded, ori));
         }
         return open_dynamic_image(source_path);
     }

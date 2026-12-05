@@ -30,7 +30,18 @@ pub fn extract_exif(path: &Path) -> (ExifData, Option<String>) {
     let mut reader = BufReader::new(file);
     let exif_data = match ExifReader::new().read_from_container(&mut reader) {
         Ok(exif) => exif,
-        Err(_) => return (ExifData::default(), None),
+        Err(_) => {
+            // Fallback for CR3 files renamed to `.jpeg` (e.g. iOS Photos export quirk)
+            let (mut cr3_exif, cr3_captured_at) =
+                crate::imaging::cr3::extract_cr3_exif_from_path(path);
+            if cr3_exif != ExifData::default() || cr3_captured_at.is_some() {
+                if cr3_exif.as_shot_kelvin.is_none() {
+                    cr3_exif.as_shot_kelvin = crate::raw::read_raw_as_shot_kelvin(path);
+                }
+                return (cr3_exif, cr3_captured_at);
+            }
+            return (ExifData::default(), None);
+        }
     };
 
     let (mut parsed_exif, captured_at) = parse_exif_fields(&exif_data);

@@ -11,6 +11,7 @@ export interface ImportedMediaEntry {
   mimeType: string;
   previewSource?: "embedded-jpeg" | "wasm-raw-half8" | "wasm-raw-full8";
   asShotKelvin?: number;
+  orientation?: number;
 }
 
 export interface StoredRawOriginalEntry {
@@ -86,14 +87,8 @@ function normalizeIdbMediaEntry(
   return {
     previewDataUrl: raw.previewDataUrl,
     thumbnailDataUrl: raw.thumbnailDataUrl,
-    width:
-      typeof raw.width === "number" && Number.isFinite(raw.width)
-        ? raw.width
-        : 1200,
-    height:
-      typeof raw.height === "number" && Number.isFinite(raw.height)
-        ? raw.height
-        : 800,
+    width: typeof raw.width === "number" && Number.isFinite(raw.width) ? raw.width : 1200,
+    height: typeof raw.height === "number" && Number.isFinite(raw.height) ? raw.height : 800,
     mimeType: typeof raw.mimeType === "string" ? raw.mimeType : "image/jpeg",
     previewSource:
       raw.previewSource === "embedded-jpeg" ||
@@ -104,6 +99,10 @@ function normalizeIdbMediaEntry(
     asShotKelvin:
       typeof raw.asShotKelvin === "number" && Number.isFinite(raw.asShotKelvin)
         ? raw.asShotKelvin
+        : undefined,
+    orientation:
+      typeof raw.orientation === "number" && Number.isInteger(raw.orientation) && raw.orientation >= 1 && raw.orientation <= 8
+        ? raw.orientation
         : undefined,
   };
 }
@@ -319,6 +318,7 @@ export async function loadImportedMediaByIdFromIdb(
       req.onerror = () => finish(null);
       tx.onerror = () => finish(null);
       tx.onabort = () => finish(null);
+      tx.onabort = () => finish(null);
     } catch {
       finish(null);
     }
@@ -452,6 +452,7 @@ export async function loadRawOriginalFromIdb(
       };
       req.onerror = () => finish(null);
       tx.onerror = () => finish(null);
+      tx.onabort = () => finish(null);
     } catch {
       finish(null);
     }
@@ -532,20 +533,17 @@ export async function evictOldestRawOriginalsFromIdb(
 }
 
 /** Sweeps orphaned IDB media & raw_originals keys for photos permanently absent from catalog. */
-export async function pruneOrphanedIdbMedia(validPhotoIds: Set<string>): Promise<number> {
+export async function pruneOrphanedIdbMedia(
+  validPhotoIds: Set<string> | ((photoId: string) => boolean)
+): Promise<number> {
+  const isValid = typeof validPhotoIds === "function" ? validPhotoIds : (id: string) => validPhotoIds.has(id);
   const db = await openMediaIdb();
   if (!db) return 0;
-  const stores = db.objectStoreNames.contains(IDB_RAW_STORE)
-    ? [IDB_STORE, IDB_RAW_STORE]
-    : [IDB_STORE];
+  const stores = db.objectStoreNames.contains(IDB_RAW_STORE) ? [IDB_STORE, IDB_RAW_STORE] : [IDB_STORE];
   let removed = 0;
   await new Promise<void>((resolve) => {
     let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
+    const done = () => { if (!settled) { settled = true; resolve(); } };
     try {
       const tx = db.transaction(stores, "readwrite");
       for (const storeName of stores) {
@@ -553,27 +551,17 @@ export async function pruneOrphanedIdbMedia(validPhotoIds: Set<string>): Promise
         const req = store.openKeyCursor();
         req.onsuccess = () => {
           const cur = req.result;
-          if (cur) {
-            if (typeof cur.key === "string") {
-              const pid = storeName === IDB_RAW_STORE && cur.key.startsWith("raw:")
-                ? cur.key.slice(4)
-                : cur.key;
-              if (!validPhotoIds.has(pid)) {
-                store.delete(cur.key);
-                removed++;
-              }
-            }
-            cur.continue();
+          if (!cur) return;
+          if (typeof cur.key === "string") {
+            const pid = storeName === IDB_RAW_STORE && cur.key.startsWith("raw:") ? cur.key.slice(4) : cur.key;
+            if (!isValid(pid)) { store.delete(cur.key); removed++; }
           }
+          cur.continue();
         };
         req.onerror = () => {};
       }
-      tx.oncomplete = done;
-      tx.onerror = done;
-      tx.onabort = done;
-    } catch {
-      done();
-    }
+      tx.oncomplete = done; tx.onerror = done; tx.onabort = done;
+    } catch { done(); }
   });
   return removed;
 }
@@ -609,6 +597,8 @@ export async function loadAllImportedMediaFromIdb(): Promise<
         }
       };
       req.onerror = finish;
+      tx.onerror = finish;
+      tx.onabort = finish;
     } catch {
       finish();
     }
