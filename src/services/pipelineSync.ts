@@ -7,7 +7,11 @@ import {
   downloadDriveFileFast,
   listDriveImageFiles,
 } from "./googleDriveWebImport";
-import { getValidGoogleAccessToken, signInWithGoogleWeb } from "./googleWebAuth";
+import {
+  getValidGoogleAccessToken,
+  invalidateGoogleAccessTokenInRam,
+  signInWithGoogleWeb,
+} from "./googleWebAuth";
 import { updatePipelineSourceSyncCursor } from "./pipelineConfig";
 import { filterUnprocessedCloudItems, lookupProcessedPhoto } from "./processedLedger";
 import {
@@ -269,13 +273,22 @@ async function syncDriveSource(opts: {
   onStatus?.(listMsg);
   updateSyncStatus({ phase: "listing", sourceLabel: folderName, message: listMsg });
 
-  const listed = await listDriveImageFiles({
-    accessToken: token,
-    folderName,
-    preferRaw: src.preferCr3,
-    pageSize: 100,
-    modifiedAfterIso: src.lastSyncedAt ?? null,
-  });
+  let listed: Awaited<ReturnType<typeof listDriveImageFiles>>;
+  try {
+    listed = await listDriveImageFiles({
+      accessToken: token,
+      folderName,
+      preferRaw: src.preferCr3,
+      pageSize: 100,
+      modifiedAfterIso: src.lastSyncedAt ?? null,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/HTTP 401|unauthorized|expired/i.test(msg)) {
+      invalidateGoogleAccessTokenInRam("Google session expired — tap Reconnect", token);
+    }
+    throw err;
+  }
 
   if (folderName && listed.folderMatched === false) {
     throw new Error(`Drive folder "${folderName}" not found — check the folder name in Pipeline`);
@@ -307,6 +320,8 @@ async function syncDriveSource(opts: {
   const batch = fresh.slice(0, 150);
   let completed = 0;
   let imported = 0;
+  let failedCount = 0;
+  let authExpired = false;
   let fastPreviews = 0;
   let maxSeenMs = 0;
   let cursorIdx = 0;
@@ -337,10 +352,11 @@ async function syncDriveSource(opts: {
   // 3-way parallel streaming download + immediate 1-by-1 catalog ingest (first photo lands in ~1-2s!)
   const workerLoop = async () => {
     while (true) {
+      const liveToken = getValidGoogleAccessToken();
       if (
         (typeof navigator !== "undefined" && navigator.onLine === false) ||
         (!allowInteractiveAuth && isSlowOrMeteredConnection()) ||
-        !getValidGoogleAccessToken()
+        !liveToken
       ) {
         pausedForNetwork = true;
         break;
@@ -354,7 +370,7 @@ async function syncDriveSource(opts: {
       });
       onStatus?.(`Pulling ${completed + 1}/${batch.length}: ${item.name}…`);
       try {
-        const { file, usedFastPreview } = await downloadDriveFileFast(item, token!);
+        const { file, usedFastPreview } = await downloadDriveFileFast(item, liveToken);
         const res = await backend.importBrowserFiles([file]);
         if (res.importedCount > 0) {
           imported += res.importedCount;
@@ -363,8 +379,15 @@ async function syncDriveSource(opts: {
         }
         const modMs = Date.parse(item.modifiedTime ?? "");
         if (Number.isFinite(modMs) && modMs > maxSeenMs) maxSeenMs = modMs;
-      } catch {
-        // Continue remaining batch even if one Drive file hits a transient error
+      } catch (err) {
+        failedCount += 1;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/HTTP 401|unauthorized/i.test(msg)) {
+          authExpired = true;
+          invalidateGoogleAccessTokenInRam("Google session expired — tap Reconnect", liveToken);
+          pausedForNetwork = true;
+          break;
+        }
       } finally {
         completed += 1;
         updateSyncStatus({
@@ -381,9 +404,16 @@ async function syncDriveSource(opts: {
   await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
   if (needsFinalRefresh) await maybeRefreshCatalog(true);
 
-  // Advance cursor only when all remaining fresh files in this window were drained without interruption
-  if (!pausedForNetwork && fresh.length <= batch.length && maxSeenMs > 0) {
-    updatePipelineSourceSyncCursor(src.id, new Date(maxSeenMs - 60_000).toISOString());
+  if (authExpired) {
+    throw new Error("Google session expired — tap Reconnect");
+  }
+  if (imported === 0 && failedCount > 0) {
+    throw new Error(`Couldn't download ${failedCount} photo${failedCount === 1 ? "" : "s"} — check Wi-Fi`);
+  }
+
+  // Advance cursor ONLY when all fresh files succeeded, nothing was paused, and listing wasn't truncated!
+  if (!pausedForNetwork && failedCount === 0 && !listed.truncated && fresh.length <= batch.length && maxSeenMs > 0) {
+    updatePipelineSourceSyncCursor(src.id, new Date(maxSeenMs - 60_000).toISOString(), folderName);
   }
 
   return {

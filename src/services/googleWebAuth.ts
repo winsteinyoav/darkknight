@@ -50,7 +50,17 @@ let ramExpiresAtMs = 0;
 let ramGrantedScopes: string[] = [];
 let lastError: string | null = null;
 let gisLoadPromise: Promise<void> | null = null;
+let inFlightSignInPromise: Promise<string> | null = null;
+let authEpoch = 0;
+let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
+
+function clearExpiryTimer(): void {
+  if (expiryTimer !== null) {
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
+  }
+}
 
 function emit(): void {
   for (const fn of listeners) fn();
@@ -97,14 +107,42 @@ export function setGoogleAccessTokenInRam(
   expiresInSec = 3600,
   scopes: readonly string[] = GOOGLE_PIPELINE_SCOPES
 ): void {
+  clearExpiryTimer();
   ramAccessToken = token.trim() || null;
   ramExpiresAtMs = ramAccessToken ? Date.now() + Math.max(60, expiresInSec) * 1000 : 0;
   ramGrantedScopes = ramAccessToken ? Array.from(scopes) : [];
   lastError = null;
+  if (ramAccessToken && typeof setTimeout !== "undefined") {
+    const delayMs = Math.max(1000, ramExpiresAtMs - Date.now() - 5_000);
+    // Cap timer to max 32-bit signed int for JS timers
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
+      emit();
+    }, Math.min(delayMs, 2_000_000_000));
+  }
+  emit();
+}
+
+/**
+ * Drops a server-rejected (HTTP 401) RAM token immediately without bumping `authEpoch`
+ * (so an in-flight Sign-In popup or freshly granted token is NEVER wiped by a stale 401!).
+ */
+export function invalidateGoogleAccessTokenInRam(reason?: string, failedToken?: string): void {
+  if (failedToken && ramAccessToken && ramAccessToken !== failedToken) {
+    return;
+  }
+  clearExpiryTimer();
+  ramAccessToken = null;
+  ramExpiresAtMs = 0;
+  ramGrantedScopes = [];
+  if (reason) lastError = reason;
   emit();
 }
 
 export function signOutGoogleWeb(): void {
+  clearExpiryTimer();
+  authEpoch += 1;
+  inFlightSignInPromise = null;
   const prev = ramAccessToken;
   ramAccessToken = null;
   ramExpiresAtMs = 0;
@@ -172,6 +210,9 @@ export async function signInWithGoogleWeb(options?: {
   scopes?: readonly string[];
   prompt?: "" | "consent" | "select_account";
 }): Promise<string> {
+  // Single-flight guard: double-clicking Sign in / Reconnect shares the active popup cleanly!
+  if (inFlightSignInPromise) return inFlightSignInPromise;
+
   const clientId = (options?.clientId ?? getGoogleWebClientId()).trim();
   if (!clientId) {
     const msg = "Paste your Google App ID below first, then tap Sign in.";
@@ -182,49 +223,90 @@ export async function signInWithGoogleWeb(options?: {
   setGoogleWebClientId(clientId);
 
   const scopes = options?.scopes ?? GOOGLE_PIPELINE_SCOPES;
-  await loadGisScriptLazy();
-  const g = (window as unknown as { google?: GoogleOAuth2Global }).google;
-  const oauth2 = g?.accounts?.oauth2;
-  if (!oauth2?.initTokenClient) {
-    throw new Error("Google Identity Services did not initialize cleanly");
-  }
+  const myEpoch = authEpoch;
 
-  return new Promise<string>((resolve, reject) => {
-    let settled = false;
-    const finish = (cb: () => void) => {
-      if (settled) return;
-      settled = true;
-      cb();
-    };
-    const tokenClient = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: scopes.join(" "),
-      callback: (resp) => {
+  const run = (async () => {
+    await loadGisScriptLazy();
+    const g = (window as unknown as { google?: GoogleOAuth2Global }).google;
+    const oauth2 = g?.accounts?.oauth2;
+    if (!oauth2?.initTokenClient) {
+      throw new Error("Google Identity Services did not initialize cleanly");
+    }
+
+    return new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const timeoutId = setTimeout(() => {
         finish(() => {
-          if (resp.error || !resp.access_token) {
-            const msg = resp.error_description || resp.error || "Google sign-in cancelled";
-            lastError = msg;
-            emit();
-            reject(new Error(msg));
+          if (myEpoch !== authEpoch) {
+            reject(new Error("Sign-in cancelled"));
             return;
           }
-          const ttl = typeof resp.expires_in === "number" ? resp.expires_in : 3500;
-          const granted = resp.scope ? resp.scope.split(/\s+/).filter(Boolean) : Array.from(scopes);
-          setGoogleAccessTokenInRam(resp.access_token, ttl, granted);
-          resolve(resp.access_token);
-        });
-      },
-      error_callback: (err) => {
-        finish(() => {
-          const msg = err?.message || err?.type || "Google Sign-In window was closed or blocked. Try tapping Sign in again.";
+          const msg = "Google Sign-In timed out — tap Sign in to try again.";
           lastError = msg;
           emit();
           reject(new Error(msg));
         });
-      },
+      }, 90_000);
+      const finish = (cb: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        cb();
+      };
+      try {
+        const tokenClient = oauth2.initTokenClient({
+          client_id: clientId,
+          scope: scopes.join(" "),
+          callback: (resp) => {
+            finish(() => {
+              if (myEpoch !== authEpoch) {
+                reject(new Error("Sign-in cancelled"));
+                return;
+              }
+              if (resp.error || !resp.access_token) {
+                const msg = resp.error_description || resp.error || "Google sign-in cancelled";
+                lastError = msg;
+                emit();
+                reject(new Error(msg));
+                return;
+              }
+              const ttl = typeof resp.expires_in === "number" ? resp.expires_in : 3500;
+              const granted = resp.scope ? resp.scope.split(/\s+/).filter(Boolean) : Array.from(scopes);
+              setGoogleAccessTokenInRam(resp.access_token, ttl, granted);
+              resolve(resp.access_token);
+            });
+          },
+          error_callback: (err) => {
+            finish(() => {
+              if (myEpoch !== authEpoch) {
+                reject(new Error("Sign-in cancelled"));
+                return;
+              }
+              const msg = err?.message || err?.type || "Google Sign-In window was closed or blocked. Try tapping Sign in again.";
+              lastError = msg;
+              emit();
+              reject(new Error(msg));
+            });
+          },
+        });
+        tokenClient.requestAccessToken({ prompt: options?.prompt ?? "" });
+      } catch (err) {
+        finish(() => {
+          const msg = err instanceof Error ? err.message : String(err);
+          lastError = msg;
+          emit();
+          reject(new Error(msg));
+        });
+      }
     });
-    tokenClient.requestAccessToken({ prompt: options?.prompt ?? "" });
+  })().finally(() => {
+    if (inFlightSignInPromise === run) {
+      inFlightSignInPromise = null;
+    }
   });
+
+  inFlightSignInPromise = run;
+  return run;
 }
 
 export function getGoogleWebAuthState(): GoogleWebAuthState {
@@ -255,6 +337,9 @@ export function useGoogleWebAuth(): GoogleWebAuthState {
 }
 
 export function resetGoogleWebAuthForTests(): void {
+  clearExpiryTimer();
+  authEpoch += 1;
+  inFlightSignInPromise = null;
   ramAccessToken = null;
   ramExpiresAtMs = 0;
   ramGrantedScopes = [];

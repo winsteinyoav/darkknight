@@ -40,6 +40,7 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "z" && cur.canUndo) {
         e.preventDefault();
         e.stopImmediatePropagation();
+        if (e.repeat) return;
         cur.onUndo();
         return;
       }
@@ -86,6 +87,7 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         e.preventDefault();
         cur.onAutoLevel();
       } else if ((key === "d" || key === "e") && cur.hasActivePhoto) {
+        if (e.repeat) return;
         e.preventDefault();
         cur.onOpenEdit();
       }

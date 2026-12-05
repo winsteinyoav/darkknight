@@ -106,29 +106,36 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     }
   }, [clearSwipeDrag, opts.enabled, releaseHoldPreview]);
 
+  const resetGestures = useCallback(() => {
+    releaseHoldPreview();
+    clearSwipeDrag();
+    pointersRef.current.clear();
+    sessionRef.current.mode = "idle";
+    sessionRef.current.moved = false;
+    sessionRef.current.swipeAxis = "none";
+  }, [clearSwipeDrag, releaseHoldPreview]);
+
   useEffect(() => {
-    const resetAll = () => {
-      releaseHoldPreview();
-      clearSwipeDrag();
-      pointersRef.current.clear();
-      sessionRef.current.mode = "idle";
-    };
     const onVisChange = () => {
-      if (document.hidden) resetAll();
+      if (document.hidden) resetGestures();
     };
-    window.addEventListener("blur", resetAll);
+    window.addEventListener("blur", resetGestures);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
-      window.removeEventListener("blur", resetAll);
+      window.removeEventListener("blur", resetGestures);
       document.removeEventListener("visibilitychange", onVisChange);
       releaseHoldPreview();
       clearSwipeDrag();
     };
-  }, [clearSwipeDrag, releaseHoldPreview]);
+  }, [clearSwipeDrag, releaseHoldPreview, resetGestures]);
 
   const onTouchPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>): boolean => {
       if (!opts.enabled || e.pointerType !== "touch") return false;
+      // Prune any ghost pointers left behind if iOS dropped a pointerup/pointercancel
+      if (e.isPrimary && pointersRef.current.size > 0) {
+        pointersRef.current.clear();
+      }
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -325,5 +332,6 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     onTouchPointerDown,
     onTouchPointerMove,
     onTouchPointerUpOrCancel,
+    resetGestures,
   };
 }

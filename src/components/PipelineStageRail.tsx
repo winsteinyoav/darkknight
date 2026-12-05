@@ -1,8 +1,48 @@
 import React from "react";
 import { Aperture, Check, ChevronRight, Loader2, RefreshCw } from "lucide-react";
-import type { PipelineSourceConfig, PipelineSourceKind } from "../types/pipeline";
+import type {
+  PipelineConfig,
+  PipelineDestinationConfig,
+  PipelineSourceConfig,
+  PipelineSourceKind,
+} from "../types/pipeline";
+import { loadPipelineConfig } from "../services/pipelineConfig";
 
 export type PipelineStageId = "sources" | "polish" | "destination";
+
+export function buildPipelineConfigFromDraft(
+  isDesktop: boolean,
+  sources: PipelineSourceConfig[],
+  dest: PipelineDestinationConfig,
+  autoEnhance: boolean,
+  folder: string
+): PipelineConfig {
+  const persisted = loadPipelineConfig(isDesktop).sources;
+  const cleanFolder = folder.trim() || "image.canon";
+  return {
+    schemaVersion: 1,
+    setupCompleted: true,
+    sources: sources.map((s) => {
+      const prev = persisted.find((p) => p.id === s.id);
+      const nextDriveFolder = s.kind === "google_drive" ? cleanFolder : s.driveFolderName;
+      const changedTarget =
+        (prev?.driveFolderName ?? "") !== (nextDriveFolder ?? "") ||
+        (prev?.localPath ?? "") !== (s.localPath ?? "") ||
+        (prev?.preferCr3 ?? true) !== (s.preferCr3 ?? true);
+      return {
+        ...s,
+        driveFolderName: nextDriveFolder,
+        lastSyncedAt: changedTarget
+          ? null
+          : prev
+            ? (prev.lastSyncedAt ?? null)
+            : (s.lastSyncedAt ?? null),
+      };
+    }),
+    destination: dest,
+    autoEnhanceOnIngest: autoEnhance,
+  };
+}
 
 export function defaultSourceForKind(kind: PipelineSourceKind, isDesktop: boolean): PipelineSourceConfig {
   if (kind === "google_drive") {

@@ -20,15 +20,17 @@ import {
   useGoogleWebAuth,
 } from "../services/googleWebAuth";
 import {
+  clearAllPipelineSourceSyncCursors,
   enterSampleSandbox,
   exitSampleSandbox,
   savePipelineConfig,
   usePipelineConfig,
 } from "../services/pipelineConfig";
+import { clearDiscardMemory } from "../services/discardMemory";
 import { removeOutboxItem } from "../services/outboxStore";
 import { clearProcessedLedger, getProcessedLedgerCounts } from "../services/processedLedger";
 import { syncPipelineSources } from "../services/pipelineSync";
-import { useSyncStatus } from "../services/syncStatusStore";
+import { isSyncInFlight, useSyncStatus } from "../services/syncStatusStore";
 import { InboxAutoLook, getPreferredAutoLook, setPreferredAutoLook } from "../services/triageAutoEnhance";
 import { triggerPwaInstall, usePwaInstall } from "../services/pwaInstall";
 import {
@@ -40,6 +42,7 @@ import { PipelineMaintenanceDrawer } from "./PipelineMaintenanceDrawer";
 import {
   PipelineStageHeader,
   PipelineStageId,
+  buildPipelineConfigFromDraft,
   defaultSourceForKind,
   shortSourceLabel,
 } from "./PipelineStageRail";
@@ -92,6 +95,8 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const syncStatus = globalSync.syncing ? globalSync.message : null;
   const [authBusy, setAuthBusy] = useState(false);
   const [cleaningQueue, setCleaningQueue] = useState(false);
+  const [gateBusy, setGateBusy] = useState(false);
+  const locksRef = useRef({ gate: false, sync: false, auth: false, clean: false, folder: false });
   const [justSaved, setJustSaved] = useState(false);
   const [ledgerTick, setLedgerTick] = useState(0);
   const saveFlashRef = useRef<number | null>(null);
@@ -137,21 +142,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const googleConnected = Boolean(isDesktop ? authStatus?.connected : webAuth.connected);
 
   const buildConfig = useCallback(
-    (
-      sources: PipelineSourceConfig[],
-      dest: PipelineDestinationConfig,
-      autoEnhance: boolean,
-      folder: string
-    ): PipelineConfig => ({
-      schemaVersion: 1,
-      setupCompleted: true,
-      sources: sources.map((s) =>
-        s.kind === "google_drive" ? { ...s, driveFolderName: folder.trim() || "image.canon" } : s
-      ),
-      destination: dest,
-      autoEnhanceOnIngest: autoEnhance,
-    }),
-    []
+    (s: PipelineSourceConfig[], d: PipelineDestinationConfig, a: boolean, f: string): PipelineConfig =>
+      buildPipelineConfigFromDraft(isDesktop, s, d, a, f),
+    [isDesktop]
   );
 
   // Instant auto-save on live Pipeline tab (never locks user back onto Gate if 0 sources momentarily unchecked)
@@ -225,18 +218,13 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
-    if (isDesktop) {
-      openPublishModal("setup");
-      return;
-    }
+    if (isDesktop) { openPublishModal("setup"); return; }
+    if (locksRef.current.auth) return;
     if (!googleClientId.trim()) {
-      showToast(
-        "Google App ID needed",
-        "Paste your Google App ID below first, then tap Sign in.",
-        "info"
-      );
+      showToast("Google App ID needed", "Paste your Google App ID below first, then tap Sign in.", "info");
       return;
     }
+    locksRef.current.auth = true;
     setAuthBusy(true);
     try {
       await signInWithGoogleWeb({ clientId: googleClientId });
@@ -244,16 +232,17 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     } catch (err) {
       showToast("Couldn't sign in", err instanceof Error ? err.message : String(err), "error");
     } finally {
+      locksRef.current.auth = false;
       setAuthBusy(false);
     }
   };
 
   const handlePickDesktopFolder = async (target: "source_drive" | "source_local" | "dest_local") => {
+    if (locksRef.current.folder) return;
+    locksRef.current.folder = true;
     try {
       const picked =
-        target === "dest_local"
-          ? await backend.pickExportDirectory()
-          : await backend.pickImportFolder();
+        target === "dest_local" ? await backend.pickExportDirectory() : await backend.pickImportFolder();
       if (!picked) return;
       if (target === "dest_local") {
         const nextDest: PipelineDestinationConfig = { ...draftDest, kind: "local_folder", outputDir: picked };
@@ -268,18 +257,16 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         autoSaveLive(nextSources, draftDest, autoEnhanceOnIngest, driveFolderName);
         if (target === "source_drive" && isDesktop && typeof backend.saveCloudSettings === "function") {
           const base = cloudSettings ?? {
-            vaultFolder: null,
-            autoSyncVaultOnStartup: true,
-            autoWriteXmpOnPublish: true,
-            googleClientId: null,
-            defaultAlbumTitle: "DarkKnight",
-            defaultPublishFormat: "ultraHdrJpeg" as const,
+            vaultFolder: null, autoSyncVaultOnStartup: true, autoWriteXmpOnPublish: true,
+            googleClientId: null, defaultAlbumTitle: "DarkKnight", defaultPublishFormat: "ultraHdrJpeg" as const,
           };
           await backend.saveCloudSettings({ ...base, vaultFolder: picked }).catch(() => {});
         }
       }
     } catch (err) {
       showToast("Folder picker failed", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      locksRef.current.folder = false;
     }
   };
 
@@ -287,6 +274,11 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     predicate: (p: (typeof allPhotos)[number]) => boolean,
     doneTitle: string
   ) => {
+    if (locksRef.current.clean || isSyncInFlight()) {
+      if (isSyncInFlight()) showToast("Sync in progress", "Wait for active sync to finish before clearing queue.", "info");
+      return;
+    }
+    locksRef.current.clean = true;
     setCleaningQueue(true);
     try {
       const live = await backend.listPhotos().catch(() => allPhotos);
@@ -300,6 +292,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     } catch (err) {
       showToast("Cleanup failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
+      locksRef.current.clean = false;
       setCleaningQueue(false);
     }
   };
@@ -315,6 +308,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   };
 
   const handleStartPipeline = async () => {
+    if (locksRef.current.gate) return;
+    locksRef.current.gate = true;
+    setGateBusy(true);
     try {
       if (!isDesktop) setGoogleWebClientId(googleClientId);
       if (!persistWebProxy(cfProxyInput)) return;
@@ -333,13 +329,8 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       );
       if (hasAuto) {
         void syncPipelineSources({
-          config: finalCfg,
-          isDesktop,
-          backend,
-          existingPhotos: allPhotos,
-          importBrowserFiles: async (files) => {
-            await importBrowserFiles(files);
-          },
+          config: finalCfg, isDesktop, backend, existingPhotos: allPhotos,
+          importBrowserFiles: async (files) => { await importBrowserFiles(files); },
           refreshCatalog: () => bridgeRef.current.refreshCatalog(),
           triggerDevicePicker: () => onTriggerDevicePicker?.(),
           openGooglePhotosPicker: () => openPublishModal("publish"),
@@ -348,10 +339,14 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       }
     } catch (err) {
       showToast("Could not start pipeline", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      locksRef.current.gate = false;
+      setGateBusy(false);
     }
   };
 
   const handleSyncNow = async () => {
+    if (locksRef.current.sync || isSyncInFlight()) return;
     if (!isDesktop) setGoogleWebClientId(googleClientId);
     if (!persistWebProxy(cfProxyInput)) return;
     if (enabledSources.length === 0) {
@@ -359,19 +354,15 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       showToast("Select at least one source", "Enable a photo source before syncing.", "error");
       return;
     }
-    if (isSandbox) await clearDemoPhotosIfPureDemo();
-    const activeCfg = savePipelineConfig(
-      buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
-    );
+    locksRef.current.sync = true;
     try {
+      if (isSandbox) await clearDemoPhotosIfPureDemo();
+      const activeCfg = savePipelineConfig(
+        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
+      );
       const res = await syncPipelineSources({
-        config: activeCfg,
-        isDesktop,
-        backend,
-        existingPhotos: allPhotos,
-        importBrowserFiles: async (files) => {
-          await importBrowserFiles(files);
-        },
+        config: activeCfg, isDesktop, backend, existingPhotos: allPhotos,
+        importBrowserFiles: async (files) => { await importBrowserFiles(files); },
         refreshCatalog: () => bridgeRef.current.refreshCatalog(),
         triggerDevicePicker: () => onTriggerDevicePicker?.(),
         openGooglePhotosPicker: () => openPublishModal("publish"),
@@ -379,18 +370,28 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       });
       if (!res.joinedExistingSync) {
         showToast(res.message, undefined, "success");
+        if (res.importedCount > 0) setActiveModule("inbox");
       }
-      if (res.importedCount > 0) setActiveModule("inbox");
     } catch (err) {
       showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      locksRef.current.sync = false;
     }
   };
 
   const handlePreviewSample = async () => {
-    enterSampleSandbox();
-    await loadDemoGallery();
-    setActiveModule("inbox");
-    showToast("Sample Pipeline active", "Swipe right to approve — no real uploads happen", "info");
+    if (locksRef.current.gate) return;
+    locksRef.current.gate = true;
+    setGateBusy(true);
+    try {
+      enterSampleSandbox();
+      await loadDemoGallery();
+      setActiveModule("inbox");
+      showToast("Sample Pipeline active", "Swipe right to approve — no real uploads happen", "info");
+    } finally {
+      locksRef.current.gate = false;
+      setGateBusy(false);
+    }
   };
 
   // Live 1-line summaries & health status dots for the interactive stage rail
@@ -536,6 +537,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
             }
             onResetMemory={() => {
               clearProcessedLedger();
+              clearDiscardMemory();
+              clearAllPipelineSourceSyncCursors();
+              setDraftSources((prev) => prev.map((s) => ({ ...s, lastSyncedAt: null })));
               setLedgerTick((n) => n + 1);
               showToast("Sync history cleared", "Future syncs will re-include older files", "info");
             }}
@@ -589,9 +593,10 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                   type="button"
                   className="dk-btn dk-btn-primary pipeline-hero-cta"
                   data-testid="btn-gate-start-pipeline"
+                  disabled={gateBusy}
                   onClick={() => void handleStartPipeline()}
                 >
-                  <span>Start Pipeline</span>
+                  <span>{gateBusy ? "Starting…" : "Start Pipeline"}</span>
                   <ArrowRight size={15} />
                 </button>
               )}
@@ -600,6 +605,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
               type="button"
               className="pipeline-sandbox-link"
               data-testid="btn-gate-try-sample"
+              disabled={gateBusy}
               onClick={() => void handlePreviewSample()}
             >
               Preview with sample photos

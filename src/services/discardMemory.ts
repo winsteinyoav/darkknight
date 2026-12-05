@@ -116,6 +116,24 @@ function scheduleSave(): void {
   }, 150);
 }
 
+/** Clears both RAM sets and localStorage so Reset Sync History never resurrects cleared skips. */
+export function clearDiscardMemory(): void {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  cachedIds = new Set();
+  cachedFingerprints = new Set();
+  cachedNameSizes = new Set();
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(DISCARD_MEMORY_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Deterministic fingerprint for cross-session Discard Memory:
  * `(lowercase filename | capture timestamp | file size)`.

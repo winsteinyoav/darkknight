@@ -287,7 +287,8 @@ export async function publishBlobViaCloudflareProxy(
   fileName: string,
   description = "",
   fetchImpl: typeof fetch = fetch,
-  albumTitle?: string | null
+  albumTitle?: string | null,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; mediaItemId: string | null; productUrl: string | null }> {
   const base = normalizeCloudflareProxyUrl(proxyUrl);
   if (!base) throw new Error("Cloudflare proxy URL is not configured");
@@ -304,6 +305,7 @@ export async function publishBlobViaCloudflareProxy(
     method: "POST",
     headers,
     body: blob,
+    signal,
   });
   if (!resp.ok) {
     throw new Error(`Cloudflare publish failed (HTTP ${resp.status})`);

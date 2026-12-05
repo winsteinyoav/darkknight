@@ -122,6 +122,8 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (next !== base || !existing) setPhotoHistorySync(pending.photoId, next);
   }, [setPhotoHistorySync, syncPhotoToCatalog]);
 
+  const inFlightPersistRef = useRef<Map<string, Promise<void>>>(new Map());
+
   const persistEditsNow = useCallback(
     (photoId: string, edits: EditSettings) => {
       const existing = pendingEditsRef.current.get(photoId);
@@ -131,12 +133,18 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       const prevPhoto = bridgeRef.current.findPhotoById(photoId);
       const editedStateChanged = !prevPhoto || hasEdits(prevPhoto.edits) !== hasEdits(edits);
-      void backend
+      const p = backend
         .updatePhotoEdits(photoId, edits)
         .then(() => {
           if (editedStateChanged) void bridgeRef.current.refreshSmartCollections();
         })
-        .catch((err) => console.error("Failed to persist edits:", err));
+        .catch((err) => console.error("Failed to persist edits:", err))
+        .finally(() => {
+          if (inFlightPersistRef.current.get(photoId) === p) {
+            inFlightPersistRef.current.delete(photoId);
+          }
+        });
+      inFlightPersistRef.current.set(photoId, p);
     },
     [backend, bridgeRef]
   );
@@ -150,12 +158,18 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const prevPhoto = bridgeRef.current.findPhotoById(photoId);
         const editedStateChanged = !prevPhoto || hasEdits(prevPhoto.edits) !== hasEdits(edits);
         syncPhotoToCatalog(photoId, edits);
-        void backend
+        const p = backend
           .updatePhotoEdits(photoId, edits)
           .then(() => {
             if (editedStateChanged) void bridgeRef.current.refreshSmartCollections();
           })
-          .catch((err) => console.error("Failed to persist edits:", err));
+          .catch((err) => console.error("Failed to persist edits:", err))
+          .finally(() => {
+            if (inFlightPersistRef.current.get(photoId) === p) {
+              inFlightPersistRef.current.delete(photoId);
+            }
+          });
+        inFlightPersistRef.current.set(photoId, p);
       }, 200);
       pendingEditsRef.current.set(photoId, { timer, edits });
     },
@@ -170,22 +184,34 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? [[photoId, pendingEditsRef.current.get(photoId)!] as const]
           : []
         : Array.from(pendingEditsRef.current.entries());
-      if (entries.length === 0) return;
 
-      await Promise.all(
-        entries.map(async ([id, entry]) => {
-          clearTimeout(entry.timer);
-          pendingEditsRef.current.delete(id);
-          syncPhotoToCatalog(id, entry.edits);
-          try {
-            await backend.updatePhotoEdits(id, entry.edits);
-          } catch (err) {
-            console.error("Failed to persist edits:", err);
-          }
-        })
-      );
+      if (entries.length > 0) {
+        await Promise.all(
+          entries.map(async ([id, entry]) => {
+            clearTimeout(entry.timer);
+            pendingEditsRef.current.delete(id);
+            syncPhotoToCatalog(id, entry.edits);
+            try {
+              await backend.updatePhotoEdits(id, entry.edits);
+            } catch (err) {
+              console.error("Failed to persist edits:", err);
+            }
+          })
+        );
+      }
+
+      // Await any in-flight discrete persistEditsNow writes (Presets, Auto-Enhance, Rotate, B&W)
+      const activeWrites = photoId
+        ? (inFlightPersistRef.current.get(photoId) ? [inFlightPersistRef.current.get(photoId)!] : [])
+        : Array.from(inFlightPersistRef.current.values());
+      if (activeWrites.length > 0) await Promise.all(activeWrites);
+
+      // Clear activeEditsState once flushed so external Review Look/Auto-Level edits aren't overwritten on Edit return!
+      if (!photoId || activeEditsRef.current?.photoId === photoId) {
+        setActiveEditsSync(null);
+      }
     },
-    [backend, commitPendingSliderHistory, syncPhotoToCatalog]
+    [backend, commitPendingSliderHistory, setActiveEditsSync, syncPhotoToCatalog]
   );
 
   const refreshPresets = useCallback(async () => {

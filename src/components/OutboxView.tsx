@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -195,6 +195,10 @@ export const OutboxView: React.FC = () => {
   const [filter, setFilter] = useState<OutboxFilter>("ready");
   const [userPickedTab, setUserPickedTab] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const sharingRef = useRef(false);
+  const reconnectingRef = useRef(false);
+  const pendingPhotoActionsRef = useRef<Set<string>>(new Set());
 
   const photoById = useMemo(
     () => new Map(allPhotos.map((p) => [p.id, p])),
@@ -275,6 +279,8 @@ export const OutboxView: React.FC = () => {
     (outbox.waitingAuthCount > 0 || liveFailedCount > 0);
 
   const handleShareReady = async () => {
+    if (sharingRef.current) return;
+    sharingRef.current = true;
     setSharing(true);
     try {
       const res = await deliverReadyToShareOutboxItems();
@@ -290,11 +296,15 @@ export const OutboxView: React.FC = () => {
     } catch (err) {
       showToast("Save failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
+      sharingRef.current = false;
       setSharing(false);
     }
   };
 
   const handleReconnectAndRetry = async () => {
+    if (reconnectingRef.current) return;
+    reconnectingRef.current = true;
+    setReconnecting(true);
     try {
       await signInWithGoogleWeb();
       flushAllOutboxItems();
@@ -305,6 +315,9 @@ export const OutboxView: React.FC = () => {
         err instanceof Error ? err.message : String(err),
         "error"
       );
+    } finally {
+      reconnectingRef.current = false;
+      setReconnecting(false);
     }
   };
 
@@ -313,16 +326,23 @@ export const OutboxView: React.FC = () => {
     setActiveModule("develop");
   };
 
-  const handleUndo = (photo: PhotoRecord) => {
-    removeOutboxItem(photo.id);
-    void setFlag("none", photo.id).catch((err) =>
-      showToast("Undo failed", err instanceof Error ? err.message : String(err), "error")
-    );
-    showToast("Returned to Review", photo.fileName, "info");
+  const handleUndo = async (photo: PhotoRecord) => {
+    if (pendingPhotoActionsRef.current.has(photo.id)) return;
+    pendingPhotoActionsRef.current.add(photo.id);
+    try {
+      removeOutboxItem(photo.id);
+      await setFlag("none", photo.id);
+      showToast("Returned to Review", photo.fileName, "info");
+    } catch (err) {
+      showToast("Undo failed", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      pendingPhotoActionsRef.current.delete(photo.id);
+    }
   };
 
   const handleRetry = (photo: PhotoRecord) => {
     const existing = outbox.byPhotoId.get(photo.id);
+    if (existing && (existing.status === "rendering" || existing.status === "uploading")) return;
     if (existing && existing.status === "failed") {
       retryOutboxItem(photo.id);
     } else {
@@ -330,13 +350,19 @@ export const OutboxView: React.FC = () => {
     }
   };
 
-  const handleRestoreApprove = (photo: PhotoRecord) => {
-    forgetDiscardedPhoto(photo);
-    void setFlag("pick", photo.id).catch((err) =>
-      showToast("Approve failed", err instanceof Error ? err.message : String(err), "error")
-    );
-    enqueueApprovedPhoto(photo, config.destination);
-    showToast("Approved → Outbox", photo.fileName, "success");
+  const handleRestoreApprove = async (photo: PhotoRecord) => {
+    if (pendingPhotoActionsRef.current.has(photo.id)) return;
+    pendingPhotoActionsRef.current.add(photo.id);
+    try {
+      forgetDiscardedPhoto(photo);
+      await setFlag("pick", photo.id);
+      enqueueApprovedPhoto(photo, config.destination);
+      showToast("Approved → Outbox", photo.fileName, "success");
+    } catch (err) {
+      showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      pendingPhotoActionsRef.current.delete(photo.id);
+    }
   };
 
   return (
@@ -393,9 +419,10 @@ export const OutboxView: React.FC = () => {
               type="button"
               className="dk-btn dk-btn-primary"
               data-testid="btn-outbox-reconnect"
+              disabled={reconnecting}
               onClick={() => void handleReconnectAndRetry()}
             >
-              Reconnect Google &amp; Retry
+              {reconnecting ? "Signing in…" : "Reconnect Google & Retry"}
             </button>
           )}
           {liveReadyToShareCount > 0 && (

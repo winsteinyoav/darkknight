@@ -108,13 +108,24 @@ export function finishSyncRun(summary: {
   emit();
 
   if (fadeTimer !== null) clearTimeout(fadeTimer);
+  const fadeMs = summary.error ? 12_000 : 6_000;
   fadeTimer = setTimeout(() => {
     fadeTimer = null;
-    if (!status.syncing && status.phase === "done") {
-      status = { ...status, phase: "idle" };
+    if (!status.syncing && (status.phase === "done" || status.phase === "error")) {
+      status = { ...status, phase: "idle", error: null };
       emit();
     }
-  }, 6000);
+  }, fadeMs);
+}
+
+export function dismissSyncBanner(): void {
+  if (status.syncing) return;
+  if (fadeTimer !== null) {
+    clearTimeout(fadeTimer);
+    fadeTimer = null;
+  }
+  status = { ...status, phase: "idle", error: null };
+  emit();
 }
 
 export function useSyncStatus(): PipelineSyncStatus {

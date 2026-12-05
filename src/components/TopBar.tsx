@@ -15,7 +15,7 @@ import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
 import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
 import { usePipelineConfig } from "../services/pipelineConfig";
 import { syncPipelineSources } from "../services/pipelineSync";
-import { useSyncStatus } from "../services/syncStatusStore";
+import { isSyncInFlight, useSyncStatus } from "../services/syncStatusStore";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
 
@@ -120,8 +120,10 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
     setActiveModule,
   ]);
 
+  const doneBusyRef = useRef(false);
+
   const handleQuickSyncOrPull = useCallback(async () => {
-    if (syncing) return;
+    if (syncing || isSyncInFlight()) return;
     if (isSandbox || !isReady) {
       triggerDevicePicker();
       return;
@@ -170,12 +172,18 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   ]);
 
   const handleDoneEditing = useCallback(async () => {
-    if (selectedPhotoId) {
-      await bridgeRef.current.flushPendingEdits(selectedPhotoId);
-      const fresh = bridgeRef.current.findPhotoById(selectedPhotoId) ?? selectedPhoto;
-      if (fresh) reconcileOutboxPhotoEdits(fresh);
+    if (doneBusyRef.current) return;
+    doneBusyRef.current = true;
+    try {
+      if (selectedPhotoId) {
+        await bridgeRef.current.flushPendingEdits(selectedPhotoId);
+        const fresh = bridgeRef.current.findPhotoById(selectedPhotoId) ?? selectedPhoto;
+        if (fresh) reconcileOutboxPhotoEdits(fresh);
+      }
+      setActiveModule(returnModule);
+    } finally {
+      doneBusyRef.current = false;
     }
-    setActiveModule(returnModule);
   }, [selectedPhotoId, selectedPhoto, bridgeRef, setActiveModule, returnModule]);
 
   const handleQuickSyncOrPullRef = useRef<() => void>(() => {});
@@ -206,7 +214,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
             e.target.value = "";
             if (files.length > 0) {
               void importBrowserFiles(files).then((res) => {
-                if (!res || res.importedCount > 0) setActiveModule("inbox");
+                if (res && res.importedCount > 0) setActiveModule("inbox");
               });
             }
           }}

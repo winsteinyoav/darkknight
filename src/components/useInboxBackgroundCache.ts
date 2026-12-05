@@ -51,20 +51,23 @@ export function useInboxBackgroundCache(params: {
     };
   }, []);
 
-  // Lookahead preview prefetch: next 2 cards, prev card, and adjacent burst siblings
+  // Debounced lookahead preview prefetch: skips intermediate cards when holding down ArrowRight!
   useEffect(() => {
     if (visibleItems.length === 0 || activeItemIdx < 0) return;
-    const ids: string[] = [];
-    const cur = visibleItems[activeItemIdx];
-    if (cur) {
-      if (cur.photoIds[clampedPhotoIdx + 1]) ids.push(cur.photoIds[clampedPhotoIdx + 1]);
-      if (cur.photoIds[clampedPhotoIdx - 1]) ids.push(cur.photoIds[clampedPhotoIdx - 1]);
-    }
-    for (const off of [1, 2, -1]) {
-      const item = visibleItems[activeItemIdx + off];
-      if (item?.photoIds[0]) ids.push(item.photoIds[0]);
-    }
-    for (const id of ids) ensurePreview(id);
+    const timer = window.setTimeout(() => {
+      const ids: string[] = [];
+      const cur = visibleItems[activeItemIdx];
+      if (cur) {
+        if (cur.photoIds[clampedPhotoIdx + 1]) ids.push(cur.photoIds[clampedPhotoIdx + 1]);
+        if (cur.photoIds[clampedPhotoIdx - 1]) ids.push(cur.photoIds[clampedPhotoIdx - 1]);
+      }
+      for (const off of [1, 2, -1]) {
+        const item = visibleItems[activeItemIdx + off];
+        if (item?.photoIds[0]) ids.push(item.photoIds[0]);
+      }
+      for (const id of ids) ensurePreview(id);
+    }, 65);
+    return () => window.clearTimeout(timer);
   }, [activeItemIdx, clampedPhotoIdx, visibleItems, ensurePreview]);
 
   // Active-first, never-aborting background Auto-Polish

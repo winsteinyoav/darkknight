@@ -248,6 +248,10 @@ export function createBrowserCatalogMethods(
 ): BrowserCatalogMethods {
   const exportMethods = createBrowserExportMethods(state);
   const mutationMethods = createBrowserPhotoMutationMethods(state);
+  // Serialize overlapping importBrowserFiles calls so parallel Drive workers or double-tapped
+  // local picks NEVER race past dedupe and insert duplicate catalog rows or IDB blobs!
+  let importQueueChain: Promise<void> = Promise.resolve();
+  let inFlightDemoLoad: Promise<ImportFolderResult> | null = null;
 
   return {
     ...exportMethods,
@@ -265,6 +269,9 @@ export function createBrowserCatalogMethods(
       files: File[] | FileList
     ): Promise<ImportFolderResult> {
       const rawList = Array.from(files ?? []);
+      let out!: ImportFolderResult;
+      const run = importQueueChain.then(async () => {
+        out = await (async (): Promise<ImportFolderResult> => {
       const { selected: fileList } = dedupePreferCr3Batch(
         rawList,
         (f) => (f && typeof f.name === "string" ? f.name : "")
@@ -429,6 +436,11 @@ export function createBrowserCatalogMethods(
         skippedCount,
         photos: added.map(cloneRecord),
       };
+        })();
+      });
+      importQueueChain = run.catch(() => {});
+      await run;
+      return out;
     },
 
     async listPhotos(filter?: ListPhotosFilter): Promise<PhotoRecord[]> {
@@ -506,19 +518,28 @@ export function createBrowserCatalogMethods(
     },
 
     async loadDemoGallery(): Promise<ImportFolderResult> {
-      await state.ensureInitialized();
-      const existingIds = new Set(state.catalog.map((p) => p.id));
-      const { createDemoPhotoRecords } = await loadDemoGalleryModule();
-      const allDemo = createDemoPhotoRecords();
-      const newlyAdded = allDemo.filter((p) => !existingIds.has(p.id));
-      state.catalog = [...state.catalog, ...newlyAdded];
-      state.markSeeded();
-      state.persist();
-      return {
-        importedCount: newlyAdded.length,
-        skippedCount: allDemo.length - newlyAdded.length,
-        photos: newlyAdded.map(cloneRecord),
-      };
+      if (inFlightDemoLoad) return inFlightDemoLoad;
+      inFlightDemoLoad = (async () => {
+        await state.ensureInitialized();
+        const { createDemoPhotoRecords } = await loadDemoGalleryModule();
+        // Compute existingIds AFTER await so double-clicks never insert duplicate demo IDs!
+        const existingIds = new Set(state.catalog.map((p) => p.id));
+        const allDemo = createDemoPhotoRecords();
+        const newlyAdded = allDemo.filter((p) => !existingIds.has(p.id));
+        if (newlyAdded.length > 0) {
+          state.catalog = [...state.catalog, ...newlyAdded];
+          state.markSeeded();
+          state.persist();
+        }
+        return {
+          importedCount: newlyAdded.length,
+          skippedCount: allDemo.length - newlyAdded.length,
+          photos: newlyAdded.map(cloneRecord),
+        };
+      })().finally(() => {
+        inFlightDemoLoad = null;
+      });
+      return inFlightDemoLoad;
     },
 
     async enhancePhotoSuperRes(

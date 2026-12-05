@@ -1,8 +1,11 @@
 import React, { useEffect, useRef } from "react";
 import {
   Check,
+  CheckCircle2,
   Columns2,
   Compass,
+  FolderPlus,
+  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -287,5 +290,74 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       <Check size={18} />
       <span>{isBurstItem && isBestPick ? "Best" : "Approve"}</span>
     </button>
+  </div>
+);
+
+export const InboxEmptyDeck: React.FC<{
+  onPullPhotos: () => void;
+  onOpenPipeline: () => void;
+}> = ({ onPullPhotos, onOpenPipeline }) => {
+  const mountedAtRef = React.useRef(Date.now());
+  return (
+    <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
+      <div className="empty-card inbox-empty-card">
+        <h2 className="empty-title">Ready for new photos</h2>
+        <p className="empty-subtitle">
+          Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Outbox.
+        </p>
+        <div className="inbox-empty-actions">
+          <button
+            type="button"
+            data-testid="btn-inbox-import"
+            className="dk-btn dk-btn-primary inbox-empty-cta"
+            onClick={() => {
+              if (Date.now() - mountedAtRef.current < 220) return;
+              onPullPhotos();
+            }}
+          >
+            <FolderPlus size={16} /><span>Pull Photos</span>
+          </button>
+          <button
+            type="button"
+            className="dk-btn dk-btn-secondary inbox-empty-cta"
+            onClick={() => {
+              if (Date.now() - mountedAtRef.current < 220) return;
+              onOpenPipeline();
+            }}
+          >
+            <RefreshCw size={15} /><span>Pipeline Settings</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const InboxAllCaughtUp: React.FC<{
+  keptPhotos: number;
+  discardedPhotos: number;
+  totalItems: number;
+  pendingOutboxCount: number;
+  onOpenOutbox: () => void;
+  onPullMore: () => void;
+  onBrowseReviewed: () => void;
+}> = ({ keptPhotos, discardedPhotos, totalItems, pendingOutboxCount, onOpenOutbox, onPullMore, onBrowseReviewed }) => (
+  <div className="inbox-filtered-empty" data-testid="inbox-filtered-empty">
+    <CheckCircle2 size={32} className="outbox-empty-icon" />
+    <h3>All caught up!</h3>
+    <p className="empty-subtitle">{keptPhotos} approved · {discardedPhotos} skipped (originals stay untouched).</p>
+    <div className="inbox-empty-actions">
+      <button type="button" data-testid="btn-inbox-go-picks" className="dk-btn dk-btn-primary" onClick={onOpenOutbox}>
+        Open Outbox {pendingOutboxCount > 0 ? `(${pendingOutboxCount})` : ""}
+      </button>
+      <button type="button" className="dk-btn dk-btn-secondary" onClick={onPullMore}>
+        Pull More Photos
+      </button>
+      {totalItems > 0 && (
+        <button type="button" className="pipeline-sandbox-link" onClick={onBrowseReviewed}>
+          Browse reviewed photos
+        </button>
+      )}
+    </div>
   </div>
 );

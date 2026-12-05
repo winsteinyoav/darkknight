@@ -296,6 +296,9 @@ export async function saveImportedMediaToIdb(
         finish();
       };
     } catch (err) {
+      if (err instanceof DOMException && err.name === "InvalidStateError") {
+        sharedDbPromise = null;
+      }
       handleIdbWriteError(photoId, entry, err, onQuotaExceeded);
       finish();
     }
@@ -328,8 +331,10 @@ export async function loadImportedMediaByIdFromIdb(
       req.onerror = () => finish(null);
       tx.onerror = () => finish(null);
       tx.onabort = () => finish(null);
-      tx.onabort = () => finish(null);
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "InvalidStateError") {
+        sharedDbPromise = null;
+      }
       finish(null);
     }
   });

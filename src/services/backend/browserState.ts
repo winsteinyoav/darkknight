@@ -323,9 +323,14 @@ export function createBrowserBackendState(
     ensureInitialized(): Promise<void> {
       if (initialized) return Promise.resolve();
       if (!initPromise) {
-        initPromise = runInitialize().then(() => {
-          initialized = true;
-        });
+        initPromise = runInitialize()
+          .then(() => {
+            initialized = true;
+          })
+          .catch((err) => {
+            initPromise = null;
+            throw err;
+          });
       }
       return initPromise;
     },

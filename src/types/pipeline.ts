@@ -67,6 +67,8 @@ export interface OutboxItem {
   graceUntilMs?: number | null;
   /** Non-fatal hold reason while `status === "queued"` (e.g. offline, metered cellular, or expired auth). */
   waitingReason?: "offline" | "metered" | "auth" | null;
+  /** Monotonic epoch bumped on every enqueue/re-enqueue/edit to prevent stale upload completions. */
+  deliveryRunId?: number;
   remoteMediaId?: string | null;
   remoteUrl?: string | null;
   exportedPath?: string | null;

@@ -70,7 +70,7 @@ export interface TriageAutoEnhanceStatus {
 
 let status: TriageAutoEnhanceStatus = { active: false, completed: 0, total: 0 };
 const listeners = new Set<() => void>();
-const inFlightIds = new Set<string>();
+const inFlightIds = new Map<string, symbol>();
 let handledCache: Set<string> | null = null;
 let queueChain: Promise<void> = Promise.resolve();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -289,13 +289,22 @@ export function enqueuePreFiltrationAutoEnhance(params: {
     });
   if (candidates.length === 0) return;
 
-  for (const p of candidates) inFlightIds.add(p.id);
+  const batchToken = Symbol("autoEnhanceBatch");
+  for (const p of candidates) inFlightIds.set(p.id, batchToken);
   status = {
     active: true,
     completed: status.active ? status.completed : 0,
     total: (status.active ? status.total : 0) + candidates.length,
   };
   emit();
+
+  // Release ONLY this batch's entries on abort so a newer mount's Batch #2 is never wiped!
+  const onAbort = () => {
+    for (const p of candidates) {
+      if (inFlightIds.get(p.id) === batchToken) inFlightIds.delete(p.id);
+    }
+  };
+  params.signal?.addEventListener("abort", onAbort, { once: true });
 
   queueChain = queueChain
     .then(async () => {
@@ -326,6 +335,11 @@ export function enqueuePreFiltrationAutoEnhance(params: {
             skipped = true;
             continue;
           }
+          // Never permanently blacklist a photo if thumbnail decode transiently returned null
+          if (!enhanced) {
+            skipped = true;
+            continue;
+          }
 
           // Re-check live state right before persisting
           const liveAfter = params.getLatestPhoto?.(snapshot.id) ?? live;
@@ -339,19 +353,21 @@ export function enqueuePreFiltrationAutoEnhance(params: {
           }
 
           markAutoEnhanceHandled(snapshot.id);
-          if (enhanced && hasToneOrColorEdits(enhanced)) {
+          if (hasToneOrColorEdits(enhanced)) {
             const merged = preserveGeometryFields(liveAfter.edits, enhanced);
             const updated = await params.backend.updatePhotoEdits(
               snapshot.id,
               merged
             );
-            // Always patch UI state when DB write succeeded so UI/DB stay in sync
+            // Always patch root CatalogProvider when DB write succeeded so UI & DB stay in sync
             params.onPhotoEnhanced(updated);
           }
         } catch {
-          if (!params.signal?.aborted) markAutoEnhanceHandled(snapshot.id);
+          // Transient error: allow retry on next pass instead of permanently blacklisting
+          skipped = true;
         } finally {
-          inFlightIds.delete(snapshot.id);
+          const owned = inFlightIds.get(snapshot.id) === batchToken;
+          if (owned) inFlightIds.delete(snapshot.id);
           if (skipped) {
             status = {
               active: inFlightIds.size > 0,
@@ -377,6 +393,7 @@ export function enqueuePreFiltrationAutoEnhance(params: {
           else setTimeout(r, 8);
         });
       }
+      params.signal?.removeEventListener("abort", onAbort);
       flushHandledSetNow();
       if (inFlightIds.size === 0 && status.active) {
         status = { active: false, completed: 0, total: 0 };
@@ -384,6 +401,7 @@ export function enqueuePreFiltrationAutoEnhance(params: {
       }
     })
     .catch(() => {
+      params.signal?.removeEventListener("abort", onAbort);
       inFlightIds.clear();
       status = { active: false, completed: 0, total: 0 };
       emit();

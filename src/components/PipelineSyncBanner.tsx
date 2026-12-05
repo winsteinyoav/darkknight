@@ -1,9 +1,9 @@
-import React, { useState } from "react";
-import { AlertCircle, CheckCircle2, CloudUpload, Loader2, WifiOff } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, CloudUpload, Loader2, WifiOff, X } from "lucide-react";
 import { signInWithGoogleWeb, useGoogleWebAuth } from "../services/googleWebAuth";
 import { flushAllOutboxItems, pumpOutboxWorker, useOutbox } from "../services/outboxStore";
 import { usePipelineConfig } from "../services/pipelineConfig";
-import { useSyncStatus } from "../services/syncStatusStore";
+import { dismissSyncBanner, useSyncStatus } from "../services/syncStatusStore";
 import { useUi } from "../store/useDarkKnightStore";
 
 /**
@@ -19,18 +19,22 @@ export const PipelineSyncBanner: React.FC = () => {
   const outbox = useOutbox();
   const st = useSyncStatus();
   const [reconnecting, setReconnecting] = useState(false);
+  const reconnectingRef = useRef(false);
 
   const handleQuickReconnect = async () => {
-    if (reconnecting) return;
+    if (reconnectingRef.current) return;
+    reconnectingRef.current = true;
     setReconnecting(true);
     try {
       await signInWithGoogleWeb();
+      dismissSyncBanner();
       flushAllOutboxItems();
       void pumpOutboxWorker();
       showToast("Google reconnected", "Background sync & uploads resumed", "success");
     } catch (err) {
       showToast("Reconnect failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
+      reconnectingRef.current = false;
       setReconnecting(false);
     }
   };
@@ -63,6 +67,26 @@ export const PipelineSyncBanner: React.FC = () => {
             <span className="pipeline-sync-banner-pct tabular-nums">
               {st.completed}/{st.total}
             </span>
+          )}
+          {st.phase === "error" && !isDesktop && Boolean(webAuth.clientId) && /401|expired|sign-in|reconnect|unauthorized/i.test(st.message) && (
+            <button
+              type="button"
+              className="sync-banner-action-btn"
+              disabled={reconnecting}
+              onClick={() => void handleQuickReconnect()}
+            >
+              {reconnecting ? "Signing in…" : "Reconnect"}
+            </button>
+          )}
+          {st.phase === "error" && (
+            <button
+              type="button"
+              className="sync-banner-action-btn"
+              aria-label="Dismiss sync error"
+              onClick={dismissSyncBanner}
+            >
+              <X size={12} />
+            </button>
           )}
         </div>
         {st.syncing && (

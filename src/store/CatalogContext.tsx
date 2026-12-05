@@ -103,7 +103,16 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
     []
   );
 
+  const recentPatchesRef = useRef<Map<string, { seq: number; photo: PhotoRecord }>>(new Map());
+  const localMutationSeqRef = useRef(0);
+
   const patchLocalPhoto = useCallback((updated: PhotoRecord) => {
+    const seq = ++localMutationSeqRef.current;
+    recentPatchesRef.current.set(updated.id, { seq, photo: updated });
+    if (recentPatchesRef.current.size > 64) {
+      const oldestKey = recentPatchesRef.current.keys().next().value;
+      if (oldestKey) recentPatchesRef.current.delete(oldestKey);
+    }
     allPhotosRef.current = allPhotosRef.current.map((p) =>
       p.id === updated.id ? updated : p
     );
@@ -116,6 +125,8 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const patchLocalPhotos = useCallback((updated: PhotoRecord[]) => {
     if (updated.length === 0) return;
+    const seq = ++localMutationSeqRef.current;
+    for (const p of updated) recentPatchesRef.current.set(p.id, { seq, photo: p });
     const map = new Map(updated.map((p) => [p.id, p]));
     allPhotosRef.current = allPhotosRef.current.map((p) => map.get(p.id) ?? p);
     photosRef.current = photosRef.current.map((p) => map.get(p.id) ?? p);
@@ -136,6 +147,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
   const refreshCatalog = useCallback(
     async (nextFilters?: ListPhotosFilter, preferSelectedId?: string | null) => {
       const reqId = ++catalogRequestIdRef.current;
+      const startMutationSeq = localMutationSeqRef.current;
       const activeFilters = nextFilters ?? filtersRef.current;
       const filtered = checkHasActiveFilters(activeFilters);
 
@@ -151,6 +163,17 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
         ]);
       }
       if (reqId !== catalogRequestIdRef.current) return;
+
+      // Preserve any swipes/Auto-Polish edits that occurred while backend.listPhotos() was in flight!
+      if (localMutationSeqRef.current > startMutationSeq && recentPatchesRef.current.size > 0) {
+        const mergePatched = (list: PhotoRecord[]) =>
+          list.map((p) => {
+            const recent = recentPatchesRef.current.get(p.id);
+            return recent && recent.seq > startMutationSeq ? recent.photo : p;
+          });
+        fullList = mergePatched(fullList);
+        filteredList = filtered ? mergePatched(filteredList) : fullList;
+      }
 
       allPhotosRef.current = fullList;
       photosRef.current = filteredList;

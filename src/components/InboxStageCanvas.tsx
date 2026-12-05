@@ -156,6 +156,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
   const edgeFlashTimerRef = useRef<number | null>(null);
   const lastTouchTsRef = useRef(0);
+  const resetGesturesRef = useRef<() => void>(() => {});
   const { zoom, pan, isDragging, setZoom, setPan, toggleFit100, resetView, createHandlers } =
     useZoomPanViewport("fit");
   const zoomHandlers = createHandlers();
@@ -164,6 +165,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     resetView();
     setHoldBefore(false);
     setSwipeDrag({ dx: 0, dy: 0, active: false });
+    resetGesturesRef.current();
   }, [activePhoto.id, compareMode, resetView]);
 
   useEffect(() => {
@@ -221,6 +223,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     edgeTapZoneFraction: 0.22,
     onHoldPreviewChange: setHoldBefore,
   });
+  resetGesturesRef.current = touchGestures.resetGestures;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
   const transformStyle = computeZoomTransformStyle(zoom, pan, isDragging);
@@ -288,6 +291,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       }}
       onLostPointerCapture={(e) => {
         if (e.pointerType === "touch") touchGestures.onTouchPointerUpOrCancel(e);
+        else zoomHandlers.onPointerCancel(e);
       }}
       onClick={(e) => {
         if (isMobile || performance.now() - lastTouchTsRef.current < 500) return;

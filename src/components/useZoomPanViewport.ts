@@ -75,6 +75,8 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
   }, []);
 
   const resetView = useCallback(() => {
+    dragRef.current = null;
+    setIsDragging(false);
     setZoomState("fit");
     setPan({ x: 0, y: 0 });
   }, []);
@@ -110,7 +112,11 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
       onPointerUp: (e) => {
         const d = dragRef.current;
         if (!d || d.pointerId !== e.pointerId) return;
-        e.currentTarget.releasePointerCapture?.(e.pointerId);
+        try {
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // ignore if capture already released
+        }
         setIsDragging(false);
         setTimeout(() => {
           if (dragRef.current === d) dragRef.current = null;
@@ -119,9 +125,21 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
       onPointerCancel: (e) => {
         const d = dragRef.current;
         if (!d || d.pointerId !== e.pointerId) return;
-        e.currentTarget.releasePointerCapture?.(e.pointerId);
-        dragRef.current = null;
+        try {
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // ignore if capture already lost
+        }
         setIsDragging(false);
+        // Defer clearing `dragRef` by 1 tick when user actually moved so a lostpointercapture
+        // arriving between pointerup and click never triggers an accidental toggleFit100()!
+        if (d.moved) {
+          setTimeout(() => {
+            if (dragRef.current === d) dragRef.current = null;
+          }, 0);
+        } else {
+          dragRef.current = null;
+        }
       },
       onClick: (e) => {
         if ((e.target as HTMLElement)?.closest("button")) return;

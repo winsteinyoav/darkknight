@@ -39,8 +39,20 @@ let driveWorkerFailed = false;
 let workerReqSeq = 0;
 const pendingWorkerReqs = new Map<
   number,
-  { resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }
+  { resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
 >();
+
+function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  if (typeof AbortController === "undefined") return fetchImpl(url, init);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  return fetchImpl(url, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
 
 function getDriveFetchWorker(): Worker | null {
   if (driveWorkerFailed || isJsdomEnv() || typeof Worker === "undefined") return null;
@@ -49,20 +61,26 @@ function getDriveFetchWorker(): Worker | null {
     const w = new Worker(new URL("./driveSync.worker.ts", import.meta.url), {
       type: "module",
     });
-    w.onmessage = (e: MessageEvent<{ reqId: number; ok: boolean; buffer?: ArrayBuffer; error?: string }>) => {
-      const entry = pendingWorkerReqs.get(e.data.reqId);
-      if (!entry) return;
-      pendingWorkerReqs.delete(e.data.reqId);
-      if (e.data.ok && e.data.buffer) entry.resolve(e.data.buffer);
-      else entry.reject(new Error(e.data.error || "Drive worker fetch failed"));
-    };
-    w.onerror = () => {
+    const failAllPending = (msg: string) => {
       driveWorkerFailed = true;
-      for (const [, p] of pendingWorkerReqs) p.reject(new Error("Drive worker crashed"));
+      for (const [, p] of pendingWorkerReqs) {
+        clearTimeout(p.timer);
+        p.reject(new Error(msg));
+      }
       pendingWorkerReqs.clear();
       try { w.terminate(); } catch { /* ignore */ }
       driveWorker = null;
     };
+    w.onmessage = (e: MessageEvent<{ reqId: number; ok: boolean; buffer?: ArrayBuffer; error?: string }>) => {
+      const entry = pendingWorkerReqs.get(e.data.reqId);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      pendingWorkerReqs.delete(e.data.reqId);
+      if (e.data.ok && e.data.buffer) entry.resolve(e.data.buffer);
+      else entry.reject(new Error(e.data.error || "Drive worker fetch failed"));
+    };
+    w.onerror = () => failAllPending("Drive worker crashed");
+    w.onmessageerror = () => failAllPending("Drive worker message error");
     driveWorker = w;
     return w;
   } catch {
@@ -77,13 +95,18 @@ async function fetchDriveBinaryBytes(
   rangeEnd?: number | null,
   fetchImpl?: typeof fetch
 ): Promise<ArrayBuffer> {
+  const timeoutMs = typeof rangeEnd === "number" && rangeEnd > 0 ? 30_000 : 120_000;
   // Use dedicated background Web Worker when running in real browser with default fetch
   const worker = !fetchImpl || fetchImpl === fetch ? getDriveFetchWorker() : null;
   if (worker) {
     const reqId = ++workerReqSeq;
     return new Promise<ArrayBuffer>((resolve, reject) => {
-      pendingWorkerReqs.set(reqId, { resolve, reject });
-      worker.postMessage({ reqId, url, token, rangeEnd: rangeEnd ?? null });
+      const timer = setTimeout(() => {
+        pendingWorkerReqs.delete(reqId);
+        reject(new Error("Drive download timed out on slow Wi-Fi"));
+      }, timeoutMs + 5_000);
+      pendingWorkerReqs.set(reqId, { resolve, reject, timer });
+      worker.postMessage({ reqId, url, token, rangeEnd: rangeEnd ?? null, timeoutMs });
     });
   }
 
@@ -92,7 +115,7 @@ async function fetchDriveBinaryBytes(
   if (typeof rangeEnd === "number" && rangeEnd > 0) {
     headers.Range = `bytes=0-${Math.floor(rangeEnd)}`;
   }
-  const resp = await impl(url, { headers });
+  const resp = await fetchWithTimeout(impl, url, { headers }, timeoutMs);
   if (!resp.ok && resp.status !== 206) {
     throw new Error(`Google Drive download failed (HTTP ${resp.status})`);
   }
@@ -169,7 +192,12 @@ async function resolveFolderIdByName(
   if (!clean) return null;
   const q = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name = '${escapeDriveQueryLiteral(clean)}'`;
   const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5`;
-  const resp = await fetchImpl(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  const resp = await fetchWithTimeout(
+    fetchImpl,
+    url,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    25_000
+  );
   if (!resp.ok) throw new Error(`Google Drive folder lookup failed (HTTP ${resp.status})`);
   const data = (await resp.json()) as { files?: Array<{ id?: string }> };
   return data.files?.[0]?.id ?? null;
@@ -182,7 +210,7 @@ export async function listDriveImageFiles(options: {
   pageSize?: number;
   modifiedAfterIso?: string | null;
   fetchImpl?: typeof fetch;
-}): Promise<{ files: DriveMediaFile[]; upgradedCount: number; folderMatched: boolean }> {
+}): Promise<{ files: DriveMediaFile[]; upgradedCount: number; folderMatched: boolean; truncated: boolean }> {
   const token = options.accessToken.trim();
   if (!token) throw new Error("Google Drive access token is required");
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -191,7 +219,7 @@ export async function listDriveImageFiles(options: {
   let folderId: string | null = null;
   if (options.folderName?.trim()) {
     folderId = await resolveFolderIdByName(token, options.folderName, fetchImpl);
-    if (!folderId) return { files: [], upgradedCount: 0, folderMatched: false };
+    if (!folderId) return { files: [], upgradedCount: 0, folderMatched: false, truncated: false };
   }
 
   const clauses = ["trashed = false", "mimeType != 'application/vnd.google-apps.folder'"];
@@ -203,13 +231,19 @@ export async function listDriveImageFiles(options: {
 
   const parsed: DriveMediaFile[] = [];
   let pageToken: string | undefined;
+  let truncated = false;
   for (let page = 0; page < 3; page += 1) {
     let url =
       `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}` +
       `&orderBy=modifiedTime%20desc&pageSize=${pageSize}` +
       `&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime)`;
     if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
-    const resp = await fetchImpl(url, { headers: { Authorization: `Bearer ${token}` } });
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      url,
+      { headers: { Authorization: `Bearer ${token}` } },
+      25_000
+    );
     if (!resp.ok) throw new Error(`Google Drive list failed (HTTP ${resp.status})`);
     const json = (await resp.json()) as {
       nextPageToken?: string;
@@ -236,15 +270,19 @@ export async function listDriveImageFiles(options: {
         isCr3: isCr3FileName(raw.name),
       });
     }
-    if (!json.nextPageToken || parsed.length >= 300) break;
+    if (!json.nextPageToken) break;
+    if (page === 2 || parsed.length >= 300) {
+      truncated = true;
+      break;
+    }
     pageToken = json.nextPageToken;
   }
 
   if (options.preferRaw ?? true) {
     const { selected, upgradedCount } = dedupePreferRawDriveFiles(parsed);
-    return { files: selected, upgradedCount, folderMatched: Boolean(folderId) };
+    return { files: selected, upgradedCount, folderMatched: Boolean(folderId), truncated };
   }
-  return { files: parsed, upgradedCount: 0, folderMatched: Boolean(folderId) };
+  return { files: parsed, upgradedCount: 0, folderMatched: Boolean(folderId), truncated };
 }
 
 /** Downloads a complete Google Drive file via background Web Worker (or main-thread fallback). */

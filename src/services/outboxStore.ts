@@ -4,22 +4,21 @@ import type {
   OutboxItem,
   PipelineDestinationConfig,
 } from "../types/pipeline";
-import { reclaimProcessedPhotoCache } from "./backend/browserCacheHygiene";
 import {
   deleteOutboxBlobFromIdb,
-  getCachedOutboxBlobSync,
   prewarmOutboxBlobs,
 } from "./backend/browserOutboxBlobs";
-import { deliverBrowserExport } from "./backend/mobileShareExport";
 import { loadPipelineConfig } from "./pipelineConfig";
-import { recordProcessedPhoto } from "./processedLedger";
-import { normalizeMediaStem } from "./rawPairDedupe";
 import {
   classifyTransientOutboxError,
   executeOutboxDelivery,
   getCloudUploadHoldReason,
   OutboxWorkerContext,
 } from "./outboxDelivery";
+import {
+  executeReadyToShareDelivery,
+  resetShareDeliveryLockForTests,
+} from "./outboxShareDelivery";
 
 const OUTBOX_STORAGE_KEY = "dk_pipeline_outbox_v1";
 /** Strictly longer than the 5000ms Undo pill so Undo always cancels before upload begins! */
@@ -44,10 +43,22 @@ let loaded = false;
 let items: OutboxItem[] = [];
 let snapshotCache: OutboxSnapshot | null = null;
 const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const activeAbortControllers = new Map<string, AbortController>();
+let deliveryRunSeq = 1;
 let workerRunning = false;
+let repumpRequested = false;
+let pendingForce = false;
 let workerContext: OutboxWorkerContext | null = null;
 const listeners = new Set<() => void>();
 let lifecycleListenersWired = false;
+
+function abortActiveDelivery(photoId: string): void {
+  const ctrl = activeAbortControllers.get(photoId);
+  if (ctrl) {
+    activeAbortControllers.delete(photoId);
+    try { ctrl.abort(); } catch { /* ignore */ }
+  }
+}
 
 export function computeOutboxEditHash(edits: unknown): string {
   const raw = JSON.stringify(edits ?? {});
@@ -103,12 +114,20 @@ function emit(): void {
 
 function persist(): void {
   if (items.length > MAX_OUTBOX_HISTORY) {
-    // Keep newest items (items are prepended at index 0); drop oldest tail items and free any blobs
-    const evicted = items.slice(MAX_OUTBOX_HISTORY);
-    for (const ev of evicted) {
-      if (ev.renderedBlobKey) void deleteOutboxBlobFromIdb(ev.renderedBlobKey);
+    // Evict oldest DELIVERED items first so active/queued/failed keepers are never silently dropped!
+    let excess = items.length - MAX_OUTBOX_HISTORY;
+    const kept: OutboxItem[] = [];
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const it = items[i];
+      if (excess > 0 && it.status === "delivered") {
+        excess -= 1;
+        if (it.renderedBlobKey) void deleteOutboxBlobFromIdb(it.renderedBlobKey);
+        continue;
+      }
+      kept.push(it);
     }
-    items = items.slice(0, MAX_OUTBOX_HISTORY);
+    kept.reverse();
+    items = kept.length > MAX_OUTBOX_HISTORY ? kept.slice(0, MAX_OUTBOX_HISTORY) : kept;
   }
   try {
     if (typeof localStorage !== "undefined") {
@@ -230,11 +249,22 @@ export function enqueueApprovedPhoto(
 
   const editHash = computeOutboxEditHash(photo.edits);
   const existing = items.find((i) => i.photoId === photo.id);
-  if (existing && existing.status === "delivered" && existing.editHash === editHash) {
+  if (
+    existing &&
+    existing.editHash === editHash &&
+    existing.destinationKind === dest.kind &&
+    (existing.status === "delivered" ||
+      existing.status === "rendering" ||
+      existing.status === "uploading")
+  ) {
     return existing;
   }
 
   clearGraceTimer(photo.id);
+  abortActiveDelivery(photo.id);
+  if (existing?.renderedBlobKey) {
+    void deleteOutboxBlobFromIdb(existing.renderedBlobKey);
+  }
   const now = new Date().toISOString();
   const useGrace =
     !options?.skipGrace &&
@@ -248,16 +278,18 @@ export function enqueueApprovedPhoto(
     destinationKind: dest.kind,
     editHash,
     status: useGrace ? "grace_undo" : "queued",
+    waitingReason: null,
+    deliveryRunId: ++deliveryRunSeq,
     attempts: existing?.attempts ?? 0,
     lastError: null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
     deliveredAt: null,
     graceUntilMs: useGrace ? Date.now() + GRACE_UNDO_MS : null,
-    remoteMediaId: existing?.remoteMediaId ?? null,
-    remoteUrl: existing?.remoteUrl ?? null,
-    exportedPath: existing?.exportedPath ?? null,
-    renderedBlobKey: existing?.renderedBlobKey ?? null,
+    remoteMediaId: null,
+    remoteUrl: null,
+    exportedPath: null,
+    renderedBlobKey: null,
   };
 
   const idx = items.findIndex((i) => i.photoId === photo.id);
@@ -286,6 +318,7 @@ export function enqueueApprovedPhoto(
 export function removeOutboxItem(photoId: string): void {
   ensureLoaded();
   clearGraceTimer(photoId);
+  abortActiveDelivery(photoId);
   const existing = items.find((i) => i.photoId === photoId);
   if (!existing) return;
   if (existing.renderedBlobKey) {
@@ -301,8 +334,16 @@ export function retryOutboxItem(photoId: string): void {
   ensureLoaded();
   clearGraceTimer(photoId);
   const cur = items.find((i) => i.photoId === photoId);
-  if (!cur) return;
-  updateItem(photoId, { status: "queued", lastError: null, graceUntilMs: null });
+  if (!cur || cur.status === "rendering" || cur.status === "uploading" || cur.status === "delivered") {
+    return;
+  }
+  updateItem(photoId, {
+    status: "queued",
+    waitingReason: null,
+    deliveryRunId: ++deliveryRunSeq,
+    lastError: null,
+    graceUntilMs: null,
+  });
   void pumpOutboxWorker({ force: true });
 }
 
@@ -337,13 +378,18 @@ export function reconcileOutboxPhotoEdits(photo: PhotoRecord): void {
     cur.status === "grace_undo" ||
     cur.status === "queued" ||
     cur.status === "ready_to_share" ||
-    cur.status === "failed"
+    cur.status === "failed" ||
+    cur.status === "rendering" ||
+    cur.status === "uploading"
   ) {
     clearGraceTimer(photo.id);
+    abortActiveDelivery(photo.id);
     if (cur.renderedBlobKey) void deleteOutboxBlobFromIdb(cur.renderedBlobKey);
     updateItem(photo.id, {
       editHash: newHash,
       status: "queued",
+      waitingReason: null,
+      deliveryRunId: ++deliveryRunSeq,
       graceUntilMs: null,
       renderedBlobKey: null,
       lastError: null,
@@ -354,32 +400,54 @@ export function reconcileOutboxPhotoEdits(photo: PhotoRecord): void {
 
 export async function pumpOutboxWorker(opts?: { force?: boolean }): Promise<void> {
   ensureLoaded();
-  if (workerRunning || !workerContext) return;
+  if (!workerContext) return;
+  if (workerRunning) {
+    // Never drop online/Reconnect/Send-Now/burst-approval wakeups while a pass is active!
+    repumpRequested = true;
+    if (opts?.force) pendingForce = true;
+    return;
+  }
   if (workerContext.isCatalogReady && !workerContext.isCatalogReady()) return;
-  const cfg = loadPipelineConfig(workerContext.isDesktop);
-  const autoSend = cfg.destination?.autoDeliverOnApprove ?? true;
-  if (!opts?.force && !autoSend && cfg.destination?.kind !== "mobile_share") return;
+  const initialCfg = loadPipelineConfig(workerContext.isDesktop);
+  const autoSend = initialCfg.destination?.autoDeliverOnApprove ?? true;
+  if (!opts?.force && !autoSend && initialCfg.destination?.kind !== "mobile_share") return;
 
-  // Automatically rescue transient network/auth failed items so hotel Wi-Fi / reconnect heals silently!
-  let rescued = false;
-  items = items.map((it) => {
-    if (it.status === "failed" && it.lastError && classifyTransientOutboxError(it.lastError)) {
-      rescued = true;
-      return { ...it, status: "queued", waitingReason: null, lastError: null, updatedAt: new Date().toISOString() };
+  // Automatically rescue transient cloud network/auth failed items ONLY when online!
+  const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+  if (isOnline) {
+    let rescued = false;
+    items = items.map((it) => {
+      const effDest = initialCfg.destination?.kind ?? it.destinationKind;
+      if (
+        effDest === "google_photos" &&
+        it.status === "failed" &&
+        it.lastError &&
+        classifyTransientOutboxError(it.lastError)
+      ) {
+        rescued = true;
+        return {
+          ...it,
+          status: "queued",
+          waitingReason: null,
+          deliveryRunId: ++deliveryRunSeq,
+          lastError: null,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return it;
+    });
+    if (rescued) {
+      persist();
+      emit();
     }
-    return it;
-  });
-  if (rescued) {
-    persist();
-    emit();
   }
 
   workerRunning = true;
   const heldThisPass = new Set<string>();
-  let iterations = 0;
-  const maxIterations = Math.max(20, items.length * 3);
+  let consecutiveNoProgress = 0;
   try {
-    while (iterations++ < maxIterations) {
+    while (consecutiveNoProgress < 50) {
+      const cfg = loadPipelineConfig(workerContext.isDesktop);
       const next = items.find((i) => i.status === "queued" && !heldThisPass.has(i.photoId));
       if (!next) break;
       const effDest = cfg.destination?.kind ?? next.destinationKind;
@@ -391,21 +459,52 @@ export async function pumpOutboxWorker(opts?: { force?: boolean }): Promise<void
         }
         continue;
       }
-      await executeOutboxDelivery(
-        next,
-        workerContext,
-        updateItem,
-        (pid) => items.some((i) => i.photoId === pid),
-        computeOutboxEditHash,
-        opts
-      );
+      const runId = next.deliveryRunId ?? ++deliveryRunSeq;
+      if (next.deliveryRunId !== runId) {
+        updateItem(next.photoId, { deliveryRunId: runId });
+      }
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      if (ctrl) activeAbortControllers.set(next.photoId, ctrl);
+      const prevStatus = next.status;
+      try {
+        await executeOutboxDelivery(
+          next,
+          workerContext,
+          updateItem,
+          (pid, expectedRunId) =>
+            items.some(
+              (i) =>
+                i.photoId === pid &&
+                (i.deliveryRunId ?? 0) === expectedRunId &&
+                (i.status === "queued" || i.status === "rendering" || i.status === "uploading")
+            ),
+          computeOutboxEditHash,
+          { ...opts, runId, signal: ctrl?.signal }
+        );
+      } finally {
+        if (ctrl && activeAbortControllers.get(next.photoId) === ctrl) {
+          activeAbortControllers.delete(next.photoId);
+        }
+      }
       const after = items.find((i) => i.photoId === next.photoId);
       if (after?.status === "queued" && after.waitingReason) {
         heldThisPass.add(next.photoId);
+      } else if (after?.status === prevStatus) {
+        consecutiveNoProgress += 1;
+      } else {
+        consecutiveNoProgress = 0;
       }
     }
   } finally {
     workerRunning = false;
+    if (repumpRequested) {
+      const nextForce = pendingForce;
+      repumpRequested = false;
+      pendingForce = false;
+      queueMicrotask(() => {
+        void pumpOutboxWorker({ force: nextForce });
+      });
+    }
   }
 }
 
@@ -418,108 +517,14 @@ export async function deliverReadyToShareOutboxItems(
   targetPhotoIds?: readonly string[]
 ): Promise<{ delivered: number; cancelled: boolean; needsTapAgain?: boolean }> {
   ensureLoaded();
-  const candidates = items.filter(
-    (i) =>
-      i.status === "ready_to_share" &&
-      i.renderedBlobKey &&
-      (!targetPhotoIds || targetPhotoIds.includes(i.photoId))
-  );
-  if (candidates.length === 0) return { delivered: 0, cancelled: false };
-
-  const batch = candidates.slice(0, 10);
-  // Check synchronous RAM LRU first so iOS Safari never expires transient user activation on IDB await!
-  const missingKeys = batch
-    .map((it) => it.renderedBlobKey!)
-    .filter((key) => !getCachedOutboxBlobSync(key));
-
-  if (missingKeys.length > 0) {
-    const warmed = await prewarmOutboxBlobs(missingKeys);
-    if (warmed === 0) {
-      for (const it of batch) {
-        if (!getCachedOutboxBlobSync(it.renderedBlobKey!)) {
-          updateItem(it.photoId, { status: "queued", renderedBlobKey: null });
-        }
-      }
-      void pumpOutboxWorker({ force: true });
-      return { delivered: 0, cancelled: false };
-    }
-    // Blobs are now hot in RAM LRU; prompt user to tap once more so navigator.share runs synchronously!
-    return { delivered: 0, cancelled: false, needsTapAgain: true };
-  }
-
-  const files: File[] = [];
-  const validItems: OutboxItem[] = [];
-  for (const it of batch) {
-    const blob = getCachedOutboxBlobSync(it.renderedBlobKey!);
-    if (!blob) continue;
-    const stem = normalizeMediaStem(it.fileName) || it.photoId.slice(0, 8);
-    files.push(new File([blob], `${stem}_edited.jpg`, { type: "image/jpeg" }));
-    validItems.push(it);
-  }
-  if (files.length === 0) return { delivered: 0, cancelled: false };
-
-  const succeededItems: OutboxItem[] = [];
-  let canNativeShare = false;
-  try {
-    canNativeShare = Boolean(
-      typeof navigator !== "undefined" &&
-        typeof navigator.share === "function" &&
-        typeof navigator.canShare === "function" &&
-        navigator.canShare({ files })
-    );
-  } catch {
-    canNativeShare = false;
-  }
-
-  if (canNativeShare) {
-    try {
-      await navigator.share({ files, title: `DarkKnight (${files.length})` });
-      succeededItems.push(...validItems);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return { delivered: 0, cancelled: true };
-      }
-      if (err instanceof DOMException && err.name === "NotAllowedError") {
-        return { delivered: 0, cancelled: false, needsTapAgain: true };
-      }
-    }
-  }
-
-  if (succeededItems.length === 0) {
-    for (let i = 0; i < files.length; i += 1) {
-      const outcome = await deliverBrowserExport(files[i], files[i].name, false);
-      if (outcome === "shared" || outcome === "downloaded") {
-        succeededItems.push(validItems[i]);
-      } else if (outcome === "cancelled") {
-        break;
-      }
-    }
-  }
-
-  if (succeededItems.length === 0) {
-    return { delivered: 0, cancelled: false, needsTapAgain: true };
-  }
-
-  const now = new Date().toISOString();
-  for (const it of succeededItems) {
-    if (it.renderedBlobKey) void deleteOutboxBlobFromIdb(it.renderedBlobKey);
-    updateItem(it.photoId, {
-      status: "delivered",
-      deliveredAt: now,
-      renderedBlobKey: null,
-      lastError: null,
-    });
-    const photo = workerContext?.getPhoto(it.photoId);
-    if (photo) {
-      recordProcessedPhoto(photo, "delivered", {
-        destinationKind: "mobile_share",
-        editHash: it.editHash,
-        sourceUid: photo.sourceUid ?? null,
-      });
-    }
-    void reclaimProcessedPhotoCache(it.photoId);
-  }
-  return { delivered: succeededItems.length, cancelled: false };
+  return executeReadyToShareDelivery({
+    getItems: () => items,
+    getPhoto: (pid) => workerContext?.getPhoto(pid) ?? null,
+    updateItem,
+    nextRunId: () => ++deliveryRunSeq,
+    repumpWorker: () => void pumpOutboxWorker({ force: true }),
+    targetPhotoIds,
+  });
 }
 
 export function getOutboxSnapshot(): OutboxSnapshot {
@@ -542,10 +547,17 @@ export function useOutbox(): OutboxSnapshot {
 export function resetOutboxForTests(): void {
   for (const t of graceTimers.values()) clearTimeout(t);
   graceTimers.clear();
+  for (const ctrl of activeAbortControllers.values()) {
+    try { ctrl.abort(); } catch { /* ignore */ }
+  }
+  activeAbortControllers.clear();
   loaded = false;
   items = [];
   snapshotCache = null;
   workerRunning = false;
+  repumpRequested = false;
+  pendingForce = false;
+  resetShareDeliveryLockForTests();
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(OUTBOX_STORAGE_KEY);

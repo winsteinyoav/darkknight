@@ -1,28 +1,17 @@
-import {
-  deleteRawOriginalFromIdb,
-  loadImportedMediaByIdFromIdb,
-  saveImportedMediaToIdb,
-} from "./browserIdbCache";
+import { deleteRawOriginalFromIdb } from "./browserIdbCache";
 
 /**
- * Reclaims heavy cached storage (~400-600 KB preview + ~30 MB RAW original) for a
- * photo that has already been safely delivered or skipped, while preserving its tiny
- * ~15 KB thumbnail so Outbox history cards remain crisp without hitting Safari's
- * storage quota during a multi-day trip.
+ * Reclaims the heavy ~30 MB RAW original blob from IndexedDB for a photo that has been
+ * safely delivered or skipped. Intentionally preserves the high-res preview so
+ * "Skipped -> Restore & Approve" and "Delivered -> Edit -> Re-send" NEVER export a tiny thumbnail!
  */
-export async function reclaimProcessedPhotoCache(photoId: string): Promise<void> {
+export async function reclaimProcessedPhotoCache(
+  photoId: string,
+  options?: { isReferencedByVirtualCopy?: boolean }
+): Promise<void> {
+  if (options?.isReferencedByVirtualCopy) return;
   try {
     await deleteRawOriginalFromIdb(photoId);
-    const entry = await loadImportedMediaByIdFromIdb(photoId);
-    if (!entry) return;
-    // Already compact (thumbnail-only or identical data URL)
-    if (!entry.previewDataUrl || entry.previewDataUrl === entry.thumbnailDataUrl) return;
-    if (entry.thumbnailDataUrl) {
-      await saveImportedMediaToIdb(photoId, {
-        ...entry,
-        previewDataUrl: entry.thumbnailDataUrl,
-      });
-    }
   } catch {
     // Best-effort background hygiene — never disrupt review/delivery
   }

@@ -213,12 +213,28 @@ export function updatePipelineDestination(
   });
 }
 
-export function updatePipelineSourceSyncCursor(sourceId: string, syncedAtIso: string): void {
+export function updatePipelineSourceSyncCursor(
+  sourceId: string,
+  syncedAtIso: string | null,
+  expectedFolderName?: string | null
+): void {
   const cur = loadPipelineConfig(cachedIsDesktop ?? false);
   const idx = cur.sources.findIndex((s) => s.id === sourceId);
   if (idx < 0) return;
+  if (
+    expectedFolderName !== undefined &&
+    (cur.sources[idx].driveFolderName?.trim() || "") !== (expectedFolderName?.trim() || "")
+  ) {
+    return;
+  }
   const nextSources = cur.sources.slice();
   nextSources[idx] = { ...nextSources[idx], lastSyncedAt: syncedAtIso };
+  savePipelineConfig({ ...cur, sources: nextSources });
+}
+
+export function clearAllPipelineSourceSyncCursors(): void {
+  const cur = loadPipelineConfig(cachedIsDesktop ?? false);
+  const nextSources = cur.sources.map((s) => ({ ...s, lastSyncedAt: null }));
   savePipelineConfig({ ...cur, sources: nextSources });
 }
 

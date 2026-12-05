@@ -398,16 +398,22 @@ const DarkKnightWorkspace: React.FC = () => {
     }
   }, [isLoading, webAuth.connected]);
 
-  // Automatic background pipeline sync: runs immediately on Google Sign-In, on app resume/reconnect,
-  // Wi-Fi transitions, and periodically while open & online (single-flight locked, skips metered cellular).
+  const configRef = useRef(config);
+  configRef.current = config;
+  const prevConnectedRef = useRef(webAuth.connected);
+
+  // Automatic background pipeline sync: runs on Google Sign-In transition, app resume/reconnect,
+  // Wi-Fi transitions, and periodically while open & online (never fires redundant syncs on config edits!).
+  const hasAutoSource = config.sources.some(
+    (s) =>
+      s.enabled &&
+      (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath)))
+  );
+
   useEffect(() => {
-    if (!isReady || isSandbox) return;
-    const hasAuto = config.sources.some(
-      (s) =>
-        s.enabled &&
-        (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath)))
-    );
-    if (!hasAuto) return;
+    const justConnected = !prevConnectedRef.current && webAuth.connected;
+    prevConnectedRef.current = webAuth.connected;
+    if (!isReady || isSandbox || !hasAutoSource) return;
 
     const tryQuietSync = (forceImmediate = false) => {
       if (!isDesktop && !getValidGoogleAccessToken()) return;
@@ -417,7 +423,7 @@ const DarkKnightWorkspace: React.FC = () => {
       if (!forceImmediate && now - lastAutoSyncRef.current < 45_000) return;
       lastAutoSyncRef.current = now;
       void syncPipelineSources({
-        config,
+        config: configRef.current,
         isDesktop,
         backend,
         existingPhotos: allPhotosRef.current,
@@ -430,7 +436,7 @@ const DarkKnightWorkspace: React.FC = () => {
       }).catch(() => {});
     };
 
-    tryQuietSync(webAuth.connected);
+    tryQuietSync(justConnected);
 
     const onVisible = () => {
       if (document.visibilityState === "visible") {
@@ -485,7 +491,7 @@ const DarkKnightWorkspace: React.FC = () => {
       conn?.removeEventListener?.("change", onNetworkReady);
       navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
     };
-  }, [isReady, isSandbox, config, isDesktop, backend, importBrowserFiles, bridgeRef, webAuth.connected]);
+  }, [isReady, isSandbox, hasAutoSource, isDesktop, backend, importBrowserFiles, bridgeRef, webAuth.connected]);
 
   const showGate = !isReady && !isSandbox;
 

@@ -120,6 +120,8 @@ export class MediaCache {
 
   private readonly thumbKeyListeners = new Map<string, Set<Listener>>();
   private readonly previewKeyListeners = new Map<string, Set<Listener>>();
+  private clearEpoch = 0;
+  private readonly evictedVersion = new Map<string, number>();
   private readonly previewErrorKeyListeners = new Map<string, Set<Listener>>();
   private readonly previewErrors = new Map<string, string>();
   private readonly thumbGlobalListeners = new Set<Listener>();
@@ -310,15 +312,24 @@ export class MediaCache {
     }
 
     this.clearPreviewError(photoId);
+    const reqEpoch = this.clearEpoch;
+    const reqEvictVer = this.evictedVersion.get(photoId) ?? 0;
     this.activePreviewCount += 1;
     const promise = Promise.resolve()
       .then(() => fetcher(photoId))
       .then((img) => {
-        this.setPreview(photoId, img);
+        if (
+          this.clearEpoch === reqEpoch &&
+          (this.evictedVersion.get(photoId) ?? 0) === reqEvictVer
+        ) {
+          this.setPreview(photoId, img);
+        }
         return img;
       })
       .finally(() => {
-        this.activePreviewPromises.delete(photoId);
+        if (this.activePreviewPromises.get(photoId) === promise) {
+          this.activePreviewPromises.delete(photoId);
+        }
         this.activePreviewCount = Math.max(0, this.activePreviewCount - 1);
       });
 
@@ -335,6 +346,8 @@ export class MediaCache {
   }
 
   public evictPreview(photoId: string): void {
+    this.evictedVersion.set(photoId, (this.evictedVersion.get(photoId) ?? 0) + 1);
+    this.activePreviewPromises.delete(photoId);
     this.clearPreviewError(photoId);
     if (this.previews.delete(photoId)) {
       this.previewRecordDirty = true;
@@ -348,6 +361,9 @@ export class MediaCache {
   }
 
   public clear(): void {
+    this.clearEpoch += 1;
+    this.evictedVersion.clear();
+    this.activePreviewPromises.clear();
     while (this.thumbQueue.length > 0) {
       const task = this.thumbQueue.pop()!;
       this.queuedThumbMap.delete(task.photoId);

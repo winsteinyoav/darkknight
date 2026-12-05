@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, FolderPlus, RefreshCw, Sparkles, Undo2 } from "lucide-react";
+import { Sparkles, Undo2 } from "lucide-react";
 import type { CatalogScanReport } from "../types/ipc";
 import type { PhotoRecord } from "../types/darkknight";
 import { buildChronologicalTriageQueue, filterTriageItems } from "../engine/triageQueue";
@@ -19,7 +19,13 @@ import { reclaimProcessedPhotoCache } from "../services/backend/browserCacheHygi
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { InboxStageCanvas } from "./InboxStageCanvas";
-import { BurstSiblingThumb, InboxActionDock, InboxLookPopover } from "./InboxSubControls";
+import {
+  BurstSiblingThumb,
+  InboxActionDock,
+  InboxAllCaughtUp,
+  InboxEmptyDeck,
+  InboxLookPopover,
+} from "./InboxSubControls";
 import { useInboxBackgroundCache } from "./useInboxBackgroundCache";
 import { useInboxKeybindings } from "./useInboxKeybindings";
 
@@ -71,7 +77,13 @@ export const InboxView: React.FC = () => {
     if (isDesktop || pendingRawPurgeRef.current.size === 0) return;
     const ids = Array.from(pendingRawPurgeRef.current);
     pendingRawPurgeRef.current.clear();
-    for (const id of ids) void reclaimProcessedPhotoCache(id);
+    const live = allPhotosRef.current;
+    for (const id of ids) {
+      const p = live.find((x) => x.id === id);
+      if (!p || p.flag !== "reject") continue;
+      const isParent = live.some((x) => x.parentPhotoId === id && x.flag !== "reject");
+      void reclaimProcessedPhotoCache(id, { isReferencedByVirtualCopy: isParent });
+    }
   }, [isDesktop]);
 
   useEffect(() => {
@@ -113,43 +125,64 @@ export const InboxView: React.FC = () => {
     [allItems, showAllReviewed]
   );
 
-  // Restore exact Review deck card after returning from Edit -> Done
-  useEffect(() => {
-    if (restoredSelectionRef.current || !selectedPhotoId || visibleItems.length === 0) return;
-    const match = visibleItems.find((i) => i.photoIds.includes(selectedPhotoId));
-    restoredSelectionRef.current = true;
-    if (match) {
-      setActiveItemId(match.id);
-      const idx = match.photoIds.indexOf(selectedPhotoId);
-      setActivePhotoIdx(idx >= 0 ? idx : 0);
-    }
-  }, [selectedPhotoId, visibleItems]);
+  const pinnedPhotoIdRef = useRef<string | null>(selectedPhotoId);
 
   const activeItemIdx = useMemo(() => {
     if (visibleItems.length === 0) return -1;
+    // Anchor on pinned photo ID first on mount (Edit -> Done) or burst rescan so we NEVER teleport to Card #0!
+    if (!restoredSelectionRef.current && selectedPhotoId) {
+      const restored = visibleItems.findIndex((i) => i.photoIds.includes(selectedPhotoId));
+      if (restored >= 0) return restored;
+    }
     if (activeItemId) {
       const found = visibleItems.findIndex((i) => i.id === activeItemId);
       if (found >= 0) return found;
     }
+    if (pinnedPhotoIdRef.current) {
+      const byPhoto = visibleItems.findIndex((i) => i.photoIds.includes(pinnedPhotoIdRef.current!));
+      if (byPhoto >= 0) return byPhoto;
+    }
     return 0;
-  }, [activeItemId, visibleItems]);
+  }, [activeItemId, selectedPhotoId, visibleItems]);
 
   const activeItem = activeItemIdx >= 0 ? visibleItems[activeItemIdx] : null;
 
   useEffect(() => {
-    if (activeItem && activeItem.id !== activeItemId) {
+    if (!activeItem) return;
+    if (!restoredSelectionRef.current && selectedPhotoId) {
+      restoredSelectionRef.current = true;
+      const idx = activeItem.photoIds.indexOf(selectedPhotoId);
       setActiveItemId(activeItem.id);
-      setActivePhotoIdx(0);
+      setActivePhotoIdx(idx >= 0 ? idx : 0);
+      return;
+    }
+    if (activeItem.id !== activeItemId) {
+      const pinnedIdx = pinnedPhotoIdRef.current
+        ? activeItem.photoIds.indexOf(pinnedPhotoIdRef.current)
+        : -1;
+      setActiveItemId(activeItem.id);
+      setActivePhotoIdx(pinnedIdx >= 0 ? pinnedIdx : 0);
       setCompareMode(false);
       setLookOpen(false);
     }
-  }, [activeItem, activeItemId]);
+  }, [activeItem, activeItemId, selectedPhotoId]);
 
-  const clampedPhotoIdx = activeItem
-    ? Math.max(0, Math.min(activePhotoIdx, activeItem.photoIds.length - 1))
-    : 0;
+  const clampedPhotoIdx = useMemo(() => {
+    if (!activeItem) return 0;
+    if (activeItem.id !== activeItemId && pinnedPhotoIdRef.current) {
+      const idx = activeItem.photoIds.indexOf(pinnedPhotoIdRef.current);
+      if (idx >= 0) return idx;
+    }
+    return Math.max(0, Math.min(activePhotoIdx, activeItem.photoIds.length - 1));
+  }, [activeItem, activeItemId, activePhotoIdx]);
   const activePhotoId = activeItem?.photoIds[clampedPhotoIdx] ?? null;
   const activePhoto = activePhotoId ? photoById.get(activePhotoId) ?? null : null;
+
+  useEffect(() => {
+    if (activeItem && activeItem.id === activeItemId && activePhotoId) {
+      pinnedPhotoIdRef.current = activePhotoId;
+    }
+  }, [activeItem, activeItemId, activePhotoId]);
 
   const comparePartnerId = useMemo(() => {
     if (!activeItem || !activePhotoId || activeItem.photoIds.length < 2) return null;
@@ -231,7 +264,19 @@ export const InboxView: React.FC = () => {
     if (!activeItem || !activePhoto || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const prevItemId = activeItem.id;
+    const prevPhotoIdx = clampedPhotoIdx;
+    const prevPinned = pinnedPhotoIdRef.current;
     try {
+      // Advance pinned/active anchor BEFORE setFlag so intermediate renders NEVER flash Card #0!
+      const nextNeighbor =
+        visibleItems[activeItemIdx + 1] ?? visibleItems[activeItemIdx - 1] ?? null;
+      if (nextNeighbor) {
+        pinnedPhotoIdRef.current = nextNeighbor.photoIds[0] ?? null;
+        setActiveItemId(nextNeighbor.id);
+        setActivePhotoIdx(0);
+      }
+      pendingRawPurgeRef.current.delete(activePhoto.id);
       await setFlag("pick", activePhoto.id);
       enqueueApprovedPhoto(activePhoto, config.destination);
       const autoSkippedSiblingIds: string[] = [];
@@ -255,180 +300,143 @@ export const InboxView: React.FC = () => {
         { kind: "approve", photo: activePhoto, autoSkippedSiblingIds, label: `Approved → ${destShortLabel}` },
         autoSkippedSiblingIds
       );
-      if (showAllReviewed && activeItemIdx < visibleItems.length - 1) advanceToNext(1);
     } catch (err) {
-      if (mountedRef.current) {
-        showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
-      }
+      pinnedPhotoIdRef.current = prevPinned;
+      setActiveItemId(prevItemId);
+      setActivePhotoIdx(prevPhotoIdx);
+      if (mountedRef.current) showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [
-    activeItem, activeItemIdx, activePhoto, advanceToNext, config.destination,
-    destShortLabel, photoById, scheduleUndoPill, setFlag, showAllReviewed, showToast, visibleItems.length,
-  ]);
+  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, config.destination, destShortLabel, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
 
   const handleDiscard = useCallback(async () => {
     if (!activeItem || !activePhoto || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const prevItemId = activeItem.id;
+    const prevPhotoIdx = clampedPhotoIdx;
+    const prevPinned = pinnedPhotoIdRef.current;
     try {
+      const nextSib =
+        activeItem.photoIds.length > 1
+          ? activeItem.photoIds.findIndex((id, idx) => idx !== clampedPhotoIdx && (photoById.get(id)?.flag ?? "none") !== "reject")
+          : -1;
+      const nextNeighbor = visibleItems[activeItemIdx + 1] ?? visibleItems[activeItemIdx - 1] ?? null;
+      if (nextSib >= 0) {
+        pinnedPhotoIdRef.current = activeItem.photoIds[nextSib] ?? null;
+        setActivePhotoIdx(nextSib);
+      } else if (nextNeighbor) {
+        pinnedPhotoIdRef.current = nextNeighbor.photoIds[0] ?? null;
+        setActiveItemId(nextNeighbor.id);
+        setActivePhotoIdx(0);
+      }
       await setFlag("reject", activePhoto.id);
       rememberDiscardedPhoto(activePhoto);
       if (!mountedRef.current) return;
-      scheduleUndoPill(
-        { kind: "skip", photo: activePhoto, autoSkippedSiblingIds: [], label: "Skipped" },
-        [activePhoto.id]
-      );
-      if (activeItem.photoIds.length > 1) {
-        const nextSib = activeItem.photoIds.findIndex(
-          (id, idx) => idx !== clampedPhotoIdx && (photoById.get(id)?.flag ?? "none") !== "reject"
-        );
-        if (nextSib >= 0) {
-          setActivePhotoIdx(nextSib);
-          return;
-        }
-      }
-      if (showAllReviewed && activeItemIdx < visibleItems.length - 1) advanceToNext(1);
+      scheduleUndoPill({ kind: "skip", photo: activePhoto, autoSkippedSiblingIds: [], label: "Skipped" }, [activePhoto.id]);
     } catch (err) {
-      if (mountedRef.current) {
-        showToast("Skip failed", err instanceof Error ? err.message : String(err), "error");
-      }
+      pinnedPhotoIdRef.current = prevPinned;
+      setActiveItemId(prevItemId);
+      setActivePhotoIdx(prevPhotoIdx);
+      if (mountedRef.current) showToast("Skip failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [
-    activeItem, activeItemIdx, activePhoto, advanceToNext, clampedPhotoIdx,
-    photoById, scheduleUndoPill, setFlag, showAllReviewed, showToast, visibleItems.length,
-  ]);
+  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
+
+  const runWithBusy = useCallback(async (label: string, fn: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try { await fn(); }
+    catch (err) {
+      if (mountedRef.current) showToast(label, err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }, [showToast]);
 
   const handleUndoLast = useCallback(async () => {
     if (!lastUndo || busyRef.current) return;
     const action = lastUndo;
-    if (undoTimerRef.current !== null) {
-      window.clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
-    }
+    if (undoTimerRef.current !== null) { window.clearTimeout(undoTimerRef.current); undoTimerRef.current = null; }
     pendingRawPurgeRef.current.delete(action.photo.id);
     for (const sibId of action.autoSkippedSiblingIds) pendingRawPurgeRef.current.delete(sibId);
-    busyRef.current = true;
-    setBusy(true);
-    try {
+    await runWithBusy("Undo failed", async () => {
       if (action.kind === "approve") removeOutboxItem(action.photo.id);
       else forgetDiscardedPhoto(action.photo);
-      await setFlag("none", action.photo.id);
-      for (const sibId of action.autoSkippedSiblingIds) {
-        const sib = photoById.get(sibId);
-        if (sib) forgetDiscardedPhoto(sib);
-        await setFlag("none", sibId);
-      }
+      await Promise.all([
+        setFlag("none", action.photo.id),
+        ...action.autoSkippedSiblingIds.map((sibId) => {
+          const sib = photoById.get(sibId);
+          if (sib) forgetDiscardedPhoto(sib);
+          return setFlag("none", sibId);
+        }),
+      ]);
       const restoredItem = allItems.find((i) => i.photoIds.includes(action.photo.id));
-      if (mountedRef.current) {
-        setLastUndo(null);
-        if (restoredItem) {
-          setActiveItemId(restoredItem.id);
-          const idx = restoredItem.photoIds.indexOf(action.photo.id);
-          setActivePhotoIdx(idx >= 0 ? idx : 0);
-        }
-        showToast("Undone", action.photo.fileName, "info");
+      if (!mountedRef.current) return;
+      setLastUndo(null);
+      if (restoredItem) {
+        pinnedPhotoIdRef.current = action.photo.id;
+        setActiveItemId(restoredItem.id);
+        setActivePhotoIdx(Math.max(0, restoredItem.photoIds.indexOf(action.photo.id)));
       }
-    } catch (err) {
-      if (mountedRef.current) {
-        showToast("Undo failed", err instanceof Error ? err.message : String(err), "error");
-      }
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
-    }
-  }, [allItems, lastUndo, photoById, setFlag, showToast]);
+      showToast("Undone", action.photo.fileName, "info");
+    });
+  }, [allItems, lastUndo, photoById, runWithBusy, setFlag, showToast]);
 
   const handleToggleAuto = useCallback(async () => {
-    if (!activePhoto || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    try {
+    if (!activePhoto) return;
+    await runWithBusy("Auto-Enhance failed", async () => {
       const outcome = await togglePhotoAutoEnhance({
-        photo: activePhoto,
-        backend,
+        photo: activePhoto, backend, look: defaultLook,
         cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
-        look: defaultLook,
-        onUpdated: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+        onUpdated: (u) => bridgeRef.current.patchLocalPhoto(u),
       });
       if (!mountedRef.current) return;
       if (outcome === "applied") {
         setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: defaultLook }));
         showToast("Auto-Enhanced", activePhoto.fileName, "success");
       } else if (outcome === "reset") {
-        setLookByPhotoId((prev) => {
-          const next = { ...prev };
-          delete next[activePhoto.id];
-          return next;
-        });
+        setLookByPhotoId((prev) => { const n = { ...prev }; delete n[activePhoto.id]; return n; });
         showToast("Original restored", activePhoto.fileName, "info");
       }
-    } catch (err) {
-      if (mountedRef.current) showToast("Auto-Enhance failed", err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
-    }
-  }, [activePhoto, backend, bridgeRef, cache, defaultLook, showToast]);
+    });
+  }, [activePhoto, backend, bridgeRef, cache, defaultLook, runWithBusy, showToast]);
 
-  const handleSelectLook = useCallback(
-    async (look: InboxAutoLook) => {
-      if (!activePhoto || busyRef.current) return;
-      busyRef.current = true;
-      setBusy(true);
-      try {
-        const applied = await applyInboxAutoLook({
-          photo: activePhoto,
-          look,
-          backend,
-          cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
-          onUpdated: (updated) => bridgeRef.current.patchLocalPhoto(updated),
-        });
-        if (applied && mountedRef.current) {
-          setDefaultLook(look);
-          setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: look }));
-        }
-      } catch (err) {
-        if (mountedRef.current) showToast("Look failed", err instanceof Error ? err.message : String(err), "error");
-      } finally {
-        busyRef.current = false;
-        if (mountedRef.current) setBusy(false);
+  const handleSelectLook = useCallback(async (look: InboxAutoLook) => {
+    if (!activePhoto) return;
+    await runWithBusy("Look failed", async () => {
+      const applied = await applyInboxAutoLook({
+        photo: activePhoto, look, backend,
+        cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
+        onUpdated: (u) => bridgeRef.current.patchLocalPhoto(u),
+      });
+      if (applied && mountedRef.current) {
+        setDefaultLook(look);
+        setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: look }));
       }
-    },
-    [activePhoto, backend, bridgeRef, cache, showToast]
-  );
+    });
+  }, [activePhoto, backend, bridgeRef, cache, runWithBusy]);
 
   const handleAutoLevel = useCallback(async () => {
-    if (!activePhoto || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    try {
+    if (!activePhoto) return;
+    await runWithBusy("Auto-Level failed", async () => {
       const res = await toggleInboxAutoLevel({
-        photo: activePhoto,
-        backend,
+        photo: activePhoto, backend,
         cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
-        onUpdated: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+        onUpdated: (u) => bridgeRef.current.patchLocalPhoto(u),
       });
       if (!mountedRef.current) return;
-      if (res.state === "leveled") {
-        showToast("Auto-Leveled", `${res.angleDeg > 0 ? "+" : ""}${res.angleDeg.toFixed(1)}°`, "success");
-      } else if (res.state === "reset") {
-        showToast("Level Reset", "0.0°", "info");
-      } else {
-        showToast("Already Level", "Horizon looks straight", "info");
-      }
-    } catch (err) {
-      if (mountedRef.current) showToast("Auto-Level failed", err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
-    }
-  }, [activePhoto, backend, bridgeRef, cache, showToast]);
+      if (res.state === "leveled") showToast("Auto-Leveled", `${res.angleDeg > 0 ? "+" : ""}${res.angleDeg.toFixed(1)}°`, "success");
+      else if (res.state === "reset") showToast("Level Reset", "0.0°", "info");
+      else showToast("Already Level", "Horizon looks straight", "info");
+    });
+  }, [activePhoto, backend, bridgeRef, cache, runWithBusy, showToast]);
 
   const handleOpenEdit = useCallback(() => {
     if (!activePhoto || busyRef.current) return;
@@ -461,22 +469,10 @@ export const InboxView: React.FC = () => {
   }
   if (allPhotos.length === 0) {
     return (
-      <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
-        <div className="empty-card inbox-empty-card">
-          <h2 className="empty-title">Ready for new photos</h2>
-          <p className="empty-subtitle">
-            Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Outbox.
-          </p>
-          <div className="inbox-empty-actions">
-            <button type="button" data-testid="btn-inbox-import" className="dk-btn dk-btn-primary inbox-empty-cta" onClick={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}>
-              <FolderPlus size={16} /><span>Pull Photos</span>
-            </button>
-            <button type="button" className="dk-btn dk-btn-secondary inbox-empty-cta" onClick={() => setActiveModule("pipeline")}>
-              <RefreshCw size={15} /><span>Pipeline Settings</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      <InboxEmptyDeck
+        onPullPhotos={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}
+        onOpenPipeline={() => setActiveModule("pipeline")}
+      />
     );
   }
 
@@ -599,24 +595,15 @@ export const InboxView: React.FC = () => {
             </div>
           </>
         ) : (
-          <div className="inbox-filtered-empty" data-testid="inbox-filtered-empty">
-            <CheckCircle2 size={32} className="outbox-empty-icon" />
-            <h3>All caught up!</h3>
-            <p className="empty-subtitle">{stats.keptPhotos} approved · {stats.discardedPhotos} skipped (originals stay untouched).</p>
-            <div className="inbox-empty-actions">
-              <button type="button" data-testid="btn-inbox-go-picks" className="dk-btn dk-btn-primary" onClick={() => setActiveModule("library")}>
-                Open Outbox {outbox.activePendingCount > 0 ? `(${outbox.activePendingCount})` : ""}
-              </button>
-              <button type="button" className="dk-btn dk-btn-secondary" onClick={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}>
-                Pull More Photos
-              </button>
-              {stats.totalItems > 0 && (
-                <button type="button" className="pipeline-sandbox-link" onClick={() => setShowAllReviewed(true)}>
-                  Browse reviewed photos
-                </button>
-              )}
-            </div>
-          </div>
+          <InboxAllCaughtUp
+            keptPhotos={stats.keptPhotos}
+            discardedPhotos={stats.discardedPhotos}
+            totalItems={stats.totalItems}
+            pendingOutboxCount={outbox.activePendingCount}
+            onOpenOutbox={() => setActiveModule("library")}
+            onPullMore={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}
+            onBrowseReviewed={() => setShowAllReviewed(true)}
+          />
         )}
       </div>
     </div>

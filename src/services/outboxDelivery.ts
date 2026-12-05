@@ -4,10 +4,10 @@ import { renderEditedBlob } from "../engine/blobExporter";
 import { injectMinimalExifIntoJpegBlob } from "../engine/jpegExifSplice";
 import type { BackendService } from "./backend/types";
 import { reclaimProcessedPhotoCache } from "./backend/browserCacheHygiene";
-import { saveOutboxBlobToIdb } from "./backend/browserOutboxBlobs";
+import { deleteOutboxBlobFromIdb, saveOutboxBlobToIdb } from "./backend/browserOutboxBlobs";
 import { getCloudflareProxyUrl, publishBlobViaCloudflareProxy } from "./cloudflareBridge";
 import { isSlowOrMeteredConnection } from "./driveFileMeta";
-import { getValidGoogleAccessToken } from "./googleWebAuth";
+import { getValidGoogleAccessToken, invalidateGoogleAccessTokenInRam } from "./googleWebAuth";
 import { isSampleSandboxActive, loadPipelineConfig } from "./pipelineConfig";
 import { recordProcessedPhoto } from "./processedLedger";
 import { normalizeMediaStem } from "./rawPairDedupe";
@@ -41,13 +41,16 @@ export async function renderBrowserEditedJpeg(
 export function classifyTransientOutboxError(
   message: string
 ): "offline" | "auth" | null {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return "offline";
+  if (/no longer in catalog|cloudflare worker url|local export folder|preview image unavailable|unsupported/i.test(message)) {
+    return null;
+  }
   if (/401|unauthorized|token.*expired|sign-in.*expired|reconnect google/i.test(message)) {
     return "auth";
   }
-  if (/failed to fetch|networkerror|load failed|net::err|timeout|econnreset|offline/i.test(message)) {
+  if (/failed to fetch|networkerror|load failed|net::err|timeout|econnreset|offline|HTTP 429|HTTP 50[0234]/i.test(message)) {
     return "offline";
   }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return "offline";
   return null;
 }
 
@@ -67,11 +70,12 @@ export async function executeOutboxDelivery(
   item: OutboxItem,
   ctx: OutboxWorkerContext,
   updateItem: (photoId: string, patch: Partial<OutboxItem>) => void,
-  isStillActive: (photoId: string) => boolean,
+  isStillActive: (photoId: string, runId: number) => boolean,
   computeEditHash: (edits: unknown) => string,
-  opts?: { force?: boolean }
+  opts?: { force?: boolean; runId?: number; signal?: AbortSignal }
 ): Promise<void> {
-  if (!isStillActive(item.photoId)) return;
+  const runId = opts?.runId ?? item.deliveryRunId ?? 0;
+  if (!isStillActive(item.photoId, runId)) return;
   const photo = ctx.getPhoto(item.photoId);
   if (!photo) {
     updateItem(item.photoId, { status: "failed", lastError: "Photo no longer in catalog" });
@@ -101,7 +105,7 @@ export async function executeOutboxDelivery(
   if (isSampleSandboxActive()) {
     updateItem(item.photoId, { status: "rendering", attempts: item.attempts + 1, editHash: renderedHash });
     await new Promise((r) => setTimeout(r, 250));
-    if (!isStillActive(item.photoId)) return;
+    if (!isStillActive(item.photoId, runId)) return;
     updateItem(item.photoId, {
       status: "delivered",
       deliveredAt: new Date().toISOString(),
@@ -133,7 +137,7 @@ export async function executeOutboxDelivery(
         writeXmpSidecars: cfg.destination?.writeXmpSidecar ?? true,
         skipUnchanged: false,
       });
-      if (!isStillActive(item.photoId)) return;
+      if (!isStillActive(item.photoId, runId)) return;
       const first = res.items?.[0];
       if (!first?.ok) {
         throw new Error(first?.error || "Google Photos upload failed");
@@ -172,7 +176,7 @@ export async function executeOutboxDelivery(
         outputPath: outPath,
         includeExif: true,
       });
-      if (!isStillActive(item.photoId)) return;
+      if (!isStillActive(item.photoId, runId)) return;
       updateItem(item.photoId, {
         status: "delivered",
         deliveredAt: new Date().toISOString(),
@@ -190,12 +194,13 @@ export async function executeOutboxDelivery(
 
     // Browser / iPhone PWA path: render edited JPEG via WebGL/WASM
     const jpegBlob = await renderBrowserEditedJpeg(photo, ctx.backend, destQuality);
-    if (!isStillActive(item.photoId)) return;
+    if (!isStillActive(item.photoId, runId)) return;
     // Check if user edited the photo while it was rendering; if so, re-queue for fresh render!
     const latest = ctx.getPhoto(item.photoId);
     if (latest && computeEditHash(latest.edits) !== renderedHash) {
       updateItem(item.photoId, {
         status: "queued",
+        waitingReason: null,
         editHash: computeEditHash(latest.edits),
         renderedBlobKey: null,
       });
@@ -222,9 +227,10 @@ export async function executeOutboxDelivery(
         exportName,
         "Edited with DarkKnight",
         fetch,
-        destAlbum
+        destAlbum,
+        opts?.signal
       );
-      if (!isStillActive(item.photoId)) return;
+      if (!isStillActive(item.photoId, runId)) return;
       updateItem(item.photoId, {
         status: "delivered",
         waitingReason: null,
@@ -239,27 +245,42 @@ export async function executeOutboxDelivery(
         editHash: renderedHash,
         sourceUid: photo.sourceUid ?? null,
       });
-      // Background hygiene: free 30 MB RAW original + heavy preview from IDB once safely uploaded!
-      void reclaimProcessedPhotoCache(photo.id);
+      // Free 30 MB RAW original from IDB once safely uploaded (unless edited mid-upload)
+      const postPhoto = ctx.getPhoto(item.photoId);
+      if (!postPhoto || computeEditHash(postPhoto.edits) === renderedHash) {
+        void reclaimProcessedPhotoCache(photo.id);
+      }
       return;
     }
 
     // Mobile PWA local delivery (`mobile_share`): store pre-rendered JPEG in IDB + RAM LRU for 0ms 1-tap Share Sheet!
     const blobKey = `outbox:${photo.id}`;
     await saveOutboxBlobToIdb(blobKey, jpegBlob);
-    if (!isStillActive(item.photoId)) {
+    if (!isStillActive(item.photoId, runId)) {
+      void deleteOutboxBlobFromIdb(blobKey);
       return;
     }
     updateItem(item.photoId, {
       status: "ready_to_share",
+      waitingReason: null,
       editHash: renderedHash,
       renderedBlobKey: blobKey,
       lastError: null,
     });
   } catch (err) {
-    if (!isStillActive(item.photoId)) return;
-    const message = err instanceof Error ? err.message : String(err);
-    const transient = destKind === "google_photos" ? classifyTransientOutboxError(message) : null;
+    const isAbort = err instanceof DOMException && err.name === "AbortError";
+    if (isAbort && (opts?.signal?.aborted || !isStillActive(item.photoId, runId))) return;
+    if (!isStillActive(item.photoId, runId)) return;
+    const message = isAbort ? "Upload interrupted — will retry on Wi-Fi" : err instanceof Error ? err.message : String(err);
+    const transient =
+      destKind === "google_photos"
+        ? isAbort
+          ? "offline"
+          : classifyTransientOutboxError(message)
+        : null;
+    if (transient === "auth") {
+      invalidateGoogleAccessTokenInRam("Google session expired — tap Reconnect", getValidGoogleAccessToken() ?? undefined);
+    }
     if (transient) {
       updateItem(item.photoId, {
         status: "queued",
