@@ -8,8 +8,8 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
-  "background_color": "#111115",
-  "theme_color": "#111115",
+  "background_color": "#0a0b0e",
+  "theme_color": "#0a0b0e",
   "categories": ["photography", "photo", "graphics", "utilities"],
   "icons": [
     {

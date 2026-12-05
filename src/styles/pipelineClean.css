@@ -1,11 +1,14 @@
 /* DarkKnight Photo Pipeline — Clean Obsidian Shell, Tinder Deck, Outbox & Gate */
 
 .pipeline-top-bar {
+  position: sticky;
+  top: 0;
   height: calc(46px + var(--sat, env(safe-area-inset-top, 0px)));
   padding: var(--sat, env(safe-area-inset-top, 0px)) 12px 0;
   gap: 8px;
-  background: rgba(10, 11, 14, 0.94);
+  background: #0a0b0e;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  -webkit-font-smoothing: antialiased;
 }
 .pipeline-nav-tabs { display: flex; align-items: center; gap: 4px; }
 .pipeline-top-bar .module-tab {
@@ -202,6 +205,13 @@
 .pipeline-hero-cta { display: inline-flex; align-items: center; gap: 7px; padding: 10px 20px; font-size: 14px; font-weight: 700; }
 .pipeline-sandbox-link { background: transparent; border: none; color: rgba(148, 163, 184, 0.85); font-size: 12.5px; text-decoration: underline; cursor: pointer; padding: 4px 8px; }
 .pipeline-sync-status { margin: 8px 0 0; font-size: 12px; color: #93c5fd; }
+
+@media (display-mode: standalone) and (max-width: 768px) {
+  .pipeline-top-bar {
+    height: calc(52px + var(--sat, env(safe-area-inset-top, 0px)));
+    padding-top: calc(var(--sat, env(safe-area-inset-top, 0px)) + 6px);
+  }
+}
 
 @media (max-width: 640px) {
   .pipeline-top-bar { padding-inline: 8px; gap: 4px; }

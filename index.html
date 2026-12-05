@@ -6,13 +6,13 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#111115" />
+    <meta name="theme-color" content="#0a0b0e" />
     <meta name="application-name" content="DarkKnight" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta
       name="apple-mobile-web-app-status-bar-style"
-      content="black-translucent"
+      content="black"
     />
     <meta name="apple-mobile-web-app-title" content="DarkKnight" />
     <title>DarkKnight — Digital Darkroom</title>
@@ -33,14 +33,31 @@
         width: 100%;
         height: 100vh;
         height: 100dvh;
-        background-color: #111115;
+        background-color: #0a0b0e;
         color: #e0e0e0;
         overflow: hidden;
         overscroll-behavior: none;
       }
+      .ios-statusbar-sentinel {
+        display: none;
+      }
+      @media (display-mode: standalone) {
+        .ios-statusbar-sentinel {
+          display: block;
+          position: fixed;
+          top: 0;
+          left: 0;
+          width: 100%;
+          height: max(12px, env(safe-area-inset-top, 0px));
+          background-color: #0a0b0e;
+          z-index: 2147483647;
+          pointer-events: none;
+        }
+      }
     </style>
   </head>
   <body>
+    <div class="ios-statusbar-sentinel" aria-hidden="true"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
