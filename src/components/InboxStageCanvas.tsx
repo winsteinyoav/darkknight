@@ -126,6 +126,8 @@ export interface InboxStageCanvasProps {
   hasNext: boolean;
   ensurePreview: (photoId: string) => void;
   onNavigate: (delta: -1 | 1) => void;
+  onSwipeKeep: () => void;
+  onSwipeDiscard: () => void;
 }
 
 export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
@@ -141,9 +143,18 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   hasNext,
   ensurePreview,
   onNavigate,
+  onSwipeKeep,
+  onSwipeDiscard,
 }) => {
   const { isMobile } = useViewportMode();
   const [holdBefore, setHoldBefore] = useState(false);
+  const [swipeDrag, setSwipeDrag] = useState<{ dx: number; dy: number; active: boolean }>({
+    dx: 0,
+    dy: 0,
+    active: false,
+  });
+  const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
+  const edgeFlashTimerRef = useRef<number | null>(null);
   const lastTouchTsRef = useRef(0);
   const { zoom, pan, isDragging, setZoom, setPan, toggleFit100, resetView, createHandlers } =
     useZoomPanViewport("fit");
@@ -152,7 +163,27 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   useEffect(() => {
     resetView();
     setHoldBefore(false);
+    setSwipeDrag({ dx: 0, dy: 0, active: false });
   }, [activePhoto.id, compareMode, resetView]);
+
+  useEffect(() => {
+    return () => {
+      if (edgeFlashTimerRef.current !== null) {
+        window.clearTimeout(edgeFlashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashEdge = (side: "left" | "right") => {
+    setEdgeFlash(side);
+    if (edgeFlashTimerRef.current !== null) {
+      window.clearTimeout(edgeFlashTimerRef.current);
+    }
+    edgeFlashTimerRef.current = window.setTimeout(() => {
+      edgeFlashTimerRef.current = null;
+      setEdgeFlash(null);
+    }, 200);
+  };
 
   const touchGestures = useTouchPinchPan({
     enabled: true,
@@ -167,7 +198,27 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     },
     setPanOffset: (next) => setPan(clampPanOffset(next, zoom)),
     toggleZoomFit100: toggleFit100,
-    onSwipeNavigate: onNavigate,
+    onSwipeDrag: setSwipeDrag,
+    onSwipeCommit: (dir) => {
+      setSwipeDrag({ dx: 0, dy: 0, active: false });
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // ignore
+      }
+      if (dir === "right") onSwipeKeep();
+      else onSwipeDiscard();
+    },
+    onEdgeTap: (side) => {
+      if (side === "left" && hasPrev) {
+        flashEdge("left");
+        onNavigate(-1);
+      } else if (side === "right" && hasNext) {
+        flashEdge("right");
+        onNavigate(1);
+      }
+    },
+    edgeTapZoneFraction: 0.22,
     onHoldPreviewChange: setHoldBefore,
   });
 
@@ -177,6 +228,25 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
   );
   const twoUpCap = showTwoUp && isMobile ? 1280 : undefined;
+
+  const keepOpacity =
+    swipeDrag.active && swipeDrag.dx > 16
+      ? Math.min(1, (swipeDrag.dx - 16) / 68)
+      : 0;
+  const discardOpacity =
+    swipeDrag.active && swipeDrag.dx < -16
+      ? Math.min(1, (-swipeDrag.dx - 16) / 68)
+      : 0;
+  const cardTiltDeg = Math.max(-12, Math.min(12, swipeDrag.dx / 24));
+  const swipeCardStyle: React.CSSProperties | undefined =
+    zoom === "fit" && (swipeDrag.active || swipeDrag.dx !== 0)
+      ? {
+          transform: `translate3d(${swipeDrag.dx}px, ${Math.round(swipeDrag.dy * 0.14)}px, 0) rotate(${cardTiltDeg.toFixed(2)}deg)`,
+          transition: swipeDrag.active
+            ? "none"
+            : "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }
+      : undefined;
 
   return (
     <div
@@ -248,11 +318,51 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
         </button>
       )}
 
+      {isMobile && zoom === "fit" && hasPrev && (
+        <div
+          className={`inbox-edge-hint is-left ${edgeFlash === "left" ? "is-flashing" : ""}`}
+          data-testid="inbox-edge-hint-left"
+          aria-hidden="true"
+        >
+          <ChevronLeft size={16} />
+        </div>
+      )}
+      {isMobile && zoom === "fit" && hasNext && (
+        <div
+          className={`inbox-edge-hint is-right ${edgeFlash === "right" ? "is-flashing" : ""}`}
+          data-testid="inbox-edge-hint-right"
+          aria-hidden="true"
+        >
+          <ChevronRight size={16} />
+        </div>
+      )}
+
       {/* Keep primary canvas in a stable slot across 1-Up <-> 2-Up so WebGL2 never recompiles */}
       <div
         className={showTwoUp ? "inbox-two-up-grid" : "inbox-single-pane"}
         data-testid={showTwoUp ? "inbox-two-up-grid" : "inbox-single-pane"}
+        style={swipeCardStyle}
       >
+        {keepOpacity > 0.02 && (
+          <div
+            className="inbox-swipe-stamp is-keep"
+            data-testid="inbox-swipe-stamp-keep"
+            style={{ opacity: keepOpacity }}
+            aria-hidden="true"
+          >
+            KEEP
+          </div>
+        )}
+        {discardOpacity > 0.02 && (
+          <div
+            className="inbox-swipe-stamp is-discard"
+            data-testid="inbox-swipe-stamp-discard"
+            style={{ opacity: discardOpacity }}
+            aria-hidden="true"
+          >
+            DISCARD
+          </div>
+        )}
         <div className={showTwoUp ? "inbox-two-up-pane" : "inbox-single-pane"}>
           {showTwoUp ? (
             <div className={`inbox-pane-badge ${isBestPick ? "is-best" : ""}`}>

@@ -505,6 +505,8 @@ export const InboxView: React.FC = () => {
                 hasNext={activeItemIdx < visibleItems.length - 1}
                 ensurePreview={ensurePreview}
                 onNavigate={advanceToNext}
+                onSwipeKeep={() => void handleKeep()}
+                onSwipeDiscard={() => void handleDiscard()}
               />
 
               {isBurstItem && (

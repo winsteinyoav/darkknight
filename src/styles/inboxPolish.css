@@ -124,3 +124,61 @@
     font-size: 10.5px;
   }
 }
+
+/* --- Tinder-style Mobile Swipe Stamps (KEEP / DISCARD) & Edge-Tap Browse Hints --- */
+.inbox-swipe-stamp {
+  position: absolute;
+  top: 22%;
+  z-index: 20;
+  padding: 6px 16px;
+  border-radius: 10px;
+  border: 3px solid currentColor;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  pointer-events: none;
+  background: rgba(10, 10, 14, 0.55);
+  backdrop-filter: blur(4px);
+}
+.inbox-swipe-stamp.is-keep {
+  left: 20px;
+  color: #5ee38d;
+  transform: rotate(-14deg);
+  box-shadow: 0 0 24px rgba(94, 227, 141, 0.35);
+}
+.inbox-swipe-stamp.is-discard {
+  right: 20px;
+  color: #f87171;
+  transform: rotate(14deg);
+  box-shadow: 0 0 24px rgba(248, 113, 113, 0.35);
+}
+
+.inbox-edge-hint {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  width: 24px;
+  height: 44px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(14, 14, 20, 0.32);
+  color: rgba(255, 255, 255, 0.55);
+  opacity: 0.42;
+  pointer-events: none;
+  transition: opacity 150ms ease, background 150ms ease, transform 150ms ease;
+}
+.inbox-edge-hint.is-left {
+  left: 6px;
+}
+.inbox-edge-hint.is-right {
+  right: 6px;
+}
+.inbox-edge-hint.is-flashing {
+  opacity: 0.96;
+  background: rgba(76, 139, 245, 0.42);
+  color: #ffffff;
+  transform: translateY(-50%) scale(1.12);
+}

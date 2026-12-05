@@ -14,6 +14,10 @@ export interface TouchPinchPanOptions {
   setPanOffset: (offset: { x: number; y: number }) => void;
   toggleZoomFit100: () => void;
   onSwipeNavigate?: (delta: -1 | 1) => void;
+  onSwipeDrag?: (drag: { dx: number; dy: number; active: boolean }) => void;
+  onSwipeCommit?: (direction: "right" | "left") => void;
+  onEdgeTap?: (side: "left" | "right") => void;
+  edgeTapZoneFraction?: number;
   onHoldPreviewChange?: (active: boolean) => void;
 }
 
@@ -26,6 +30,7 @@ interface TouchSession {
   pinchStartDist: number;
   pinchStartZoom: number;
   moved: boolean;
+  swipeAxis: "none" | "horizontal" | "vertical";
 }
 
 function snapZoomLevel(scale: number): ZoomLevel {
@@ -48,6 +53,9 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
   const holdActiveRef = useRef(false);
   const onHoldChangeRef = useRef(opts.onHoldPreviewChange);
   onHoldChangeRef.current = opts.onHoldPreviewChange;
+  const onSwipeDragRef = useRef(opts.onSwipeDrag);
+  onSwipeDragRef.current = opts.onSwipeDrag;
+  const swipeDragActiveRef = useRef(false);
 
   const sessionRef = useRef<TouchSession>({
     mode: "idle",
@@ -58,6 +66,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     pinchStartDist: 1,
     pinchStartZoom: 1,
     moved: false,
+    swipeAxis: "none",
   });
   const lastTapRef = useRef<{ time: number; x: number; y: number }>({
     time: 0,
@@ -80,18 +89,27 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     }
   }, [clearHoldTimer]);
 
+  const clearSwipeDrag = useCallback(() => {
+    if (swipeDragActiveRef.current) {
+      swipeDragActiveRef.current = false;
+      onSwipeDragRef.current?.({ dx: 0, dy: 0, active: false });
+    }
+  }, []);
+
   // Safety cleanup on disable, window blur, or unmount so hold-compare never gets stuck
   useEffect(() => {
     if (!opts.enabled) {
       releaseHoldPreview();
+      clearSwipeDrag();
       pointersRef.current.clear();
       sessionRef.current.mode = "idle";
     }
-  }, [opts.enabled, releaseHoldPreview]);
+  }, [clearSwipeDrag, opts.enabled, releaseHoldPreview]);
 
   useEffect(() => {
     const resetAll = () => {
       releaseHoldPreview();
+      clearSwipeDrag();
       pointersRef.current.clear();
       sessionRef.current.mode = "idle";
     };
@@ -104,8 +122,9 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       window.removeEventListener("blur", resetAll);
       document.removeEventListener("visibilitychange", onVisChange);
       releaseHoldPreview();
+      clearSwipeDrag();
     };
-  }, [releaseHoldPreview]);
+  }, [clearSwipeDrag, releaseHoldPreview]);
 
   const onTouchPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>): boolean => {
@@ -119,6 +138,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
 
       if (pointersRef.current.size === 1) {
         releaseHoldPreview();
+        clearSwipeDrag();
         sessionRef.current = {
           mode: "single",
           startX: e.clientX,
@@ -128,6 +148,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
           pinchStartDist: 1,
           pinchStartZoom: opts.zoomLevel === "fit" ? 0.5 : opts.zoomLevel,
           moved: false,
+          swipeAxis: "none",
         };
         if (onHoldChangeRef.current) {
           const delay = Math.max(120, opts.holdDelayMs ?? 260);
@@ -144,6 +165,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
         }
       } else if (pointersRef.current.size === 2) {
         releaseHoldPreview();
+        clearSwipeDrag();
         const pts = Array.from(pointersRef.current.values());
         const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
         sessionRef.current = {
@@ -189,6 +211,9 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
         if (Math.hypot(dx, dy) > 8) {
           s.moved = true;
           clearHoldTimer();
+          if (s.swipeAxis === "none") {
+            s.swipeAxis = Math.abs(dx) >= Math.abs(dy) ? "horizontal" : "vertical";
+          }
         }
         if (opts.isZoomed && s.moved) {
           let nextX = s.startPan.x + dx;
@@ -202,6 +227,14 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
             nextY = Math.max(-limY, Math.min(limY, nextY));
           }
           opts.setPanOffset({ x: nextX, y: nextY });
+        } else if (
+          !opts.isZoomed &&
+          s.moved &&
+          s.swipeAxis === "horizontal" &&
+          onSwipeDragRef.current
+        ) {
+          swipeDragActiveRef.current = true;
+          onSwipeDragRef.current({ dx, dy, active: true });
         }
         return true;
       }
@@ -222,6 +255,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
 
       if (s.mode === "hold" || isCancelled) {
         releaseHoldPreview();
+        clearSwipeDrag();
         if (pointersRef.current.size === 0) {
           sessionRef.current.mode = "idle";
         }
@@ -232,8 +266,28 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
         const dx = e.clientX - s.startX;
         const dy = e.clientY - s.startY;
         const dt = performance.now() - s.startTime;
+        clearSwipeDrag();
 
         if (!s.moved && dt < 300) {
+          if (!opts.isZoomed && opts.onEdgeTap) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const zone = Math.max(0.12, Math.min(0.32, opts.edgeTapZoneFraction ?? 0.22));
+            if (rect.width > 40) {
+              const relX = (e.clientX - rect.left) / rect.width;
+              if (relX <= zone) {
+                lastTapRef.current = { time: 0, x: 0, y: 0 };
+                opts.onEdgeTap("left");
+                sessionRef.current.mode = "idle";
+                return true;
+              }
+              if (relX >= 1 - zone) {
+                lastTapRef.current = { time: 0, x: 0, y: 0 };
+                opts.onEdgeTap("right");
+                sessionRef.current.mode = "idle";
+                return true;
+              }
+            }
+          }
           const now = performance.now();
           const prev = lastTapRef.current;
           if (now - prev.time < 300 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 32) {
@@ -241,6 +295,12 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
             opts.toggleZoomFit100();
           } else {
             lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+          }
+        } else if (!opts.isZoomed && opts.onSwipeCommit && s.swipeAxis === "horizontal") {
+          const pastDist = Math.abs(dx) >= 72;
+          const fastFlick = dt < 280 && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25;
+          if (pastDist || fastFlick) {
+            opts.onSwipeCommit(dx > 0 ? "right" : "left");
           }
         } else if (
           !opts.isZoomed &&
@@ -258,7 +318,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       }
       return true;
     },
-    [clearHoldTimer, opts, releaseHoldPreview]
+    [clearHoldTimer, clearSwipeDrag, opts, releaseHoldPreview]
   );
 
   return {
