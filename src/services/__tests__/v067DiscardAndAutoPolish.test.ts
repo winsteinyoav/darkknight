@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { detectEffectiveExtensionFromBytes } from "../backend/browserMediaResize";
 import {
   buildDiscardFingerprint,
   flushDiscardMemoryNow,
@@ -194,6 +195,26 @@ describe("v0.67.0 Persistent Discard Memory & Minimal Auto-Polish", () => {
         }),
       })
     );
+  });
+
+  it("detects Canon CR3 and TIFF RAW containers disguised as .jpeg by iOS Photos", () => {
+    // Exact magic header from iPhone Safari PHPicker handing Canon .CR3 as IMG_4007.jpeg:
+    // 00 00 00 18 66 74 79 70 63 72 78 20 ("ftypcrx ")
+    const cr3Header = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x63, 0x72, 0x78, 0x20,
+    ]);
+    expect(detectEffectiveExtensionFromBytes(cr3Header, "jpeg")).toBe("cr3");
+
+    const heicHeader = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63,
+    ]);
+    expect(detectEffectiveExtensionFromBytes(heicHeader, "jpeg")).toBe("heic");
+
+    const dngHeader = new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]);
+    expect(detectEffectiveExtensionFromBytes(dngHeader, "jpeg")).toBe("dng");
+
+    const realJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10]);
+    expect(detectEffectiveExtensionFromBytes(realJpeg, "jpeg")).toBe("jpeg");
   });
 
   it("toggles straighten back to 0° when photo is already leveled", async () => {

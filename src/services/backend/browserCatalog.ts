@@ -32,6 +32,7 @@ import { extractWorldwideRawPreviewFromBytes } from "./browserRawPreview";
 import {
   bytesToTempImageUrl,
   computeOrientedDimensions,
+  detectEffectiveExtensionFromBytes,
   detectMimeTypeFromBytes,
   downscaleImportedDataUrl,
   formatBytesDiagnostic,
@@ -282,9 +283,10 @@ export function createBrowserCatalogMethods(
         }
 
         const bytes = await readFileAsUint8Array(file);
+        const effectiveExt = detectEffectiveExtensionFromBytes(bytes, ext);
         const id = generateUuid();
         const importedAt = new Date().toISOString();
-        const format = ext === "jpg" ? "jpeg" : ext;
+        const format = effectiveExt === "jpg" ? "jpeg" : effectiveExt;
 
         let width = 1200;
         let height = 800;
@@ -300,9 +302,9 @@ export function createBrowserCatalogMethods(
         let thumbnailDataUrl: string;
         let mimeType = "image/jpeg";
         let fallbackOrientation = 1;
-        const isRawFile = RAW_BROWSER_IMPORT_EXTS.has(ext);
+        const isRawFile = RAW_BROWSER_IMPORT_EXTS.has(effectiveExt);
 
-        if (ext === "cr3") {
+        if (effectiveExt === "cr3") {
           const parsed = parseCr3BytesForBrowser(bytes);
           exif = { ...parsed.exif };
           if (parsed.capturedAt) capturedAt = parsed.capturedAt;
@@ -356,15 +358,16 @@ export function createBrowserCatalogMethods(
             mimeType = "image/svg+xml";
           }
         } else if (
-          ext === "jpeg" || ext === "jpg" || ext === "png" || ext === "webp" ||
-          ext === "heic" || ext === "heif" || ext === "hif"
+          effectiveExt === "jpeg" || effectiveExt === "jpg" || effectiveExt === "png" ||
+          effectiveExt === "webp" || effectiveExt === "heic" || effectiveExt === "heif" ||
+          effectiveExt === "hif"
         ) {
           const extMime =
-            ext === "png"
+            effectiveExt === "png"
               ? "image/png"
-              : ext === "webp"
+              : effectiveExt === "webp"
                 ? "image/webp"
-                : ext === "heic" || ext === "heif" || ext === "hif"
+                : effectiveExt === "heic" || effectiveExt === "heif" || effectiveExt === "hif"
                   ? "image/heic"
                   : "image/jpeg";
           mimeType = detectMimeTypeFromBytes(bytes, extMime);
@@ -502,7 +505,7 @@ export function createBrowserCatalogMethods(
           const rawBlob: Blob = file instanceof Blob ? file : new Blob([bytes.slice()]);
           await saveRawOriginalToIdb(id, rawBlob, {
             fileName: file.name,
-            ext,
+            ext: effectiveExt,
             byteLength: bytes.byteLength,
           });
           scheduleWasmRawUpgrade(state, id, fallbackOrientation, "normal");

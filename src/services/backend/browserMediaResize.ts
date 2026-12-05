@@ -9,6 +9,73 @@ export const BROWSER_IMPORT_PREVIEW_MAX_EDGE = 2048;
 export const BROWSER_IMPORT_MOBILE_PREVIEW_MAX_EDGE = 1600;
 
 /**
+ * Detects true container format from file magic bytes so iOS Photos / Safari `<input type="file">`
+ * quirks (e.g. handing raw 34 MB Canon `.CR3` `ftypcrx ` or Apple ProRAW `.DNG` bytes under a
+ * `.jpeg` filename) route into the real RAW parser & 14-bit WASM decoder instead of failing JPEG decode.
+ */
+export function detectEffectiveExtensionFromBytes(
+  bytes: Uint8Array,
+  declaredExt: string
+): string {
+  // Canon CR3 ISOBMFF: [size:4]["ftyp"]["crx "]
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (brand === "crx " || brand === "crx\0") return "cr3";
+    if (
+      brand === "heic" ||
+      brand === "heix" ||
+      brand === "mif1" ||
+      brand === "msf1" ||
+      brand === "hevc" ||
+      brand === "hevx"
+    ) {
+      return "heic";
+    }
+  }
+  // Canon CR2: "II*\0" + offset + "CR"
+  if (
+    bytes.length >= 10 &&
+    bytes[0] === 0x49 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x2a &&
+    bytes[3] === 0x00 &&
+    bytes[8] === 0x43 &&
+    bytes[9] === 0x52
+  ) {
+    return "cr2";
+  }
+  // Fujifilm RAF: "FUJIFILMCCD-RAW "
+  if (
+    bytes.length >= 16 &&
+    bytes[0] === 0x46 &&
+    bytes[1] === 0x55 &&
+    bytes[2] === 0x4a &&
+    bytes[3] === 0x49 &&
+    bytes[4] === 0x46 &&
+    bytes[5] === 0x49 &&
+    bytes[6] === 0x4c &&
+    bytes[7] === 0x4d
+  ) {
+    return "raf";
+  }
+  // TIFF-based RAWs (DNG / Apple ProRAW / NEF / ARW / ORF / RW2) renamed to .jpeg/.jpg by iOS
+  const isDeclaredNonRaw =
+    declaredExt === "jpeg" || declaredExt === "jpg" || declaredExt === "heic" || declaredExt === "heif";
+  if (isDeclaredNonRaw && bytes.length >= 4) {
+    const isTiffLe = bytes[0] === 0x49 && bytes[1] === 0x49 && (bytes[2] === 0x2a || bytes[2] === 0x52 || bytes[2] === 0x55);
+    const isTiffBe = bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a;
+    if (isTiffLe || isTiffBe) return "dng";
+  }
+  return declaredExt;
+}
+
+/**
  * Sniffs true container MIME from file magic bytes so iOS Photos HEIC/PNG/WebP/JPEG
  * exports whose filename extension disagrees with container bytes still decode cleanly.
  */
