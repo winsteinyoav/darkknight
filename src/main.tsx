@@ -33,6 +33,7 @@ import "./styles/duplicateFullscreen.css";
 import "./styles/obsidianBorderless.css";
 import "./styles/googlePhotosPublish.css";
 import "./styles/mobile.css";
+import "./styles/mobileErgonomics.css";
 import { App } from "./App";
 import {
   initPwaInstallListeners,

@@ -28,6 +28,8 @@ import {
   hasMetadataFacetFilter,
 } from "../store/catalogMetadataFacets";
 import { MetadataFacetStrip } from "./MetadataFacetStrip";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { MobileLibraryFilterBar } from "./MobileLibraryFilterBar";
 
 const FLAG_OPTIONS: ReadonlyArray<{
   value: Flag | "all";
@@ -122,9 +124,22 @@ export const FilterBar: React.FC = React.memo(() => {
     }
   }, [isMergingHdr, mergeHdrSelected, selectedPhotoIds.length]);
 
+  const { isMobile } = useViewportMode();
   const activeFlag = filters.flag ?? "all";
   const activeRating = filters.minRating ?? 0;
   const activeColor = filters.colorLabel ?? "all";
+
+  if (isMobile) {
+    return (
+      <MobileLibraryFilterBar
+        searchText={searchText}
+        onSearchChange={handleSearchChange}
+        onClearAll={handleClearAll}
+        showClearBtn={showClearBtn}
+        activeFacetCount={activeFacetCount}
+      />
+    );
+  }
 
   const selectedRecords = (() => {
     const ids = selectedPhotoIds.length > 0 ? selectedPhotoIds : selectedPhoto ? [selectedPhoto.id] : [];

@@ -116,7 +116,7 @@ export const TopBar: React.FC = () => {
             type="file"
             data-testid="browser-file-input"
             className="sr-only-file-input"
-            accept=".cr3,.CR3,.dng,.cr2,.nef,.arw,.raf,.orf,.rw2,.heic,.heif,.hif,.jpg,.jpeg,.png,.webp,image/*"
+            accept=".cr3,.CR3,.dng,.DNG,.cr2,.CR2,.nef,.NEF,.arw,.ARW,.raf,.RAF,.orf,.ORF,.rw2,.RW2,.heic,.HEIC,.heif,.HEIF,.hif,.HIF,.jpg,.jpeg,.JPG,.JPEG,.png,.PNG,.webp,.WEBP,image/*"
             multiple
             onChange={(e) => {
               const files = e.target.files ? Array.from(e.target.files) : [];

@@ -19,13 +19,11 @@ import { InspectorPanel } from "./components/InspectorPanel";
 import { DevelopView } from "./components/DevelopView";
 import { DevelopPanel } from "./components/DevelopPanel";
 import { Filmstrip } from "./components/Filmstrip";
-import { MobileSlideDrawer } from "./components/MobileSlideDrawer";
 import {
-  MobileDevelopSheet,
-  MobileDevelopTab,
-  MobileSheetHeight,
-} from "./components/MobileDevelopSheet";
-import { MobileLibraryActionBar } from "./components/MobileLibraryActionBar";
+  MobileDrawerKind,
+  MobileWorkspaceDevelopSheet,
+  MobileWorkspaceOverlays,
+} from "./components/MobileWorkspaceChrome";
 import type { D14ExportColorSpace } from "./components/ExportPresetsBar";
 import type { ExportBorderOptionsLocal } from "./components/ExportBorderSection";
 import type { BatchExportOptions, ExportOptions } from "./types/darkknight";
@@ -365,9 +363,7 @@ const DarkKnightWorkspace: React.FC = () => {
   } = useUi();
   const { selectedPhotoId } = useCatalog();
   const { mode: viewportMode, isMobile, isTablet } = useViewportMode();
-  const [mobileDrawer, setMobileDrawer] = useState<null | "catalog" | "inspector">(null);
-  const [mobileSheetHeight, setMobileSheetHeight] = useState<MobileSheetHeight>("half");
-  const [mobileDevelopTab, setMobileDevelopTab] = useState<MobileDevelopTab>("edit");
+  const [mobileDrawer, setMobileDrawer] = useState<MobileDrawerKind>(null);
 
   const isLeftHidden = soloStageMode || leftPanelCollapsed || isMobile || isTablet;
   const isRightHidden = soloStageMode || rightPanelCollapsed || isMobile;
@@ -499,59 +495,15 @@ const DarkKnightWorkspace: React.FC = () => {
             </ErrorBoundary>
           ))}
 
-        {isMobile && activeModule === "develop" && (
-          <MobileDevelopSheet
-            height={mobileSheetHeight}
-            activeTab={mobileDevelopTab}
-            onChangeHeight={setMobileSheetHeight}
-            onChangeTab={setMobileDevelopTab}
-            developPanel={
-              <ErrorBoundary
-                panelName="Develop Panel"
-                resetKey={selectedPhotoId}
-                onReturnToLibrary={() => setActiveModule("library")}
-              >
-                <DevelopPanel />
-              </ErrorBoundary>
-            }
-            presetsPanel={<LeftPanel />}
-          />
-        )}
+        <MobileWorkspaceDevelopSheet isMobile={isMobile} />
       </div>
 
-      {isMobile && activeModule === "library" && (
-        <MobileLibraryActionBar
-          onOpenCatalog={() => setMobileDrawer("catalog")}
-          onOpenInspector={() => setMobileDrawer("inspector")}
-        />
-      )}
-
-      {(isMobile || isTablet) && (
-        <>
-          <MobileSlideDrawer
-            open={mobileDrawer === "catalog"}
-            side="left"
-            title={
-              activeModule === "develop"
-                ? "Presets & History"
-                : "Catalog & Collections"
-            }
-            testId="mobile-catalog-drawer"
-            onClose={() => setMobileDrawer(null)}
-          >
-            <LeftPanel />
-          </MobileSlideDrawer>
-          <MobileSlideDrawer
-            open={mobileDrawer === "inspector"}
-            side="right"
-            title="Photo Info & EXIF"
-            testId="mobile-inspector-drawer"
-            onClose={() => setMobileDrawer(null)}
-          >
-            <InspectorPanel />
-          </MobileSlideDrawer>
-        </>
-      )}
+      <MobileWorkspaceOverlays
+        isMobile={isMobile}
+        isTablet={isTablet}
+        mobileDrawer={mobileDrawer}
+        setMobileDrawer={setMobileDrawer}
+      />
 
       {!isFilmstripHidden && <Filmstrip />}
       <ExportModalHost />

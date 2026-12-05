@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 
 export interface MobileSlideDrawerProps {
@@ -10,6 +10,8 @@ export interface MobileSlideDrawerProps {
   children: React.ReactNode;
 }
 
+const INPUT_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
 export const MobileSlideDrawer: React.FC<MobileSlideDrawerProps> = ({
   open,
   side,
@@ -18,15 +20,18 @@ export const MobileSlideDrawer: React.FC<MobileSlideDrawerProps> = ({
   onClose,
   children,
 }) => {
+  const swipeStartRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
+      if (e.key !== "Escape") return;
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName ?? "";
+      if (INPUT_TAGS.has(activeTag)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
@@ -48,6 +53,27 @@ export const MobileSlideDrawer: React.FC<MobileSlideDrawerProps> = ({
         aria-modal="true"
         aria-label={title}
         data-testid={testId}
+        onPointerDown={(e) => {
+          if (e.pointerType !== "touch") return;
+          if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
+          swipeStartRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+        }}
+        onPointerUp={(e) => {
+          const start = swipeStartRef.current;
+          if (!start || e.pointerType !== "touch" || start.pointerId !== e.pointerId) return;
+          swipeStartRef.current = null;
+          const dx = e.clientX - start.x;
+          const dy = e.clientY - start.y;
+          const dismissed = side === "left" ? dx < -64 : dx > 64;
+          if (dismissed && Math.abs(dx) > Math.abs(dy) * 1.6) {
+            onClose();
+          }
+        }}
+        onPointerCancel={(e) => {
+          if (swipeStartRef.current?.pointerId === e.pointerId) {
+            swipeStartRef.current = null;
+          }
+        }}
       >
         <div className="mobile-drawer-header">
           <span className="mobile-drawer-title">{title}</span>

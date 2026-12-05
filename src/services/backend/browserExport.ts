@@ -16,8 +16,15 @@ import { renderEditedBlob, stampWatermarkOnCanvas } from "../../engine/webglRend
 import { detectRawDecodeProfile } from "../../engine/deviceProfile";
 import { decodeRawViaWasm, isRawWasmSupported } from "../../engine/rawWasmClient";
 import { loadRawOriginalFromIdb } from "./browserIdbCache";
+import {
+  clearPendingNativeShare,
+  deliverBrowserExport,
+  triggerBrowserDownload,
+} from "./mobileShareExport";
 import type { BrowserBackendState } from "./browserState";
 import { BackendService, loadDemoGalleryModule, resolveDemoSpecId } from "./types";
+
+export { triggerBrowserDownload };
 
 function getExportExt(format: ExportFormat): string {
   if (format === "png") return "png";
@@ -300,24 +307,6 @@ export function formatBatchExportFilename(
   return `${rendered}.${ext}`;
 }
 
-export function triggerBrowserDownload(blob: Blob, fileName: string): void {
-  if (typeof document === "undefined" || typeof URL === "undefined") return;
-  if (typeof URL.createObjectURL !== "function") return;
-  try {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fileName;
-    a.style.display = "none";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch {
-    // Ignore download errors in constrained headless environments
-  }
-}
-
 export async function decodeDataUrlToSmallRgba(
   dataUrl: string,
   maxDim = 36
@@ -473,6 +462,7 @@ export function createBrowserExportMethods(
       photoId: string,
       exportOptions: ExportOptions
     ): Promise<ExportResult> {
+      clearPendingNativeShare();
       await state.ensureInitialized();
       const photo = state.catalog.find((p) => p.id === photoId);
       if (!photo) throw new Error(`Photo not found: ${photoId}`);
@@ -495,7 +485,7 @@ export function createBrowserExportMethods(
       const fileName =
         exportOptions.outputPath.trim() ||
         `${photo.fileName.replace(/\.[^.]+$/, "")}_edited.${ext}`;
-      triggerBrowserDownload(blob, fileName);
+      await deliverBrowserExport(blob, fileName);
 
       const result: ExportResult = {
         photoId: photo.id,
@@ -514,6 +504,7 @@ export function createBrowserExportMethods(
     },
 
     async exportBatch(batchOptions: BatchExportOptions): Promise<BatchExportResult> {
+      clearPendingNativeShare();
       await state.ensureInitialized();
       if (!batchOptions.photoIds || batchOptions.photoIds.length === 0) {
         throw new Error("No photos selected for batch export");
@@ -574,7 +565,11 @@ export function createBrowserExportMethods(
             batchOptions.border ?? null,
             photo.exif
           );
-          triggerBrowserDownload(blob, fileName);
+          if (batchOptions.photoIds.length === 1) {
+            await deliverBrowserExport(blob, fileName);
+          } else {
+            triggerBrowserDownload(blob, fileName);
+          }
 
           succeededCount++;
           items.push({

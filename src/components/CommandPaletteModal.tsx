@@ -79,7 +79,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (isOpen) {
       setQuery("");
       setFocusedIdx(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
+      const isCoarseOrNarrow =
+        (typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 768) ||
+        Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+      if (!isCoarseOrNarrow) {
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
     }
   }, [isOpen]);
 
@@ -251,6 +256,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [actions, query]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const onWinKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onWinKeyDown, true);
+    return () => window.removeEventListener("keydown", onWinKeyDown, true);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
     setFocusedIdx(0);
   }, [query]);
 
@@ -308,6 +326,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             onChange={(e) => setQuery(e.target.value)}
           />
           <kbd className="cmd-palette-shortcut">Esc</kbd>
+          <button
+            type="button"
+            className="cmd-palette-mobile-close"
+            data-testid="btn-close-command-palette"
+            onClick={onClose}
+            aria-label="Close tools menu"
+          >
+            ✕
+          </button>
         </div>
 
         <div className="cmd-palette-list" role="listbox">

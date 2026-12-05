@@ -8,6 +8,10 @@ import { computeAutoEnhanceWithScene, computeAutoTone } from "../engine/autoTone
 import { AUTO_STYLE_LABELS, AutoStyle } from "../engine/sceneAutoEnhance";
 import { PhotoHistory, pushHistory } from "../engine/historyStack";
 import { BackendService } from "../services/backend";
+import {
+  getLastExportDeliveryOutcome,
+  getPendingNativeShare,
+} from "../services/backend/mobileShareExport";
 import { getSourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
 import { getCurrentSourceHistogram } from "./histogramChannel";
 import {
@@ -316,7 +320,15 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     await flushPendingEdits(targetId);
     try {
       const result = await backend.exportPhoto(targetId, options);
+      if (getPendingNativeShare()) {
+        showToast("Photo ready", "Tap Save / Share below to save to Photos", "info", true);
+        return result;
+      }
       setExportModalOpenRaw(false);
+      if (getLastExportDeliveryOutcome() === "cancelled") {
+        showToast("Share cancelled", result.outputPath, "info");
+        return result;
+      }
       showToast(
         `Exported ${result.format.toUpperCase()} (${result.width} × ${result.height} px)`,
         `${result.outputPath} • ${(result.fileSize / 1024).toFixed(1)} KB`,
@@ -337,7 +349,15 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     await Promise.all(options.photoIds.map((id) => flushPendingEdits(id)));
     try {
       const result = await backend.exportBatch(options);
+      if (getPendingNativeShare()) {
+        showToast("Photo ready", "Tap Save / Share below to save to Photos", "info", true);
+        return result;
+      }
       setExportModalOpenRaw(false);
+      if (getLastExportDeliveryOutcome() === "cancelled") {
+        showToast("Share cancelled", result.outputDir, "info");
+        return result;
+      }
       showToast(
         `Exported ${result.succeededCount} of ${result.totalCount} photo${result.totalCount === 1 ? "" : "s"} (${options.format.toUpperCase()})`,
         result.outputDir,

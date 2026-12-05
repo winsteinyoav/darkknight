@@ -5,6 +5,8 @@ import type { PhotoWithStack } from "../store/storeTypes";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useCloudPublish } from "../store/CloudPublishContext";
 import { useViewportMode } from "../hooks/useViewportMode";
+import { useMobileLibraryState } from "../services/mobileLibraryState";
+import { MobileLibraryEmptyState } from "./MobileLibraryEmptyState";
 import { PhotoGridCard } from "./PhotoGridCard";
 
 interface GridDisplayItem {
@@ -106,6 +108,8 @@ export function computeGridVirtualWindow(params: {
   viewportHeight: number;
   scrollTop: number;
   thumbSize: number;
+  fixedCols?: number;
+  gridGap?: number;
   overscanRows?: number;
   maxRenderedCards?: number;
 }): GridVirtualWindow {
@@ -115,6 +119,8 @@ export function computeGridVirtualWindow(params: {
     viewportHeight,
     scrollTop,
     thumbSize,
+    fixedCols,
+    gridGap = GRID_GAP,
     overscanRows = OVERSCAN_ROWS,
     maxRenderedCards = MAX_VIRTUAL_CARDS,
   } = params;
@@ -123,19 +129,20 @@ export function computeGridVirtualWindow(params: {
     containerWidth > 0 ? containerWidth : DEFAULT_CONTAINER_WIDTH;
   const effectiveHeight =
     viewportHeight > 0 ? viewportHeight : DEFAULT_VIEWPORT_HEIGHT;
-  const safeThumbSize = Math.max(80, thumbSize);
+  const safeThumbSize = Math.max(fixedCols ? 64 : 80, thumbSize);
 
-  const cols = Math.max(
-    1,
-    Math.floor((effectiveWidth + GRID_GAP) / (safeThumbSize + GRID_GAP))
-  );
-  const cardWidth = Math.max(
-    safeThumbSize,
-    (effectiveWidth - GRID_GAP * (cols - 1)) / cols
-  );
+  const cols = fixedCols
+    ? Math.max(1, Math.floor(fixedCols))
+    : Math.max(
+        1,
+        Math.floor((effectiveWidth + gridGap) / (safeThumbSize + gridGap))
+      );
+  const cardWidth = fixedCols
+    ? Math.max(64, (effectiveWidth - gridGap * (cols - 1)) / cols)
+    : Math.max(safeThumbSize, (effectiveWidth - gridGap * (cols - 1)) / cols);
   const rowHeight = Math.max(
     110,
-    Math.ceil(cardWidth * 0.75 + CARD_CHROME_HEIGHT + GRID_GAP)
+    Math.ceil(cardWidth * 0.75 + CARD_CHROME_HEIGHT + gridGap)
   );
   const totalRows = Math.ceil(totalPhotos / cols);
 
@@ -207,6 +214,7 @@ export const LibraryGrid: React.FC = () => {
     clearFilters,
     importFolderFlow,
     importBrowserFiles,
+    loadDemoGallery,
     ensureThumbnail,
     selectPhoto,
     setRating,
@@ -300,12 +308,13 @@ export const LibraryGrid: React.FC = () => {
   }, []);
 
   const { isMobile } = useViewportMode();
+  const { multiSelectMode, gridCols, sortMode } = useMobileLibraryState();
   const effectiveThumbSize = useMemo(() => {
     if (!isMobile) return thumbSize;
     const width = viewport.width > 0 ? viewport.width : 375;
-    const cols = width >= 360 ? 3 : 2;
-    return Math.max(96, Math.floor((width - 8 * (cols - 1)) / cols));
-  }, [isMobile, thumbSize, viewport.width]);
+    const cols = gridCols;
+    return Math.max(76, Math.floor((width - 8 * (cols - 1)) / cols));
+  }, [gridCols, isMobile, thumbSize, viewport.width]);
 
   useEffect(() => {
     const scrollEl = scrollRef.current;
@@ -331,10 +340,12 @@ export const LibraryGrid: React.FC = () => {
       );
 
       if (measuredWidth > 0) {
-        const cols = Math.max(
-          1,
-          Math.floor((measuredWidth + gap) / (effectiveThumbSize + gap))
-        );
+        const cols = isMobile
+          ? gridCols
+          : Math.max(
+              1,
+              Math.floor((measuredWidth + gap) / (effectiveThumbSize + gap))
+            );
         setGridColumnCount(cols);
       }
     };
@@ -345,11 +356,28 @@ export const LibraryGrid: React.FC = () => {
     if (scrollEl) ro?.observe(scrollEl);
     if (gridEl && gridEl !== scrollEl) ro?.observe(gridEl);
     return () => ro?.disconnect();
-  }, [effectiveThumbSize, isMobile, setGridColumnCount, photos.length]);
+  }, [effectiveThumbSize, gridCols, isMobile, setGridColumnCount, photos.length]);
+
+  const orderedPhotos = useMemo(() => {
+    if (!isMobile || sortMode === "default") return photos;
+    const copy = [...photos];
+    if (sortMode === "newest") {
+      copy.sort((a, b) =>
+        (b.capturedAt || b.importedAt || "").localeCompare(
+          a.capturedAt || a.importedAt || ""
+        )
+      );
+    } else if (sortMode === "rating") {
+      copy.sort((a, b) => b.rating - a.rating || a.fileName.localeCompare(b.fileName));
+    } else if (sortMode === "name") {
+      copy.sort((a, b) => a.fileName.localeCompare(b.fileName));
+    }
+    return copy;
+  }, [isMobile, photos, sortMode]);
 
   const displayItems = useMemo(
-    () => buildStackedGridItems(photos, expandedStackIds),
-    [photos, expandedStackIds]
+    () => buildStackedGridItems(orderedPhotos, expandedStackIds),
+    [orderedPhotos, expandedStackIds]
   );
 
   const virtualWindow = useMemo(
@@ -360,8 +388,18 @@ export const LibraryGrid: React.FC = () => {
         viewportHeight: viewport.height,
         scrollTop,
         thumbSize: effectiveThumbSize,
+        fixedCols: isMobile ? gridCols : undefined,
+        gridGap: isMobile ? 8 : GRID_GAP,
       }),
-    [displayItems.length, viewport.width, viewport.height, scrollTop, effectiveThumbSize]
+    [
+      displayItems.length,
+      viewport.width,
+      viewport.height,
+      scrollTop,
+      effectiveThumbSize,
+      isMobile,
+      gridCols,
+    ]
   );
 
   useEffect(() => {
@@ -422,6 +460,19 @@ export const LibraryGrid: React.FC = () => {
   }
 
   if (allPhotos.length === 0) {
+    const triggerImport = () => {
+      if (!isDesktop) {
+        const input = document.querySelector<HTMLInputElement>(
+          '[data-testid="browser-file-input"]'
+        );
+        if (input) {
+          input.click();
+          return;
+        }
+      }
+      void importFolderFlow();
+    };
+
     return (
       <div
         className={`workspace-empty library-drop-target ${isDragOver ? "is-drag-over" : ""}`}
@@ -434,34 +485,30 @@ export const LibraryGrid: React.FC = () => {
         onDrop={handleDrop}
       >
         {dropzoneOverlay}
-        <div className="empty-card">
-          <h2 className="empty-title">DarkKnight</h2>
-          <p className="empty-subtitle">
-            Import a folder or drop RAW, HEIC, and JPEG photographs here to
-            begin non-destructive culling and Develop editing.
-          </p>
-          <div className="empty-actions">
-            <button
-              type="button"
-              className="dk-btn dk-btn-primary"
-              onClick={() => {
-                if (!isDesktop) {
-                  const input = document.querySelector<HTMLInputElement>(
-                    '[data-testid="browser-file-input"]'
-                  );
-                  if (input) {
-                    input.click();
-                    return;
-                  }
-                }
-                void importFolderFlow();
-              }}
-            >
-              <FolderPlus size={15} />
-              <span>{isDesktop ? "Import Folder" : "Import Photos"}</span>
-            </button>
+        {isMobile ? (
+          <MobileLibraryEmptyState
+            onImportPhotos={triggerImport}
+            onLoadDemo={!isDesktop ? () => void loadDemoGallery() : undefined}
+          />
+        ) : (
+          <div className="empty-card">
+            <h2 className="empty-title">DarkKnight</h2>
+            <p className="empty-subtitle">
+              Import a folder or drop RAW, HEIC, and JPEG photographs here to
+              begin non-destructive culling and Develop editing.
+            </p>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="dk-btn dk-btn-primary"
+                onClick={triggerImport}
+              >
+                <FolderPlus size={15} />
+                <span>{isDesktop ? "Import Folder" : "Import Photos"}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     );
   }
@@ -521,9 +568,11 @@ export const LibraryGrid: React.FC = () => {
         data-virtualized={virtualWindow.virtualized ? "true" : "false"}
         className="library-grid"
         style={{
-          gridTemplateColumns: virtualWindow.virtualized
-            ? `repeat(${virtualWindow.cols}, minmax(0, 1fr))`
-            : `repeat(auto-fill, minmax(${effectiveThumbSize}px, 1fr))`,
+          gridTemplateColumns: isMobile
+            ? `repeat(${gridCols}, minmax(0, 1fr))`
+            : virtualWindow.virtualized
+              ? `repeat(${virtualWindow.cols}, minmax(0, 1fr))`
+              : `repeat(auto-fill, minmax(${effectiveThumbSize}px, 1fr))`,
         }}
       >
         {visibleItems.map((item) => (
@@ -532,6 +581,8 @@ export const LibraryGrid: React.FC = () => {
             photo={item.photo}
             isSelected={selectedSet.has(item.photo.id) || item.photo.id === selectedPhotoId}
             isPrimarySelected={item.photo.id === selectedPhotoId}
+            isMobile={isMobile}
+            multiSelectMode={isMobile && multiSelectMode}
             ensureThumbnail={ensureThumbnail}
             selectPhoto={selectPhoto}
             setLibraryView={setLibraryView}

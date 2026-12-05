@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type React from "react";
 import type { ZoomLevel } from "../types/darkknight";
 
@@ -9,14 +9,16 @@ export interface TouchPinchPanOptions {
   panOffset: { x: number; y: number };
   maxPanX?: number;
   maxPanY?: number;
+  holdDelayMs?: number;
   setZoomLevel: (level: ZoomLevel) => void;
   setPanOffset: (offset: { x: number; y: number }) => void;
   toggleZoomFit100: () => void;
   onSwipeNavigate?: (delta: -1 | 1) => void;
+  onHoldPreviewChange?: (active: boolean) => void;
 }
 
 interface TouchSession {
-  mode: "idle" | "single" | "pinch";
+  mode: "idle" | "single" | "hold" | "pinch";
   startX: number;
   startY: number;
   startTime: number;
@@ -35,12 +37,18 @@ function snapZoomLevel(scale: number): ZoomLevel {
 
 /**
  * Pure Pointer-Events touch gesture handler for Develop & Loupe viewports:
- * - Only activates for `e.pointerType === "touch"` (mouse desktop behavior 100% untouched)
- * - Two-finger pinch-to-zoom, single-finger pan when zoomed, double-tap Fit↔100%,
- *   and horizontal swipe prev/next when in Fit mode.
+ * - Only activates for `e.pointerType === "touch"` (desktop mouse behavior untouched)
+ * - Stationary press-and-hold (>= holdDelayMs) activates instant Before/After preview
+ * - Two-finger pinch-to-zoom, single-finger clamped pan when zoomed, double-tap
+ *   Fit↔100%, and horizontal swipe prev/next when in Fit mode.
  */
 export function useTouchPinchPan(opts: TouchPinchPanOptions) {
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const holdTimerRef = useRef<number | null>(null);
+  const holdActiveRef = useRef(false);
+  const onHoldChangeRef = useRef(opts.onHoldPreviewChange);
+  onHoldChangeRef.current = opts.onHoldPreviewChange;
+
   const sessionRef = useRef<TouchSession>({
     mode: "idle",
     startX: 0,
@@ -57,6 +65,48 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     y: 0,
   });
 
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  }, []);
+
+  const releaseHoldPreview = useCallback(() => {
+    clearHoldTimer();
+    if (holdActiveRef.current) {
+      holdActiveRef.current = false;
+      onHoldChangeRef.current?.(false);
+    }
+  }, [clearHoldTimer]);
+
+  // Safety cleanup on disable, window blur, or unmount so hold-compare never gets stuck
+  useEffect(() => {
+    if (!opts.enabled) {
+      releaseHoldPreview();
+      pointersRef.current.clear();
+      sessionRef.current.mode = "idle";
+    }
+  }, [opts.enabled, releaseHoldPreview]);
+
+  useEffect(() => {
+    const resetAll = () => {
+      releaseHoldPreview();
+      pointersRef.current.clear();
+      sessionRef.current.mode = "idle";
+    };
+    const onVisChange = () => {
+      if (document.hidden) resetAll();
+    };
+    window.addEventListener("blur", resetAll);
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      window.removeEventListener("blur", resetAll);
+      document.removeEventListener("visibilitychange", onVisChange);
+      releaseHoldPreview();
+    };
+  }, [releaseHoldPreview]);
+
   const onTouchPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>): boolean => {
       if (!opts.enabled || e.pointerType !== "touch") return false;
@@ -68,6 +118,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       }
 
       if (pointersRef.current.size === 1) {
+        releaseHoldPreview();
         sessionRef.current = {
           mode: "single",
           startX: e.clientX,
@@ -78,7 +129,21 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
           pinchStartZoom: opts.zoomLevel === "fit" ? 0.5 : opts.zoomLevel,
           moved: false,
         };
+        if (onHoldChangeRef.current) {
+          const delay = Math.max(120, opts.holdDelayMs ?? 260);
+          holdTimerRef.current = window.setTimeout(() => {
+            holdTimerRef.current = null;
+            const cur = sessionRef.current;
+            if (cur.mode === "single" && pointersRef.current.size === 1 && !cur.moved) {
+              cur.mode = "hold";
+              lastTapRef.current = { time: 0, x: 0, y: 0 };
+              holdActiveRef.current = true;
+              onHoldChangeRef.current?.(true);
+            }
+          }, delay);
+        }
       } else if (pointersRef.current.size === 2) {
+        releaseHoldPreview();
         const pts = Array.from(pointersRef.current.values());
         const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
         sessionRef.current = {
@@ -91,7 +156,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       }
       return true;
     },
-    [opts.enabled, opts.panOffset, opts.zoomLevel]
+    [opts.enabled, opts.holdDelayMs, opts.panOffset, opts.zoomLevel, releaseHoldPreview]
   );
 
   const onTouchPointerMove = useCallback(
@@ -101,6 +166,11 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       }
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const s = sessionRef.current;
+
+      if (s.mode === "hold") {
+        // Ignore small thumb tremor while comparing Before/After
+        return true;
+      }
 
       if (s.mode === "pinch" && pointersRef.current.size >= 2) {
         const pts = Array.from(pointersRef.current.values());
@@ -116,7 +186,10 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       if (s.mode === "single") {
         const dx = e.clientX - s.startX;
         const dy = e.clientY - s.startY;
-        if (Math.hypot(dx, dy) > 8) s.moved = true;
+        if (Math.hypot(dx, dy) > 8) {
+          s.moved = true;
+          clearHoldTimer();
+        }
         if (opts.isZoomed && s.moved) {
           let nextX = s.startPan.x + dx;
           let nextY = s.startPan.y + dy;
@@ -134,7 +207,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       }
       return false;
     },
-    [opts]
+    [clearHoldTimer, opts]
   );
 
   const onTouchPointerUpOrCancel = useCallback(
@@ -144,6 +217,16 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       }
       const s = sessionRef.current;
       pointersRef.current.delete(e.pointerId);
+      clearHoldTimer();
+      const isCancelled = e.type === "pointercancel" || e.type === "lostpointercapture";
+
+      if (s.mode === "hold" || isCancelled) {
+        releaseHoldPreview();
+        if (pointersRef.current.size === 0) {
+          sessionRef.current.mode = "idle";
+        }
+        return true;
+      }
 
       if (pointersRef.current.size === 0 && s.mode === "single") {
         const dx = e.clientX - s.startX;
@@ -175,7 +258,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
       }
       return true;
     },
-    [opts]
+    [clearHoldTimer, opts, releaseHoldPreview]
   );
 
   return {

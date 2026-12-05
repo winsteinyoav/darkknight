@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import {
   ArrowUpToLine,
+  Check,
   Cloud,
   Flag as FlagIcon,
   Layers,
@@ -25,6 +26,8 @@ export interface PhotoGridCardProps {
   photo: PhotoRecord;
   isSelected: boolean;
   isPrimarySelected: boolean;
+  isMobile?: boolean;
+  multiSelectMode?: boolean;
   ensureThumbnail: (photoId: string) => void;
   selectPhoto: (photoId: string | null, modifiers?: SelectionModifiers) => void;
   setLibraryView: (view: LibraryView) => void;
@@ -44,6 +47,8 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
     photo,
     isSelected,
     isPrimarySelected,
+    isMobile = false,
+    multiSelectMode = false,
     ensureThumbnail,
     selectPhoto,
     setLibraryView,
@@ -93,14 +98,23 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
         } ${isCollapsedStackHero ? "is-stack-collapsed" : ""} ${
           inStack && isStackExpanded ? "is-stack-expanded" : ""
         } ${inStack && isStackExpanded && !isStackHero ? "is-stack-member" : ""}`}
-        onClick={(e) =>
+        onClick={(e) => {
+          if (multiSelectMode) {
+            selectPhoto(photo.id, { ctrlKey: true });
+            return;
+          }
+          if (isMobile && isPrimarySelected && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+            setLibraryView("loupe");
+            return;
+          }
           selectPhoto(photo.id, {
             ctrlKey: e.ctrlKey,
             metaKey: e.metaKey,
             shiftKey: e.shiftKey,
-          })
-        }
+          });
+        }}
         onDoubleClick={() => {
+          if (multiSelectMode) return;
           selectPhoto(photo.id);
           setLibraryView("loupe");
         }}
@@ -108,6 +122,10 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
+            if (multiSelectMode) {
+              selectPhoto(photo.id, { ctrlKey: true });
+              return;
+            }
             selectPhoto(photo.id);
             setLibraryView("loupe");
           }
@@ -122,6 +140,16 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
             renderFallback={() => <div className="photo-card-placeholder" />}
           />
 
+          {multiSelectMode && (
+            <span
+              className={`photo-card-select-check ${isSelected ? "is-checked" : ""}`}
+              data-testid={`photo-select-check-${photo.id}`}
+              aria-hidden="true"
+            >
+              {isSelected && <Check size={12} strokeWidth={3} />}
+            </span>
+          )}
+
           {photo.flag !== "none" && (
             <span
               className={`photo-card-flag flag-${photo.flag}`}
@@ -135,7 +163,7 @@ export const PhotoGridCard: React.FC<PhotoGridCardProps> = React.memo(
             </span>
           )}
 
-          {edited && (
+          {edited && !multiSelectMode && (
             <span
               className="photo-card-edited-badge"
               data-testid={`edited-badge-${photo.id}`}

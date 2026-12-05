@@ -1,16 +1,25 @@
-import React, { Suspense, useRef } from "react";
-import { ChevronDown, ChevronUp, Info, SlidersHorizontal, Sparkles } from "lucide-react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Info,
+  SlidersHorizontal,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
 import { InspectorPanel } from "./InspectorPanel";
 
 export type MobileSheetHeight = "peek" | "half" | "tall";
-export type MobileDevelopTab = "edit" | "presets" | "info";
+export type MobileDevelopTab = "edit" | "tools" | "presets" | "info";
 
 export interface MobileDevelopSheetProps {
   height: MobileSheetHeight;
   activeTab: MobileDevelopTab;
   onChangeHeight: (next: MobileSheetHeight) => void;
   onChangeTab: (next: MobileDevelopTab) => void;
+  hud?: React.ReactNode;
   developPanel: React.ReactNode;
+  toolsPanel?: React.ReactNode;
   presetsPanel: React.ReactNode;
 }
 
@@ -20,19 +29,45 @@ const SHEET_TABS: ReadonlyArray<{
   icon: React.ReactNode;
 }> = [
   { key: "edit", label: "Edit", icon: <SlidersHorizontal size={14} /> },
+  { key: "tools", label: "Tools", icon: <Wrench size={14} /> },
   { key: "presets", label: "Presets", icon: <Sparkles size={14} /> },
   { key: "info", label: "Info", icon: <Info size={14} /> },
 ];
+
+interface DragState {
+  pointerId: number;
+  startY: number;
+  startHeight: number;
+  containerHeight: number;
+  lastY: number;
+  lastTime: number;
+  vy: number;
+}
+
+function isLandscapeCoarsePhone(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  try {
+    return window.matchMedia("(max-height: 500px) and (pointer: coarse)").matches;
+  } catch {
+    return false;
+  }
+}
 
 export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
   height,
   activeTab,
   onChangeHeight,
   onChangeTab,
+  hud,
   developPanel,
+  toolsPanel,
   presetsPanel,
 }) => {
-  const dragStartYRef = useRef<number | null>(null);
+  const sheetRef = useRef<HTMLElement | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const [dragPx, setDragPx] = useState<number | null>(null);
 
   const cycleHeight = () => {
     onChangeHeight(
@@ -40,8 +75,35 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
     );
   };
 
+  const handleGripPointerCancel = useCallback(() => {
+    dragRef.current = null;
+    setDragPx(null);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("blur", handleGripPointerCancel);
+    window.addEventListener("orientationchange", handleGripPointerCancel);
+    return () => {
+      window.removeEventListener("blur", handleGripPointerCancel);
+      window.removeEventListener("orientationchange", handleGripPointerCancel);
+    };
+  }, [handleGripPointerCancel]);
+
   const handleGripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    dragStartYRef.current = e.clientY;
+    if (isLandscapeCoarsePhone()) return;
+    const sheetEl = sheetRef.current;
+    const parentEl = sheetEl?.parentElement;
+    const startH = sheetEl ? sheetEl.getBoundingClientRect().height : 280;
+    const containerH = parentEl ? parentEl.getBoundingClientRect().height : 700;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startHeight: startH,
+      containerHeight: Math.max(320, containerH),
+      lastY: e.clientY,
+      lastTime: performance.now(),
+      vy: 0,
+    };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -49,25 +111,73 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
     }
   };
 
-  const handleGripPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const startY = dragStartYRef.current;
-    dragStartYRef.current = null;
-    if (startY === null) return;
-    const dy = e.clientY - startY;
-    if (Math.abs(dy) < 20) {
-      cycleHeight();
-    } else if (dy <= -20) {
-      onChangeHeight(height === "peek" ? "half" : "tall");
-    } else {
-      onChangeHeight(height === "tall" ? "half" : "peek");
+  const handleGripPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - drag.lastTime);
+    drag.vy = (e.clientY - drag.lastY) / dt;
+    drag.lastY = e.clientY;
+    drag.lastTime = now;
+
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dy) >= 6) {
+      const minH = hud ? 114 : 68;
+      const maxH = Math.round(drag.containerHeight * 0.78);
+      const nextPx = Math.max(minH, Math.min(maxH, Math.round(drag.startHeight - dy)));
+      setDragPx(nextPx);
     }
   };
 
+  const handleGripPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    const finalDragPx = dragPx;
+    setDragPx(null);
+
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dy) < 12) {
+      cycleHeight();
+      return;
+    }
+    const isFreshFlick = performance.now() - drag.lastTime < 80;
+    if (isFreshFlick && drag.vy < -0.45) {
+      onChangeHeight(height === "peek" ? "half" : "tall");
+      return;
+    }
+    if (isFreshFlick && drag.vy > 0.45) {
+      onChangeHeight(height === "tall" ? "half" : "peek");
+      return;
+    }
+
+    const effectiveH = finalDragPx ?? drag.startHeight - dy;
+    const ratio = effectiveH / drag.containerHeight;
+    if (ratio < 0.28) {
+      onChangeHeight("peek");
+    } else if (ratio < 0.58) {
+      onChangeHeight("half");
+    } else {
+      onChangeHeight("tall");
+    }
+  };
+
+  const visibleTabs = toolsPanel
+    ? SHEET_TABS
+    : SHEET_TABS.filter((t) => t.key !== "tools");
+
+  const dragStyle: React.CSSProperties | undefined =
+    dragPx !== null
+      ? { flexBasis: `${dragPx}px`, height: `${dragPx}px`, transition: "none" }
+      : undefined;
+
   return (
     <section
-      className={`mobile-develop-sheet is-${height}`}
+      ref={sheetRef}
+      className={`mobile-develop-sheet is-${height} ${dragPx !== null ? "is-dragging" : ""}`}
       data-testid="mobile-develop-sheet"
       data-sheet-height={height}
+      style={dragStyle}
       aria-label="Mobile Develop Adjustments"
     >
       <div
@@ -77,7 +187,10 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
         aria-label="Resize adjustments drawer"
         data-testid="mobile-sheet-grip"
         onPointerDown={handleGripPointerDown}
+        onPointerMove={handleGripPointerMove}
         onPointerUp={handleGripPointerUp}
+        onPointerCancel={handleGripPointerCancel}
+        onLostPointerCapture={handleGripPointerCancel}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
@@ -88,8 +201,10 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
         <span className="mobile-sheet-grip-pill" aria-hidden="true" />
       </div>
 
+      {hud}
+
       <div className="mobile-sheet-tabs" role="tablist" aria-label="Develop Sheet Tabs">
-        {SHEET_TABS.map((tab) => (
+        {visibleTabs.map((tab) => (
           <button
             key={tab.key}
             type="button"
@@ -127,6 +242,7 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
             }
           >
             {activeTab === "edit" && developPanel}
+            {activeTab === "tools" && toolsPanel}
             {activeTab === "presets" && presetsPanel}
             {activeTab === "info" && <InspectorPanel />}
           </Suspense>

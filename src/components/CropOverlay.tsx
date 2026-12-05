@@ -92,6 +92,11 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
       if (!horizonToolActive || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore in jsdom
+      }
       const overlay = overlayRef.current;
       if (!overlay) return;
       const bounds = overlay.getBoundingClientRect();
@@ -132,6 +137,11 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
       if (horizonToolActive || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore in jsdom
+      }
       const overlay = overlayRef.current;
       if (!overlay) return;
 
@@ -163,6 +173,11 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
       if (horizonToolActive || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore in jsdom
+      }
       const overlay = overlayRef.current;
       if (!overlay) return;
 

@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Download, Images, X } from "lucide-react";
+import { Download, Images, Share2, X } from "lucide-react";
+import {
+  PENDING_SHARE_EVENT,
+  PendingNativeShare,
+  SHAREABLE_EXPORT_FORMATS,
+  canNativeShareImageFiles,
+  clearPendingNativeShare,
+  getPendingNativeShare,
+  isMobileShareViewport,
+  retryPendingNativeShare,
+  triggerBrowserDownload,
+} from "../services/backend/mobileShareExport";
 import {
   BatchExportFormat,
   BatchExportOptions,
@@ -135,10 +146,35 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
     ...DEFAULT_EXPORT_BORDER_OPTIONS,
   }));
   const [includeExif, setIncludeExif] = useState<boolean>(true);
+  const [pendingShare, setPendingShare] = useState<PendingNativeShare | null>(() =>
+    getPendingNativeShare()
+  );
+
+  useEffect(() => {
+    const sync = () => setPendingShare(getPendingNativeShare());
+    window.addEventListener(PENDING_SHARE_EVENT, sync);
+    return () => window.removeEventListener(PENDING_SHARE_EVENT, sync);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) clearPendingNativeShare();
+  }, [isOpen]);
+
+  // Clear pending share on unmount (ExportModalHost unmounts on close) and photo switch
+  useEffect(() => () => clearPendingNativeShare(), []);
 
   const primaryPhoto = photos[0] ?? null;
   const isBatch = photos.length > 1;
+  const useNativeMobileShareCta =
+    !isDesktop &&
+    !isBatch &&
+    SHAREABLE_EXPORT_FORMATS.has(format) &&
+    isMobileShareViewport() &&
+    canNativeShareImageFiles();
   const photoIdsKey = useMemo(() => photos.map((p) => p.id).join(","), [photos]);
+  useEffect(() => {
+    clearPendingNativeShare();
+  }, [photoIdsKey]);
 
   const cache = useOptionalMediaCache();
   const cachedThumbs = [
@@ -423,13 +459,51 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
           </div>
 
           <div className="modal-footer">
+            {pendingShare && (
+              <div
+                className="mobile-pending-share-banner"
+                data-testid="mobile-pending-share-banner"
+              >
+                <button
+                  type="button"
+                  data-testid="btn-tap-to-share-photo"
+                  className="dk-btn dk-btn-primary mobile-pending-share-btn"
+                  onClick={() =>
+                    void retryPendingNativeShare().then((outcome) => {
+                      if (outcome !== "cancelled") onClose();
+                    })
+                  }
+                >
+                  <Share2 size={15} />
+                  <span>Photo Ready — Tap to Save / Share</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-fallback-download-photo"
+                  className="dk-btn dk-btn-ghost"
+                  onClick={() => {
+                    triggerBrowserDownload(pendingShare.blob, pendingShare.fileName);
+                    clearPendingNativeShare();
+                    onClose();
+                  }}
+                >
+                  Download
+                </button>
+              </div>
+            )}
             <button type="button" className="dk-btn dk-btn-ghost" disabled={isExporting} onClick={onClose}>
               Cancel
             </button>
             <button type="submit" data-testid="btn-confirm-export" className="dk-btn dk-btn-primary" disabled={isExporting}>
-              <Download size={14} />
+              {useNativeMobileShareCta ? <Share2 size={14} /> : <Download size={14} />}
               <span>
-                {isExporting ? "Exporting..." : isBatch ? `Export ${photos.length} Photos` : "Export Photo"}
+                {isExporting
+                  ? "Exporting..."
+                  : isBatch
+                    ? `Export ${photos.length} Photos`
+                    : useNativeMobileShareCta
+                      ? "Share / Save Photo"
+                      : "Export Photo"}
               </span>
             </button>
           </div>

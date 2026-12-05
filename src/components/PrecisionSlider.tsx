@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { RotateCcw } from "lucide-react";
 
 const ARROW_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
 const NUMERIC_INPUT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
@@ -150,6 +151,42 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
     onReset?.();
   }, [disabled, onReset]);
 
+  const scrubSheetRef = useRef<HTMLElement | null>(null);
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
+  const unlockMobileSheetScroll = useCallback(() => {
+    scrubCleanupRef.current?.();
+    scrubCleanupRef.current = null;
+    if (scrubSheetRef.current) {
+      scrubSheetRef.current.removeAttribute("data-slider-scrubbing");
+      scrubSheetRef.current = null;
+    }
+  }, []);
+  const lockMobileSheetScroll = useCallback((el: HTMLElement | null) => {
+    unlockMobileSheetScroll();
+    const sheet = el?.closest(".mobile-sheet-content") as HTMLElement | null;
+    if (sheet) {
+      sheet.setAttribute("data-slider-scrubbing", "true");
+      scrubSheetRef.current = sheet;
+      const release = () => unlockMobileSheetScroll();
+      window.addEventListener("pointerup", release, true);
+      window.addEventListener("pointercancel", release, true);
+      window.addEventListener("touchend", release, true);
+      window.addEventListener("touchcancel", release, true);
+      window.addEventListener("blur", release);
+      scrubCleanupRef.current = () => {
+        window.removeEventListener("pointerup", release, true);
+        window.removeEventListener("pointercancel", release, true);
+        window.removeEventListener("touchend", release, true);
+        window.removeEventListener("touchcancel", release, true);
+        window.removeEventListener("blur", release);
+      };
+    }
+  }, [unlockMobileSheetScroll]);
+  useEffect(() => {
+    if (disabled) unlockMobileSheetScroll();
+  }, [disabled, unlockMobileSheetScroll]);
+  useEffect(() => unlockMobileSheetScroll, [unlockMobileSheetScroll]);
+
   const handleRangeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Shift") shiftHeldRef.current = true;
     if (!disabled && ARROW_KEYS.has(e.key)) {
@@ -228,21 +265,35 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
             }}
           />
         ) : (
-          <span
-            data-testid={`slider-value-${sliderKey}`}
-            className="slider-value tabular-nums precision-slider-value"
-            role="button"
-            tabIndex={disabled ? -1 : 0}
-            aria-label={`Edit ${label} value (${displayText})`}
-            onClick={startEdit}
-            onDoubleClick={handleReset}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startEdit(); }
-            }}
-            title={disabled ? undefined : `Click to type exact ${label} • Double-click to reset`}
-          >
-            {displayText}
-          </span>
+          <div className="precision-slider-value-group">
+            {isModified && onReset && !disabled && (
+              <button
+                type="button"
+                data-testid={`slider-reset-${sliderKey}`}
+                className="precision-slider-touch-reset"
+                onClick={handleReset}
+                aria-label={`Reset ${label}`}
+                title={`Reset ${label}`}
+              >
+                <RotateCcw size={11} />
+              </button>
+            )}
+            <span
+              data-testid={`slider-value-${sliderKey}`}
+              className="slider-value tabular-nums precision-slider-value"
+              role="button"
+              tabIndex={disabled ? -1 : 0}
+              aria-label={`Edit ${label} value (${displayText})`}
+              onClick={startEdit}
+              onDoubleClick={handleReset}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startEdit(); }
+              }}
+              title={disabled ? undefined : `Click to type exact ${label} • Double-click to reset`}
+            >
+              {displayText}
+            </span>
+          </div>
         )}
       </div>
 
@@ -262,12 +313,18 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
           disabled={disabled}
           className={`dk-range develop-range precision-slider-range ${trackClass ?? ""}`}
           title={sliderTitle ?? `${label} (Hold Shift for fine precision)`}
-          onPointerDown={(e) => { if (e.shiftKey) shiftHeldRef.current = true; dragAnchorRef.current = { startVal: value }; onPointerDown?.(e); }}
+          onPointerDown={(e) => {
+            if (e.shiftKey) shiftHeldRef.current = true;
+            if (e.pointerType === "touch") lockMobileSheetScroll(e.currentTarget);
+            dragAnchorRef.current = { startVal: value };
+            onPointerDown?.(e);
+          }}
           onMouseDown={(e) => { if (e.shiftKey) shiftHeldRef.current = true; if (!dragAnchorRef.current) dragAnchorRef.current = { startVal: value }; onMouseDown?.(e); }}
           onChange={handleRangeChange}
-          onPointerUp={(e) => { dragAnchorRef.current = null; onPointerUp?.(e); commitPending(); }}
+          onPointerUp={(e) => { dragAnchorRef.current = null; unlockMobileSheetScroll(); onPointerUp?.(e); commitPending(); }}
+          onPointerCancel={() => { dragAnchorRef.current = null; unlockMobileSheetScroll(); commitPending(); }}
           onMouseUp={(e) => { dragAnchorRef.current = null; onMouseUp?.(e); commitPending(); }}
-          onBlur={(e) => { dragAnchorRef.current = null; onBlur?.(e); commitPending(); }}
+          onBlur={(e) => { dragAnchorRef.current = null; unlockMobileSheetScroll(); onBlur?.(e); commitPending(); }}
           onKeyDown={handleRangeKeyDown}
           onKeyUp={handleRangeKeyUp}
           onDoubleClick={handleReset}

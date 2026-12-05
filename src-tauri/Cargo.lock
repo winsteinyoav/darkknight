@@ -687,7 +687,7 @@ checksum = "52560adf09603e58c9a7ee1fe1dcb95a16927b17c127f0ac02d6e768a0e25bc1"
 
 [[package]]
 name = "darkknight"
-version = "0.64.0"
+version = "0.65.0"
 dependencies = [
  "avif-serialize",
  "base64 0.22.1",

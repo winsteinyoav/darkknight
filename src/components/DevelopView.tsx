@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import { computeHiDpiUploadMaxDim, computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
 import { ClippingThresholdMode, CropAspectPreset, HdrFboMode } from "../types/darkknight";
@@ -9,6 +8,7 @@ import { publishCursorRgb } from "../store/histogramChannel";
 import { useCatalog, useDevelop, useMediaCache, useUi, useViewport } from "../store/useDarkKnightStore";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useTouchPinchPan } from "./useTouchPinchPan";
+import { MobileDevelopStageControls } from "./MobileDevelopStageControls";
 import { CropToolbar } from "./CropOverlay";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { ReferencePane } from "./ReferencePane";
@@ -69,8 +69,10 @@ const DevelopStageInner: React.FC = () => {
   const [wbLoupe, setWbLoupe] = useState<WbLoupeSample | null>(null);
   const [tatHud, setTatHud] = useState<TatDragHudState | null>(null);
   const [prefetchCount, setPrefetchCount] = useState(0);
+  const [holdBeforePreview, setHoldBeforePreview] = useState(false);
 
-  const isSplit = vp.beforeAfterMode === "split" && !vp.cropMode;
+  const effectiveShowBefore = (vp.showBefore || holdBeforePreview) && !vp.cropMode;
+  const isSplit = vp.beforeAfterMode === "split" && !vp.cropMode && !holdBeforePreview;
   const showReferenceSplit = Boolean(vp.referenceViewActive && !vp.cropMode && selectedPhoto);
   const rawEffectiveEdits = previewEdits ?? selectedPhoto?.edits;
   const effectiveEdits =
@@ -81,19 +83,19 @@ const DevelopStageInner: React.FC = () => {
   const spotList = effectiveEdits?.spots ?? [];
   const activeMask = vp.activeMaskId ? maskList.find((m) => m.id === vp.activeMaskId) ?? null : null;
   const effectiveMaskOverlay = Boolean(
-    (vp.showMaskOverlay || vp.isMaskDragging) && activeMask && !vp.cropMode && !vp.showBefore
+    (vp.showMaskOverlay || vp.isMaskDragging) && activeMask && !vp.cropMode && !effectiveShowBefore
   );
   const isAutoMaskOverlay = Boolean(vp.isMaskDragging && !vp.showMaskOverlay && effectiveMaskOverlay);
   const showClipping = vp.showShadowClipping || vp.showHighlightClipping;
   const isZoomed = vp.zoomLevel !== "fit" && !vp.cropMode;
   const zoomAttr = vp.zoomLevel === "fit" ? "fit" : String(Math.round(vp.zoomLevel * 100));
   const effectiveThresholdMode: ClippingThresholdMode =
-    !vp.cropMode && !vp.showBefore ? vp.clippingThresholdMode : "off";
-  const effectiveSoftProof = Boolean(vp.softProofMode && !vp.cropMode && !vp.showBefore);
+    !vp.cropMode && !effectiveShowBefore ? vp.clippingThresholdMode : "off";
+  const effectiveSoftProof = Boolean(vp.softProofMode && !vp.cropMode && !effectiveShowBefore);
 
   const latestRenderParamsRef = useRef<RenderSnapshot>(null as unknown as RenderSnapshot);
   latestRenderParamsRef.current = {
-    edits: effectiveEdits, showBefore: vp.showBefore, isSplit, splitPosition: vp.splitPosition,
+    edits: effectiveEdits, showBefore: effectiveShowBefore, isSplit, splitPosition: vp.splitPosition,
     splitOrientation: vp.splitOrientation, cropMode: vp.cropMode,
     showShadowClipping: vp.showShadowClipping, showHighlightClipping: vp.showHighlightClipping,
     clippingThresholdMode: effectiveThresholdMode, showMaskOverlay: effectiveMaskOverlay,
@@ -121,9 +123,12 @@ const DevelopStageInner: React.FC = () => {
     setPreviewError(null);
     setWbLoupe(null);
     setTatHud(null);
+    setHoldBeforePreview(false);
     setPrefetchCount(0);
     publishCursorRgb(null);
   }, [clearMaskFlashTimer, selectedPhoto?.id]);
+
+  useEffect(() => { if (vp.cropMode) setHoldBeforePreview(false); }, [vp.cropMode]);
 
   useEffect(() => { if (!vp.wbPickerMode) setWbLoupe(null); }, [vp.wbPickerMode]);
   useEffect(() => {
@@ -268,7 +273,7 @@ const DevelopStageInner: React.FC = () => {
       !prevHist ||
       prevHist.photoId !== photoId ||
       prevHist.edits !== effectiveEdits ||
-      prevHist.showBefore !== vp.showBefore ||
+      prevHist.showBefore !== effectiveShowBefore ||
       prevHist.isSplit !== isSplit ||
       prevHist.splitPosition !== vp.splitPosition ||
       prevHist.splitOrientation !== vp.splitOrientation ||
@@ -281,7 +286,7 @@ const DevelopStageInner: React.FC = () => {
       lastHistInputsRef.current = {
         photoId,
         edits: effectiveEdits,
-        showBefore: vp.showBefore,
+        showBefore: effectiveShowBefore,
         isSplit,
         splitPosition: vp.splitPosition,
         splitOrientation: vp.splitOrientation,
@@ -307,7 +312,7 @@ const DevelopStageInner: React.FC = () => {
         : undefined
     );
   }, [
-    selectedPhoto, effectiveEdits, vp.showBefore, isSplit, vp.splitPosition, vp.splitOrientation,
+    selectedPhoto, effectiveEdits, effectiveShowBefore, isSplit, vp.splitPosition, vp.splitOrientation,
     vp.cropMode, vp.showShadowClipping, vp.showHighlightClipping, effectiveThresholdMode,
     effectiveMaskOverlay, activeMask?.id, effectiveSoftProof, vp.isMaskDragging, imageReady, setHistogram,
   ]);
@@ -432,6 +437,7 @@ const DevelopStageInner: React.FC = () => {
     setPanOffset,
     toggleZoomFit100,
     onSwipeNavigate: photos.length > 1 ? selectRelativePhoto : undefined,
+    onHoldPreviewChange: setHoldBeforePreview,
   });
 
   const handleViewportPointerDown = useCallback(
@@ -498,7 +504,7 @@ const DevelopStageInner: React.FC = () => {
         >
           <DevelopStageHudBadges
             selectedPhoto={selectedPhoto} showReferenceSplit={showReferenceSplit}
-            showBefore={vp.showBefore} cropMode={vp.cropMode}
+            showBefore={effectiveShowBefore} cropMode={vp.cropMode}
             effectiveSoftProof={effectiveSoftProof} effectiveThresholdMode={effectiveThresholdMode}
             previewError={previewError ?? previewFetchError} onRetryPreview={handleRetryPreview}
           />
@@ -508,37 +514,25 @@ const DevelopStageInner: React.FC = () => {
             data-zoom-level={zoomAttr}
             data-pan-x={String(Math.round(vp.panOffset.x))}
             data-pan-y={String(Math.round(vp.panOffset.y))}
+            data-hold-before={holdBeforePreview ? "true" : "false"}
             data-prefetch-ready={prefetchCount > 0 ? "true" : "false"}
             data-prefetch-count={String(prefetchCount)}
             onPointerDown={handleViewportPointerDown}
             onPointerMove={(e) => { touchGestures.onTouchPointerMove(e); }}
             onPointerUp={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
             onPointerCancel={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
+            onLostPointerCapture={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
+            onContextMenu={(e) => {
+              if (isMobile || window.matchMedia?.("(pointer: coarse)").matches) {
+                e.preventDefault();
+              }
+            }}
           >
-            {isMobile && photos.length > 1 && !vp.cropMode && (
-              <>
-                <button
-                  type="button"
-                  className="mobile-stage-nav-btn is-prev"
-                  data-testid="btn-mobile-prev-photo"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => { e.stopPropagation(); selectRelativePhoto(-1); }}
-                  aria-label="Previous Photo"
-                >
-                  <ChevronLeft size={18} />
-                </button>
-                <button
-                  type="button"
-                  className="mobile-stage-nav-btn is-next"
-                  data-testid="btn-mobile-next-photo"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => { e.stopPropagation(); selectRelativePhoto(1); }}
-                  aria-label="Next Photo"
-                >
-                  <ChevronRight size={18} />
-                </button>
-              </>
-            )}
+            <MobileDevelopStageControls
+              visible={isMobile && photos.length > 1 && !vp.cropMode}
+              onPrev={() => selectRelativePhoto(-1)}
+              onNext={() => selectRelativePhoto(1)}
+            />
             <div className={`develop-canvas-frame ${isZoomed ? "is-zoomed" : ""}`} style={frameStyle}>
               <canvas
                 ref={canvasRef}

@@ -26,9 +26,12 @@ import {
   useUi,
 } from "../store/useDarkKnightStore";
 import {
+  clampPanOffset,
   computeZoomTransformStyle,
   useZoomPanViewport,
 } from "./useZoomPanViewport";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { useTouchPinchPan } from "./useTouchPinchPan";
 
 export const LibraryLoupe: React.FC = () => {
   const {
@@ -40,7 +43,8 @@ export const LibraryLoupe: React.FC = () => {
     setRating,
     setColorLabel,
   } = useCatalog();
-  const { setActiveModule } = useUi();
+  const { setActiveModule, setLibraryView } = useUi();
+  const { isMobile } = useViewportMode();
   const cache = useMediaCache();
   const preview = usePhotoPreview(selectedPhoto?.id, cache);
   const previewFetchError = usePhotoPreviewError(selectedPhoto?.id, cache);
@@ -54,8 +58,25 @@ export const LibraryLoupe: React.FC = () => {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [retryCounter, setRetryCounter] = useState(0);
   const [loupeReady, setLoupeReady] = useState(false);
-  const { zoom, pan, isDragging, setZoom, createHandlers } = useZoomPanViewport("fit");
+  const lastTouchTsRef = useRef<number>(0);
+  const { zoom, pan, isDragging, setZoom, setPan, toggleFit100, createHandlers } =
+    useZoomPanViewport("fit");
   const zoomHandlers = createHandlers();
+  const touchGestures = useTouchPinchPan({
+    enabled: Boolean(selectedPhoto),
+    isZoomed: zoom !== "fit",
+    zoomLevel: zoom,
+    panOffset: pan,
+    maxPanX: zoom === 2 ? 900 : 480,
+    maxPanY: zoom === 2 ? 900 : 480,
+    setZoomLevel: (lvl) => {
+      const mapped = lvl === 0.5 ? 1 : lvl;
+      if (mapped !== zoom) setZoom(mapped);
+    },
+    setPanOffset: (next) => setPan(clampPanOffset(next, zoom)),
+    toggleZoomFit100: toggleFit100,
+    onSwipeNavigate: photos.length > 1 ? selectRelativePhoto : undefined,
+  });
 
   useEffect(() => {
     setPreviewError(null);
@@ -217,8 +238,73 @@ export const LibraryLoupe: React.FC = () => {
         data-zoom={String(zoom)}
         data-pan-x={String(pan.x)}
         data-pan-y={String(pan.y)}
-        {...zoomHandlers}
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement)?.closest("button")) return;
+          if (e.pointerType === "touch") {
+            lastTouchTsRef.current = performance.now();
+            touchGestures.onTouchPointerDown(e);
+            return;
+          }
+          zoomHandlers.onPointerDown(e);
+        }}
+        onPointerMove={(e) => {
+          if (e.pointerType === "touch") {
+            touchGestures.onTouchPointerMove(e);
+            return;
+          }
+          zoomHandlers.onPointerMove(e);
+        }}
+        onPointerUp={(e) => {
+          if (e.pointerType === "touch") {
+            lastTouchTsRef.current = performance.now();
+            touchGestures.onTouchPointerUpOrCancel(e);
+            return;
+          }
+          zoomHandlers.onPointerUp(e);
+        }}
+        onPointerCancel={(e) => {
+          if (e.pointerType === "touch") {
+            lastTouchTsRef.current = performance.now();
+            touchGestures.onTouchPointerUpOrCancel(e);
+            return;
+          }
+          zoomHandlers.onPointerCancel(e);
+        }}
+        onLostPointerCapture={(e) => {
+          if (e.pointerType === "touch") {
+            touchGestures.onTouchPointerUpOrCancel(e);
+          }
+        }}
+        onClick={(e) => {
+          if (isMobile || performance.now() - lastTouchTsRef.current < 500) return;
+          zoomHandlers.onClick(e);
+        }}
+        onWheel={zoomHandlers.onWheel}
       >
+        {isMobile && (
+          <div className="mobile-loupe-topbar" data-testid="mobile-loupe-topbar">
+            <button
+              type="button"
+              className="mobile-loupe-pill-btn"
+              data-testid="btn-mobile-loupe-back-grid"
+              onClick={() => setLibraryView("grid")}
+            >
+              <ChevronLeft size={14} />
+              <span>Grid</span>
+            </button>
+            <span className="mobile-loupe-counter tabular-nums">
+              {currentIdx >= 0 ? `${currentIdx + 1} / ${photos.length}` : ""}
+            </span>
+            <button
+              type="button"
+              className="mobile-loupe-pill-btn tabular-nums"
+              data-testid="btn-mobile-loupe-zoom"
+              onClick={toggleFit100}
+            >
+              {zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`}
+            </button>
+          </div>
+        )}
         <button
           type="button"
           className="stage-nav-arrow stage-nav-left"
