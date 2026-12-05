@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -6,10 +6,12 @@ import {
   CloudUpload,
   FolderOpen,
   HardDrive,
+  HelpCircle,
   Loader2,
   Share2,
   Sparkles,
 } from "lucide-react";
+import { GoogleAppSetupGuideModal } from "./GoogleAppSetupGuideModal";
 import type {
   PipelineDestinationConfig,
   PipelineDestinationKind,
@@ -46,7 +48,10 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
   onBlurClientId,
   onSignIn,
   onSignOut,
-}) => (
+}) => {
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  return (
   <div className="pipeline-subpanel pipeline-auth-panel">
     <div className="pipeline-account-row">
       <div className="pipeline-account-meta">
@@ -78,7 +83,23 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
     {!isDesktop && (
       <details className="pipeline-disclosure" open={!googleClientId.trim() && !connected}>
         <summary>
-          <span>Google App ID</span>
+          <span className="disclosure-label-with-help">
+            <span>Google App ID</span>
+            <button
+              type="button"
+              className="pipeline-help-btn"
+              data-testid="btn-google-app-id-help"
+              aria-label="How to get your Google App ID"
+              title="How to get your Google App ID"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setGuideOpen(true);
+              }}
+            >
+              <HelpCircle size={14} />
+            </button>
+          </span>
           <span className="disclosure-hint">
             {googleClientId.trim() ? "Ready" : "Needed once"}
           </span>
@@ -99,8 +120,10 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
         </div>
       </details>
     )}
+    <GoogleAppSetupGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
   </div>
-);
+  );
+};
 
 export interface SourcesStageProps {
   isDesktop: boolean;
