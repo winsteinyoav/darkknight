@@ -17,6 +17,7 @@ import {
 import { usePhotoThumbnail } from "../services/mediaCache";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { SafeImage } from "./SafeImage";
+import { BrandLogo } from "./BrandLogo";
 
 export interface BurstSiblingThumbProps {
   photoId: string;
@@ -301,6 +302,7 @@ export const InboxEmptyDeck: React.FC<{
   return (
     <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
       <div className="empty-card inbox-empty-card">
+        <BrandLogo size={56} framed className="empty-brand-logo" />
         <h2 className="empty-title">Ready for new photos</h2>
         <p className="empty-subtitle">
           Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Outbox.

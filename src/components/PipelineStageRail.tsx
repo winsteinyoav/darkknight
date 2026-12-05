@@ -1,5 +1,6 @@
 import React from "react";
-import { Aperture, Check, ChevronRight, Loader2, RefreshCw } from "lucide-react";
+import { Check, ChevronRight, Loader2, RefreshCw } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 import type {
   PipelineConfig,
   PipelineDestinationConfig,
@@ -190,7 +191,7 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
         <div className="pipeline-command-bar">
           <div className="pipeline-command-left">
             <div className="pipeline-brand-mark">
-              <Aperture size={18} />
+              <BrandLogo size={20} />
               <span>DarkKnight</span>
             </div>
             <h1>Pipeline Setup</h1>

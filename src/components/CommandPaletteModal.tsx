@@ -11,9 +11,9 @@ import {
   Lightbulb,
   Search,
   SlidersHorizontal,
-  Smartphone,
   Images,
 } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 import type { LightsOutMode } from "../store/storeTypes";
 
 export interface CommandPaletteAction {
@@ -102,7 +102,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   : "Install standalone app with offline RAW catalog & caching",
               keywords:
                 "install app pwa home screen offline standalone iphone ipad android mobile",
-              icon: <Smartphone size={14} />,
+              icon: <BrandLogo size={16} framed />,
               run: onInstallApp,
             },
           ]

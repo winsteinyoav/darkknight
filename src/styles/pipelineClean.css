@@ -402,6 +402,7 @@
 
 @media (max-width: 640px) {
   .pipeline-top-bar { padding-inline: 8px; gap: 4px; }
+  .pipeline-top-bar .top-bar-brand { min-width: auto; gap: 0; }
   .pipeline-top-bar .brand-name { display: none; }
   .pipeline-nav-tabs { gap: 2px; }
   .pipeline-top-bar .module-tab { padding: 4px 8px; font-size: 12px; gap: 4px; }

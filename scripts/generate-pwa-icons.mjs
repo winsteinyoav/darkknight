@@ -1,165 +1,278 @@
 #!/usr/bin/env node
 /**
- * Deterministic zero-dependency PNG & SVG icon generator for DarkKnight PWA.
- * Produces crisp 4x supersampled Matte Obsidian (#111115) aperture icons:
- * - public/icons/icon.svg
- * - public/icons/icon-192.png
- * - public/icons/icon-512.png
- * - public/icons/icon-maskable-512.png (safe-zone padded for Android adaptive masks)
- * - public/icons/apple-touch-icon-180.png (100% opaque for iOS Home Screen)
+ * Master DarkKnight "Prism Joust" (PJ-1) Logo & Multi-Platform Icon Generator.
+ *
+ * Single source of truth for:
+ * - public/icons/icon.svg (rounded matte-obsidian favicon & README hero SVG)
+ * - public/icons/logo-mark.svg (transparent tight-cropped vector mark)
+ * - public/icons/icon-192.png & icon-512.png (PWA icons)
+ * - public/icons/icon-maskable-512.png (Android/iOS adaptive safe-zone opaque icon)
+ * - public/icons/apple-touch-icon-180.png (100% opaque iOS Home Screen icon)
+ * - src-tauri/icons/32x32.png, 128x128.png, 128x128@2x.png, icon.png
+ * - src-tauri/icons/icon.ico (multi-res Windows ICO: 16..256px)
+ * - src-tauri/icons/icon.icns (Retina macOS ICNS: 16..1024px)
+ *
+ * Renders directly from the master SVG via headless Chromium (Playwright) for
+ * pixel-exact subpixel antialiasing across every target resolution.
  */
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
+import { chromium } from "playwright";
 
-const OUT_DIR = path.resolve(process.cwd(), "public", "icons");
-fs.mkdirSync(OUT_DIR, { recursive: true });
+const ROOT = process.cwd();
+const PWA_DIR = path.join(ROOT, "public", "icons");
+const TAURI_DIR = path.join(ROOT, "src-tauri", "icons");
+fs.mkdirSync(PWA_DIR, { recursive: true });
+fs.mkdirSync(TAURI_DIR, { recursive: true });
 
-const BG = [0x11, 0x11, 0x15];
-const RING = [0x4c, 0x8b, 0xf5];
-const BLADE = [0xe0, 0xe0, 0xe6];
+/** Core PJ-1 "Prism Joust" Bauhaus vector mark in a 512x512 coordinate space (optically centered at 256,256). */
+function buildMarkGroup(idPrefix = "dk") {
+  return `
+  <defs>
+    <radialGradient id="${idPrefix}-bg" cx="50%" cy="38%" r="68%">
+      <stop offset="0%" stop-color="#151822"/>
+      <stop offset="72%" stop-color="#0a0b0e"/>
+      <stop offset="100%" stop-color="#08090c"/>
+    </radialGradient>
+    <linearGradient id="${idPrefix}-cloak-rim" x1="86" y1="274" x2="306" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b4bcc7"/>
+      <stop offset="52%" stop-color="#edf0f5"/>
+      <stop offset="100%" stop-color="#cfd6e0"/>
+    </linearGradient>
+    <linearGradient id="${idPrefix}-cloak-body" x1="120" y1="205" x2="292" y2="282" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3c4452"/>
+      <stop offset="100%" stop-color="#2c323d"/>
+    </linearGradient>
+    <linearGradient id="${idPrefix}-helm-dome" x1="286" y1="132" x2="352" y2="238" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#606978"/>
+      <stop offset="55%" stop-color="#454d5b"/>
+      <stop offset="100%" stop-color="#323844"/>
+    </linearGradient>
+    <linearGradient id="${idPrefix}-visor" x1="306" y1="158" x2="368" y2="246" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e7ebf2"/>
+      <stop offset="65%" stop-color="#cbd1db"/>
+      <stop offset="100%" stop-color="#b5bcc8"/>
+    </linearGradient>
+    <linearGradient id="${idPrefix}-shaft" x1="54" y1="328" x2="368" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bfc6d1"/>
+      <stop offset="55%" stop-color="#d4dae3"/>
+      <stop offset="100%" stop-color="#c3cad5"/>
+    </linearGradient>
+    <linearGradient id="${idPrefix}-cobalt" x1="366" y1="280" x2="460" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5a9bff"/>
+      <stop offset="100%" stop-color="#3478f6"/>
+    </linearGradient>
+  </defs>
+  <g id="${idPrefix}-prism-joust">
+    <!-- Sweeping Bauhaus cloak arch (rich dark-slate shadow body + sleek brushed-silver crest rim) -->
+    <path d="M 86 284 C 134 164 266 144 306 238 C 308 253 308 270 305 284 C 282 214 196 206 160 284 Z" fill="url(#${idPrefix}-cloak-body)"/>
+    <path d="M 86 284 C 134 164 266 144 306 238 C 308 253 308 270 305 284 C 296 234 252 182 192 194 C 148 203 122 242 108 284 Z" fill="url(#${idPrefix}-cloak-rim)"/>
 
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-  }
-  return (c ^ 0xffffffff) >>> 0;
+    <!-- Faceted minimalist knight helmet leaning forward -->
+    <path d="M 272 184 C 276 140 308 124 338 130 C 352 133 363 144 369 159 L 344 252 L 306 226 C 296 208 286 193 272 184 Z" fill="url(#${idPrefix}-helm-dome)"/>
+    <path d="M 307 166 L 366 153 L 374 195 L 334 181 L 339 195 L 376 209 L 344 252 L 307 210 Z" fill="url(#${idPrefix}-visor)"/>
+    <polygon points="360,203 376,209 344,252" fill="#f2f5fa"/>
+
+    <!-- 3 parallel speed/pipeline input bars (RAW ingest) -->
+    <polygon points="82,299 156,299 150,312 76,312" fill="url(#${idPrefix}-shaft)"/>
+    <polygon points="56,321 146,321 140,335 50,335" fill="url(#${idPrefix}-shaft)"/>
+    <polygon points="70,344 138,344 132,357 64,357" fill="url(#${idPrefix}-shaft)"/>
+
+    <!-- Straight horizontal titanium spear shaft -->
+    <polygon points="157,321 222,321 222,335 151,335" fill="url(#${idPrefix}-shaft)"/>
+    <rect x="282" y="321" width="84" height="14" fill="url(#${idPrefix}-shaft)"/>
+
+    <!-- Minimal geometric clenched gauntlet gripping the shaft -->
+    <path d="M 240 298 L 267 298 Q 274 298 279 304 L 283 310 Q 285 313 285 317 L 285 321 L 275 321 L 275 347 Q 275 359 263 359 L 239 359 Q 227 359 227 347 L 227 310 Q 227 298 240 298 Z" fill="#c3cad5"/>
+
+    <!-- Faceted dark diamond prism node (Auto-Polish optics) -->
+    <polygon points="322,294 295,328 322,328" fill="#535c6b"/>
+    <polygon points="322,294 349,328 322,328" fill="#687385"/>
+    <polygon points="295,328 322,362 322,328" fill="#2d333d"/>
+    <polygon points="349,328 322,362 322,328" fill="#3e4654"/>
+
+    <!-- Sharp two-tone cobalt & white triangular spearhead (Polished export) -->
+    <polygon points="366,281 460,328 366,328" fill="url(#${idPrefix}-cobalt)"/>
+    <polygon points="366,328 460,328 366,375" fill="#ffffff"/>
+  </g>`;
 }
 
-function pngChunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, "ascii");
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
-  return Buffer.concat([len, typeBuf, data, crcBuf]);
-}
-
-function encodeRgbPng(width, height, rgb) {
-  const stride = width * 3;
-  const raw = Buffer.alloc((stride + 1) * height);
-  for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0;
-    rgb.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
-  }
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB opaque (zero alpha artifacts on iOS/Android)
-  const idat = zlib.deflateSync(raw, { level: 9 });
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    pngChunk("IHDR", ihdr),
-    pngChunk("IDAT", idat),
-    pngChunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
-function distSegment(px, py, ax, ay, bx, by) {
-  const vx = bx - ax;
-  const vy = by - ay;
-  const wx = px - ax;
-  const wy = py - ay;
-  const len2 = vx * vx + vy * vy || 1;
-  const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / len2));
-  const dx = px - (ax + t * vx);
-  const dy = py - (ay + t * vy);
-  return Math.hypot(dx, dy);
-}
-
-// 6 aperture blade tangent segments in normalized [-1, 1] icon coordinates
-const BLADES = Array.from({ length: 6 }, (_, i) => {
-  const a1 = (i * Math.PI) / 3 - Math.PI / 2;
-  const a2 = a1 + Math.PI / 3;
-  const rInner = 0.27;
-  const rOuter = 0.72;
-  return [
-    Math.cos(a1) * rInner,
-    Math.sin(a1) * rInner,
-    Math.cos(a2) * rOuter,
-    Math.sin(a2) * rOuter,
-  ];
-});
-
-function renderApertureIcon(size, scale = 1.0) {
-  const rgb = Buffer.alloc(size * size * 3);
-  const ss = 4;
-  const invSize = 2.0 / size;
-  const invSs = 1.0 / ss;
-  const weight = 1.0 / (ss * ss);
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let rAcc = 0;
-      let gAcc = 0;
-      let bAcc = 0;
-      for (let sy = 0; sy < ss; sy++) {
-        const ny = ((y + (sy + 0.5) * invSs) * invSize - 1.0) / scale;
-        for (let sx = 0; sx < ss; sx++) {
-          const nx = ((x + (sx + 0.5) * invSs) * invSize - 1.0) / scale;
-          const dist = Math.hypot(nx, ny);
-          // Subtle radial ambient vignette on Obsidian background
-          const vig = Math.max(0, 1 - dist * 0.45);
-          let col = [
-            BG[0] + vig * 10,
-            BG[1] + vig * 11,
-            BG[2] + vig * 18,
-          ];
-
-          // Inner iris blades (clipped inside outer ring)
-          if (dist < 0.72 && dist > 0.24) {
-            let minBlade = 999;
-            for (let b = 0; b < BLADES.length; b++) {
-              const seg = BLADES[b];
-              const d = distSegment(nx, ny, seg[0], seg[1], seg[2], seg[3]);
-              if (d < minBlade) minBlade = d;
-            }
-            if (minBlade < 0.044) col = BLADE;
-          }
-
-          // Outer accent ring
-          if (Math.abs(dist - 0.72) < 0.068) col = RING;
-          // Center lens core ring
-          if (dist < 0.25) {
-            col = Math.abs(dist - 0.215) < 0.042 ? RING : BG;
-          }
-
-          rAcc += col[0] * weight;
-          gAcc += col[1] * weight;
-          bAcc += col[2] * weight;
-        }
-      }
-      const o = (y * size + x) * 3;
-      rgb[o] = Math.round(rAcc);
-      rgb[o + 1] = Math.round(gAcc);
-      rgb[o + 2] = Math.round(bAcc);
-    }
-  }
-  return encodeRgbPng(size, size, rgb);
-}
-
-const SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="108" fill="#111115"/>
-  <circle cx="256" cy="256" r="176" fill="none" stroke="#4c8bf5" stroke-width="30"/>
-  <g stroke="#e0e0e6" stroke-width="18" stroke-linecap="round">
-    <line x1="256" y1="186" x2="408" y2="168"/>
-    <line x1="316" y1="221" x2="408" y2="344"/>
-    <line x1="316" y1="291" x2="256" y2="432"/>
-    <line x1="256" y1="326" x2="104" y2="344"/>
-    <line x1="196" y1="291" x2="104" y2="168"/>
-    <line x1="196" y1="221" x2="256" y2="80"/>
-  </g>
-  <circle cx="256" cy="256" r="56" fill="#111115" stroke="#4c8bf5" stroke-width="22"/>
+/**
+ * Wraps the PJ-1 mark into an SVG document.
+ * @param {{ background: 'rounded' | 'square' | 'transparent', scale?: number, border?: boolean, tight?: boolean }} opts
+ */
+function buildSvg({ background, scale = 1, border = false, tight = false }) {
+  if (tight) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="46 124 418 256">
+${buildMarkGroup("dkm")}
 </svg>
 `;
+  }
+  const transform =
+    scale === 1
+      ? ""
+      : ` transform="translate(256 256) scale(${scale.toFixed(4)}) translate(-256 -256)"`;
+  const bgEl =
+    background === "rounded"
+      ? `  <rect width="512" height="512" rx="112" fill="url(#dk-bg)"/>${
+          border
+            ? `\n  <rect x="4" y="4" width="504" height="504" rx="108" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="4"/>`
+            : ""
+        }`
+      : background === "square"
+        ? `  <rect width="512" height="512" fill="url(#dk-bg)"/>`
+        : "";
+  const inner = buildMarkGroup("dk").replace(
+    '<g id="dk-prism-joust">',
+    `${bgEl}\n  <g id="dk-prism-joust"${transform}>`
+  );
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+${inner}
+</svg>
+`;
+}
 
-fs.writeFileSync(path.join(OUT_DIR, "icon.svg"), SVG, "utf8");
-fs.writeFileSync(path.join(OUT_DIR, "icon-192.png"), renderApertureIcon(192, 0.92));
-fs.writeFileSync(path.join(OUT_DIR, "icon-512.png"), renderApertureIcon(512, 0.92));
-fs.writeFileSync(path.join(OUT_DIR, "icon-maskable-512.png"), renderApertureIcon(512, 0.74));
-fs.writeFileSync(path.join(OUT_DIR, "apple-touch-icon-180.png"), renderApertureIcon(180, 0.88));
-console.log("Generated PWA icons in", OUT_DIR);
+/** Packs an array of `{ size, png }` buffers into a multi-resolution Windows `.ico`. */
+function packIco(entries) {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type = ICO
+  header.writeUInt16LE(entries.length, 4);
 
+  const dirEntries = [];
+  let offset = 6 + entries.length * 16;
+  for (const { size, png } of entries) {
+    const dir = Buffer.alloc(16);
+    dir[0] = size >= 256 ? 0 : size;
+    dir[1] = size >= 256 ? 0 : size;
+    dir[2] = 0; // palette
+    dir[3] = 0; // reserved
+    dir.writeUInt16LE(1, 4); // planes
+    dir.writeUInt16LE(32, 6); // bpp
+    dir.writeUInt32LE(png.length, 8);
+    dir.writeUInt32LE(offset, 12);
+    dirEntries.push(dir);
+    offset += png.length;
+  }
+  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.png)]);
+}
+
+/** Packs an array of `{ type, png }` chunks into a Retina macOS `.icns`. */
+function packIcns(chunks) {
+  const packed = chunks.map(({ type, png }) => {
+    const hdr = Buffer.alloc(8);
+    hdr.write(type, 0, 4, "ascii");
+    hdr.writeUInt32BE(8 + png.length, 4);
+    return Buffer.concat([hdr, png]);
+  });
+  const totalLen = 8 + packed.reduce((sum, b) => sum + b.length, 0);
+  const top = Buffer.alloc(8);
+  top.write("icns", 0, 4, "ascii");
+  top.writeUInt32BE(totalLen, 4);
+  return Buffer.concat([top, ...packed]);
+}
+
+async function renderSvgToPng(page, svgString, size, transparentBg) {
+  await page.setViewportSize({ width: size, height: size });
+  const html = `<!doctype html><html><body style="margin:0;padding:0;width:${size}px;height:${size}px;overflow:hidden;background:${transparentBg ? "transparent" : "#0a0b0e"};">${svgString.replace(
+    "<svg ",
+    `<svg width="${size}" height="${size}" style="display:block;" `
+  )}</body></html>`;
+  await page.setContent(html, { waitUntil: "load" });
+  return await page.screenshot({
+    type: "png",
+    omitBackground: transparentBg,
+    clip: { x: 0, y: 0, width: size, height: size },
+  });
+}
+
+async function launchBrowser() {
+  for (const opts of [
+    { headless: true, channel: "chrome" },
+    { headless: true, channel: "msedge" },
+    { headless: true },
+  ]) {
+    try {
+      return await chromium.launch(opts);
+    } catch {
+      // try next installed browser channel
+    }
+  }
+  throw new Error("No Chromium/Chrome/Edge browser available for SVG rasterization");
+}
+
+async function main() {
+  // 1. Write master SVG files
+  const iconSvg = buildSvg({ background: "rounded", scale: 0.94, border: true });
+  const logoMarkSvg = buildSvg({ background: "transparent", tight: true });
+  fs.writeFileSync(path.join(PWA_DIR, "icon.svg"), iconSvg, "utf8");
+  fs.writeFileSync(path.join(PWA_DIR, "logo-mark.svg"), logoMarkSvg, "utf8");
+
+  // 2. Render all PNGs via Chromium for razor-sharp antialiasing
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage({ deviceScaleFactor: 1 });
+
+    // Opaque PWA & iOS icons (no alpha corners so iOS/Android masks never produce halos)
+    const pwaSquareSvg = buildSvg({ background: "square", scale: 0.92 });
+    const pwaMaskableSvg = buildSvg({ background: "square", scale: 0.74 });
+    const iosTouchSvg = buildSvg({ background: "square", scale: 0.86 });
+
+    fs.writeFileSync(
+      path.join(PWA_DIR, "icon-192.png"),
+      await renderSvgToPng(page, pwaSquareSvg, 192, false)
+    );
+    fs.writeFileSync(
+      path.join(PWA_DIR, "icon-512.png"),
+      await renderSvgToPng(page, pwaSquareSvg, 512, false)
+    );
+    fs.writeFileSync(
+      path.join(PWA_DIR, "icon-maskable-512.png"),
+      await renderSvgToPng(page, pwaMaskableSvg, 512, false)
+    );
+    fs.writeFileSync(
+      path.join(PWA_DIR, "apple-touch-icon-180.png"),
+      await renderSvgToPng(page, iosTouchSvg, 180, false)
+    );
+
+    // Desktop Tauri icons (sleek rounded obsidian squircle with transparent outer corners)
+    const desktopSquircleSvg = buildSvg({ background: "rounded", scale: 0.92, border: true });
+    const desktopSizes = [16, 24, 32, 48, 64, 128, 256, 512, 1024];
+    const rendered = new Map();
+    for (const sz of desktopSizes) {
+      rendered.set(sz, await renderSvgToPng(page, desktopSquircleSvg, sz, true));
+    }
+
+    fs.writeFileSync(path.join(TAURI_DIR, "32x32.png"), rendered.get(32));
+    fs.writeFileSync(path.join(TAURI_DIR, "128x128.png"), rendered.get(128));
+    fs.writeFileSync(path.join(TAURI_DIR, "128x128@2x.png"), rendered.get(256));
+    fs.writeFileSync(path.join(TAURI_DIR, "icon.png"), rendered.get(512));
+
+    // Windows .ico (16, 24, 32, 48, 64, 128, 256)
+    const icoBuf = packIco(
+      [16, 24, 32, 48, 64, 128, 256].map((size) => ({ size, png: rendered.get(size) }))
+    );
+    fs.writeFileSync(path.join(TAURI_DIR, "icon.ico"), icoBuf);
+
+    // macOS .icns (icp4..ic10)
+    const icnsBuf = packIcns([
+      { type: "icp4", png: rendered.get(16) },
+      { type: "icp5", png: rendered.get(32) },
+      { type: "icp6", png: rendered.get(64) },
+      { type: "ic07", png: rendered.get(128) },
+      { type: "ic08", png: rendered.get(256) },
+      { type: "ic09", png: rendered.get(512) },
+      { type: "ic10", png: rendered.get(1024) },
+    ]);
+    fs.writeFileSync(path.join(TAURI_DIR, "icon.icns"), icnsBuf);
+  } finally {
+    await browser.close();
+  }
+
+  console.log("Generated DarkKnight PJ-1 Prism Joust icons in", PWA_DIR, "and", TAURI_DIR);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

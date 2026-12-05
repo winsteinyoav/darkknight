@@ -36,6 +36,46 @@
 
 .brand-icon {
   color: var(--accent);
+  flex-shrink: 0;
+  display: block;
+}
+
+.dk-brand-logo {
+  display: block;
+  flex-shrink: 0;
+}
+
+.empty-brand-logo {
+  margin: 0 auto 10px;
+  border-radius: 13px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+}
+
+.pwa-guide-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.pwa-guide-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pwa-guide-preview-meta strong {
+  font-size: 13.5px;
+  color: #f1f5f9;
+}
+
+.pwa-guide-preview-meta span {
+  font-size: 11.5px;
+  color: #8b95a8;
 }
 
 .brand-name {

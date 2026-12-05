@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="46 124 418 256">
+
+  <defs>
+    <radialGradient id="dkm-bg" cx="50%" cy="38%" r="68%">
+      <stop offset="0%" stop-color="#151822"/>
+      <stop offset="72%" stop-color="#0a0b0e"/>
+      <stop offset="100%" stop-color="#08090c"/>
+    </radialGradient>
+    <linearGradient id="dkm-cloak-rim" x1="86" y1="274" x2="306" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b4bcc7"/>
+      <stop offset="52%" stop-color="#edf0f5"/>
+      <stop offset="100%" stop-color="#cfd6e0"/>
+    </linearGradient>
+    <linearGradient id="dkm-cloak-body" x1="120" y1="205" x2="292" y2="282" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3c4452"/>
+      <stop offset="100%" stop-color="#2c323d"/>
+    </linearGradient>
+    <linearGradient id="dkm-helm-dome" x1="286" y1="132" x2="352" y2="238" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#606978"/>
+      <stop offset="55%" stop-color="#454d5b"/>
+      <stop offset="100%" stop-color="#323844"/>
+    </linearGradient>
+    <linearGradient id="dkm-visor" x1="306" y1="158" x2="368" y2="246" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e7ebf2"/>
+      <stop offset="65%" stop-color="#cbd1db"/>
+      <stop offset="100%" stop-color="#b5bcc8"/>
+    </linearGradient>
+    <linearGradient id="dkm-shaft" x1="54" y1="328" x2="368" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bfc6d1"/>
+      <stop offset="55%" stop-color="#d4dae3"/>
+      <stop offset="100%" stop-color="#c3cad5"/>
+    </linearGradient>
+    <linearGradient id="dkm-cobalt" x1="366" y1="280" x2="460" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5a9bff"/>
+      <stop offset="100%" stop-color="#3478f6"/>
+    </linearGradient>
+  </defs>
+  <g id="dkm-prism-joust">
+    <!-- Sweeping Bauhaus cloak arch (rich dark-slate shadow body + sleek brushed-silver crest rim) -->
+    <path d="M 86 284 C 134 164 266 144 306 238 C 308 253 308 270 305 284 C 282 214 196 206 160 284 Z" fill="url(#dkm-cloak-body)"/>
+    <path d="M 86 284 C 134 164 266 144 306 238 C 308 253 308 270 305 284 C 296 234 252 182 192 194 C 148 203 122 242 108 284 Z" fill="url(#dkm-cloak-rim)"/>
+
+    <!-- Faceted minimalist knight helmet leaning forward -->
+    <path d="M 272 184 C 276 140 308 124 338 130 C 352 133 363 144 369 159 L 344 252 L 306 226 C 296 208 286 193 272 184 Z" fill="url(#dkm-helm-dome)"/>
+    <path d="M 307 166 L 366 153 L 374 195 L 334 181 L 339 195 L 376 209 L 344 252 L 307 210 Z" fill="url(#dkm-visor)"/>
+    <polygon points="360,203 376,209 344,252" fill="#f2f5fa"/>
+
+    <!-- 3 parallel speed/pipeline input bars (RAW ingest) -->
+    <polygon points="82,299 156,299 150,312 76,312" fill="url(#dkm-shaft)"/>
+    <polygon points="56,321 146,321 140,335 50,335" fill="url(#dkm-shaft)"/>
+    <polygon points="70,344 138,344 132,357 64,357" fill="url(#dkm-shaft)"/>
+
+    <!-- Straight horizontal titanium spear shaft -->
+    <polygon points="157,321 222,321 222,335 151,335" fill="url(#dkm-shaft)"/>
+    <rect x="282" y="321" width="84" height="14" fill="url(#dkm-shaft)"/>
+
+    <!-- Minimal geometric clenched gauntlet gripping the shaft -->
+    <path d="M 240 298 L 267 298 Q 274 298 279 304 L 283 310 Q 285 313 285 317 L 285 321 L 275 321 L 275 347 Q 275 359 263 359 L 239 359 Q 227 359 227 347 L 227 310 Q 227 298 240 298 Z" fill="#c3cad5"/>
+
+    <!-- Faceted dark diamond prism node (Auto-Polish optics) -->
+    <polygon points="322,294 295,328 322,328" fill="#535c6b"/>
+    <polygon points="322,294 349,328 322,328" fill="#687385"/>
+    <polygon points="295,328 322,362 322,328" fill="#2d333d"/>
+    <polygon points="349,328 322,362 322,328" fill="#3e4654"/>
+
+    <!-- Sharp two-tone cobalt & white triangular spearhead (Polished export) -->
+    <polygon points="366,281 460,328 366,328" fill="url(#dkm-cobalt)"/>
+    <polygon points="366,328 460,328 366,375" fill="#ffffff"/>
+  </g>
+</svg>

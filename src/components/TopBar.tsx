@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Aperture,
   ArrowLeft,
   Download,
   Loader2,
@@ -8,6 +7,7 @@ import {
   Plus,
   RefreshCw,
 } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
@@ -251,7 +251,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
         ) : (
           <>
             <div className="top-bar-brand">
-              <Aperture size={17} className="brand-icon" />
+              <BrandLogo size={18} className="brand-icon" />
               <span className="brand-name">DarkKnight</span>
             </div>
 

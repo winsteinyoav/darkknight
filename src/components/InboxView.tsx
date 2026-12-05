@@ -19,6 +19,7 @@ import { reclaimProcessedPhotoCache } from "../services/backend/browserCacheHygi
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { InboxStageCanvas } from "./InboxStageCanvas";
+import { BrandLogo } from "./BrandLogo";
 import {
   BurstSiblingThumb,
   InboxActionDock,
@@ -470,6 +471,7 @@ export const InboxView: React.FC = () => {
   if (isLoading) {
     return (
       <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
+        <BrandLogo size={48} framed className="empty-brand-logo" />
         <p className="empty-subtitle">Preparing your review deck…</p>
       </div>
     );

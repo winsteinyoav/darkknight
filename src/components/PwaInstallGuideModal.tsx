@@ -1,5 +1,6 @@
 import React from "react";
-import { CheckCircle2, PlusSquare, Share, Smartphone } from "lucide-react";
+import { CheckCircle2, PlusSquare, Share } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 import { ModalShell } from "./ModalShell";
 
 export interface PwaInstallGuideModalProps {
@@ -20,7 +21,7 @@ export const PwaInstallGuideModal: React.FC<PwaInstallGuideModalProps> = ({
     titleId="pwa-ios-guide-title"
     title={
       <>
-        <Smartphone size={16} />
+        <BrandLogo size={20} framed />
         <span>Install DarkKnight on iPhone / iPad</span>
       </>
     }
@@ -28,6 +29,13 @@ export const PwaInstallGuideModal: React.FC<PwaInstallGuideModalProps> = ({
     closeAriaLabel="Close install guide"
   >
     <div className="modal-body pwa-guide-body">
+      <div className="pwa-guide-preview">
+        <BrandLogo size={52} framed />
+        <div className="pwa-guide-preview-meta">
+          <strong>DarkKnight</strong>
+          <span>On-the-Fly Photo Pipeline</span>
+        </div>
+      </div>
       <p className="confirm-copy">
         Install DarkKnight to your Home Screen for a borderless darkroom,
         offline RAW editing, and durable local catalog storage.

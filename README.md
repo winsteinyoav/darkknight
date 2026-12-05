@@ -1,6 +1,12 @@
-# DarkKnight
+<p align="center">
+  <img src="public/icons/icon.svg" alt="DarkKnight Logo" width="116" height="116" />
+</p>
 
-A fast, hands-free **on-the-fly photo pipeline** for **Desktop (Tauri v2)** and **Installable Mobile PWA** — built with **Rust**, **React 18**, **TypeScript**, **WebGL2**, and **WebAssembly**.
+<h1 align="center">DarkKnight</h1>
+
+<p align="center">
+  A fast, hands-free <strong>on-the-fly photo pipeline</strong> for <strong>Desktop (Tauri v2)</strong> and <strong>Installable Mobile PWA</strong> — built with <strong>Rust</strong>, <strong>React 18</strong>, <strong>TypeScript</strong>, <strong>WebGL2</strong>, and <strong>WebAssembly</strong>.
+</p>
 
 Configure your sources and destination once before a trip or shoot. DarkKnight streams new RAWs in the background, applies instant scene-aware Auto-Polish, lets you swipe through bursts in minutes (even offline), and publishes approved keepers automatically when Wi-Fi returns — with a full non-destructive editor one tap away whenever a hero shot deserves extra care.
 
