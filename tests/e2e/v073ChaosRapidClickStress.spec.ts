@@ -137,6 +137,11 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     const secondId = await canvas.getAttribute("data-photo-id");
     expect(secondId).toBeTruthy();
 
+    // Full app reload (reopen PWA): MUST resume right on Card #2 (NEVER jump to the newest/last Card #4!)
+    await page.reload();
+    await expect(page.getByTestId("inbox-view")).toBeVisible();
+    await expect(canvas).toHaveAttribute("data-photo-id", secondId!);
+
     // Edit -> double-click Done MUST stay on Card #2 (NEVER teleport back to Card #0!)
     await page.getByTestId("btn-inbox-edit").click();
     await expect(page.getByTestId("btn-edit-done")).toBeVisible();

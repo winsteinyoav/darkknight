@@ -26,7 +26,11 @@ import {
   InboxEmptyDeck,
   InboxLookPopover,
 } from "./InboxSubControls";
-import { useInboxBackgroundCache } from "./useInboxBackgroundCache";
+import {
+  readInboxResumePhotoId,
+  saveInboxResumePhotoId,
+  useInboxBackgroundCache,
+} from "./useInboxBackgroundCache";
 import { useInboxKeybindings } from "./useInboxKeybindings";
 
 interface LastSwipeUndo {
@@ -41,7 +45,6 @@ export const InboxView: React.FC = () => {
   const {
     isLoading,
     allPhotos,
-    selectedPhotoId,
     selectPhoto,
     setFlag,
     ensureThumbnail,
@@ -125,13 +128,14 @@ export const InboxView: React.FC = () => {
     [allItems, showAllReviewed]
   );
 
-  const pinnedPhotoIdRef = useRef<string | null>(selectedPhotoId);
+  const resumePhotoIdRef = useRef<string | null>(readInboxResumePhotoId());
+  const pinnedPhotoIdRef = useRef<string | null>(resumePhotoIdRef.current);
 
   const activeItemIdx = useMemo(() => {
     if (visibleItems.length === 0) return -1;
-    // Anchor on pinned photo ID first on mount (Edit -> Done) or burst rescan so we NEVER teleport to Card #0!
-    if (!restoredSelectionRef.current && selectedPhotoId) {
-      const restored = visibleItems.findIndex((i) => i.photoIds.includes(selectedPhotoId));
+    // Restore ONLY the photo last viewed in Review (never CatalogContext's cold-boot newest-first item!)
+    if (!restoredSelectionRef.current && resumePhotoIdRef.current) {
+      const restored = visibleItems.findIndex((i) => i.photoIds.includes(resumePhotoIdRef.current!));
       if (restored >= 0) return restored;
     }
     if (activeItemId) {
@@ -143,15 +147,16 @@ export const InboxView: React.FC = () => {
       if (byPhoto >= 0) return byPhoto;
     }
     return 0;
-  }, [activeItemId, selectedPhotoId, visibleItems]);
+  }, [activeItemId, visibleItems]);
 
   const activeItem = activeItemIdx >= 0 ? visibleItems[activeItemIdx] : null;
 
   useEffect(() => {
     if (!activeItem) return;
-    if (!restoredSelectionRef.current && selectedPhotoId) {
+    if (!restoredSelectionRef.current) {
       restoredSelectionRef.current = true;
-      const idx = activeItem.photoIds.indexOf(selectedPhotoId);
+      const targetId = resumePhotoIdRef.current;
+      const idx = targetId ? activeItem.photoIds.indexOf(targetId) : -1;
       setActiveItemId(activeItem.id);
       setActivePhotoIdx(idx >= 0 ? idx : 0);
       return;
@@ -165,7 +170,7 @@ export const InboxView: React.FC = () => {
       setCompareMode(false);
       setLookOpen(false);
     }
-  }, [activeItem, activeItemId, selectedPhotoId]);
+  }, [activeItem, activeItemId]);
 
   const clampedPhotoIdx = useMemo(() => {
     if (!activeItem) return 0;
@@ -181,6 +186,7 @@ export const InboxView: React.FC = () => {
   useEffect(() => {
     if (activeItem && activeItem.id === activeItemId && activePhotoId) {
       pinnedPhotoIdRef.current = activePhotoId;
+      saveInboxResumePhotoId(activePhotoId);
     }
   }, [activeItem, activeItemId, activePhotoId]);
 
@@ -441,6 +447,7 @@ export const InboxView: React.FC = () => {
   const handleOpenEdit = useCallback(() => {
     if (!activePhoto || busyRef.current) return;
     setLookOpen(false);
+    saveInboxResumePhotoId(activePhoto.id);
     selectPhoto(activePhoto.id);
     setActiveModule("develop");
   }, [activePhoto, selectPhoto, setActiveModule]);

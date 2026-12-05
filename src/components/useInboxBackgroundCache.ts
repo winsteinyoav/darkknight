@@ -4,6 +4,29 @@ import type { TriageItem } from "../engine/triageQueue";
 import type { BackendService } from "../services/backend/types";
 import { enqueuePreFiltrationAutoEnhance } from "../services/triageAutoEnhance";
 
+const INBOX_RESUME_PHOTO_KEY = "dk_inbox_resume_photo_id_v1";
+
+/** Returns the exact Review photo ID the user last viewed (never cold-boot newest-first Catalog default). */
+export function readInboxResumePhotoId(): string | null {
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(INBOX_RESUME_PHOTO_KEY) : null;
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveInboxResumePhotoId(photoId: string | null): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (photoId) localStorage.setItem(INBOX_RESUME_PHOTO_KEY, photoId);
+    else localStorage.removeItem(INBOX_RESUME_PHOTO_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /**
  * Keeps Swipe Review instant & hands-free in the background:
  * 1) Prefetches upcoming card & burst sibling previews for 0ms swipe transitions.

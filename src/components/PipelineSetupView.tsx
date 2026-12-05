@@ -319,10 +319,10 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         return;
       }
       await clearDemoPhotosIfPureDemo();
+      setActiveModule("inbox");
       const finalCfg = savePipelineConfig(
         buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
       );
-      setActiveModule("inbox");
       showToast("Pipeline active", `${sourcesSummary} → ${destSummary}`, "success");
       const hasAuto = finalCfg.sources.some(
         (s) => s.enabled && (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && s.localPath))
