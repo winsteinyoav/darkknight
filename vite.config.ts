@@ -70,6 +70,9 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
+  preview: {
+    allowedHosts: [".ts.net"],
+  },
   worker: {
     format: "es",
   },
