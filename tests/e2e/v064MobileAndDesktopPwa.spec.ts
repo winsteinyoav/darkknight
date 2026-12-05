@@ -68,6 +68,7 @@ test.describe("DarkKnight v0.64.0 — Mobile + Desktop Responsive & Installable 
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/", { waitUntil: "networkidle" });
+    await page.getByTestId("nav-library").click();
 
     // App shell enters mobile mode with zero horizontal overflow
     await expect(page.getByTestId("app-shell")).toHaveAttribute("data-viewport-mode", "mobile");
@@ -149,6 +150,7 @@ test.describe("DarkKnight v0.64.0 — Mobile + Desktop Responsive & Installable 
     // iPhone SE (375x667)
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/", { waitUntil: "networkidle" });
+    await page.getByTestId("nav-library").click();
     await expect(page.getByTestId("app-shell")).toHaveAttribute("data-viewport-mode", "mobile");
     const seOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth
@@ -186,6 +188,7 @@ test.describe("DarkKnight v0.64.0 — Mobile + Desktop Responsive & Installable 
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.goto("/", { waitUntil: "networkidle" });
+    await page.getByTestId("nav-library").click();
 
     // 1. iPhone Safari shows Install button -> opens iOS Add-to-Home-Screen guide modal
     await expect(page.getByTestId("btn-install-app")).toBeVisible();

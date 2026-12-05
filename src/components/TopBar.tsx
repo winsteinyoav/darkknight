@@ -36,8 +36,9 @@ export const TopBar: React.FC = () => {
     setCatalogBackupModalOpen,
     toggleShortcutsModal,
   } = useUi();
-  const { selectedPhotoId, importFolderFlow, importBrowserFiles } =
+  const { allPhotos, selectedPhotoId, importFolderFlow, importBrowserFiles } =
     useCatalog();
+  const pendingInboxCount = allPhotos.filter((p) => p.flag === "none").length;
   const { publishModalOpen, openPublishModal } = useCloudPublish();
   const { installMode } = usePwaInstall();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -92,21 +93,35 @@ export const TopBar: React.FC = () => {
         <nav className="module-tabs" aria-label="Primary Modules">
           <button
             type="button"
+            data-testid="nav-inbox"
+            className={`module-tab ${activeModule === "inbox" ? "is-active" : ""}`}
+            onClick={() => setActiveModule("inbox")}
+            title="Review & Filter New Photos (I)"
+          >
+            <span>Inbox</span>
+            {pendingInboxCount > 0 && (
+              <span className="nav-pending-badge tabular-nums">
+                {pendingInboxCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             data-testid="nav-library"
             className={`module-tab ${activeModule === "library" ? "is-active" : ""}`}
             onClick={() => setActiveModule("library")}
-            title="Library Module (G / E)"
+            title="Picks & Catalog Grid (G / E)"
           >
-            Library
+            Picks
           </button>
           <button
             type="button"
             data-testid="nav-develop"
             className={`module-tab ${activeModule === "develop" ? "is-active" : ""}`}
             onClick={() => setActiveModule("develop")}
-            title="Develop Module (D)"
+            title="Full Develop Editor (D)"
           >
-            Develop
+            Edit
           </button>
         </nav>
 

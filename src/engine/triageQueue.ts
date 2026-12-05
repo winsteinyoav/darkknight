@@ -1,0 +1,262 @@
+import type { PhotoRecord } from "../types/darkknight";
+import type {
+  CatalogScanReport,
+  DuplicatePhotoAssessment,
+  PhotoQualityTag,
+} from "../types/ipc";
+import { assessPhotoQualityTs } from "./photoQualityScore";
+
+export type TriageItemKind = "solo" | "burst" | "duplicate";
+export type TriageFilterMode =
+  | "all"
+  | "pending"
+  | "bursts"
+  | "flagged"
+  | "kept"
+  | "discarded";
+
+export interface TriageItem {
+  id: string;
+  kind: TriageItemKind;
+  /** Earliest chronological timestamp (ms since epoch, or 0 if unknown) for strict timeline ordering. */
+  sortTimestampMs: number;
+  /** Tie-breaker filename for deterministic chronological ordering when timestamps match. */
+  sortKey: string;
+  /** Ordered photo IDs inside this item: for bursts/duplicates, ranked best-first; for solo, [photoId]. */
+  photoIds: string[];
+  /** Recommended top pick photo ID (best quality rank in bursts, or the solo photo itself). */
+  bestPhotoId: string;
+  /** Per-photo quality assessments (sharpness, exposure, noise, defect tags). */
+  assessments: Record<string, DuplicatePhotoAssessment>;
+  /** Calm summary tags for the item (worst/notable defect tags on primary or siblings). */
+  primaryTags: PhotoQualityTag[];
+  /** Review status derived purely from photo flags (pick = kept, reject = discarded, none = pending). */
+  status: "pending" | "kept" | "discarded" | "mixed";
+  keptCount: number;
+  discardedCount: number;
+  pendingCount: number;
+  hasDangerDefect: boolean;
+}
+
+export interface TriageSummaryStats {
+  totalItems: number;
+  reviewedItems: number;
+  pendingItems: number;
+  burstGroupCount: number;
+  flaggedDefectItems: number;
+  keptItems: number;
+  discardedItems: number;
+  totalPhotos: number;
+  keptPhotos: number;
+  discardedPhotos: number;
+  pendingPhotos: number;
+}
+
+/**
+ * Parses EXIF / ISO capture timestamp into epoch milliseconds for strict chronological sorting.
+ * Supports ISO-8601 (`2026-03-14T17:22:09Z`) and EXIF (`2026:03:14 17:22:09`).
+ */
+export function parsePhotoTimestampMs(photo: PhotoRecord): number {
+  const raw = (photo.capturedAt || photo.importedAt || "").trim();
+  if (!raw) return 0;
+  // Convert EXIF "YYYY:MM:DD HH:MM:SS" -> "YYYY-MM-DDTHH:MM:SS"
+  const normalized = /^\d{4}:\d{2}:\d{2}\s/.test(raw)
+    ? `${raw.slice(0, 4)}-${raw.slice(5, 7)}-${raw.slice(8, 10)}T${raw.slice(11)}`
+    : raw;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function summarizeGroupFlags(
+  photoIds: readonly string[],
+  photoById: ReadonlyMap<string, PhotoRecord>
+): {
+  status: TriageItem["status"];
+  keptCount: number;
+  discardedCount: number;
+  pendingCount: number;
+} {
+  let keptCount = 0;
+  let discardedCount = 0;
+  let pendingCount = 0;
+  for (const id of photoIds) {
+    const flag = photoById.get(id)?.flag ?? "none";
+    if (flag === "pick") keptCount++;
+    else if (flag === "reject") discardedCount++;
+    else pendingCount++;
+  }
+  let status: TriageItem["status"] = "pending";
+  if (pendingCount === 0) {
+    if (keptCount > 0 && discardedCount === 0) status = "kept";
+    else if (discardedCount > 0 && keptCount === 0) status = "discarded";
+    else status = "kept"; // burst resolved with winner(s) kept & siblings discarded
+  } else if (keptCount > 0 || discardedCount > 0) {
+    status = "mixed";
+  }
+  return { status, keptCount, discardedCount, pendingCount };
+}
+
+/**
+ * Builds the unified, strictly chronological Inbox Triage Queue combining:
+ * - Multi-frame burst & duplicate clusters (ranked best-pick first internally)
+ * - Solo photos (not belonging to any multi-frame cluster)
+ *
+ * Every item is ordered strictly chronologically by its earliest frame's capture timestamp
+ * (with deterministic filename tie-break) so timeline order is ALWAYS preserved.
+ */
+export function buildChronologicalTriageQueue(
+  allPhotos: readonly PhotoRecord[],
+  scanReport: CatalogScanReport | null
+): { items: TriageItem[]; stats: TriageSummaryStats } {
+  const photoById = new Map<string, PhotoRecord>();
+  for (const p of allPhotos) {
+    photoById.set(p.id, p);
+  }
+
+  const groupedPhotoIds = new Set<string>();
+  const items: TriageItem[] = [];
+
+  if (scanReport && Array.isArray(scanReport.groups)) {
+    for (const g of scanReport.groups) {
+      const validIds = g.photoIds.filter((id) => photoById.has(id) && !groupedPhotoIds.has(id));
+      if (validIds.length < 2) continue;
+
+      for (const id of validIds) groupedPhotoIds.add(id);
+
+      const assessments: Record<string, DuplicatePhotoAssessment> = {};
+      if (g.assessments) {
+        for (const a of g.assessments) {
+          if (photoById.has(a.photoId)) assessments[a.photoId] = a;
+        }
+      }
+      for (const id of validIds) {
+        if (!assessments[id]) {
+          const photo = photoById.get(id)!;
+          assessments[id] = assessPhotoQualityTs(photo, null);
+        }
+      }
+
+      // Chronological anchor = earliest capture time among all frames in this burst
+      let minTs = Number.POSITIVE_INFINITY;
+      let earliestName = "";
+      for (const id of validIds) {
+        const photo = photoById.get(id)!;
+        const ts = parsePhotoTimestampMs(photo);
+        if (ts > 0 && ts < minTs) {
+          minTs = ts;
+          earliestName = photo.fileName;
+        } else if (
+          (ts === minTs || (!Number.isFinite(minTs) && ts === 0)) &&
+          (!earliestName || photo.fileName.localeCompare(earliestName) < 0)
+        ) {
+          earliestName = photo.fileName;
+        }
+      }
+      const sortTimestampMs = Number.isFinite(minTs) ? minTs : 0;
+
+      const bestPhotoId =
+        g.bestPhotoId && validIds.includes(g.bestPhotoId)
+          ? g.bestPhotoId
+          : validIds[0];
+
+      const primaryTags = assessments[bestPhotoId]?.tags ?? [];
+      const hasDangerDefect = validIds.some((id) =>
+        Boolean(assessments[id]?.tags.some((t) => t.severity === "danger"))
+      );
+      const flagSummary = summarizeGroupFlags(validIds, photoById);
+
+      items.push({
+        id: g.id || `grp_${validIds[0]}`,
+        kind: g.kind === "duplicate" ? "duplicate" : "burst",
+        sortTimestampMs,
+        sortKey: earliestName.toLowerCase(),
+        photoIds: validIds,
+        bestPhotoId,
+        assessments,
+        primaryTags,
+        ...flagSummary,
+        hasDangerDefect,
+      });
+    }
+  }
+
+  // Add all solo photos not in any multi-frame group into the exact same chronological stream
+  for (const photo of allPhotos) {
+    if (groupedPhotoIds.has(photo.id)) continue;
+    const assessment = assessPhotoQualityTs(photo, null);
+    const hasDangerDefect = assessment.tags.some((t) => t.severity === "danger");
+    const flagSummary = summarizeGroupFlags([photo.id], photoById);
+    items.push({
+      id: `solo_${photo.id}`,
+      kind: "solo",
+      sortTimestampMs: parsePhotoTimestampMs(photo),
+      sortKey: photo.fileName.toLowerCase(),
+      photoIds: [photo.id],
+      bestPhotoId: photo.id,
+      assessments: { [photo.id]: assessment },
+      primaryTags: assessment.tags,
+      ...flagSummary,
+      hasDangerDefect,
+    });
+  }
+
+  // Strict chronological ordering (ascending capture time, deterministic filename tie-break)
+  items.sort((a, b) => {
+    if (a.sortTimestampMs !== b.sortTimestampMs) {
+      if (a.sortTimestampMs === 0) return 1;
+      if (b.sortTimestampMs === 0) return -1;
+      return a.sortTimestampMs - b.sortTimestampMs;
+    }
+    return a.sortKey.localeCompare(b.sortKey);
+  });
+
+  let reviewedItems = 0;
+  let burstGroupCount = 0;
+  let flaggedDefectItems = 0;
+  let keptItems = 0;
+  let discardedItems = 0;
+  let keptPhotos = 0;
+  let discardedPhotos = 0;
+  let pendingPhotos = 0;
+
+  for (const item of items) {
+    if (item.pendingCount === 0) reviewedItems++;
+    if (item.kind !== "solo") burstGroupCount++;
+    if (item.hasDangerDefect) flaggedDefectItems++;
+    if (item.keptCount > 0) keptItems++;
+    if (item.discardedCount > 0) discardedItems++;
+    keptPhotos += item.keptCount;
+    discardedPhotos += item.discardedCount;
+    pendingPhotos += item.pendingCount;
+  }
+
+  return {
+    items,
+    stats: {
+      totalItems: items.length,
+      reviewedItems,
+      pendingItems: items.length - reviewedItems,
+      burstGroupCount,
+      flaggedDefectItems,
+      keptItems,
+      discardedItems,
+      totalPhotos: allPhotos.length,
+      keptPhotos,
+      discardedPhotos,
+      pendingPhotos,
+    },
+  };
+}
+
+export function filterTriageItems(
+  items: readonly TriageItem[],
+  mode: TriageFilterMode
+): TriageItem[] {
+  if (mode === "all") return [...items];
+  if (mode === "pending") return items.filter((i) => i.pendingCount > 0);
+  if (mode === "bursts") return items.filter((i) => i.kind !== "solo");
+  if (mode === "flagged") return items.filter((i) => i.hasDangerDefect);
+  if (mode === "kept") return items.filter((i) => i.keptCount > 0);
+  if (mode === "discarded") return items.filter((i) => i.discardedCount > 0);
+  return [...items];
+}

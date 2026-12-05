@@ -15,6 +15,7 @@ import { FilterBar } from "./components/FilterBar";
 import { LeftPanel } from "./components/LeftPanel";
 import { LibraryGrid } from "./components/LibraryGrid";
 import { LibraryLoupe } from "./components/LibraryLoupe";
+import { InboxView } from "./components/InboxView";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { DevelopView } from "./components/DevelopView";
 import { DevelopPanel } from "./components/DevelopPanel";
@@ -365,9 +366,10 @@ const DarkKnightWorkspace: React.FC = () => {
   const { mode: viewportMode, isMobile, isTablet } = useViewportMode();
   const [mobileDrawer, setMobileDrawer] = useState<MobileDrawerKind>(null);
 
-  const isLeftHidden = soloStageMode || leftPanelCollapsed || isMobile || isTablet;
-  const isRightHidden = soloStageMode || rightPanelCollapsed || isMobile;
-  const isFilmstripHidden = soloStageMode || isMobile;
+  const isInbox = activeModule === "inbox";
+  const isLeftHidden = isInbox || soloStageMode || leftPanelCollapsed || isMobile || isTablet;
+  const isRightHidden = isInbox || soloStageMode || rightPanelCollapsed || isMobile;
+  const isFilmstripHidden = isInbox || soloStageMode || isMobile;
 
   return (
     <div
@@ -388,7 +390,7 @@ const DarkKnightWorkspace: React.FC = () => {
         {!isLeftHidden && <LeftPanel />}
 
         <main className="center-stage">
-          {isTablet && (
+          {isTablet && !isInbox && (
             <button
               type="button"
               data-testid="btn-tablet-open-catalog"
@@ -409,23 +411,33 @@ const DarkKnightWorkspace: React.FC = () => {
             </button>
           )}
 
-          <button
-            type="button"
-            data-testid="btn-toggle-left-panel"
-            className={`panel-edge-toggle panel-edge-toggle-left ${
-              isLeftHidden ? "is-collapsed" : ""
-            }`}
-            aria-expanded={!isLeftHidden}
-            aria-label={
-              isLeftHidden ? "Expand Left Panel (F7)" : "Collapse Left Panel (F7)"
-            }
-            title="Toggle Left Panel (F7)"
-            onClick={toggleLeftPanel}
-          >
-            {isLeftHidden ? <ChevronRight size={11} /> : <ChevronLeft size={11} />}
-          </button>
+          {!isInbox && (
+            <button
+              type="button"
+              data-testid="btn-toggle-left-panel"
+              className={`panel-edge-toggle panel-edge-toggle-left ${
+                isLeftHidden ? "is-collapsed" : ""
+              }`}
+              aria-expanded={!isLeftHidden}
+              aria-label={
+                isLeftHidden ? "Expand Left Panel (F7)" : "Collapse Left Panel (F7)"
+              }
+              title="Toggle Left Panel (F7)"
+              onClick={toggleLeftPanel}
+            >
+              {isLeftHidden ? <ChevronRight size={11} /> : <ChevronLeft size={11} />}
+            </button>
+          )}
 
-          {activeModule === "library" ? (
+          {isInbox ? (
+            <ErrorBoundary
+              panelName="Inbox Triage"
+              resetKey="inbox"
+              onReturnToLibrary={() => setActiveModule("library")}
+            >
+              <InboxView />
+            </ErrorBoundary>
+          ) : activeModule === "library" ? (
             libraryView === "grid" ? (
               <ErrorBoundary panelName="Library Grid" resetKey={libraryView}>
                 <LibraryGrid />
@@ -463,23 +475,25 @@ const DarkKnightWorkspace: React.FC = () => {
             <DevelopView />
           )}
 
-          <button
-            type="button"
-            data-testid="btn-toggle-right-panel"
-            className={`panel-edge-toggle panel-edge-toggle-right ${
-              isRightHidden ? "is-collapsed" : ""
-            }`}
-            aria-expanded={!isRightHidden}
-            aria-label={
-              isRightHidden
-                ? "Expand Right Panel (F8)"
-                : "Collapse Right Panel (F8)"
-            }
-            title="Toggle Right Panel (F8)"
-            onClick={toggleRightPanel}
-          >
-            {isRightHidden ? <ChevronLeft size={11} /> : <ChevronRight size={11} />}
-          </button>
+          {!isInbox && (
+            <button
+              type="button"
+              data-testid="btn-toggle-right-panel"
+              className={`panel-edge-toggle panel-edge-toggle-right ${
+                isRightHidden ? "is-collapsed" : ""
+              }`}
+              aria-expanded={!isRightHidden}
+              aria-label={
+                isRightHidden
+                  ? "Expand Right Panel (F8)"
+                  : "Collapse Right Panel (F8)"
+              }
+              title="Toggle Right Panel (F8)"
+              onClick={toggleRightPanel}
+            >
+              {isRightHidden ? <ChevronLeft size={11} /> : <ChevronRight size={11} />}
+            </button>
+          )}
         </main>
 
         {!isRightHidden &&

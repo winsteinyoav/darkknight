@@ -192,8 +192,15 @@ test.describe("DarkKnight Deepening Sprint D3 — HiDPI, 1024x680 Layout, Collap
     failedRequests = collectors.failedRequests;
 
     await page.goto("/");
-    await page.evaluate(() => window.localStorage.clear());
+    await page.evaluate(() => {
+      window.localStorage.clear();
+      window.localStorage.setItem(
+        "dk_triage_auto_enhanced_v1",
+        JSON.stringify(["demo-01-golden-alps"])
+      );
+    });
     await page.reload();
+    await page.getByTestId("nav-library").click();
     await expect(page.getByTestId("library-grid")).toBeVisible();
     await expect(
       page.locator('[data-testid^="photo-card-"]').first()
@@ -233,6 +240,7 @@ test.describe("DarkKnight Deepening Sprint D3 — HiDPI, 1024x680 Layout, Collap
       await hiDpiPage.goto("/");
       await hiDpiPage.evaluate(() => window.localStorage.clear());
       await hiDpiPage.reload();
+      await hiDpiPage.getByTestId("nav-library").click();
       await expect(hiDpiPage.getByTestId("library-grid")).toBeVisible();
       await expect(
         hiDpiPage.locator('[data-testid^="photo-card-"]').first()
@@ -423,6 +431,7 @@ test.describe("DarkKnight Deepening Sprint D3 — HiDPI, 1024x680 Layout, Collap
 
     // 2. Reload persistence via localStorage
     await page.reload();
+    await page.getByTestId("nav-library").click();
     await expect(page.getByTestId("app-shell")).toHaveAttribute(
       "data-left-collapsed",
       "true"

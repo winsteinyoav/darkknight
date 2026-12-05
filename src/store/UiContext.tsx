@@ -195,7 +195,7 @@ export const UiProvider: React.FC<UiProviderProps> = ({
   const cache = injectedCache ?? mediaCache;
   const isDesktop = backend.isDesktopRuntime();
 
-  const [activeModule, setActiveModuleState] = useState<ActiveModule>("library");
+  const [activeModule, setActiveModuleState] = useState<ActiveModule>("inbox");
   const [libraryView, setLibraryViewState] = useState<LibraryView>("grid");
   const [thumbSize, setThumbSize] = useState<number>(190);
   const [gridColumnCount, setGridColumnCount] = useState<number>(4);

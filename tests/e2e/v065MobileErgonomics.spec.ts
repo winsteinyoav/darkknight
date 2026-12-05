@@ -21,6 +21,7 @@ test.describe("DarkKnight v0.65.0 — Mobile Darkroom Ergonomics & Native-Feel Q
   }) => {
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
+    await page.getByTestId("nav-library").click();
     await expect(page.getByTestId("app-shell")).toHaveAttribute(
       "data-viewport-mode",
       "mobile"
@@ -102,6 +103,7 @@ test.describe("DarkKnight v0.65.0 — Mobile Darkroom Ergonomics & Native-Feel Q
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
+    await page.getByTestId("nav-library").click();
     await seedTwoPhotos(page);
 
     // Command palette does NOT auto-focus input on mobile (prevents iOS keyboard jump)

@@ -1,0 +1,596 @@
+/* ============================================================================
+   v0.66.0 — Chronological Inbox Triage Studio (Desktop + iPhone PWA)
+   ============================================================================ */
+
+.inbox-workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+/* --- Top Slim Progress & Chronological Filter Strip --- */
+.inbox-top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px max(12px, var(--sar, 0px)) 7px max(12px, var(--sal, 0px));
+  background: #121216;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  flex-shrink: 0;
+  min-height: 44px;
+}
+
+.inbox-progress-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.inbox-progress-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.inbox-counts-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.inbox-progress-track {
+  width: 72px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.inbox-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 180ms ease;
+}
+
+.inbox-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+}
+.inbox-filter-pills::-webkit-scrollbar { display: none; }
+
+.inbox-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  background: #1a1a21;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.inbox-filter-pill.is-active {
+  background: rgba(76, 139, 245, 0.2);
+  border-color: rgba(76, 139, 245, 0.45);
+  color: #9ec5ff;
+}
+
+.inbox-filter-count {
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
+.inbox-top-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.inbox-auto-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(76, 175, 110, 0.12);
+  color: #79d498;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.inbox-auto-badge.is-running {
+  background: rgba(76, 139, 245, 0.16);
+  color: #8ab8ff;
+}
+
+.inbox-rescan-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 7px;
+  background: #1a1a21;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.inbox-rescan-btn:hover { color: var(--text-primary); }
+
+/* --- Body: Left Chronological Rail (Desktop) + Center Triage Stage --- */
+.inbox-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.inbox-queue-rail {
+  width: 244px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #131317;
+  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  min-height: 0;
+}
+
+.inbox-rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.inbox-rail-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inbox-rail-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.inbox-rail-row:hover { background: rgba(255, 255, 255, 0.04); }
+.inbox-rail-row.is-active {
+  background: rgba(76, 139, 245, 0.14);
+  border-color: rgba(76, 139, 245, 0.4);
+}
+.inbox-rail-row.is-status-discarded { opacity: 0.56; }
+
+.inbox-rail-thumb-wrap {
+  position: relative;
+  width: 46px;
+  height: 34px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #1c1c23;
+  flex-shrink: 0;
+}
+
+.inbox-rail-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.inbox-rail-thumb-fallback { width: 100%; height: 100%; background: #1e1e26; }
+
+.inbox-rail-stack-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(12, 12, 16, 0.85);
+  color: #f0f0f5;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.inbox-rail-meta { flex: 1; min-width: 0; }
+.inbox-rail-name { font-size: 11.5px; font-weight: 500; color: var(--text-primary); }
+.inbox-rail-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.inbox-status-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.inbox-status-dot.is-kept { background: rgba(76, 175, 110, 0.2); color: #67d48c; }
+.inbox-status-dot.is-discarded { background: rgba(217, 74, 74, 0.18); color: #ef7c7c; }
+.inbox-status-dot.is-warn { background: rgba(240, 185, 60, 0.2); color: #f0b93c; }
+.inbox-status-dot.is-mixed {
+  width: 9px;
+  height: 9px;
+  background: linear-gradient(90deg, #67d48c 50%, rgba(76, 139, 245, 0.65) 50%);
+}
+.inbox-status-dot.is-pending {
+  width: 7px;
+  height: 7px;
+  background: rgba(76, 139, 245, 0.65);
+}
+
+/* --- Center Live Triage Stage --- */
+.inbox-stage-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inbox-stage-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 12px;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.inbox-single-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.inbox-stage-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+}
+
+.inbox-two-up-grid {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.inbox-two-up-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #0a0a0d;
+}
+
+.inbox-pane-badge {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(14, 14, 18, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f0f0f5;
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.inbox-before-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(14, 14, 18, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.inbox-pane-badge.is-best {
+  border-color: rgba(76, 175, 110, 0.5);
+  color: #82e0a3;
+}
+
+.inbox-hud-pills {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.inbox-hud-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(14, 14, 18, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+}
+.inbox-hud-pill.is-best, .inbox-hud-pill.is-kept {
+  border-color: rgba(76, 175, 110, 0.45);
+  color: #7fe0a0;
+}
+.inbox-hud-pill.is-discarded, .inbox-hud-pill.is-danger {
+  border-color: rgba(217, 74, 74, 0.5);
+  color: #f58f8f;
+}
+.inbox-hud-pill.is-warning {
+  border-color: rgba(240, 185, 60, 0.45);
+  color: #f5c962;
+}
+
+/* --- Multi-Frame Burst Sibling Strip --- */
+.inbox-burst-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #111115;
+  border-top: 1px solid rgba(255, 255, 255, 0.045);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.inbox-burst-strip::-webkit-scrollbar { display: none; }
+
+.inbox-burst-thumb {
+  position: relative;
+  width: 62px;
+  height: 44px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #1b1b22;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.inbox-burst-thumb.is-selected { border-color: var(--accent); }
+.inbox-burst-thumb.flag-reject { opacity: 0.48; }
+.inbox-burst-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.inbox-burst-best-tag {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(76, 175, 110, 0.9);
+  color: #0b1910;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.inbox-burst-flag-dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.inbox-burst-flag-dot.is-kept { background: #3ea862; color: #ffffff; }
+.inbox-burst-flag-dot.is-discarded { background: #c94747; color: #ffffff; }
+
+/* --- Bottom Triage Action Dock (Desktop + Mobile) --- */
+.inbox-action-dock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px max(10px, var(--sar, 0px)) calc(9px + var(--sab, 0px)) max(10px, var(--sal, 0px));
+  background: #131318;
+  border-top: 1px solid rgba(255, 255, 255, 0.055);
+  flex-shrink: 0;
+}
+
+.inbox-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: #1c1c24;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.inbox-dock-btn:disabled { opacity: 0.45; }
+.inbox-dock-btn.is-active {
+  background: rgba(76, 139, 245, 0.2);
+  border-color: rgba(76, 139, 245, 0.48);
+  color: #9ec5ff;
+}
+.inbox-dock-btn.is-discard {
+  border-color: rgba(217, 74, 74, 0.35);
+  color: #f39393;
+}
+.inbox-dock-btn.is-discard.is-selected-state {
+  background: rgba(217, 74, 74, 0.22);
+}
+.inbox-dock-btn.is-keep {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  min-width: 112px;
+}
+
+.inbox-empty-card { max-width: 400px; width: calc(100% - 28px); }
+.inbox-empty-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+  width: 100%;
+}
+.inbox-empty-cta { width: 100%; min-height: 46px; justify-content: center; font-size: 14px; }
+.inbox-filtered-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  gap: 8px;
+}
+
+/* --- TopBar Inbox Pending Count Pill & Compact 3-Tab Safety --- */
+.module-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.nav-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 999px;
+  background: rgba(76, 139, 245, 0.26);
+  color: #a6cbff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* --- Mobile Compact Triage Ergonomics (<= 768px & Coarse Landscape) --- */
+@media (max-width: 768px), (max-height: 500px) and (pointer: coarse) {
+  .top-bar .module-tabs { gap: 2px; }
+  .top-bar .module-tab { padding: 4px 7px; font-size: 11.5px; }
+  .nav-pending-badge { min-width: 15px; height: 15px; padding: 0 4px; margin-left: 3px; font-size: 9.5px; }
+
+  .inbox-top-strip {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 6px max(8px, var(--sar, 0px)) 6px max(8px, var(--sal, 0px));
+  }
+  .inbox-counts-sub,
+  .inbox-progress-track { display: none; }
+  .inbox-filter-pills { order: 3; width: 100%; }
+  .inbox-stage-viewport { padding: 6px; }
+  .inbox-two-up-grid { grid-template-columns: 1fr; grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  .inbox-action-dock {
+    justify-content: space-between;
+    gap: 5px;
+    padding: 6px max(8px, var(--sar, 0px)) calc(6px + var(--sab, 0px)) max(8px, var(--sal, 0px));
+  }
+  .inbox-dock-btn {
+    flex: 1;
+    min-width: 0;
+    min-height: 46px;
+    flex-direction: column;
+    padding: 4px 4px;
+    gap: 2px;
+    font-size: 10.5px;
+    line-height: 1.1;
+    overflow: hidden;
+  }
+  .inbox-dock-btn.is-keep {
+    flex: 1.2;
+    min-width: 0;
+  }
+}
+
+/* Landscape coarse phone: single-row header & side-by-side 2-Up so photos aren't crushed */
+@media (max-height: 500px) and (pointer: coarse) {
+  .inbox-top-strip { flex-wrap: nowrap; min-height: 36px; padding-top: 4px; padding-bottom: 4px; }
+  .inbox-filter-pills { order: 0; width: auto; flex: 1; }
+  .inbox-two-up-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 1fr; }
+  .inbox-burst-strip { padding: 4px 8px; }
+  .inbox-burst-thumb { width: 48px; height: 34px; }
+  .inbox-dock-btn { min-height: 38px; flex-direction: row; gap: 4px; font-size: 11px; }
+}

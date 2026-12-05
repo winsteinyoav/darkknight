@@ -11,6 +11,7 @@ test.describe("DarkKnight v0.49–v0.54 Feature Release Verification (Live Chrom
     });
 
     await page.goto("/");
+    await page.getByTestId("nav-library").click();
     const firstCard = page.locator(".photo-card").first();
     await expect(firstCard).toBeVisible();
     await firstCard.click();
@@ -59,6 +60,7 @@ test.describe("DarkKnight v0.49–v0.54 Feature Release Verification (Live Chrom
     });
 
     await page.goto("/");
+    await page.getByTestId("nav-library").click();
     const firstCard = page.locator(".photo-card").first();
     await expect(firstCard).toBeVisible();
     await firstCard.click();

@@ -34,6 +34,7 @@ import "./styles/obsidianBorderless.css";
 import "./styles/googlePhotosPublish.css";
 import "./styles/mobile.css";
 import "./styles/mobileErgonomics.css";
+import "./styles/inbox.css";
 import { App } from "./App";
 import {
   initPwaInstallListeners,

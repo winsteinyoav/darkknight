@@ -16,7 +16,7 @@ export type ColorLabel =
 
 export type ZoomLevel = "fit" | 0.5 | 1 | 2;
 
-export type ActiveModule = "library" | "develop";
+export type ActiveModule = "inbox" | "library" | "develop";
 export type LibraryView = "grid" | "loupe" | "compare" | "survey";
 export type BeforeAfterMode = "off" | "before" | "split";
 export type ClippingThresholdMode = "off" | "highlights" | "shadows";

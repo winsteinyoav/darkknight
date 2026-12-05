@@ -1,4 +1,5 @@
 import React from "react";
+import { markAutoEnhanceHandled } from "../services/triageAutoEnhance";
 import {
   CAMERA_PROFILE_LABELS,
   CameraProfile,
@@ -76,6 +77,7 @@ export function createDevelopEditActions(deps: DevelopEditActionDeps) {
   const setEditValue = (key: EditSettingKey, value: number) => {
     const current = getLivePhoto();
     if (!current) return;
+    markAutoEnhanceHandled(current.id);
 
     setPreviewEdits(null);
     ensurePhotoHistorySync(current);
@@ -137,6 +139,7 @@ export function createDevelopEditActions(deps: DevelopEditActionDeps) {
   const resetAllEdits = async () => {
     const current = getLivePhoto();
     if (!current) return;
+    markAutoEnhanceHandled(current.id);
     commitPendingSliderHistory();
     setPreviewEdits(null);
     const pending = pendingEditsRef.current.get(current.id);
@@ -208,6 +211,7 @@ export function createDevelopEditActions(deps: DevelopEditActionDeps) {
   ) => {
     const current = getLivePhoto();
     if (!current) return;
+    markAutoEnhanceHandled(current.id);
     setPreviewEdits(null);
     ensurePhotoHistorySync(current);
     const nextEdits = normalizeEditSettings({ ...current.edits, ...patch });

@@ -189,6 +189,25 @@ export function useKeyboardShortcuts(): void {
       // Ignore other modified combos (Ctrl/Cmd/Alt)
       if (mod || e.altKey) return;
 
+      // In Inbox mode, InboxView owns Space/P/X/C/\/Arrows/D; allow G -> Picks & L -> Lights Out
+      if (ctx.activeModule === "inbox") {
+        const lower = e.key.toLowerCase();
+        if (lower === "g") {
+          e.preventDefault();
+          ctx.setActiveModule("library");
+        } else if (lower === "l") {
+          e.preventDefault();
+          ctx.cycleLightsOut(e.shiftKey ? -1 : 1);
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === "i" && !ctx.cropMode) {
+        e.preventDefault();
+        ctx.setActiveModule("inbox");
+        return;
+      }
+
       handleSingleKeyShortcut(e, ctx);
     };
 
