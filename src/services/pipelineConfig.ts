@@ -6,6 +6,7 @@ import type {
   PipelineSourceConfig,
   RejectedSourceAction,
 } from "../types/pipeline";
+import { normalizeCloudflareProxyUrl } from "./cloudflareBridge";
 
 const PIPELINE_CONFIG_KEY = "dk_pipeline_config_v1";
 
@@ -247,6 +248,85 @@ export function isPipelineReady(config: PipelineConfig): boolean {
   const hasEnabledSource = config.sources.some((s) => s.enabled);
   const isCleanup = getWorkflowMode(config) === "cleanup";
   return config.setupCompleted && hasEnabledSource && (isCleanup || config.destination !== null);
+}
+
+export interface PipelineHealth {
+  /** True only when at least one source is enabled AND every enabled source is properly configured. */
+  sourcesReady: boolean;
+  /** True in Cleanup mode, or when the chosen Pipeline destination has all required config/auth. */
+  destinationReady: boolean;
+  /** True only when setup is completed (not sandbox) and both sources & destination need zero attention. */
+  overallReady: boolean;
+}
+
+export interface EvaluatePipelineHealthParams {
+  sources: readonly PipelineSourceConfig[];
+  destination: PipelineDestinationConfig | null;
+  workflowMode: AppWorkflowMode;
+  isDesktop: boolean;
+  googleConnected: boolean;
+  vaultFolderFallback?: string | null;
+  cloudflareProxyUrl?: string | null;
+  cloudflareProxyInvalid?: boolean;
+  driveFolderNameOverride?: string;
+  setupCompleted?: boolean;
+  isSandbox?: boolean;
+}
+
+/**
+ * Single source of truth for Pipeline status indicators (green checkmark vs. orange attention dot)
+ * across TopBar, PipelineStageHeader, PipelineSetupView, and CleanupSetupBody.
+ */
+export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): PipelineHealth {
+  const {
+    sources,
+    destination,
+    workflowMode,
+    isDesktop,
+    googleConnected,
+    vaultFolderFallback,
+    cloudflareProxyUrl,
+    cloudflareProxyInvalid = false,
+    driveFolderNameOverride,
+    setupCompleted = true,
+    isSandbox = false,
+  } = params;
+
+  const hasValidWebProxy =
+    !cloudflareProxyInvalid && Boolean(normalizeCloudflareProxyUrl(cloudflareProxyUrl ?? ""));
+  const enabledSources = sources.filter((s) => s.enabled);
+
+  const sourcesReady =
+    enabledSources.length > 0 &&
+    enabledSources.every((src) => {
+      if (src.kind === "google_drive") {
+        if (isDesktop) {
+          return Boolean(src.localPath?.trim() || vaultFolderFallback?.trim());
+        }
+        const folderName = (driveFolderNameOverride ?? src.driveFolderName ?? "").trim();
+        return googleConnected && Boolean(folderName);
+      }
+      if (src.kind === "google_photos") {
+        return googleConnected && (isDesktop || hasValidWebProxy);
+      }
+      if (src.kind === "local_folder") {
+        return !isDesktop || Boolean(src.localPath?.trim());
+      }
+      return true;
+    });
+
+  const destinationReady =
+    workflowMode === "cleanup"
+      ? true
+      : destination !== null &&
+        (destination.kind === "mobile_share" ||
+          (destination.kind === "local_folder" && Boolean(destination.outputDir?.trim())) ||
+          (destination.kind === "google_photos" &&
+            googleConnected &&
+            (isDesktop || hasValidWebProxy)));
+
+  const overallReady = Boolean(setupCompleted && !isSandbox && sourcesReady && destinationReady);
+  return { sourcesReady, destinationReady, overallReady };
 }
 
 export function savePipelineConfig(next: PipelineConfig): PipelineConfig {

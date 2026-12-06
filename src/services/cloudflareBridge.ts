@@ -5,9 +5,28 @@
  * and desktop browsers can run Google Photos Picker API imports & 1-click Publish cleanly.
  */
 
+import { useSyncExternalStore } from "react";
 import type { GooglePhotosPickerSession } from "../types/ipc";
 
 const CLOUDFLARE_PROXY_URL_KEY = "dk_cloudflare_proxy_url_v1";
+const proxyListeners = new Set<() => void>();
+
+function emitProxyChange(): void {
+  for (const fn of proxyListeners) fn();
+}
+
+export function subscribeCloudflareProxyUrl(cb: () => void): () => void {
+  proxyListeners.add(cb);
+  return () => proxyListeners.delete(cb);
+}
+
+export function useCloudflareProxyUrl(): string {
+  return useSyncExternalStore(
+    subscribeCloudflareProxyUrl,
+    getCloudflareProxyUrl,
+    getCloudflareProxyUrl
+  );
+}
 
 export interface WebPickerMediaItem {
   id: string;
@@ -64,6 +83,7 @@ export function setCloudflareProxyUrl(rawUrl: string): string {
     } catch {
       // ignore
     }
+    emitProxyChange();
     return "";
   }
   const clean = normalizeCloudflareProxyUrl(trimmed);
@@ -77,6 +97,7 @@ export function setCloudflareProxyUrl(rawUrl: string): string {
   } catch {
     // ignore
   }
+  emitProxyChange();
   return clean;
 }
 

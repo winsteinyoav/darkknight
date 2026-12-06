@@ -143,6 +143,7 @@ export interface SourcesStageProps {
   vaultFolderFallback: string | null | undefined;
   googleConnected: boolean;
   googleClientId: string;
+  hasValidWebProxy: boolean;
   authBusy: boolean;
   onToggleSource: (kind: PipelineSourceKind) => void;
   onChangeDriveFolderName: (v: string) => void;
@@ -162,6 +163,7 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
   vaultFolderFallback,
   googleConnected,
   googleClientId,
+  hasValidWebProxy,
   authBusy,
   onToggleSource,
   onChangeDriveFolderName,
@@ -204,7 +206,12 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
     },
   ];
 
-  const needsGoogle = enabledKinds.has("google_drive") || enabledKinds.has("google_photos");
+  const needsGoogle =
+    (!isDesktop && enabledKinds.has("google_drive")) || enabledKinds.has("google_photos");
+  const driveVaultPath =
+    draftSources.find((s) => s.kind === "google_drive")?.localPath || vaultFolderFallback || "";
+  const localSourcePath =
+    draftSources.find((s) => s.kind === "local_folder")?.localPath || "";
 
   return (
     <div className="pipeline-stage-panel" data-testid="pipeline-panel-sources">
@@ -250,11 +257,14 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
             <div className="pipeline-setting-row">
               <div className="pipeline-setting-meta">
                 <strong>Drive Vault Folder</strong>
-                <code>
-                  {draftSources.find((s) => s.kind === "google_drive")?.localPath ||
-                    vaultFolderFallback ||
-                    "Not selected yet"}
-                </code>
+                {driveVaultPath ? (
+                  <code>{driveVaultPath}</code>
+                ) : (
+                  <span className="pipeline-account-status is-warn">
+                    <span className="status-dot" aria-hidden="true" />
+                    Not selected yet
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -276,6 +286,11 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
                 onBlur={onBlurDriveFolderName}
                 placeholder="image.canon"
               />
+              {!driveFolderName.trim() && (
+                <span className="pipeline-field-error">
+                  Enter a Google Drive folder name to sync.
+                </span>
+              )}
             </label>
           )}
         </div>
@@ -286,10 +301,14 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
           <div className="pipeline-setting-row">
             <div className="pipeline-setting-meta">
               <strong>Local Source Folder</strong>
-              <code>
-                {draftSources.find((s) => s.kind === "local_folder")?.localPath ||
-                  "Not selected yet"}
-              </code>
+              {localSourcePath ? (
+                <code>{localSourcePath}</code>
+              ) : (
+                <span className="pipeline-account-status is-warn">
+                  <span className="status-dot" aria-hidden="true" />
+                  Not selected yet
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -300,6 +319,12 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {!isDesktop && enabledKinds.has("google_photos") && !hasValidWebProxy && (
+        <p className="pipeline-inline-warn">
+          Upload Proxy URL is required (in Destination) to import from Google Photos on web.
+        </p>
       )}
 
       {needsGoogle && (
@@ -637,7 +662,14 @@ export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
           <div className="pipeline-setting-row">
             <div className="pipeline-setting-meta">
               <strong>Export Folder</strong>
-              <code>{draftDest.outputDir || "Choose export folder"}</code>
+              {draftDest.outputDir ? (
+                <code>{draftDest.outputDir}</code>
+              ) : (
+                <span className="pipeline-account-status is-warn">
+                  <span className="status-dot" aria-hidden="true" />
+                  Not selected yet
+                </span>
+              )}
             </div>
             <button type="button" className="dk-btn dk-btn-secondary" onClick={onPickDestFolder}>
               Choose…

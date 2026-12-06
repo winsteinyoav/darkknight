@@ -12,12 +12,15 @@ import { BrandLogo } from "./BrandLogo";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
+import { useCloudflareProxyUrl } from "../services/cloudflareBridge";
+import { useGoogleWebAuth } from "../services/googleWebAuth";
 import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
 import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
 import { clearCleanupTrashQueue, useCleanupTrashIds } from "../services/cleanupTrashStore";
 import {
   buildSwitchedWorkflowModeConfig,
   enterSampleSandbox,
+  evaluatePipelineHealth,
   getWorkflowMode,
   hasAutoSyncPipelineSource,
   savePipelineConfig,
@@ -46,9 +49,38 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   } = useUi();
   const { allPhotos, selectedPhoto, selectedPhotoId, importBrowserFiles } = useCatalog();
   const { backend, bridgeRef } = useStoreInternals();
-  const { publishModalOpen, openPublishModal } = useCloudPublish();
+  const { authStatus, cloudSettings, publishModalOpen, openPublishModal } = useCloudPublish();
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
-  const isCleanupMode = getWorkflowMode(config) === "cleanup";
+  const webAuth = useGoogleWebAuth();
+  const cfProxyUrl = useCloudflareProxyUrl();
+  const workflowMode = getWorkflowMode(config);
+  const isCleanupMode = workflowMode === "cleanup";
+  const googleConnected = Boolean(isDesktop ? authStatus?.connected : webAuth.connected);
+  const pipelineHealth = useMemo(
+    () =>
+      evaluatePipelineHealth({
+        sources: config.sources,
+        destination: config.destination,
+        workflowMode,
+        isDesktop,
+        googleConnected,
+        vaultFolderFallback: cloudSettings?.vaultFolder,
+        cloudflareProxyUrl: cfProxyUrl,
+        setupCompleted: config.setupCompleted,
+        isSandbox,
+      }),
+    [
+      config.sources,
+      config.destination,
+      config.setupCompleted,
+      workflowMode,
+      isDesktop,
+      googleConnected,
+      cloudSettings?.vaultFolder,
+      cfProxyUrl,
+      isSandbox,
+    ]
+  );
   const cleanupTrashIds = useCleanupTrashIds();
   const outbox = useOutbox();
   const { installMode } = usePwaInstall();
@@ -322,22 +354,28 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 className={`module-tab ${activeModule === "pipeline" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("pipeline")}
                 title={
-                  isCleanupMode
-                    ? "Cleanup Source & Mode Setup"
-                    : "Sources & Destination Pipeline Setup"
+                  !pipelineHealth.overallReady
+                    ? isCleanupMode
+                      ? "Setup requires attention"
+                      : "Pipeline requires attention"
+                    : isCleanupMode
+                      ? "Cleanup Source & Mode Setup"
+                      : "Sources & Destination Pipeline Setup"
                 }
               >
                 <span>{isCleanupMode ? "Setup" : "Pipeline"}</span>
-                {isReady ? (
+                {pipelineHealth.overallReady ? (
                   <Check
                     size={12}
                     strokeWidth={2.75}
                     className="pipeline-status-check"
+                    data-testid="pipeline-nav-status-ok"
                     aria-hidden="true"
                   />
                 ) : (
                   <span
-                    className="pipeline-status-dot is-sandbox"
+                    className="pipeline-status-dot"
+                    data-testid="pipeline-nav-status-warn"
                     aria-hidden="true"
                   />
                 )}

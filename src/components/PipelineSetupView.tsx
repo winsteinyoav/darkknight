@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Loader2, RefreshCw } from "lucide-react";
+import { ArrowRight, Check, Loader2, RefreshCw } from "lucide-react";
 import type {
   AppWorkflowMode,
   PipelineConfig,
@@ -15,7 +15,11 @@ import { clearCleanupTrashQueue, unstageFromCleanupTrash } from "../services/cle
 import { useCatalog, useMediaCache, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
-import { getCloudflareProxyUrl, setCloudflareProxyUrl } from "../services/cloudflareBridge";
+import {
+  getCloudflareProxyUrl,
+  normalizeCloudflareProxyUrl,
+  setCloudflareProxyUrl,
+} from "../services/cloudflareBridge";
 import {
   getGoogleWebClientId,
   preloadGisScript,
@@ -28,6 +32,7 @@ import {
   clearAllPipelineSourceSyncCursors,
   defaultDestinationForPlatform,
   enterSampleSandbox,
+  evaluatePipelineHealth,
   exitSampleSandbox,
   getRejectedSourceAction,
   getWorkflowMode,
@@ -558,13 +563,21 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         ? "Local Folder"
         : "Save to Device";
 
-  const sourcesReady =
-    enabledSources.length > 0 &&
-    (!enabledKinds.has("google_drive") || isDesktop || googleConnected);
-  const destReady =
-    draftDest.kind === "mobile_share" ||
-    (draftDest.kind === "local_folder" && Boolean(draftDest.outputDir)) ||
-    (draftDest.kind === "google_photos" && googleConnected && (isDesktop || Boolean(cfProxyInput.trim())));
+  const hasValidWebProxy =
+    !cfProxyError && Boolean(normalizeCloudflareProxyUrl(cfProxyInput));
+  const { sourcesReady, destinationReady: destReady } = evaluatePipelineHealth({
+    sources: draftSources,
+    destination: draftMode === "cleanup" ? null : draftDest,
+    workflowMode: draftMode,
+    isDesktop,
+    googleConnected,
+    vaultFolderFallback: cloudSettings?.vaultFolder,
+    cloudflareProxyUrl: cfProxyInput,
+    cloudflareProxyInvalid: Boolean(cfProxyError),
+    driveFolderNameOverride: driveFolderName,
+    setupCompleted: true,
+    isSandbox: false,
+  });
 
   return (
     <section
@@ -597,6 +610,31 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                     </div>
                   )}
                   <h1>{isGate ? "Welcome to DarkKnight" : "Cleanup Setup"}</h1>
+                  {!isGate && (
+                    <span
+                      className={`pipeline-state-pill ${
+                        justSaved ? "is-saved" : sourcesReady ? "is-active" : "is-warn"
+                      }`}
+                      data-testid="pipeline-state-pill"
+                    >
+                      {justSaved ? (
+                        <>
+                          <Check size={11} />
+                          <span>Saved</span>
+                        </>
+                      ) : sourcesReady ? (
+                        <>
+                          <Check size={11} strokeWidth={2.75} className="state-check" aria-hidden="true" />
+                          <span>Active</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="state-dot" aria-hidden="true" />
+                          <span>Needs setup</span>
+                        </>
+                      )}
+                    </span>
+                  )}
                 </div>
                 {!isGate && (
                   <button
@@ -677,6 +715,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                 vaultFolderFallback={cloudSettings?.vaultFolder}
                 googleConnected={googleConnected}
                 googleClientId={googleClientId}
+                hasValidWebProxy={hasValidWebProxy}
                 authBusy={authBusy}
                 onToggleSource={handleToggleSource}
                 onChangeDriveFolderName={setDriveFolderName}

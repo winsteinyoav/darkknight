@@ -200,7 +200,14 @@ export const CleanupSetupBody: React.FC<CleanupSetupBodyProps> = ({
           <div className="pipeline-setting-row">
             <div className="pipeline-setting-meta">
               <strong>Folder to clean</strong>
-              <code>{localSrc?.localPath || "Choose a folder of photos…"}</code>
+              {localSrc?.localPath ? (
+                <code>{localSrc.localPath}</code>
+              ) : (
+                <span className="pipeline-account-status is-warn">
+                  <span className="status-dot" aria-hidden="true" />
+                  Not selected yet
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -228,6 +235,11 @@ export const CleanupSetupBody: React.FC<CleanupSetupBodyProps> = ({
               onBlur={onBlurDriveFolderName}
               placeholder="e.g. Photos or Vacation"
             />
+            {!isDesktop && !driveFolderName.trim() && (
+              <span className="pipeline-field-error">
+                Enter a Google Drive folder name to clean.
+              </span>
+            )}
           </label>
           <div className="pipeline-account-row">
             <div className="pipeline-account-meta">

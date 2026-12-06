@@ -19,7 +19,7 @@ export function buildPipelineConfigFromDraft(
   folder: string
 ): PipelineConfig {
   const persisted = loadPipelineConfig(isDesktop).sources;
-  const cleanFolder = folder.trim() || "image.canon";
+  const cleanFolder = folder.trim();
   return {
     schemaVersion: 1,
     setupCompleted: true,
@@ -144,9 +144,15 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
         <span className="stage-tab-top">
           <span className="stage-num">1</span>
           {sourcesReady ? (
-            <Check size={13} strokeWidth={2.75} className="stage-check is-ok" aria-hidden="true" />
+            <Check
+              size={13}
+              strokeWidth={2.75}
+              className="stage-check is-ok"
+              data-testid="stage-sources-ok"
+              aria-hidden="true"
+            />
           ) : (
-            <span className="stage-dot is-warn" aria-hidden="true" />
+            <span className="stage-dot is-warn" data-testid="stage-sources-warn" aria-hidden="true" />
           )}
         </span>
         <strong className="stage-title">Sources</strong>
@@ -182,9 +188,15 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
         <span className="stage-tab-top">
           <span className="stage-num">3</span>
           {destReady ? (
-            <Check size={13} strokeWidth={2.75} className="stage-check is-ok" aria-hidden="true" />
+            <Check
+              size={13}
+              strokeWidth={2.75}
+              className="stage-check is-ok"
+              data-testid="stage-dest-ok"
+              aria-hidden="true"
+            />
           ) : (
-            <span className="stage-dot is-warn" aria-hidden="true" />
+            <span className="stage-dot is-warn" data-testid="stage-dest-warn" aria-hidden="true" />
           )}
         </span>
         <strong className="stage-title">Destination</strong>
