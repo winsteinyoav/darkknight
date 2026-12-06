@@ -15,7 +15,7 @@ import {
   usePreferredAutoLook,
   useTriageAutoEnhanceStatus,
 } from "../services/triageAutoEnhance";
-import { forgetDiscardedPhoto, rememberDiscardedPhoto } from "../services/discardMemory";
+import { forgetDiscardedPhoto } from "../services/discardMemory";
 import {
   enqueueApprovedPhoto,
   reconcileOutboxPhotoEdits,
@@ -23,16 +23,12 @@ import {
   setPendingOutboxTab,
   useOutbox,
 } from "../services/outboxStore";
-import {
-  getRejectedSourceAction,
-  usePipelineConfig,
-} from "../services/pipelineConfig";
+import { usePipelineConfig } from "../services/pipelineConfig";
 import {
   stageForCleanupTrash,
   unstageFromCleanupTrash,
   useCleanupTrashIds,
 } from "../services/cleanupTrashStore";
-import { reclaimProcessedPhotoCache } from "../services/backend/browserCacheHygiene";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { InboxStageCanvas } from "./InboxStageCanvas";
@@ -70,7 +66,6 @@ export const InboxView: React.FC = () => {
   } = useCatalog();
   const { backend, bridgeRef, cache } = useStoreInternals();
   const { config } = usePipelineConfig(isDesktop);
-  const isDeleteAction = getRejectedSourceAction(config) === "delete";
   const cleanupTrashIds = useCleanupTrashIds();
   const outbox = useOutbox();
   const autoStatus = useTriageAutoEnhanceStatus();
@@ -86,7 +81,6 @@ export const InboxView: React.FC = () => {
   const busyRef = useRef(false);
   const [lastUndo, setLastUndo] = useState<LastSwipeUndo | null>(null);
   const undoTimerRef = useRef<number | null>(null);
-  const pendingRawPurgeRef = useRef<Set<string>>(new Set());
   const restoredSelectionRef = useRef(false);
   const [lookByPhotoId, setLookByPhotoId] = useState<Record<string, InboxAutoLook>>({});
   const defaultLook = usePreferredAutoLook();
@@ -97,27 +91,13 @@ export const InboxView: React.FC = () => {
   const allPhotosRef = useRef(allPhotos);
   allPhotosRef.current = allPhotos;
 
-  const flushDeferredRawPurges = useCallback(() => {
-    if (isDesktop || pendingRawPurgeRef.current.size === 0) return;
-    const ids = Array.from(pendingRawPurgeRef.current);
-    pendingRawPurgeRef.current.clear();
-    const live = allPhotosRef.current;
-    for (const id of ids) {
-      const p = live.find((x) => x.id === id);
-      if (!p || p.flag !== "reject") continue;
-      const isParent = live.some((x) => x.parentPhotoId === id && x.flag !== "reject");
-      void reclaimProcessedPhotoCache(id, { isReferencedByVirtualCopy: isParent });
-    }
-  }, [isDesktop]);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
-      flushDeferredRawPurges();
     };
-  }, [flushDeferredRawPurges]);
+  }, []);
 
   const photoById = useMemo(() => new Map(allPhotos.map((p) => [p.id, p])), [allPhotos]);
   const catalogIdsKey = useMemo(() => allPhotos.map((p) => p.id).join(","), [allPhotos]);
@@ -258,22 +238,16 @@ export const InboxView: React.FC = () => {
     },
   });
 
-  const scheduleUndoPill = useCallback(
-    (action: LastSwipeUndo, deferRawPurgeIds: string[] = []) => {
-      if (undoTimerRef.current !== null) {
-        window.clearTimeout(undoTimerRef.current);
-        flushDeferredRawPurges();
-      }
-      for (const id of deferRawPurgeIds) pendingRawPurgeRef.current.add(id);
-      setLastUndo(action);
-      undoTimerRef.current = window.setTimeout(() => {
-        undoTimerRef.current = null;
-        flushDeferredRawPurges();
-        if (mountedRef.current) setLastUndo(null);
-      }, 5000);
-    },
-    [flushDeferredRawPurges]
-  );
+  const scheduleUndoPill = useCallback((action: LastSwipeUndo) => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    setLastUndo(action);
+    undoTimerRef.current = window.setTimeout(() => {
+      undoTimerRef.current = null;
+      if (mountedRef.current) setLastUndo(null);
+    }, 5000);
+  }, []);
 
   const advanceToNext = useCallback(
     (delta: -1 | 1) => {
@@ -325,8 +299,7 @@ export const InboxView: React.FC = () => {
         setActiveItemId(nextNeighbor.id);
         setActivePhotoIdx(0);
       }
-      pendingRawPurgeRef.current.delete(activePhoto.id);
-      if (isDeleteAction) unstageFromCleanupTrash([activePhoto.id]);
+      unstageFromCleanupTrash([activePhoto.id]);
       await setFlag("pick", activePhoto.id);
       enqueueApprovedPhoto(activePhoto, config.destination);
       const autoSkippedSiblingIds: string[] = [];
@@ -338,25 +311,24 @@ export const InboxView: React.FC = () => {
         if (toSkip.length > 0) {
           await Promise.all(
             toSkip.map((sib) => {
-              if (!isDeleteAction) rememberDiscardedPhoto(sib);
               autoSkippedSiblingIds.push(sib.id);
               return setFlag("reject", sib.id);
             })
           );
-          if (isDeleteAction) {
-            stageForCleanupTrash(autoSkippedSiblingIds);
-          }
+          stageForCleanupTrash(autoSkippedSiblingIds);
         }
       }
       if (!mountedRef.current) return;
       const keepLabel =
         autoSkippedSiblingIds.length > 0
-          ? `Kept · ${autoSkippedSiblingIds.length} similar ${isDeleteAction ? "→ Delete" : "skipped"}`
+          ? `Kept · ${autoSkippedSiblingIds.length} similar → Delete`
           : `Kept → ${destShortLabel}`;
-      scheduleUndoPill(
-        { kind: "approve", photo: activePhoto, autoSkippedSiblingIds, label: keepLabel },
-        isDeleteAction ? [] : autoSkippedSiblingIds
-      );
+      scheduleUndoPill({
+        kind: "approve",
+        photo: activePhoto,
+        autoSkippedSiblingIds,
+        label: keepLabel,
+      });
     } catch (err) {
       pinnedPhotoIdRef.current = prevPinned;
       setActiveItemId(prevItemId);
@@ -366,7 +338,7 @@ export const InboxView: React.FC = () => {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, config.destination, destShortLabel, isDeleteAction, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
+  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, config.destination, destShortLabel, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
 
   const handleDiscard = useCallback(async () => {
     if (!activeItem || !activePhoto || busyRef.current) return;
@@ -390,31 +362,28 @@ export const InboxView: React.FC = () => {
         setActivePhotoIdx(0);
       }
       await setFlag("reject", activePhoto.id);
-      if (isDeleteAction) {
-        stageForCleanupTrash([activePhoto.id]);
-      } else {
-        rememberDiscardedPhoto(activePhoto);
-      }
+      stageForCleanupTrash([activePhoto.id]);
       if (!mountedRef.current) return;
-      const discardLabel = isDeleteAction
-        ? activePhoto.fileSize > 0
+      const discardLabel =
+        activePhoto.fileSize > 0
           ? `To Delete (${formatFileSize(activePhoto.fileSize)})`
-          : "Staged to Delete"
-        : "Skipped";
-      scheduleUndoPill(
-        { kind: "skip", photo: activePhoto, autoSkippedSiblingIds: [], label: discardLabel },
-        isDeleteAction ? [] : [activePhoto.id]
-      );
+          : "Staged to Delete";
+      scheduleUndoPill({
+        kind: "skip",
+        photo: activePhoto,
+        autoSkippedSiblingIds: [],
+        label: discardLabel,
+      });
     } catch (err) {
       pinnedPhotoIdRef.current = prevPinned;
       setActiveItemId(prevItemId);
       setActivePhotoIdx(prevPhotoIdx);
-      if (mountedRef.current) showToast(isDeleteAction ? "Delete stage failed" : "Skip failed", err instanceof Error ? err.message : String(err), "error");
+      if (mountedRef.current) showToast("Delete stage failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, isDeleteAction, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
+  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
 
   const runWithBusy = useCallback(async (label: string, fn: () => Promise<void>) => {
     if (busyRef.current) return;
@@ -433,8 +402,6 @@ export const InboxView: React.FC = () => {
     if (!lastUndo || busyRef.current) return;
     const action = lastUndo;
     if (undoTimerRef.current !== null) { window.clearTimeout(undoTimerRef.current); undoTimerRef.current = null; }
-    pendingRawPurgeRef.current.delete(action.photo.id);
-    for (const sibId of action.autoSkippedSiblingIds) pendingRawPurgeRef.current.delete(sibId);
     await runWithBusy("Undo failed", async () => {
       if (action.kind === "approve") removeOutboxItem(action.photo.id);
       else forgetDiscardedPhoto(action.photo);
@@ -525,7 +492,6 @@ export const InboxView: React.FC = () => {
   useInboxKeybindings({
     hasActivePhoto: Boolean(activePhoto),
     isBurstItem: Boolean(activeItem && activeItem.photoIds.length > 1),
-    isDeleteAction,
     canUndo: Boolean(lastUndo),
     onKeep: () => void handleKeep(),
     onDiscard: () => void handleDiscard(),
@@ -539,7 +505,6 @@ export const InboxView: React.FC = () => {
   });
 
   const { stagedTrashCount, stagedTrashSizeLabel } = useMemo(() => {
-    if (!isDeleteAction) return { stagedTrashCount: 0, stagedTrashSizeLabel: "0 B" };
     let count = 0;
     let bytes = 0;
     for (const p of allPhotos) {
@@ -549,7 +514,7 @@ export const InboxView: React.FC = () => {
       }
     }
     return { stagedTrashCount: count, stagedTrashSizeLabel: formatFileSize(bytes) };
-  }, [allPhotos, cleanupTrashIds, isDeleteAction]);
+  }, [allPhotos, cleanupTrashIds]);
 
   if (isLoading) {
     return (
@@ -597,7 +562,7 @@ export const InboxView: React.FC = () => {
             </span>
           )}
         </span>
-        {isDeleteAction && stagedTrashCount > 0 && !lastUndo && (
+        {stagedTrashCount > 0 && !lastUndo && (
           <button
             type="button"
             className="deck-trash-pill tabular-nums"
@@ -636,7 +601,6 @@ export const InboxView: React.FC = () => {
               activePhoto={activePhoto}
               nextKeepPhoto={nextKeepPhoto}
               nextDiscardPhoto={nextDiscardPhoto}
-              isDeleteAction={isDeleteAction}
               comparePartnerPhoto={comparePartnerPhoto}
               compareMode={compareMode}
               showBeforeExternal={showBeforeKey}
@@ -695,7 +659,6 @@ export const InboxView: React.FC = () => {
               <InboxActionDock
                 activeFlag={activePhoto.flag}
                 isBurstItem={isBurstItem}
-                isDeleteAction={isDeleteAction}
                 compareMode={compareMode}
                 isAutoEnhanced={isActiveAutoEnhanced}
                 lookOpen={lookOpen}
@@ -710,9 +673,7 @@ export const InboxView: React.FC = () => {
           </>
         ) : (
           <InboxAllCaughtUp
-            isDeleteAction={isDeleteAction}
             keptPhotos={stats.keptPhotos}
-            discardedPhotos={stats.discardedPhotos}
             stagedTrashCount={stagedTrashCount}
             stagedTrashSizeLabel={stagedTrashSizeLabel}
             totalItems={stats.totalItems}

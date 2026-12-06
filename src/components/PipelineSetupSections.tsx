@@ -17,7 +17,6 @@ import type {
   PipelineDestinationKind,
   PipelineSourceConfig,
   PipelineSourceKind,
-  RejectedSourceAction,
 } from "../types/pipeline";
 import {
   BURST_SENSITIVITY_OPTIONS,
@@ -346,13 +345,11 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
 export interface AutoPolishStageProps {
   defaultLook: InboxAutoLook;
   burstSensitivity: BurstSensitivity;
-  rejectedSourceAction: RejectedSourceAction;
   autoEnhanceOnIngest: boolean;
   preferCr3: boolean;
   pendingCount: number;
   onChangeDefaultLook: (look: InboxAutoLook) => void;
   onChangeBurstSensitivity: (sens: BurstSensitivity) => void;
-  onChangeRejectedSourceAction: (action: RejectedSourceAction) => void;
   onToggleAutoEnhance: (enabled: boolean) => void;
   onTogglePreferCr3: (enabled: boolean) => void;
   onOpenReview: () => void;
@@ -361,13 +358,11 @@ export interface AutoPolishStageProps {
 export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
   defaultLook,
   burstSensitivity,
-  rejectedSourceAction,
   autoEnhanceOnIngest,
   preferCr3,
   pendingCount,
   onChangeDefaultLook,
   onChangeBurstSensitivity,
-  onChangeRejectedSourceAction,
   onToggleAutoEnhance,
   onTogglePreferCr3,
   onOpenReview,
@@ -422,39 +417,6 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
       </div>
       <p className="pipeline-look-desc">
         {BURST_SENSITIVITY_OPTIONS.find((o) => o.key === burstSensitivity)?.desc}
-      </p>
-    </div>
-
-    <div className="pipeline-subpanel">
-      <div className="pipeline-subhead">
-        <span>Left Swipe Action</span>
-      </div>
-      <div className="pipeline-look-segmented" role="radiogroup" aria-label="Left Swipe Action">
-        <button
-          type="button"
-          role="radio"
-          aria-checked={rejectedSourceAction === "delete"}
-          data-testid="pipeline-reject-action-delete"
-          className={`pipeline-seg-btn ${rejectedSourceAction === "delete" ? "is-active" : ""}`}
-          onClick={() => onChangeRejectedSourceAction("delete")}
-        >
-          Delete Source
-        </button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={rejectedSourceAction === "skip"}
-          data-testid="pipeline-reject-action-skip"
-          className={`pipeline-seg-btn ${rejectedSourceAction === "skip" ? "is-active" : ""}`}
-          onClick={() => onChangeRejectedSourceAction("skip")}
-        >
-          Skip Only
-        </button>
-      </div>
-      <p className="pipeline-look-desc">
-        {rejectedSourceAction === "delete"
-          ? "Swiping left stages rejected RAW/source files for safe Recycle Bin or Drive Trash. Kept photos keep their RAW original and deliver the final edited photo."
-          : "Swiping left only hides photos in DarkKnight — original RAW and source files are never deleted."}
       </p>
     </div>
 

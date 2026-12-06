@@ -3,7 +3,6 @@ import {
   createDefaultPipelineConfig,
   enterSampleSandbox,
   exitSampleSandbox,
-  getRejectedSourceAction,
   isPipelineReady,
   isSampleSandboxActive,
   loadPipelineConfig,
@@ -39,15 +38,13 @@ afterEach(() => {
 });
 
 describe("v0.75.0 Photographer Left-Swipe Source Deletion & Trash Safety", () => {
-  it("defaults photographer pipeline to Delete Source and supports switching to Skip Only", () => {
+  it("persists photographer pipeline configuration and sample sandbox state", () => {
     const def = createDefaultPipelineConfig(false);
-    expect(getRejectedSourceAction(def)).toBe("delete");
     expect(isPipelineReady(def)).toBe(false);
 
-    const skipPipeline = savePipelineConfig({
+    const readyPipeline = savePipelineConfig({
       ...def,
       setupCompleted: true,
-      rejectedSourceAction: "skip",
       sources: [
         {
           id: "src-local",
@@ -59,9 +56,8 @@ describe("v0.75.0 Photographer Left-Swipe Source Deletion & Trash Safety", () =>
         },
       ],
     });
-    expect(getRejectedSourceAction(skipPipeline)).toBe("skip");
-    expect(isPipelineReady(skipPipeline)).toBe(true);
-    expect(getRejectedSourceAction(loadPipelineConfig(true))).toBe("skip");
+    expect(isPipelineReady(readyPipeline)).toBe(true);
+    expect(isPipelineReady(loadPipelineConfig(true))).toBe(true);
 
     enterSampleSandbox();
     expect(isSampleSandboxActive()).toBe(true);

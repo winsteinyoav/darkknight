@@ -3,7 +3,6 @@ import { useEffect, useRef } from "react";
 export interface UseInboxKeybindingsOptions {
   hasActivePhoto: boolean;
   isBurstItem: boolean;
-  isDeleteAction?: boolean;
   canUndo: boolean;
   onKeep: () => void;
   onDiscard: () => void;
@@ -59,9 +58,7 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         e.preventDefault();
         cur.onKeep();
       } else if (
-        (key === "x" ||
-          key === "n" ||
-          (cur.isDeleteAction && (e.key === "Delete" || e.key === "Backspace"))) &&
+        (key === "x" || key === "n" || e.key === "Delete" || e.key === "Backspace") &&
         cur.hasActivePhoto
       ) {
         if (e.repeat) return;

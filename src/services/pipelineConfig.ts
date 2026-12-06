@@ -3,21 +3,10 @@ import type {
   PipelineConfig,
   PipelineDestinationConfig,
   PipelineSourceConfig,
-  RejectedSourceAction,
 } from "../types/pipeline";
 import { normalizeCloudflareProxyUrl } from "./cloudflareBridge";
 
 const PIPELINE_CONFIG_KEY = "dk_pipeline_config_v1";
-
-/**
- * Returns whether left-swiping stages source/RAW files for safe Trash (`"delete"`, default)
- * or only hides them in DarkKnight (`"skip"`).
- */
-export function getRejectedSourceAction(
-  config: Pick<PipelineConfig, "rejectedSourceAction">
-): RejectedSourceAction {
-  return config.rejectedSourceAction === "skip" ? "skip" : "delete";
-}
 
 export function defaultDestinationForPlatform(
   isDesktop: boolean,
@@ -49,7 +38,6 @@ export function hasAutoSyncPipelineSource(
 export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig {
   return {
     schemaVersion: 1,
-    rejectedSourceAction: "delete",
     setupCompleted: false,
     sources: [],
     destination: defaultDestinationForPlatform(isDesktop),
@@ -182,12 +170,9 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
 
 export function savePipelineConfig(next: PipelineConfig): PipelineConfig {
   const hasEnabledSource = next.sources.some((s) => s.enabled);
-  const rejectedAction: RejectedSourceAction =
-    next.rejectedSourceAction === "skip" ? "skip" : "delete";
   const normalized: PipelineConfig = {
     ...next,
     schemaVersion: 1,
-    rejectedSourceAction: rejectedAction,
     setupCompleted: Boolean(next.setupCompleted && hasEnabledSource && next.destination !== null),
   };
   cachedConfig = normalized;

@@ -32,7 +32,7 @@ import {
   retryOutboxItem,
   useOutbox,
 } from "../services/outboxStore";
-import { getRejectedSourceAction, usePipelineConfig } from "../services/pipelineConfig";
+import { usePipelineConfig } from "../services/pipelineConfig";
 import {
   classifyTrashCandidates,
   copyPhotoChecklistToClipboard,
@@ -47,7 +47,6 @@ export const OutboxView: React.FC = () => {
   const { backend, bridgeRef } = useStoreInternals();
   const outbox = useOutbox();
   const { config } = usePipelineConfig(isDesktop);
-  const isDeleteAction = getRejectedSourceAction(config) === "delete";
   const stagedTrashIds = useCleanupTrashIds();
   const webAuth = useGoogleWebAuth();
 
@@ -106,10 +105,9 @@ export const OutboxView: React.FC = () => {
     [allPhotos]
   );
 
-  // Only photos explicitly staged for deletion (never legacy photographer skips) can move to OS/Drive Trash
   const stagedDeletePhotos = useMemo(
-    () => (isDeleteAction ? skippedPhotos.filter((p) => stagedTrashIds.has(p.id)) : []),
-    [isDeleteAction, skippedPhotos, stagedTrashIds]
+    () => skippedPhotos.filter((p) => stagedTrashIds.has(p.id)),
+    [skippedPhotos, stagedTrashIds]
   );
   const trashPlan = useMemo(
     () => classifyTrashCandidates(stagedDeletePhotos, isDesktop),
@@ -337,13 +335,12 @@ export const OutboxView: React.FC = () => {
             className={`outbox-tab ${filter === "skipped" ? "is-active" : ""}`}
             onClick={() => selectTab("skipped")}
           >
-            {isDeleteAction ? "To Delete" : "Skipped"}{" "}
-            <span className="tabular-nums">{skippedPhotos.length}</span>
+            To Delete <span className="tabular-nums">{skippedPhotos.length}</span>
           </button>
         </div>
 
         <div className="outbox-header-actions">
-          {filter === "skipped" && isDeleteAction && trashPlan.deletablePhotos.length > 0 && (
+          {filter === "skipped" && trashPlan.deletablePhotos.length > 0 && (
             <button
               type="button"
               className="dk-btn dk-btn-danger"
@@ -359,7 +356,7 @@ export const OutboxView: React.FC = () => {
               </span>
             </button>
           )}
-          {filter === "skipped" && isDeleteAction && trashPlan.browserLocalCount > 0 && (
+          {filter === "skipped" && trashPlan.browserLocalCount > 0 && (
             <button
               type="button"
               className="dk-btn dk-btn-secondary"
@@ -453,11 +450,10 @@ export const OutboxView: React.FC = () => {
 
         {filter === "skipped" && skippedPhotos.length === 0 && (
           <div className="outbox-empty">
-            <h3>{isDeleteAction ? "No source files queued to delete" : "No skipped photos"}</h3>
+            <h3>No source files queued to delete</h3>
             <p>
-              {isDeleteAction
-                ? "Left-swiped RAW/source photos appear here for safe Recycle Bin / Drive Trash review. Kept photos always keep both their RAW original and delivered final."
-                : "Swiped-left photos stay non-destructively remembered here and are never deleted."}
+              Left-swiped RAW/source photos appear here for safe Recycle Bin / Drive Trash review.
+              Kept photos always keep both their RAW original and delivered final.
             </p>
           </div>
         )}
@@ -480,7 +476,7 @@ export const OutboxView: React.FC = () => {
                   key={photo.id}
                   photo={photo}
                   isSkipped
-                  isStagedDelete={isDeleteAction && stagedTrashIds.has(photo.id)}
+                  isStagedDelete={stagedTrashIds.has(photo.id)}
                   onEdit={handleEdit}
                   onUndo={handleUndo}
                   onRetry={handleRetry}

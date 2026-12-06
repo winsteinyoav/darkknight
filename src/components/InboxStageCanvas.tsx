@@ -118,7 +118,6 @@ export interface InboxStageCanvasProps {
   activePhoto: PhotoRecord;
   nextKeepPhoto?: PhotoRecord | null;
   nextDiscardPhoto?: PhotoRecord | null;
-  isDeleteAction?: boolean;
   comparePartnerPhoto: PhotoRecord | null;
   compareMode: boolean;
   showBeforeExternal: boolean;
@@ -138,7 +137,6 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   activePhoto,
   nextKeepPhoto = null,
   nextDiscardPhoto = null,
-  isDeleteAction = false,
   comparePartnerPhoto,
   compareMode,
   showBeforeExternal,
@@ -378,7 +376,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
             style={{ opacity: swipe.discardOpacity }}
             aria-hidden="true"
           >
-            {isDeleteAction ? "DELETE" : "SKIP"}
+            DELETE
           </div>
         )}
         <div className={showTwoUp ? "inbox-two-up-pane is-active-pane" : "inbox-single-pane"}>
@@ -396,7 +394,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
                   className="inbox-hud-pill is-discarded"
                   data-testid="inbox-discarded-pill"
                 >
-                  {isDeleteAction ? "To Delete" : "Skipped"}
+                  To Delete
                 </span>
               )}
               {activeAssessment?.tags.slice(0, 2).map((tag) => (

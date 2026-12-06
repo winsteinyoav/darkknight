@@ -15,14 +15,14 @@ const SHORTCUT_SECTIONS: ReadonlyArray<{
   {
     title: "Swipe Review & Burst Elimination",
     items: [
-      { keys: "Space / P / Y", desc: "Keep photo (auto-skips similar burst shots)" },
-      { keys: "X / N", desc: "Skip photo (originals stay untouched)" },
+      { keys: "Space / P / Y", desc: "Keep photo (stages similar burst shots for Delete)" },
+      { keys: "X / Delete", desc: "Stage photo for Delete (Recycle Bin / Drive Trash)" },
       { keys: "← / →", desc: "Browse burst siblings & adjacent cards" },
       { keys: "C", desc: "Toggle 2-Up Burst Compare" },
       { keys: "A", desc: "Toggle Auto-Polish On / Off" },
       { keys: "H", desc: "Auto-Level Horizon" },
       { keys: "\\", desc: "Hold for Before / After Original" },
-      { keys: "Z", desc: "Undo last Keep / Skip" },
+      { keys: "Z", desc: "Undo last Keep / Delete" },
     ],
   },
   {

@@ -1,5 +1,3 @@
-export type RejectedSourceAction = "delete" | "skip";
-
 export type PipelineSourceKind =
   | "google_drive"
   | "local_folder"
@@ -38,8 +36,6 @@ export interface PipelineDestinationConfig {
 
 export interface PipelineConfig {
   schemaVersion: 1;
-  /** What left-swiping / rejecting does to source files (`"delete"` stages RAW/source for OS/Drive Trash; `"skip"` hides only). */
-  rejectedSourceAction?: RejectedSourceAction;
   setupCompleted: boolean;
   sources: PipelineSourceConfig[];
   destination: PipelineDestinationConfig | null;
