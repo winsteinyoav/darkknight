@@ -7,7 +7,6 @@ import type {
 import { getMediaFormatRank, normalizeMediaStem } from "./rawPairDedupe";
 
 const LEDGER_STORAGE_KEY = "dk_processed_ledger_v2";
-const LEGACY_DISCARD_KEY = "dk_discard_memory_v1";
 const MAX_LEDGER_ENTRIES = 25_000;
 
 interface StoredLedgerV2 {
@@ -124,57 +123,6 @@ function ensureLoaded(): void {
             ) {
               indexEntry(e);
             }
-          }
-        }
-      }
-      // Migrate legacy v1 discard memory entries transparently
-      const rawV1 = localStorage.getItem(LEGACY_DISCARD_KEY);
-      if (rawV1) {
-        const parsed = JSON.parse(rawV1) as {
-          ids?: string[];
-          fingerprints?: string[];
-          nameSizes?: string[];
-        };
-        const now = new Date().toISOString();
-        for (const id of parsed.ids ?? []) {
-          if (typeof id === "string" && id && !entriesByKey.has(`id:${id}`)) {
-            indexEntry({
-              key: `id:${id}`,
-              nameSizeKey: null,
-              stemDayKey: null,
-              disposition: "skipped",
-              processedAt: now,
-            });
-          }
-        }
-        for (const fp of parsed.fingerprints ?? []) {
-          if (typeof fp !== "string" || !fp) continue;
-          const parts = fp.split("|");
-          const name = parts[0] ?? "";
-          const captured = parts[1] ?? "";
-          const size = Number(parts[2] ?? 0);
-          const ns = name && size > 0 ? `${name}|${size}` : null;
-          const sd = buildLedgerStemDayKey(name, captured);
-          const key = `fp:${fp}`;
-          if (!entriesByKey.has(key)) {
-            indexEntry({
-              key,
-              nameSizeKey: ns,
-              stemDayKey: sd,
-              disposition: "skipped",
-              processedAt: now,
-            });
-          }
-        }
-        for (const ns of parsed.nameSizes ?? []) {
-          if (typeof ns === "string" && ns && !entriesByKey.has(`ns:${ns}`)) {
-            indexEntry({
-              key: `ns:${ns}`,
-              nameSizeKey: ns,
-              stemDayKey: null,
-              disposition: "skipped",
-              processedAt: now,
-            });
           }
         }
       }
@@ -399,7 +347,6 @@ export function clearProcessedLedger(): void {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(LEDGER_STORAGE_KEY);
-      localStorage.removeItem(LEGACY_DISCARD_KEY);
     }
   } catch {
     // ignore
@@ -419,7 +366,6 @@ export function resetProcessedLedgerForTests(): void {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(LEDGER_STORAGE_KEY);
-      localStorage.removeItem(LEGACY_DISCARD_KEY);
     }
   } catch {
     // ignore

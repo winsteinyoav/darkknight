@@ -11,11 +11,8 @@ pub use defaults::default_legacy_process_version_v1;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HslBandValues {
-    #[serde(alias = "hue")]
     pub h: f64,
-    #[serde(alias = "saturation")]
     pub s: f64,
-    #[serde(alias = "luminance")]
     pub l: f64,
 }
 

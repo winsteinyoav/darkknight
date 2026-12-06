@@ -66,9 +66,7 @@ function ensureLoaded(): {
       }
       if (Array.isArray(parsed.fingerprints)) {
         for (const fp of parsed.fingerprints) {
-          if (typeof fp !== "string" || fp.length === 0) continue;
-          if (fp.startsWith("ns:")) nameSizes.add(fp.slice(3));
-          else fingerprints.add(fp);
+          if (typeof fp === "string" && fp.length > 0) fingerprints.add(fp);
         }
       }
       if (Array.isArray(parsed.nameSizes)) {

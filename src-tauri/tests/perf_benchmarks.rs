@@ -426,8 +426,8 @@ fn test_disk_cache_lru_eviction_and_mtime_invalidation() {
 }
 
 #[test]
-fn test_pragma_user_version_migrations_and_backup_idempotency() {
-    // 1. Fresh DB sets PRAGMA user_version == CURRENT_SCHEMA_VERSION without creating a .bak file.
+fn test_pragma_user_version_schema_init_and_reopen_idempotency() {
+    // 1. Fresh DB sets PRAGMA user_version == CURRENT_SCHEMA_VERSION without creating .bak files.
     let fresh_tmp = TempDir::new().unwrap();
     let fresh_db_path = fresh_tmp.path().join("fresh.db");
     let fresh_db = CatalogDb::open(&fresh_db_path).expect("fresh open failed");
@@ -440,102 +440,41 @@ fn test_pragma_user_version_migrations_and_backup_idempotency() {
     assert!(fresh_baks.is_empty(), "Fresh DB must not create .bak files");
     drop(fresh_db);
 
-    // 2. Legacy Sprint 1-3 DB (user_version == 0, no is_virtual_copy) upgrades cleanly + creates .bak.
-    let legacy_tmp = TempDir::new().unwrap();
-    let legacy_db_path = legacy_tmp.path().join("catalog.db");
-    {
-        let conn = Connection::open(&legacy_db_path).unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE photos (
-                id TEXT PRIMARY KEY NOT NULL,
-                file_path TEXT NOT NULL UNIQUE,
-                file_name TEXT NOT NULL,
-                folder_path TEXT NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
-                file_size INTEGER NOT NULL,
-                format TEXT NOT NULL,
-                captured_at TEXT,
-                imported_at TEXT NOT NULL,
-                rating INTEGER NOT NULL DEFAULT 0,
-                flag TEXT NOT NULL DEFAULT 'none',
-                color_label TEXT NOT NULL DEFAULT 'none',
-                exif_json TEXT NOT NULL,
-                edits_json TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX idx_photos_file_path ON photos(file_path);
-            CREATE TABLE snapshots (
-                id TEXT PRIMARY KEY NOT NULL,
-                photo_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                edits_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
-            );
-            ",
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO photos (
-                id, file_path, file_name, folder_path,
-                width, height, file_size, format,
-                captured_at, imported_at,
-                rating, flag, color_label, exif_json, edits_json
-            ) VALUES (?1, ?2, 'old.jpg', 'C:\\Old', 1000, 800, 4096, 'jpeg',
-                      '2025-01-01T00:00:00Z', '2025-01-02T00:00:00Z',
-                      4, 'pick', 'green', '{}', '{\"contrast\": 15}')",
-            params!["legacy-1", "C:\\Old\\old.jpg"],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO snapshots (id, photo_id, name, edits_json, created_at)
-             VALUES ('snap-1', 'legacy-1', 'V1 Look', '{\"contrast\": 15}', '2025-01-02T00:01:00Z')",
-            [],
-        )
-        .unwrap();
-    }
+    // 2. Populated current-schema DB supports snapshots + virtual copies and re-opens idempotently.
+    let conn = Connection::open(&fresh_db_path).unwrap();
+    conn.execute(
+        "INSERT INTO photos (
+            id, file_path, file_name, folder_path,
+            width, height, file_size, format,
+            captured_at, imported_at,
+            rating, flag, color_label, exif_json, edits_json
+        ) VALUES (?1, ?2, 'fresh.jpg', 'C:\\Fresh', 1000, 800, 4096, 'jpeg',
+                  '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z',
+                  4, 'pick', 'green', '{}', '{\"contrast\": 15}')",
+        params!["photo-1", "C:\\Fresh\\fresh.jpg"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO snapshots (id, photo_id, name, edits_json, created_at)
+         VALUES ('snap-1', 'photo-1', 'Initial Look', '{\"contrast\": 15}', '2026-01-02T00:01:00Z')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
 
-    let migrated = CatalogDb::open(&legacy_db_path).expect("legacy migration failed");
-    assert_eq!(migrated.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-
-    let baks_after_first: Vec<_> = fs::read_dir(legacy_tmp.path())
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
-        .collect();
-    assert_eq!(
-        baks_after_first.len(),
-        1,
-        "Upgrading existing non-empty DB must create exactly one pre-migration .bak backup"
-    );
-    assert!(
-        baks_after_first[0].metadata().unwrap().len() > 0,
-        "Pre-migration .bak backup must be non-empty"
-    );
-
-    let photos = migrated.list_photos(None).unwrap();
+    let db = CatalogDb::open(&fresh_db_path).expect("reopen failed");
+    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let photos = db.list_photos(None).unwrap();
     assert_eq!(photos.len(), 1);
-    assert_eq!(photos[0].id, "legacy-1");
+    assert_eq!(photos[0].id, "photo-1");
     assert_eq!(photos[0].edits.contrast, 15.0);
-    assert_eq!(migrated.list_snapshots("legacy-1").unwrap().len(), 1);
-    let vc = migrated.create_virtual_copy("legacy-1", None).unwrap();
+    assert_eq!(db.list_snapshots("photo-1").unwrap().len(), 1);
+    let vc = db.create_virtual_copy("photo-1", None).unwrap();
     assert!(vc.is_virtual_copy);
-    drop(migrated);
+    drop(db);
 
-    // 3. Re-opening migrated DB must be 100% idempotent (no second .bak created).
-    let reopened = CatalogDb::open(&legacy_db_path).expect("second open failed");
+    let reopened = CatalogDb::open(&fresh_db_path).expect("second reopen failed");
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let baks_after_second: Vec<_> = fs::read_dir(legacy_tmp.path())
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
-        .collect();
-    assert_eq!(
-        baks_after_second.len(),
-        1,
-        "Idempotent re-open must not create additional .bak files"
-    );
     assert_eq!(reopened.list_photos(None).unwrap().len(), 2);
 }
 

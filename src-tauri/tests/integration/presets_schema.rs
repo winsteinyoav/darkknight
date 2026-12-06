@@ -1011,61 +1011,37 @@ fn test_sprint7_ac71_schema_backward_compat_roundtrip_and_clamping() {
 
 #[test]
 fn test_sprint8_ac81_v4_migration_export_presets_crud_and_legacy_edits() {
-    // --- (a) SQLite v3 -> v4+ migration, pre-migration backup, and 4 canonical built-in Export Presets ---
+    // --- (a) Fresh DB schema version, idempotent reopen, and 4 canonical built-in Export Presets ---
     const {
         assert!(CURRENT_SCHEMA_VERSION >= 4);
     }
     let mig_tmp = TempDir::new().unwrap();
-    let v3_db_path = mig_tmp.path().join("legacy_v3.db");
+    let fresh_db_path = mig_tmp.path().join("fresh_export_presets.db");
+    let fresh_db = CatalogDb::open(&fresh_db_path).expect("fresh DB open must succeed");
+    assert_eq!(fresh_db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    drop(fresh_db);
+
     {
-        let conn = rusqlite::Connection::open(&v3_db_path).unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE photos (
-                id TEXT PRIMARY KEY NOT NULL,
-                file_path TEXT NOT NULL,
-                file_name TEXT NOT NULL,
-                folder_path TEXT NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
-                file_size INTEGER NOT NULL,
-                format TEXT NOT NULL,
-                captured_at TEXT,
-                imported_at TEXT NOT NULL,
-                rating INTEGER NOT NULL DEFAULT 0,
-                flag TEXT NOT NULL DEFAULT 'none',
-                color_label TEXT NOT NULL DEFAULT 'none',
-                exif_json TEXT NOT NULL,
-                edits_json TEXT NOT NULL,
-                is_virtual_copy INTEGER NOT NULL DEFAULT 0,
-                parent_photo_id TEXT,
-                copy_name TEXT
-            );
-            INSERT INTO photos VALUES (
-                'v3-photo-1', 'C:\\\\Photos\\\\v3_frame.jpg', 'v3_frame.jpg', 'C:\\\\Photos',
+        let conn = rusqlite::Connection::open(&fresh_db_path).unwrap();
+        conn.execute(
+            "INSERT INTO photos (
+                id, file_path, file_name, folder_path,
+                width, height, file_size, format,
+                captured_at, imported_at,
+                rating, flag, color_label, exif_json, edits_json
+            ) VALUES (
+                'photo-1', 'C:\\Photos\\frame.jpg', 'frame.jpg', 'C:\\Photos',
                 1200, 800, 54321, 'jpeg', NULL, '2026-06-01T00:00:00Z',
-                4, 'pick', 'green', '{}', '{\"exposure\":0.75,\"sharpness\":35}', 0, NULL, NULL
-            );
-            PRAGMA user_version = 3;
-            ",
+                4, 'pick', 'green', '{}', '{\"exposure\":0.75,\"sharpness\":35}'
+            )",
+            [],
         )
         .unwrap();
     }
 
-    let migrated_db = CatalogDb::open(&v3_db_path).expect("v3 -> v4 migration must succeed");
-    assert_eq!(
-        migrated_db.schema_version().unwrap(),
-        CURRENT_SCHEMA_VERSION
-    );
-    assert!(
-        mig_tmp.path().join("legacy_v3.db.v3.bak").exists(),
-        "Upgrading v3 -> v4 must create a pre-migration .v3.bak backup"
-    );
-
     // Reopen to verify idempotency (no duplicate built-in presets)
-    drop(migrated_db);
-    let service =
-        CatalogService::new(v3_db_path.clone(), mig_tmp.path().join("cache")).expect("reopen v4");
+    let service = CatalogService::new(fresh_db_path.clone(), mig_tmp.path().join("cache"))
+        .expect("reopen fresh DB");
 
     // Existing v3 photo loads with Sprint 8 nrLuminance/nrColor defaulted to 0.0
     let loaded_photos = service.list_photos(None).unwrap();

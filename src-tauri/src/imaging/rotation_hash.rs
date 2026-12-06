@@ -1436,37 +1436,39 @@ pub fn encode_cached_dhash_v3(legacy_dhash: u64, fp: &RotationBankFingerprint) -
     format!("{:016x}{}{}", legacy_dhash, CACHE_DHASH_V3_MARKER, b64)
 }
 
-/// Decodes a cached `dhash` row.
-/// - Legacy 16-hex and old `;v2;` rows return `(Some(legacy), None)` for transparent lazy upgrade.
-/// - Current `;v3;` rows return `(Some(legacy), Some(RotationBankFingerprint))`.
+/// Decodes a current `v3` cached `dhash` row (`"{16hex};v3;{base64url}"`).
+/// Any malformed or non-`v3` string returns `(None, None)` so it is computed fresh.
 pub fn decode_cached_dhash_v3(raw: &str) -> (Option<u64>, Option<RotationBankFingerprint>) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return (None, None);
     }
     let mut parts = trimmed.split(';');
-    let legacy = parts
-        .next()
-        .and_then(|s| u64::from_str_radix(s.trim(), 16).ok());
+    let Some(hex_part) = parts.next() else {
+        return (None, None);
+    };
     let Some(ver) = parts.next() else {
-        return (legacy, None);
+        return (None, None);
     };
     if ver != "v3" {
-        return (legacy, None);
+        return (None, None);
     }
     let Some(b64) = parts.next() else {
-        return (legacy, None);
+        return (None, None);
+    };
+    let Ok(dhash_u64) = u64::from_str_radix(hex_part.trim(), 16) else {
+        return (None, None);
     };
     let Ok(decoded) = URL_SAFE_NO_PAD.decode(b64.as_bytes()) else {
-        return (legacy, None);
+        return (None, None);
     };
     if decoded.len() != V3_PAYLOAD_BYTES {
-        return (legacy, None);
+        return (None, None);
     }
 
     let ar_milli = u16::from_be_bytes([decoded[0], decoded[1]]);
     if ar_milli < 100 || ar_milli > 10_000 {
-        return (legacy, None);
+        return (None, None);
     }
     let aspect_ratio = ar_milli as f32 / 1000.0;
     let luma_std = decoded[2] as f32 * 0.5;
@@ -1485,7 +1487,7 @@ pub fn decode_cached_dhash_v3(raw: &str) -> (Option<u64>, Option<RotationBankFin
     }
 
     (
-        legacy,
+        Some(dhash_u64),
         Some(RotationBankFingerprint {
             y16,
             chroma6,
@@ -1496,16 +1498,6 @@ pub fn decode_cached_dhash_v3(raw: &str) -> (Option<u64>, Option<RotationBankFin
             is_low_entropy,
         }),
     )
-}
-
-/// Compatibility alias for callers referencing the v2 codec name.
-pub fn encode_cached_dhash_v2(legacy_dhash: u64, fp: &RotationBankFingerprint) -> String {
-    encode_cached_dhash_v3(legacy_dhash, fp)
-}
-
-/// Compatibility alias for callers referencing the v2 codec name.
-pub fn decode_cached_dhash_v2(raw: &str) -> (Option<u64>, Option<RotationBankFingerprint>) {
-    decode_cached_dhash_v3(raw)
 }
 
 #[inline]
@@ -1922,13 +1914,12 @@ mod tests {
         assert_eq!(dec_legacy, Some(legacy_hash));
         assert_eq!(dec_fp, Some(fp1));
 
-        // Legacy 16-hex and old ;v2; rows keep legacy prefix readable and return None for v3 fp
-        let (old_legacy, old_fp) = decode_cached_dhash_v3("0123456789abcdef");
-        assert_eq!(old_legacy, Some(legacy_hash));
-        assert_eq!(old_fp, None);
-        let (v2_legacy, v2_fp) = decode_cached_dhash_v3("0123456789abcdef;v2;deadbeef");
-        assert_eq!(v2_legacy, Some(legacy_hash));
-        assert_eq!(v2_fp, None);
+        // Non-v3 or malformed rows are ignored cleanly so they are recomputed fresh
+        assert_eq!(decode_cached_dhash_v3("0123456789abcdef"), (None, None));
+        assert_eq!(
+            decode_cached_dhash_v3("0123456789abcdef;v2;deadbeef"),
+            (None, None)
+        );
 
         let entries = vec![
             (&p0, fp0, parse_capture_timestamp_ms(p0.captured_at.as_deref())),

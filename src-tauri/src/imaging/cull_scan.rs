@@ -429,8 +429,8 @@ pub fn preindex_photos_dhash_background(
                             bump_completed();
                             continue;
                         };
-                        if let Some(&(cm, cs, has_v2)) = existing.get(&photo.id) {
-                            if cm == mtime && cs == size && has_v2 {
+                        if let Some(&(cm, cs, has_v3)) = existing.get(&photo.id) {
+                            if cm == mtime && cs == size && has_v3 {
                                 bump_completed();
                                 continue;
                             }

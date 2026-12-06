@@ -30,7 +30,6 @@ import { getBackend } from "./services/backend";
 import {
   getWorkflowMode,
   hasAutoSyncPipelineSource,
-  savePipelineConfig,
   usePipelineConfig,
 } from "./services/pipelineConfig";
 import { configureOutboxWorkerContext, pumpOutboxWorker } from "./services/outboxStore";
@@ -252,7 +251,6 @@ const DarkKnightWorkspace: React.FC = () => {
   } = useUi();
   const { isLoading, allPhotos, selectedPhotoId, importBrowserFiles } = useCatalog();
   const { backend, bridgeRef } = useStoreInternals();
-  const { cloudSettings } = useCloudPublish();
   const { mode: viewportMode, isMobile } = useViewportMode();
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
   const isCleanupMode = getWorkflowMode(config) === "cleanup";
@@ -272,53 +270,6 @@ const DarkKnightWorkspace: React.FC = () => {
       setReturnModule(activeModule);
     }
   }, [activeModule]);
-
-  // Auto-migrate returning Desktop (Tauri) users whose catalog/settings live in SQLite (not localStorage)
-  useEffect(() => {
-    if (!isDesktop || isLoading || config.setupCompleted || isSandbox) return;
-    const hasRealPhotos = allPhotos.some((p) => !p.filePath.startsWith("demo://"));
-    const hasCloudSetup = Boolean(cloudSettings?.vaultFolder || cloudSettings?.googleClientId);
-    if (!hasRealPhotos && !hasCloudSetup) return;
-    savePipelineConfig({
-      schemaVersion: 1,
-      workflowMode: "pipeline",
-      setupCompleted: true,
-      sources: [
-        {
-          id: "src-google-drive",
-          kind: "google_drive",
-          enabled: true,
-          label: "image.canon / Google Drive",
-          preferCr3: true,
-          localPath: cloudSettings?.vaultFolder ?? null,
-          driveFolderName: "image.canon",
-        },
-        {
-          id: "src-local-folder",
-          kind: "local_folder",
-          enabled: true,
-          label: "Local Folder / SD Card",
-          preferCr3: true,
-          localPath: null,
-        },
-      ],
-      destination: {
-        kind: "google_photos",
-        albumTitle: cloudSettings?.defaultAlbumTitle ?? "DarkKnight",
-        outputDir: null,
-        format:
-          cloudSettings?.defaultPublishFormat === "jpeg" ||
-          cloudSettings?.defaultPublishFormat === "hdrAvif" ||
-          cloudSettings?.defaultPublishFormat === "webp"
-            ? cloudSettings.defaultPublishFormat
-            : "ultraHdrJpeg",
-        quality: 92,
-        writeXmpSidecar: cloudSettings?.autoWriteXmpOnPublish ?? true,
-        autoDeliverOnApprove: true,
-      },
-      autoEnhanceOnIngest: true,
-    });
-  }, [isDesktop, isLoading, config.setupCompleted, isSandbox, allPhotos, cloudSettings]);
 
   // Wire Outbox delivery worker to live backend + catalog readiness (never fails cold-boot items!)
   useEffect(() => {

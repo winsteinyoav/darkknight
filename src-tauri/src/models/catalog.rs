@@ -510,7 +510,7 @@ impl<'de> Deserialize<'de> for SuperResScale {
 #[serde(rename_all = "camelCase", default)]
 pub struct SuperResolutionOptions {
     pub scale: SuperResScale,
-    #[serde(default = "default_sr_denoise", alias = "preDenoise")]
+    #[serde(default = "default_sr_denoise")]
     pub denoise_strength: f64,
     #[serde(default = "default_sr_sharpen")]
     pub sharpen_strength: f64,

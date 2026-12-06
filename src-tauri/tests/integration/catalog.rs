@@ -401,45 +401,13 @@ fn test_sprint4_ac42_virtual_copies_migration_and_collections() {
         .save(&second_path)
         .unwrap();
 
-    // 1. Simulate a legacy Sprint 1-3 SQLite database with inline `file_path TEXT NOT NULL UNIQUE`
-    //    and a pre-existing photo + snapshot referencing it.
+    // 1. Seed a fresh current-schema SQLite database with one master photo + snapshot.
     let norm_master_path = darkknight_lib::imaging::normalize_path(&master_path);
     let norm_folder_path = darkknight_lib::imaging::normalize_path(media_dir.path());
     {
+        let _init = CatalogService::new(db_path.clone(), cache_dir.clone())
+            .expect("fresh DB init should succeed");
         let conn = rusqlite::Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "
-            PRAGMA foreign_keys = ON;
-            CREATE TABLE photos (
-                id TEXT PRIMARY KEY NOT NULL,
-                file_path TEXT NOT NULL UNIQUE,
-                file_name TEXT NOT NULL,
-                folder_path TEXT NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
-                file_size INTEGER NOT NULL,
-                format TEXT NOT NULL,
-                captured_at TEXT,
-                imported_at TEXT NOT NULL,
-                rating INTEGER NOT NULL DEFAULT 0,
-                flag TEXT NOT NULL DEFAULT 'none',
-                color_label TEXT NOT NULL DEFAULT 'none',
-                exif_json TEXT NOT NULL,
-                edits_json TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX idx_photos_file_path ON photos(file_path);
-            CREATE TABLE snapshots (
-                id TEXT PRIMARY KEY NOT NULL,
-                photo_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                edits_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
-            );
-            ",
-        )
-        .unwrap();
-
         conn.execute(
             "INSERT INTO photos (
                 id, file_path, file_name, folder_path,
@@ -461,10 +429,10 @@ fn test_sprint4_ac42_virtual_copies_migration_and_collections() {
         .unwrap();
     }
 
-    // Open migrated DB via CatalogService (and re-open a second time to verify idempotency)
+    // Re-open DB via CatalogService twice to verify idempotency
     {
         let _svc_first = CatalogService::new(db_path.clone(), cache_dir.clone())
-            .expect("first open should migrate legacy schema cleanly");
+            .expect("first reopen should succeed cleanly");
     }
     let service = CatalogService::new(db_path.clone(), cache_dir.clone())
         .expect("second open must be idempotent");
@@ -649,45 +617,10 @@ fn test_sprint4_ac42_virtual_copies_migration_and_collections() {
 
 #[test]
 fn test_sprint6_ac6_1_v3_migration_keywords_and_smart_collections() {
-    // --- (a) Verify v2 -> v3 SQLite migration with .v2.bak backup & 3 built-in smart collections ---
+    // --- (a) Verify fresh DB schema version & 3 built-in smart collections ---
     let mig_tmp = TempDir::new().unwrap();
-    let v2_db_path = mig_tmp.path().join("legacy_v2.db");
-    {
-        let conn = rusqlite::Connection::open(&v2_db_path).unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE photos (
-                id TEXT PRIMARY KEY NOT NULL,
-                file_path TEXT NOT NULL,
-                file_name TEXT NOT NULL,
-                folder_path TEXT NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
-                file_size INTEGER NOT NULL,
-                format TEXT NOT NULL,
-                captured_at TEXT,
-                imported_at TEXT NOT NULL,
-                rating INTEGER NOT NULL DEFAULT 0,
-                flag TEXT NOT NULL DEFAULT 'none',
-                color_label TEXT NOT NULL DEFAULT 'none',
-                exif_json TEXT NOT NULL,
-                edits_json TEXT NOT NULL,
-                is_virtual_copy INTEGER NOT NULL DEFAULT 0,
-                parent_photo_id TEXT,
-                copy_name TEXT
-            );
-            INSERT INTO photos VALUES (
-                'v2-photo-1', 'C:\\\\Photos\\\\legacy.jpg', 'legacy.jpg', 'C:\\\\Photos',
-                1000, 800, 12345, 'jpeg', NULL, '2026-01-01T00:00:00Z',
-                5, 'pick', 'none', '{}', '{}', 0, NULL, NULL
-            );
-            PRAGMA user_version = 2;
-            ",
-        )
-        .unwrap();
-    }
-
-    let migrated_db = CatalogDb::open(&v2_db_path).expect("v2 -> v3 migration should succeed");
+    let fresh_db_path = mig_tmp.path().join("fresh_smart.db");
+    let migrated_db = CatalogDb::open(&fresh_db_path).expect("fresh open should succeed");
     assert_eq!(
         migrated_db.schema_version().unwrap(),
         CURRENT_SCHEMA_VERSION
@@ -695,10 +628,23 @@ fn test_sprint6_ac6_1_v3_migration_keywords_and_smart_collections() {
     const {
         assert!(CURRENT_SCHEMA_VERSION >= 3);
     }
-    assert!(
-        mig_tmp.path().join("legacy_v2.db.v2.bak").exists(),
-        "Upgrading v2 -> v3 must create a pre-migration .v2.bak backup"
-    );
+    {
+        let conn = rusqlite::Connection::open(&fresh_db_path).unwrap();
+        conn.execute(
+            "INSERT INTO photos (
+                id, file_path, file_name, folder_path,
+                width, height, file_size, format,
+                captured_at, imported_at,
+                rating, flag, color_label, exif_json, edits_json
+            ) VALUES (
+                'smart-photo-1', 'C:\\Photos\\hero.jpg', 'hero.jpg', 'C:\\Photos',
+                1000, 800, 12345, 'jpeg', NULL, '2026-01-01T00:00:00Z',
+                5, 'pick', 'none', '{}', '{}'
+            )",
+            [],
+        )
+        .unwrap();
+    }
 
     let starter_smart = migrated_db.list_smart_collections().unwrap();
     let starter_ids: Vec<&str> = starter_smart.iter().map(|s| s.id.as_str()).collect();

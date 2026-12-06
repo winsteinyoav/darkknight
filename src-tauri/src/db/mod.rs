@@ -69,7 +69,7 @@ pub(super) fn open_verified_connection(db_path: &Path) -> Result<Connection, Str
             return Err(format!("SQLite PRAGMA quick_check failed: {}", check));
         }
 
-        migrations::run_migrations(&conn, db_path)?;
+        migrations::initialize_schema(&conn)?;
         presets::seed_builtin_presets(&conn)?;
         Ok(())
     })();

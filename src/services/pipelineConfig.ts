@@ -117,103 +117,6 @@ function isValidConfig(raw: unknown): raw is PipelineConfig {
   return obj.schemaVersion === 1 && Array.isArray(obj.sources);
 }
 
-/**
- * Checks if this browser/desktop session already has real imported photos or legacy
- * cloud settings, so returning users migrate seamlessly without losing access.
- */
-function inferReturningUserConfig(isDesktop: boolean): PipelineConfig | null {
-  if (typeof localStorage === "undefined") return null;
-  try {
-    const rawCloud = localStorage.getItem("darkknight_cloud_settings_v1");
-    if (rawCloud) {
-      const c = JSON.parse(rawCloud) as {
-        vaultFolder?: string | null;
-        googleClientId?: string | null;
-        defaultAlbumTitle?: string | null;
-      };
-      if (c.vaultFolder || c.googleClientId) {
-        const sources: PipelineSourceConfig[] = [];
-        if (c.vaultFolder) {
-          sources.push({
-            id: "src-drive-vault",
-            kind: "google_drive",
-            enabled: true,
-            label: "image.canon / Drive Vault",
-            preferCr3: true,
-            localPath: c.vaultFolder,
-            driveFolderName: "image.canon",
-          });
-        } else {
-          sources.push({
-            id: "src-local",
-            kind: isDesktop ? "local_folder" : "device_picker",
-            enabled: true,
-            label: isDesktop ? "Local Folder" : "Device Photos",
-            preferCr3: true,
-          });
-        }
-        return {
-          schemaVersion: 1,
-          workflowMode: "pipeline",
-          setupCompleted: true,
-          sources,
-          destination: {
-            kind: "google_photos",
-            albumTitle: c.defaultAlbumTitle ?? "DarkKnight",
-            outputDir: null,
-            format: isDesktop ? "ultraHdrJpeg" : "jpeg",
-            quality: 92,
-            writeXmpSidecar: isDesktop,
-            autoDeliverOnApprove: true,
-          },
-          autoEnhanceOnIngest: true,
-        };
-      }
-    }
-
-    const rawCatalog = localStorage.getItem("darkknight_catalog_v1");
-    if (rawCatalog) {
-      const photos = JSON.parse(rawCatalog) as Array<{ filePath?: string }>;
-      const hasRealPhotos =
-        Array.isArray(photos) &&
-        photos.some(
-          (p) =>
-            typeof p?.filePath === "string" &&
-            (p.filePath.startsWith("browser://") || !p.filePath.startsWith("demo://"))
-        );
-      if (hasRealPhotos) {
-        return {
-          schemaVersion: 1,
-          workflowMode: "pipeline",
-          setupCompleted: true,
-          sources: [
-            {
-              id: "src-device",
-              kind: isDesktop ? "local_folder" : "device_picker",
-              enabled: true,
-              label: isDesktop ? "Local Folder" : "Device Photos",
-              preferCr3: true,
-            },
-          ],
-          destination: {
-            kind: isDesktop ? "local_folder" : "mobile_share",
-            albumTitle: "DarkKnight",
-            outputDir: null,
-            format: isDesktop ? "ultraHdrJpeg" : "jpeg",
-            quality: 92,
-            writeXmpSidecar: false,
-            autoDeliverOnApprove: true,
-          },
-          autoEnhanceOnIngest: true,
-        };
-      }
-    }
-  } catch {
-    // ignore parse errors
-  }
-  return null;
-}
-
 let cachedIsDesktop: boolean | null = null;
 let cachedFromStorage = false;
 
@@ -237,10 +140,9 @@ export function loadPipelineConfig(isDesktop = false): PipelineConfig {
   } catch {
     // ignore storage errors
   }
-  const migrated = inferReturningUserConfig(isDesktop);
-  cachedConfig = migrated ?? createDefaultPipelineConfig(isDesktop);
+  cachedConfig = createDefaultPipelineConfig(isDesktop);
   cachedIsDesktop = isDesktop;
-  cachedFromStorage = Boolean(migrated);
+  cachedFromStorage = false;
   return cachedConfig;
 }
 

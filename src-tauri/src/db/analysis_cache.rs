@@ -85,7 +85,7 @@ impl CatalogDb {
     }
 
     /// Lightweight metadata-only scan for background pre-hasher (skips `assessment_json` blobs).
-    /// Checks for `;v3;` marker so legacy 0°-only and old `;v2;` rows automatically upgrade.
+    /// Returns true only when a valid `v3` fingerprint is cached.
     pub fn load_analysis_dhash_meta(&self) -> Result<HashMap<String, (i64, i64, bool)>, String> {
         let conn = self.lock_conn()?;
         let pattern = format!("%{}%", CACHE_DHASH_V3_MARKER);

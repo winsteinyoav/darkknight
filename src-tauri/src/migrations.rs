@@ -1,20 +1,6 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 
 /// Current SQLite catalog schema version tracked via `PRAGMA user_version`.
-/// - v1: Sprint 1-3 baseline (`photos`, `presets`, `snapshots`)
-/// - v2: Sprint 4+ Virtual Copies, Collections, and S4.5 composite/folder indexes
-/// - v3: Sprint 6 Keywords (`keywords`, `photo_keywords`) & Smart Collections (`smart_collections`)
-/// - v4: Sprint 8 Saved Export Presets (`export_presets` + 4 canonical built-in presets)
-/// - v5: Deepening Sprint D16 IPTC Metadata (`photos.iptc_json TEXT`)
-/// - v6: Deepening Sprint D18 Smart Photo Stacks (`photos.stack_id TEXT`, `photos.stack_order INTEGER NOT NULL DEFAULT 0` + index)
-/// - v7: Sprint v0.50.0 Soft-Delete for Global Undo (`photos.deleted_at TEXT`)
-/// - v8: Sprint v0.62.0 Persistent SQLite Analysis Cache (`photo_analysis_cache` for dHash & sensor quality)
-/// - v9: Sprint v0.63.0 Google Drive Vault settings (`cloud_settings`) & Google Photos publish state (`photo_publish_state`)
-/// - v10: Sprint v0.70.0 Pipeline Outbox (`pipeline_outbox`) & Unified Processed Photo Ledger (`processed_photo_ledger`)
 pub const CURRENT_SCHEMA_VERSION: i32 = 10;
 
 /// Reads the current `PRAGMA user_version` from the SQLite connection.
@@ -31,18 +17,6 @@ fn set_schema_version(conn: &Connection, version: i32) -> Result<(), String> {
                 version, e
             )
         })
-}
-
-fn table_exists(conn: &Connection, table: &str) -> Result<bool, String> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
-            params![table],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| format!("Failed to inspect sqlite_master for '{}': {}", table, e))?;
-    Ok(found.is_some())
 }
 
 const PHOTOS_TABLE_COLUMNS_DDL: &str = "
@@ -70,78 +44,7 @@ const PHOTOS_TABLE_COLUMNS_DDL: &str = "
     deleted_at TEXT
 ";
 
-fn photos_table_columns(conn: &Connection) -> Result<std::collections::HashSet<String>, String> {
-    let mut stmt = conn
-        .prepare("PRAGMA table_info(photos)")
-        .map_err(|e| format!("Failed to inspect photos table schema: {}", e))?;
-    let cols = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| format!("Failed to read photos table columns: {}", e))?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(cols)
-}
-
-fn ensure_photos_columns(conn: &Connection) -> Result<(), String> {
-    let existing = photos_table_columns(conn)?;
-    for (col, ddl) in [
-        ("iptc_json", "TEXT"),
-        ("stack_id", "TEXT"),
-        ("stack_order", "INTEGER NOT NULL DEFAULT 0"),
-        ("deleted_at", "TEXT"),
-    ] {
-        if !existing.contains(col) {
-            conn.execute_batch(&format!("ALTER TABLE photos ADD COLUMN {} {};", col, ddl))
-                .map_err(|e| format!("Failed to add {} column to photos table: {}", col, e))?;
-        }
-    }
-    Ok(())
-}
-
-/// Creates a pre-migration `.bak` copy of an existing non-empty SQLite database file
-/// (after checkpointing any pending WAL pages) before running schema upgrades.
-pub fn create_pre_migration_backup(
-    conn: &Connection,
-    db_path: &Path,
-    from_version: i32,
-) -> Result<Option<PathBuf>, String> {
-    let Ok(meta) = fs::metadata(db_path) else {
-        return Ok(None);
-    };
-    if !meta.is_file() || meta.len() == 0 {
-        return Ok(None);
-    }
-
-    // Best-effort flush of WAL pages into the primary catalog file before copying.
-    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-
-    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
-    let base_name = db_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("catalog.db");
-
-    let primary_candidate = parent.join(format!("{}.v{}.bak", base_name, from_version));
-    let backup_path = if primary_candidate.exists() {
-        let stamp = Utc::now().format("%Y%m%d%H%M%S");
-        parent.join(format!("{}.v{}.{}.bak", base_name, from_version, stamp))
-    } else {
-        primary_candidate
-    };
-
-    fs::copy(db_path, &backup_path).map_err(|e| {
-        format!(
-            "Failed to create pre-migration backup '{}' from '{}': {}",
-            backup_path.display(),
-            db_path.display(),
-            e
-        )
-    })?;
-
-    Ok(Some(backup_path))
-}
-
-fn create_full_v2_tables(conn: &Connection) -> Result<(), String> {
+fn create_tables(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS photos ({});",
         PHOTOS_TABLE_COLUMNS_DDL
@@ -282,10 +185,9 @@ fn ensure_auxiliary_tables(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("Failed to ensure auxiliary catalog tables: {}", e))
 }
 
-fn ensure_v2_indexes(conn: &Connection) -> Result<(), String> {
+fn ensure_indexes(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "
-        DROP INDEX IF EXISTS idx_photos_file_path;
         CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_master_file_path
             ON photos(file_path) WHERE is_virtual_copy = 0;
         CREATE INDEX IF NOT EXISTS idx_photos_parent_photo_id ON photos(parent_photo_id);
@@ -431,57 +333,9 @@ fn seed_builtin_export_presets(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn rebuild_photos_table_v2(conn: &Connection) -> Result<(), String> {
-    // Legacy Sprint 1-3 table detected (has inline UNIQUE on file_path and lacks virtual copy columns).
-    // Swap tables inside an IMMEDIATE transaction with foreign_keys paused so snapshots stay intact.
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")
-        .map_err(|e| format!("Failed to pause foreign_keys for v2 migration: {}", e))?;
-
-    let migration_res = conn.execute_batch(&format!(
-        "
-        BEGIN IMMEDIATE;
-        DROP INDEX IF EXISTS idx_photos_file_path;
-        CREATE TABLE photos_v2 ({});
-        INSERT INTO photos_v2 (
-            id, file_path, file_name, folder_path,
-            width, height, file_size, format,
-            captured_at, imported_at,
-            rating, flag, color_label,
-            exif_json, edits_json,
-            is_virtual_copy, parent_photo_id, copy_name
-        )
-        SELECT
-            id, file_path, file_name, folder_path,
-            width, height, file_size, format,
-            captured_at, imported_at,
-            rating, flag, color_label,
-            exif_json, edits_json,
-            0, NULL, NULL
-        FROM photos;
-        DROP TABLE photos;
-        ALTER TABLE photos_v2 RENAME TO photos;
-        COMMIT;
-        ",
-        PHOTOS_TABLE_COLUMNS_DDL
-    ));
-
-    if let Err(err) = migration_res {
-        let _ = conn.execute_batch("ROLLBACK;");
-        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
-        return Err(format!(
-            "Failed to migrate photos table to v2 schema: {}",
-            err
-        ));
-    }
-
-    conn.execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|e| format!("Failed to re-enable foreign_keys after v2 migration: {}", e))
-}
-
-/// Runs `PRAGMA user_version`-driven idempotent SQLite migrations.
-/// Automatically creates a pre-migration `.bak` backup file before upgrading any existing
-/// non-empty catalog database from an older schema version.
-pub fn run_migrations(conn: &Connection, db_path: &Path) -> Result<i32, String> {
+/// Initializes the SQLite catalog schema idempotently (`CREATE TABLE/INDEX IF NOT EXISTS`),
+/// seeds built-in smart collections & export presets, and stamps `PRAGMA user_version`.
+pub fn initialize_schema(conn: &Connection) -> Result<i32, String> {
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -492,30 +346,10 @@ pub fn run_migrations(conn: &Connection, db_path: &Path) -> Result<i32, String> 
     )
     .map_err(|e| format!("Failed to configure SQLite pragmas: {}", e))?;
 
-    let current_version = get_schema_version(conn)?;
-    let has_photos_table = table_exists(conn, "photos")?;
-    let already_current = current_version >= CURRENT_SCHEMA_VERSION && has_photos_table;
-
-    if has_photos_table {
-        if !already_current {
-            create_pre_migration_backup(conn, db_path, current_version)?;
-        }
-        ensure_auxiliary_tables(conn)?;
-        if !already_current && !photos_table_columns(conn)?.contains("is_virtual_copy") {
-            rebuild_photos_table_v2(conn)?;
-        }
-        ensure_photos_columns(conn)?;
-    } else {
-        create_full_v2_tables(conn)?;
-    }
-
-    ensure_v2_indexes(conn)?;
+    create_tables(conn)?;
+    ensure_indexes(conn)?;
     seed_builtin_smart_collections(conn)?;
     seed_builtin_export_presets(conn)?;
-    if already_current {
-        Ok(current_version)
-    } else {
-        set_schema_version(conn, CURRENT_SCHEMA_VERSION)?;
-        Ok(CURRENT_SCHEMA_VERSION)
-    }
+    set_schema_version(conn, CURRENT_SCHEMA_VERSION)?;
+    Ok(CURRENT_SCHEMA_VERSION)
 }

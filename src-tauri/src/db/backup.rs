@@ -58,23 +58,12 @@ fn validate_sqlite_backup_file(path: &Path) -> Result<usize, String> {
         if has_photos < 1 {
             return Err("SQLite backup does not contain a 'photos' table".to_string());
         }
-        let has_deleted_at: bool = conn
-            .prepare("PRAGMA table_info(photos)")
-            .and_then(|mut s| {
-                let names: Vec<String> = s
-                    .query_map([], |r| r.get::<_, String>(1))?
-                    .filter_map(Result::ok)
-                    .collect();
-                Ok(names.iter().any(|n| n == "deleted_at"))
-            })
-            .unwrap_or(false);
-        let count_sql = if has_deleted_at {
-            "SELECT COUNT(*) FROM photos WHERE deleted_at IS NULL"
-        } else {
-            "SELECT COUNT(*) FROM photos"
-        };
         let count: i64 = conn
-            .query_row(count_sql, [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM photos WHERE deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| format!("Failed to count photos in SQLite backup: {}", e))?;
         Ok(count.max(0) as usize)
     })();

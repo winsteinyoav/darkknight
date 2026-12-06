@@ -184,18 +184,6 @@ export function createBrowserBackendState(
       const parsed = parseStoredImportedMediaEntry(perPhoto.value);
       if (parsed) return parsed;
     }
-    // Lazy backward-compatible fallback for legacy bundled localStorage map
-    const legacy = safeReadJson<Record<string, unknown>>(
-      storage,
-      STORAGE_IMPORTED_MEDIA_KEY,
-      (v): v is Record<string, unknown> =>
-        typeof v === "object" && v !== null && !Array.isArray(v),
-      {},
-      { quarantineOnCorrupt: false }
-    );
-    if (legacy.found && photoId in legacy.value) {
-      return parseStoredImportedMediaEntry(legacy.value[photoId]);
-    }
     return null;
   };
 

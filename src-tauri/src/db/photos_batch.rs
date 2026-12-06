@@ -15,21 +15,18 @@ use crate::models::{
 };
 
 fn shift_exif_json_datetime(exif_json: &str, offset_seconds: i64) -> Option<String> {
-    if !exif_json.contains("dateTimeOriginal") && !exif_json.contains("date_time_original") {
+    if !exif_json.contains("dateTimeOriginal") {
         return None;
     }
     let mut val: serde_json::Value = serde_json::from_str(exif_json).ok()?;
     let obj = val.as_object_mut()?;
-    let mut changed = false;
-    for key in ["dateTimeOriginal", "date_time_original"] {
-        if let Some(raw) = obj.get(key).and_then(|v| v.as_str()) {
-            if let Some(shifted) = shift_timestamp_by_seconds(raw, offset_seconds) {
-                obj.insert(key.to_string(), serde_json::Value::String(shifted));
-                changed = true;
-            }
-        }
-    }
-    changed.then(|| serde_json::to_string(&val).ok()).flatten()
+    let raw = obj.get("dateTimeOriginal").and_then(|v| v.as_str())?;
+    let shifted = shift_timestamp_by_seconds(raw, offset_seconds)?;
+    obj.insert(
+        "dateTimeOriginal".to_string(),
+        serde_json::Value::String(shifted),
+    );
+    serde_json::to_string(&val).ok()
 }
 
 fn read_back_photos_in_tx(conn: &Connection, ids: &[String]) -> Result<Vec<PhotoRecord>, String> {
