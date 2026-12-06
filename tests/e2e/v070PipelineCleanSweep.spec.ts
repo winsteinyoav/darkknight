@@ -1,6 +1,5 @@
 import { deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
-import { emulateInstalledPwa } from "./helpers/darkroomFixture";
 
 function makePngBuffer(width: number, height: number, pixelFn: (x: number, y: number) => [number, number, number]): Buffer {
   const crcTable = new Uint32Array(256);
@@ -61,15 +60,11 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
   test("Desktop 1280x800: Mandatory 2-step Gate -> Sample Sandbox -> Swipe Approve/Undo -> Outbox -> Edit Done -> Real Pipeline", async ({
     page,
   }) => {
-    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // 1. Installed PWA user sees Step 1 Role Welcome Gate first, then chooses Photographer Workflow
+    // 1. Fresh user goes straight to the unified 3-stage Photographer Setup Gate
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
-    await expect(page.getByTestId("role-welcome-gate")).toBeVisible();
-    await expect(page.getByTestId("pwa-install-gate")).toHaveCount(0);
-    await page.getByTestId("mode-card-pipeline").click();
     await expect(page.getByTestId("pipeline-stage-sources")).toBeVisible();
     await expect(page.getByTestId("pipeline-stage-polish")).toBeVisible();
     await expect(page.getByTestId("pipeline-stage-destination")).toBeVisible();
@@ -132,7 +127,6 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     await expect(page.getByTestId("btn-reset-pipeline-memory")).toBeVisible();
     await page.getByTestId("btn-exit-sandbox").click();
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
-    await page.getByTestId("mode-card-pipeline").click();
 
     await page.getByTestId("btn-gate-next-polish").click();
     await expect(page.getByTestId("pipeline-panel-polish")).toBeVisible();
@@ -149,13 +143,11 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
   test("iPhone SE 375x667: Complete 2-step Gate -> Pull Photos -> High Photo Viewport Share -> Swipe Right/Left -> Outbox & Zero Overflow", async ({
     page,
   }) => {
-    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
 
-    // Complete 2-step Gate (Choose Photographer -> Device Photos -> Auto-Polish -> Save to Device)
+    // Complete unified 3-stage Gate (Device Photos -> Auto-Polish -> Save to Device)
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
-    await page.getByTestId("mode-card-pipeline").click();
     await page.getByTestId("btn-gate-next-polish").click();
     await expect(page.getByTestId("pipeline-panel-polish")).toBeVisible();
     await page.getByTestId("pipeline-stage-destination").click();
@@ -221,11 +213,9 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
   test("Burst Left/Right navigation steps through every similar shot inside a burst without skipping", async ({
     page,
   }) => {
-    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
 
-    await page.getByTestId("mode-card-pipeline").click();
     await page.getByTestId("pipeline-stage-destination").click();
     await page.getByTestId("pipeline-dest-mobile_share").click();
     await page.getByTestId("btn-gate-start-pipeline").click();

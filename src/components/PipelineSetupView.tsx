@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, Loader2, RefreshCw } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import type {
-  AppWorkflowMode,
   PipelineConfig,
   PipelineDestinationConfig,
   PipelineDestinationKind,
@@ -9,13 +8,6 @@ import type {
   PipelineSourceKind,
   RejectedSourceAction,
 } from "../types/pipeline";
-import { BrandLogo } from "./BrandLogo";
-import {
-  CleanupSetupBody,
-  PwaInstallGate,
-  RoleModeSwitcher,
-  RoleWelcomeGate,
-} from "./CleanupSetupPanel";
 import { clearCleanupTrashQueue, unstageFromCleanupTrash } from "../services/cleanupTrashStore";
 import { useCatalog, useMediaCache, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
@@ -40,7 +32,6 @@ import {
   evaluatePipelineHealth,
   exitSampleSandbox,
   getRejectedSourceAction,
-  getWorkflowMode,
   hasAutoSyncPipelineSource,
   savePipelineConfig,
   usePipelineConfig,
@@ -91,25 +82,18 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const { authStatus, cloudSettings, openPublishModal } = useCloudPublish();
   const { config, isSandbox } = usePipelineConfig(isDesktop);
   const webAuth = useGoogleWebAuth();
-  const { installMode, isInstalled, isIos } = usePwaInstall();
+  const { installMode } = usePwaInstall();
 
-  const persistedMode = getWorkflowMode(config);
-  const [draftMode, setDraftMode] = useState<AppWorkflowMode>(() => persistedMode);
-  const [gateStep, setGateStep] = useState<"role" | "configure">(() =>
-    isGate ? "role" : "configure"
-  );
   const [rejectedSourceAction, setRejectedSourceAction] = useState<RejectedSourceAction>(() =>
     getRejectedSourceAction(config)
   );
   const [activeStage, setActiveStage] = useState<PipelineStageId>("sources");
 
-  // Keep draftMode synced if switched externally (e.g. via Command Palette while already on Setup tab)
   useEffect(() => {
     if (!isGate) {
-      setDraftMode(persistedMode);
       setRejectedSourceAction(getRejectedSourceAction(config));
     }
-  }, [isGate, persistedMode, config.rejectedSourceAction]);
+  }, [isGate, config.rejectedSourceAction]);
   const [draftSources, setDraftSources] = useState<PipelineSourceConfig[]>(() =>
     config.sources.length > 0
       ? config.sources
@@ -189,21 +173,15 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       d: PipelineDestinationConfig,
       a: boolean,
       f: string,
-      modeOverride?: AppWorkflowMode,
       rejectActionOverride?: RejectedSourceAction
     ): PipelineConfig => {
-      const m = modeOverride ?? draftMode;
       const base = buildPipelineConfigFromDraft(isDesktop, s, d, a, f);
       return {
         ...base,
-        workflowMode: m,
-        rejectedSourceAction:
-          m === "cleanup" ? "delete" : (rejectActionOverride ?? rejectedSourceAction),
-        destination: m === "cleanup" ? null : base.destination,
-        autoEnhanceOnIngest: m === "cleanup" ? false : base.autoEnhanceOnIngest,
+        rejectedSourceAction: rejectActionOverride ?? rejectedSourceAction,
       };
     },
-    [draftMode, isDesktop, rejectedSourceAction]
+    [isDesktop, rejectedSourceAction]
   );
 
   // Instant auto-save on live Pipeline tab (never locks user back onto Gate if 0 sources momentarily unchecked)
@@ -213,13 +191,12 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       dest: PipelineDestinationConfig,
       autoEnhance: boolean,
       folder: string,
-      modeOverride?: AppWorkflowMode,
       rejectActionOverride?: RejectedSourceAction
     ) => {
       if (isGate || isSandbox) return;
       if (!sources.some((s) => s.enabled)) return;
       savePipelineConfig(
-        buildConfig(sources, dest, autoEnhance, folder, modeOverride, rejectActionOverride)
+        buildConfig(sources, dest, autoEnhance, folder, rejectActionOverride)
       );
       flashSaved();
     },
@@ -233,69 +210,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       }
     });
   }, []);
-
-  const ensureCleanupSources = useCallback(
-    (sources: PipelineSourceConfig[]): PipelineSourceConfig[] => {
-      const primaryKind: PipelineSourceKind = isDesktop ? "local_folder" : "device_picker";
-      const existing = sources.find((s) => s.kind === primaryKind);
-      return [
-        existing
-          ? { ...existing, enabled: true }
-          : defaultSourceForKind(primaryKind, isDesktop),
-      ];
-    },
-    [isDesktop]
-  );
-
-  const handleChooseGateRole = (chosenMode: AppWorkflowMode) => {
-    if (draftMode === "cleanup" && chosenMode === "pipeline") {
-      clearCleanupTrashQueue();
-    }
-    setDraftMode(chosenMode);
-    if (chosenMode === "cleanup") {
-      setDraftSources((prev) => ensureCleanupSources(prev));
-    } else {
-      setActiveStage("sources");
-      setDraftSources((prev) =>
-        prev.some((s) => s.enabled)
-          ? prev
-          : [defaultSourceForKind(isDesktop ? "google_drive" : "device_picker", isDesktop)]
-      );
-    }
-    setGateStep("configure");
-  };
-
-  const handleSelectWorkflowMode = (nextMode: AppWorkflowMode) => {
-    if (nextMode === draftMode) return;
-    if (draftMode === "cleanup" && nextMode === "pipeline") {
-      clearCleanupTrashQueue();
-    }
-    setDraftMode(nextMode);
-    let nextSources = draftSources;
-    if (nextMode === "cleanup") {
-      nextSources = ensureCleanupSources(draftSources);
-      setDraftSources(nextSources);
-    } else if (!draftSources.some((s) => s.enabled)) {
-      nextSources = [defaultSourceForKind(isDesktop ? "google_drive" : "device_picker", isDesktop)];
-      setDraftSources(nextSources);
-    }
-    if (!isGate && !isSandbox) {
-      autoSaveLive(
-        nextSources,
-        draftDest,
-        nextMode === "cleanup" ? false : autoEnhanceOnIngest,
-        driveFolderName,
-        nextMode
-      );
-      showToast(
-        nextMode === "cleanup" ? "Gallery Cleanup Mode" : "Photo Pipeline Mode",
-        nextMode === "cleanup"
-          ? "Swipe left to trash clutter, swipe right to keep."
-          : "Full photographer Auto-Polish & Output delivery restored.",
-        "info"
-      );
-    }
-  };
 
   const persistWebProxy = useCallback(
     (rawUrl: string): boolean => {
@@ -361,7 +275,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       draftDest,
       autoEnhanceOnIngest,
       driveFolderName,
-      draftMode,
       nextAction
     );
   };
@@ -460,14 +373,8 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
 
   const persistWebCredentialsIfNeeded = (): boolean => {
     if (isDesktop) return true;
-    if (draftMode === "pipeline") {
-      setGoogleWebClientId(googleClientId);
-      return persistWebProxy(cfProxyInput);
-    }
-    if (googleClientId.trim()) {
-      setGoogleWebClientId(googleClientId);
-    }
-    return true;
+    setGoogleWebClientId(googleClientId);
+    return persistWebProxy(cfProxyInput);
   };
 
   const executeSyncForSources = async (sources: PipelineSourceConfig[]) => {
@@ -475,7 +382,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     try {
       if (isSandbox) await clearDemoPhotosIfPureDemo();
       const activeCfg = savePipelineConfig(
-        buildConfig(sources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
+        buildConfig(sources, draftDest, autoEnhanceOnIngest, driveFolderName)
       );
       const res = await syncPipelineSources({
         config: activeCfg, isDesktop, backend, existingPhotos: allPhotos,
@@ -509,15 +416,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       await clearDemoPhotosIfPureDemo();
       setActiveModule("inbox");
       const finalCfg = savePipelineConfig(
-        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
+        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
       );
-      showToast(
-        draftMode === "cleanup" ? "Cleanup mode ready" : "Pipeline active",
-        draftMode === "cleanup"
-          ? "Swipe Left to Trash · Swipe Right to Keep"
-          : `${sourcesSummary} → ${destSummary}`,
-        "success"
-      );
+      showToast("Pipeline active", `${sourcesSummary} → ${destSummary}`, "success");
       if (hasAutoSyncPipelineSource(finalCfg.sources, isDesktop)) {
         void syncPipelineSources({
           config: finalCfg, isDesktop, backend, existingPhotos: allPhotos,
@@ -550,7 +451,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     // Synchronous user-gesture fast path for mobile/web device picker (preserves iOS Safari activation!)
     if (!isDesktop && !hasAuto && enabledKinds.has("device_picker")) {
       savePipelineConfig(
-        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
+        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
       );
       onTriggerDevicePicker?.();
       return;
@@ -576,14 +477,12 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     locksRef.current.gate = true;
     setGateBusy(true);
     try {
-      enterSampleSandbox(draftMode);
+      enterSampleSandbox();
       await loadDemoGallery();
       setActiveModule("inbox");
       showToast(
-        draftMode === "cleanup" ? "Sample Cleanup active" : "Sample Pipeline active",
-        draftMode === "cleanup"
-          ? "Swipe left to stage Trash — no real files are touched"
-          : "Swipe right to approve — no real uploads happen",
+        "Sample Pipeline active",
+        "Swipe right to approve — no real uploads happen",
         "info"
       );
     } finally {
@@ -611,8 +510,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     !cfProxyError && Boolean(normalizeCloudflareProxyUrl(cfProxyInput));
   const { sourcesReady, destinationReady: destReady } = evaluatePipelineHealth({
     sources: draftSources,
-    destination: draftMode === "cleanup" ? null : draftDest,
-    workflowMode: draftMode,
+    destination: draftDest,
     isDesktop,
     googleConnected,
     vaultFolderFallback: cloudSettings?.vaultFolder,
@@ -623,146 +521,23 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     isSandbox: false,
   });
 
-  const localCleanupPath =
-    draftSources.find((s) => s.kind === "local_folder")?.localPath ?? null;
-  const requiresPwaInstall = isGate && !isDesktop && !isInstalled;
-
   return (
     <section
       className={`pipeline-view ${isGate ? "is-gate" : "is-live"}`}
       data-testid={isGate ? "pipeline-setup-gate" : "pipeline-view"}
     >
       <div className="pipeline-container">
-        {requiresPwaInstall ? (
-          <PwaInstallGate
-            installMode={installMode}
-            isIos={isIos}
-            onInstallApp={handleInstallWebApp}
-          />
-        ) : isGate && gateStep === "role" ? (
-          <RoleWelcomeGate
-            gateBusy={gateBusy}
-            onChooseRole={handleChooseGateRole}
-            onTrySample={() => void handlePreviewSample()}
-          />
-        ) : (
-            <>
-              {isGate && (
-                <div className="gate-step-backbar">
-                  <button
-                    type="button"
-                    className="gate-back-role-btn"
-                    data-testid="btn-gate-change-role"
-                    onClick={() => setGateStep("role")}
-                  >
-                    <ArrowLeft size={14} />
-                    <span>Change mode</span>
-                  </button>
-                  <span className="gate-step-indicator">Step 2 of 2</span>
-                </div>
-              )}
-
-              {draftMode === "cleanup" ? (
-                <>
-                  <header className={`pipeline-live-header ${isGate ? "pipeline-gate-unified" : ""}`}>
-                    {isSandbox && !isGate && (
-                      <div className="pipeline-sandbox-banner">
-                        <span>Sample cleanup preview · No real files touched</span>
-                        <button
-                          type="button"
-                          className="dk-btn dk-btn-secondary"
-                          data-testid="btn-exit-sandbox"
-                          onClick={() => exitSampleSandbox()}
-                        >
-                          Configure Real Folder
-                        </button>
-                      </div>
-                    )}
-                    <div className="pipeline-command-bar">
-                      <div className="pipeline-command-left">
-                        {isGate && (
-                          <div className="pipeline-brand-mark">
-                            <BrandLogo size={20} />
-                            <span>DarkKnight</span>
-                          </div>
-                        )}
-                        <h1>{isGate ? "Photo Deleter Setup" : "Cleanup Settings"}</h1>
-                        {!isGate && (
-                          <span
-                            className={`pipeline-state-pill ${
-                              justSaved ? "is-saved" : sourcesReady ? "is-active" : "is-warn"
-                            }`}
-                            data-testid="pipeline-state-pill"
-                          >
-                            {justSaved ? (
-                              <>
-                                <Check size={11} />
-                                <span>Saved</span>
-                              </>
-                            ) : sourcesReady ? (
-                              <>
-                                <Check
-                                  size={11}
-                                  strokeWidth={2.75}
-                                  className="state-check"
-                                  aria-hidden="true"
-                                />
-                                <span>Active</span>
-                              </>
-                            ) : (
-                              <>
-                                <span className="state-dot" aria-hidden="true" />
-                                <span>Needs setup</span>
-                              </>
-                            )}
-                          </span>
-                        )}
-                      </div>
-                      {!isGate && (
-                        <button
-                          type="button"
-                          className="dk-btn dk-btn-primary pipeline-sync-btn"
-                          data-testid="btn-pipeline-sync-now"
-                          disabled={syncing || enabledSources.length === 0}
-                          onClick={() => void handleSyncNow()}
-                        >
-                          {syncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-                          <span>{syncing ? "Scanning…" : "Load Photos"}</span>
-                        </button>
-                      )}
-                    </div>
-                    {!isGate && (
-                      <RoleModeSwitcher mode={draftMode} onSelectMode={handleSelectWorkflowMode} />
-                    )}
-                  </header>
-
-                  <CleanupSetupBody
-                    isDesktop={isDesktop}
-                    localFolderPath={localCleanupPath}
-                    burstSensitivity={burstSensitivity}
-                    onPickLocalFolder={() => void handlePickDesktopFolder("source_local")}
-                    onChangeBurstSensitivity={(sens) => {
-                      setBurstSensitivity(sens);
-                      flashSaved();
-                    }}
-                  />
-                </>
-              ) : (
-                <>
-                  {!isGate && (
-                    <RoleModeSwitcher mode={draftMode} onSelectMode={handleSelectWorkflowMode} />
-                  )}
-                  <PipelineStageHeader
-                    isGate={isGate}
-                    isSandbox={isSandbox}
-                    activeStage={activeStage}
-                    sourcesSummary={sourcesSummary}
-                    polishSummary={polishSummary}
-                    destSummary={destSummary}
-                    sourcesReady={sourcesReady}
-                    destReady={destReady}
-                    hasEnabledSources={enabledSources.length > 0}
-                    justSaved={justSaved}
+        <PipelineStageHeader
+          isGate={isGate}
+          isSandbox={isSandbox}
+          activeStage={activeStage}
+          sourcesSummary={sourcesSummary}
+          polishSummary={polishSummary}
+          destSummary={destSummary}
+          sourcesReady={sourcesReady}
+          destReady={destReady}
+          hasEnabledSources={enabledSources.length > 0}
+          justSaved={justSaved}
                     syncing={syncing}
                     syncStatus={syncStatus}
                     onSelectStage={setActiveStage}
@@ -875,8 +650,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                       onSignOut={signOutGoogleWeb}
                     />
                   )}
-                </>
-              )}
 
               {!isGate && (
                 <PipelineMaintenanceDrawer
@@ -919,64 +692,49 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
               {isGate && (
                 <footer className="pipeline-footer">
                   <div className="pipeline-gate-actions">
-                    {draftMode === "cleanup" ? (
+                    {activeStage !== "sources" && (
+                      <button
+                        type="button"
+                        className="dk-btn dk-btn-secondary"
+                        onClick={() =>
+                          setActiveStage(activeStage === "destination" ? "polish" : "sources")
+                        }
+                      >
+                        ← Back
+                      </button>
+                    )}
+                    {activeStage === "sources" ? (
                       <button
                         type="button"
                         className="dk-btn dk-btn-primary pipeline-hero-cta"
-                        data-testid="btn-gate-start-cleanup"
-                        disabled={gateBusy || enabledSources.length === 0}
-                        onClick={() => void handleStartPipeline()}
+                        data-testid="btn-gate-next-polish"
+                        disabled={enabledSources.length === 0}
+                        onClick={() => setActiveStage("polish")}
                       >
-                        <span>{gateBusy ? "Starting…" : "Start Cleaning"}</span>
+                        <span>Next: Auto-Polish</span>
+                        <ArrowRight size={15} />
+                      </button>
+                    ) : activeStage === "polish" ? (
+                      <button
+                        type="button"
+                        className="dk-btn dk-btn-primary pipeline-hero-cta"
+                        data-testid="btn-gate-next-dest"
+                        onClick={() => setActiveStage("destination")}
+                      >
+                        <span>Next: Output</span>
                         <ArrowRight size={15} />
                       </button>
                     ) : (
-                      <>
-                        {activeStage !== "sources" && (
-                          <button
-                            type="button"
-                            className="dk-btn dk-btn-secondary"
-                            onClick={() =>
-                              setActiveStage(activeStage === "destination" ? "polish" : "sources")
-                            }
-                          >
-                            ← Back
-                          </button>
-                        )}
-                        {activeStage === "sources" ? (
-                          <button
-                            type="button"
-                            className="dk-btn dk-btn-primary pipeline-hero-cta"
-                            data-testid="btn-gate-next-polish"
-                            disabled={enabledSources.length === 0}
-                            onClick={() => setActiveStage("polish")}
-                          >
-                            <span>Next: Auto-Polish</span>
-                            <ArrowRight size={15} />
-                          </button>
-                        ) : activeStage === "polish" ? (
-                          <button
-                            type="button"
-                            className="dk-btn dk-btn-primary pipeline-hero-cta"
-                            data-testid="btn-gate-next-dest"
-                            onClick={() => setActiveStage("destination")}
-                          >
-                            <span>Next: Output</span>
-                            <ArrowRight size={15} />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="dk-btn dk-btn-primary pipeline-hero-cta"
-                            data-testid="btn-gate-start-pipeline"
-                            disabled={gateBusy}
-                            onClick={() => void handleStartPipeline()}
-                          >
-                            <span>{gateBusy ? "Starting…" : "Start Pipeline"}</span>
-                            <ArrowRight size={15} />
-                          </button>
-                        )}
-                      </>
+                      <button
+                        type="button"
+                        className="dk-btn dk-btn-primary pipeline-hero-cta"
+                        data-testid="btn-gate-start-pipeline"
+                        disabled={gateBusy}
+                        onClick={() => void handleStartPipeline()}
+                      >
+                        <span>{gateBusy ? "Starting…" : "Start Pipeline"}</span>
+                        <ArrowRight size={15} />
+                      </button>
                     )}
                   </div>
                   <button
@@ -986,15 +744,11 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                     disabled={gateBusy}
                     onClick={() => void handlePreviewSample()}
                   >
-                    {draftMode === "cleanup"
-                      ? "Try with sample photos"
-                      : "Preview with sample photos"}
+                    Preview with sample photos
                   </button>
                 </footer>
               )}
-            </>
-          )}
-        </div>
-      </section>
+      </div>
+    </section>
   );
 };

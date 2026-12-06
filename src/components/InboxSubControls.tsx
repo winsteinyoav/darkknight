@@ -196,7 +196,6 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
 export interface InboxActionDockProps {
   activeFlag: string;
   isBurstItem: boolean;
-  isCleanupMode?: boolean;
   isDeleteAction?: boolean;
   compareMode: boolean;
   isAutoEnhanced: boolean;
@@ -212,8 +211,7 @@ export interface InboxActionDockProps {
 export const InboxActionDock: React.FC<InboxActionDockProps> = ({
   activeFlag,
   isBurstItem,
-  isCleanupMode = false,
-  isDeleteAction = isCleanupMode,
+  isDeleteAction = false,
   compareMode,
   isAutoEnhanced,
   lookOpen,
@@ -228,7 +226,7 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
     className="inbox-action-dock is-clean-swipe-dock"
     data-testid="inbox-action-dock"
     role="toolbar"
-    aria-label={isCleanupMode ? "Cleanup Actions" : "Triage Actions"}
+    aria-label="Triage Actions"
   >
     <button
       type="button"
@@ -240,9 +238,7 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       onClick={onDiscard}
       title={
         isDeleteAction
-          ? isCleanupMode
-            ? "Delete — stage for Recycle Bin / Drive Trash (X / Delete)"
-            : "Delete source — stage RAW/source for Recycle Bin / Drive Trash; kept photos keep RAW + final (X / Delete)"
+          ? "Delete source — stage RAW/source for Recycle Bin / Drive Trash; kept photos keep RAW + final (X / Delete)"
           : "Skip — remembered forever, never deletes original (X / N)"
       }
     >
@@ -264,34 +260,30 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       </button>
     )}
 
-    {!isCleanupMode && (
-      <button
-        type="button"
-        className={`inbox-dock-btn ${lookOpen || isAutoEnhanced ? "is-active" : ""}`}
-        data-testid="btn-inbox-look-toggle"
-        disabled={busy}
-        aria-expanded={lookOpen}
-        onClick={onToggleLook}
-        title="Quick Auto Look & Horizon Level (A / H)"
-      >
-        <Sparkles size={16} />
-        <span>Look</span>
-      </button>
-    )}
+    <button
+      type="button"
+      className={`inbox-dock-btn ${lookOpen || isAutoEnhanced ? "is-active" : ""}`}
+      data-testid="btn-inbox-look-toggle"
+      disabled={busy}
+      aria-expanded={lookOpen}
+      onClick={onToggleLook}
+      title="Quick Auto Look & Horizon Level (A / H)"
+    >
+      <Sparkles size={16} />
+      <span>Look</span>
+    </button>
 
-    {!isCleanupMode && (
-      <button
-        type="button"
-        className="inbox-dock-btn"
-        data-testid="btn-inbox-edit"
-        disabled={busy}
-        onClick={onOpenEdit}
-        title="Fine-tune in full DarkKnight editor (E / D)"
-      >
-        <SlidersHorizontal size={16} />
-        <span>Edit</span>
-      </button>
-    )}
+    <button
+      type="button"
+      className="inbox-dock-btn"
+      data-testid="btn-inbox-edit"
+      disabled={busy}
+      onClick={onOpenEdit}
+      title="Fine-tune in full DarkKnight editor (E / D)"
+    >
+      <SlidersHorizontal size={16} />
+      <span>Edit</span>
+    </button>
 
     <button
       type="button"
@@ -299,11 +291,7 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       data-testid="btn-inbox-keep"
       disabled={busy}
       onClick={onKeep}
-      title={
-        isCleanupMode
-          ? "Keep photo untouched & stage similar retakes for Trash (Space / P / Y)"
-          : "Keep → send to Output & skip similar burst shots (Space / P / Y)"
-      }
+      title="Keep → send to Output & skip similar burst shots (Space / P / Y)"
     >
       <Check size={18} />
       <span>Keep</span>
@@ -312,22 +300,18 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
 );
 
 export const InboxEmptyDeck: React.FC<{
-  isCleanupMode?: boolean;
   onPullPhotos: () => void;
   onOpenPipeline: () => void;
-}> = ({ isCleanupMode = false, onPullPhotos, onOpenPipeline }) => {
+}> = ({ onPullPhotos, onOpenPipeline }) => {
   const mountedAtRef = React.useRef(Date.now());
   return (
     <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
       <div className="empty-card inbox-empty-card">
         <BrandLogo size={56} framed className="empty-brand-logo" />
-        <h2 className="empty-title">
-          {isCleanupMode ? "Ready to clean your gallery" : "Ready for new photos"}
-        </h2>
+        <h2 className="empty-title">Ready for new photos</h2>
         <p className="empty-subtitle">
-          {isCleanupMode
-            ? "Load photos from your gallery — swipe Left to stage junk for Trash, swipe Right to keep."
-            : "Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Output."}
+          Pull photos from your configured source. Every shot auto-enhances in the background —
+          swipe Right to approve straight into your Output.
         </p>
         <div className="inbox-empty-actions">
           <button
@@ -340,7 +324,7 @@ export const InboxEmptyDeck: React.FC<{
             }}
           >
             <FolderPlus size={16} />
-            <span>{isCleanupMode ? "Load Photos" : "Pull Photos"}</span>
+            <span>Pull Photos</span>
           </button>
           <button
             type="button"
@@ -351,7 +335,7 @@ export const InboxEmptyDeck: React.FC<{
             }}
           >
             <RefreshCw size={15} />
-            <span>{isCleanupMode ? "Cleanup Settings" : "Pipeline Settings"}</span>
+            <span>Pipeline Settings</span>
           </button>
         </div>
       </div>
@@ -360,7 +344,6 @@ export const InboxEmptyDeck: React.FC<{
 };
 
 export const InboxAllCaughtUp: React.FC<{
-  isCleanupMode?: boolean;
   isDeleteAction?: boolean;
   keptPhotos: number;
   discardedPhotos: number;
@@ -372,8 +355,7 @@ export const InboxAllCaughtUp: React.FC<{
   onPullMore: () => void;
   onBrowseReviewed: () => void;
 }> = ({
-  isCleanupMode = false,
-  isDeleteAction = isCleanupMode,
+  isDeleteAction = false,
   keptPhotos,
   discardedPhotos,
   stagedTrashCount = 0,
@@ -388,22 +370,16 @@ export const InboxAllCaughtUp: React.FC<{
     <CheckCircle2 size={32} className="outbox-empty-icon" />
     <h3>All caught up!</h3>
     <p className="empty-subtitle">
-      {isCleanupMode
-        ? `${keptPhotos} kept · ${stagedTrashCount} to delete (${stagedTrashSizeLabel} ready to free).`
-        : isDeleteAction
-          ? `${keptPhotos} kept (RAW + final) · ${stagedTrashCount} to delete (${stagedTrashSizeLabel} ready to free).`
-          : `${keptPhotos} approved · ${discardedPhotos} skipped (originals stay untouched).`}
+      {isDeleteAction
+        ? `${keptPhotos} kept (RAW + final) · ${stagedTrashCount} to delete (${stagedTrashSizeLabel} ready to free).`
+        : `${keptPhotos} approved · ${discardedPhotos} skipped (originals stay untouched).`}
     </p>
     <div className="inbox-empty-actions">
       <button type="button" data-testid="btn-inbox-go-picks" className="dk-btn dk-btn-primary" onClick={onOpenOutbox}>
-        {isCleanupMode
-          ? stagedTrashCount > 0
-            ? `Review Trash (${stagedTrashCount} · ${stagedTrashSizeLabel})`
-            : "Open Trash Queue"
-          : `Open Output ${pendingOutboxCount > 0 ? `(${pendingOutboxCount})` : ""}`}
+        {`Open Output ${pendingOutboxCount > 0 ? `(${pendingOutboxCount})` : ""}`}
       </button>
       <button type="button" className="dk-btn dk-btn-secondary" onClick={onPullMore}>
-        {isCleanupMode ? "Load More Photos" : "Pull More Photos"}
+        Pull More Photos
       </button>
       {totalItems > 0 && (
         <button type="button" className="pipeline-sandbox-link" onClick={onBrowseReviewed}>

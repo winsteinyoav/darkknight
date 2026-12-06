@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, FolderPlus, HelpCircle, Search, Trash2 } from "lucide-react";
+import { FolderPlus, HelpCircle, Search } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
 
 export interface CommandPaletteAction {
@@ -17,10 +17,8 @@ export interface CommandPaletteAction {
 export interface CommandPaletteModalProps {
   isOpen: boolean;
   isDesktop: boolean;
-  isCleanupMode?: boolean;
   onClose: () => void;
   onImport: () => void;
-  onSwitchWorkflowMode?: () => void;
   canInstallApp?: boolean;
   installMode?: "hidden" | "native" | "ios";
   onInstallApp?: () => void;
@@ -30,10 +28,8 @@ export interface CommandPaletteModalProps {
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   isDesktop,
-  isCleanupMode = false,
   onClose,
   onImport,
-  onSwitchWorkflowMode,
   canInstallApp = false,
   installMode = "hidden",
   onInstallApp,
@@ -84,21 +80,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <FolderPlus size={14} />,
         run: onImport,
       },
-      ...(onSwitchWorkflowMode
-        ? [
-            {
-              id: "switch-workflow-mode",
-              testId: "cmd-switch-workflow-mode",
-              label: isCleanupMode ? "Switch to Photo Pipeline Mode" : "Switch to Gallery Cleanup Mode",
-              subtitle: isCleanupMode
-                ? "Photographer workflow · Auto-Polish, RAW, & Output delivery"
-                : "Everyday mode · Swipe left to trash clutter & free storage",
-              keywords: "mode switch cleanup trash delete gallery photographer pipeline",
-              icon: isCleanupMode ? <Camera size={14} /> : <Trash2 size={14} />,
-              run: onSwitchWorkflowMode,
-            },
-          ]
-        : []),
       {
         id: "shortcuts",
         testId: "btn-shortcuts-help",
@@ -110,7 +91,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: onOpenShortcuts,
       },
     ],
-    [isDesktop, isCleanupMode, canInstallApp, installMode, onInstallApp, onImport, onSwitchWorkflowMode, onOpenShortcuts]
+    [isDesktop, canInstallApp, installMode, onInstallApp, onImport, onOpenShortcuts]
   );
 
   const filtered = useMemo(() => {

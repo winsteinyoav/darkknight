@@ -15,12 +15,8 @@ import { useCloudflareProxyUrl } from "../services/cloudflareBridge";
 import { useGoogleWebAuth } from "../services/googleWebAuth";
 import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
 import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
-import { clearCleanupTrashQueue, useCleanupTrashIds } from "../services/cleanupTrashStore";
 import {
-  buildSwitchedWorkflowModeConfig,
-  enterSampleSandbox,
   evaluatePipelineHealth,
-  getWorkflowMode,
   hasAutoSyncPipelineSource,
   savePipelineConfig,
   usePipelineConfig,
@@ -52,15 +48,12 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
   const webAuth = useGoogleWebAuth();
   const cfProxyUrl = useCloudflareProxyUrl();
-  const workflowMode = getWorkflowMode(config);
-  const isCleanupMode = workflowMode === "cleanup";
   const googleConnected = Boolean(isDesktop ? authStatus?.connected : webAuth.connected);
   const pipelineHealth = useMemo(
     () =>
       evaluatePipelineHealth({
         sources: config.sources,
         destination: config.destination,
-        workflowMode,
         isDesktop,
         googleConnected,
         vaultFolderFallback: cloudSettings?.vaultFolder,
@@ -72,7 +65,6 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       config.sources,
       config.destination,
       config.setupCompleted,
-      workflowMode,
       isDesktop,
       googleConnected,
       cloudSettings?.vaultFolder,
@@ -80,7 +72,6 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       isSandbox,
     ]
   );
-  const cleanupTrashIds = useCleanupTrashIds();
   const outbox = useOutbox();
   const { installMode } = usePwaInstall();
 
@@ -90,16 +81,14 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const syncState = useSyncStatus();
   const syncing = syncState.syncing;
 
-  const { pendingReviewCount, outboxCount, cleanupTrashCount } = useMemo(() => {
+  const { pendingReviewCount, outboxCount } = useMemo(() => {
     let pending = 0;
     let unenqueued = 0;
-    let trashCount = 0;
     const liveIds = new Set<string>();
     for (const p of allPhotos) {
       liveIds.add(p.id);
       if (p.flag === "none") pending += 1;
       if (p.flag === "pick" && !outbox.byPhotoId.has(p.id)) unenqueued += 1;
-      if (cleanupTrashIds.has(p.id)) trashCount += 1;
     }
     let livePending = 0;
     for (const it of outbox.items) {
@@ -108,9 +97,8 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
     return {
       pendingReviewCount: pending,
       outboxCount: livePending + unenqueued,
-      cleanupTrashCount: trashCount,
     };
-  }, [allPhotos, outbox.items, outbox.byPhotoId, cleanupTrashIds]);
+  }, [allPhotos, outbox.items, outbox.byPhotoId]);
 
   const canInstallApp = !isDesktop && installMode !== "hidden";
   const hasAutoSyncSource = isReady && hasAutoSyncPipelineSource(config.sources, isDesktop);
@@ -317,9 +305,9 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 data-testid="nav-inbox"
                 className={`module-tab ${activeModule === "inbox" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("inbox")}
-                title={isCleanupMode ? "Swipe to clean up photos (I)" : "Swipe Review (I)"}
+                title="Swipe Review (I)"
               >
-                <span>{isCleanupMode ? "Clean" : "Review"}</span>
+                <span>Review</span>
                 {pendingReviewCount > 0 && (
                   <span className="nav-pending-badge tabular-nums">{pendingReviewCount}</span>
                 )}
@@ -329,22 +317,12 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 data-testid="nav-library"
                 className={`module-tab ${activeModule === "library" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("library")}
-                title={
-                  isCleanupMode
-                    ? "Review staged Trash & free space (G)"
-                    : "Approved keepers & output delivery status (G)"
-                }
+                title="Approved keepers & output delivery status (G)"
               >
-                <span>{isCleanupMode ? "Trash" : "Output"}</span>
-                {isCleanupMode
-                  ? cleanupTrashCount > 0 && (
-                      <span className="nav-pending-badge is-trash tabular-nums">
-                        {cleanupTrashCount}
-                      </span>
-                    )
-                  : outboxCount > 0 && (
-                      <span className="nav-pending-badge is-outbox tabular-nums">{outboxCount}</span>
-                    )}
+                <span>Output</span>
+                {outboxCount > 0 && (
+                  <span className="nav-pending-badge is-outbox tabular-nums">{outboxCount}</span>
+                )}
               </button>
               <button
                 type="button"
@@ -354,9 +332,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 title={
                   !pipelineHealth.overallReady
                     ? "Settings require attention"
-                    : isCleanupMode
-                      ? "Cleanup Source & Mode Settings"
-                      : "Sources, Auto-Polish & Output Settings"
+                    : "Sources, Auto-Polish & Output Settings"
                 }
               >
                 <span>Settings</span>
@@ -414,24 +390,8 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       <CommandPaletteModal
         isOpen={paletteOpen}
         isDesktop={isDesktop}
-        isCleanupMode={isCleanupMode}
         onClose={() => setPaletteOpen(false)}
         onImport={triggerDevicePicker}
-        onSwitchWorkflowMode={() => {
-          const nextMode = isCleanupMode ? "pipeline" : "cleanup";
-          if (isCleanupMode) clearCleanupTrashQueue();
-          if (isSandbox) {
-            enterSampleSandbox(nextMode);
-          } else {
-            savePipelineConfig(buildSwitchedWorkflowModeConfig(config, nextMode, isDesktop));
-          }
-          setActiveModule("pipeline");
-          showToast(
-            nextMode === "cleanup" ? "Switched to Gallery Cleanup" : "Switched to Photo Pipeline",
-            undefined,
-            "info"
-          );
-        }}
         canInstallApp={canInstallApp}
         installMode={installMode}
         onInstallApp={() => void handleInstallApp()}

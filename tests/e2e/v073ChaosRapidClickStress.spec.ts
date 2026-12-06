@@ -1,6 +1,5 @@
 import { test, expect } from "@playwright/test";
 import zlib from "zlib";
-import { emulateInstalledPwa } from "./helpers/darkroomFixture";
 
 function buildPng(
   width: number,
@@ -67,7 +66,6 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
-    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
@@ -92,10 +90,9 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
       await page.getByTestId("pipeline-stage-sources").click();
     }
 
-    // Exit sandbox -> choose Photographer -> triple-click Start Pipeline
+    // Exit sandbox -> triple-click Start Pipeline
     await page.getByTestId("btn-exit-sandbox").click();
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
-    await page.getByTestId("mode-card-pipeline").click();
     await page.getByTestId("pipeline-stage-destination").click();
     await page.getByTestId("btn-gate-start-pipeline").click({ clickCount: 3, delay: 10 }).catch(() => {});
     await expect(page.getByTestId("inbox-view")).toBeVisible();
@@ -109,10 +106,8 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
-    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
-    await page.getByTestId("mode-card-pipeline").click();
     await page.getByTestId("pipeline-stage-destination").click();
     await page.getByTestId("pipeline-dest-mobile_share").click();
     await page.getByTestId("btn-gate-start-pipeline").click();
@@ -204,10 +199,8 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
-    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
-    await page.getByTestId("mode-card-pipeline").click();
     await page.getByTestId("pipeline-stage-destination").click();
     await page.getByTestId("pipeline-dest-google_photos").click();
     await page.getByTestId("btn-gate-start-pipeline").click();

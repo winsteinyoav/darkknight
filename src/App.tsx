@@ -14,7 +14,6 @@ import { TopBar } from "./components/TopBar";
 import { PipelineSyncBanner } from "./components/PipelineSyncBanner";
 import { InboxView } from "./components/InboxView";
 import { OutboxView } from "./components/OutboxView";
-import { TrashQueueView } from "./components/TrashQueueView";
 import { PipelineSetupView } from "./components/PipelineSetupView";
 import { DevelopView } from "./components/DevelopView";
 import { DevelopPanel } from "./components/DevelopPanel";
@@ -28,7 +27,6 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useKeyboardShortcuts } from "./components/KeyboardShortcuts";
 import { getBackend } from "./services/backend";
 import {
-  getWorkflowMode,
   hasAutoSyncPipelineSource,
   usePipelineConfig,
 } from "./services/pipelineConfig";
@@ -253,7 +251,6 @@ const DarkKnightWorkspace: React.FC = () => {
   const { backend, bridgeRef } = useStoreInternals();
   const { mode: viewportMode, isMobile } = useViewportMode();
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
-  const isCleanupMode = getWorkflowMode(config) === "cleanup";
   const webAuth = useGoogleWebAuth();
 
   const [returnModule, setReturnModule] = useState<"inbox" | "library" | "pipeline">("inbox");
@@ -288,16 +285,10 @@ const DarkKnightWorkspace: React.FC = () => {
   }, [isDesktop]);
 
   useEffect(() => {
-    if (!isLoading && !isCleanupMode) {
+    if (!isLoading) {
       void pumpOutboxWorker();
     }
-  }, [isLoading, isCleanupMode, webAuth.connected]);
-
-  useEffect(() => {
-    if (isCleanupMode && activeModule === "develop") {
-      setActiveModule("inbox");
-    }
-  }, [isCleanupMode, activeModule, setActiveModule]);
+  }, [isLoading, webAuth.connected]);
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -449,11 +440,8 @@ const DarkKnightWorkspace: React.FC = () => {
               <InboxView />
             </ErrorBoundary>
           ) : activeModule === "library" ? (
-            <ErrorBoundary
-              panelName={isCleanupMode ? "Trash Queue" : "Outbox"}
-              resetKey={isCleanupMode ? "trash-queue" : "outbox"}
-            >
-              {isCleanupMode ? <TrashQueueView /> : <OutboxView />}
+            <ErrorBoundary panelName="Output" resetKey="outbox">
+              <OutboxView />
             </ErrorBoundary>
           ) : activeModule === "pipeline" ? (
             <ErrorBoundary panelName="Pipeline Setup" resetKey="pipeline">

@@ -71,7 +71,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const unsigned = evaluatePipelineHealth({
       sources: [webDriveSource],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: false,
       setupCompleted: true,
@@ -83,7 +82,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const emptyFolder = evaluatePipelineHealth({
       sources: [{ ...webDriveSource, driveFolderName: "   " }],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: true,
       setupCompleted: true,
@@ -94,7 +92,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const ready = evaluatePipelineHealth({
       sources: [webDriveSource],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: true,
       setupCompleted: true,
@@ -106,7 +103,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const unsigned = evaluatePipelineHealth({
       sources: [googlePhotosSource],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: false,
       cloudflareProxyUrl: "https://proxy.example.workers.dev",
@@ -118,7 +114,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const missingProxy = evaluatePipelineHealth({
       sources: [googlePhotosSource],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: true,
       cloudflareProxyUrl: "",
@@ -130,7 +125,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const fullyReadyWeb = evaluatePipelineHealth({
       sources: [googlePhotosSource],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: true,
       cloudflareProxyUrl: "https://proxy.example.workers.dev",
@@ -142,7 +136,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const desktopSignedIn = evaluatePipelineHealth({
       sources: [googlePhotosSource],
       destination: googlePhotosDest,
-      workflowMode: "pipeline",
       isDesktop: true,
       googleConnected: true,
       setupCompleted: true,
@@ -154,7 +147,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const noLocalPath = evaluatePipelineHealth({
       sources: [desktopLocalSource(null)],
       destination: desktopLocalDest("/exports"),
-      workflowMode: "pipeline",
       isDesktop: true,
       googleConnected: false,
       setupCompleted: true,
@@ -166,7 +158,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const noVaultPath = evaluatePipelineHealth({
       sources: [{ ...webDriveSource, localPath: null }],
       destination: desktopLocalDest("/exports"),
-      workflowMode: "pipeline",
       isDesktop: true,
       googleConnected: false,
       vaultFolderFallback: null,
@@ -178,7 +169,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const withVaultFallback = evaluatePipelineHealth({
       sources: [{ ...webDriveSource, localPath: null }],
       destination: desktopLocalDest("/exports"),
-      workflowMode: "pipeline",
       isDesktop: true,
       googleConnected: false,
       vaultFolderFallback: "C:/Users/Test/Google Drive/image.canon",
@@ -191,7 +181,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const mixed = evaluatePipelineHealth({
       sources: [webDeviceSource, webDriveSource],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: false,
       setupCompleted: true,
@@ -204,7 +193,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const sandbox = evaluatePipelineHealth({
       sources: [webDeviceSource],
       destination: mobileShareDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: false,
       setupCompleted: true,
@@ -216,7 +204,6 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     const badDest = evaluatePipelineHealth({
       sources: [webDeviceSource],
       destination: googlePhotosDest,
-      workflowMode: "pipeline",
       isDesktop: false,
       googleConnected: true,
       cloudflareProxyUrl: "not-a-url",
@@ -225,29 +212,5 @@ describe("evaluatePipelineHealth — Orange attention dot vs. green checkmark ac
     expect(badDest.sourcesReady).toBe(true);
     expect(badDest.destinationReady).toBe(false);
     expect(badDest.overallReady).toBe(false);
-  });
-
-  it("evaluates Cleanup Mode accurately without requiring a delivery destination", () => {
-    const cleanupDriveUnsigned = evaluatePipelineHealth({
-      sources: [webDriveSource],
-      destination: null,
-      workflowMode: "cleanup",
-      isDesktop: false,
-      googleConnected: false,
-      setupCompleted: true,
-    });
-    expect(cleanupDriveUnsigned.sourcesReady).toBe(false);
-    expect(cleanupDriveUnsigned.destinationReady).toBe(true);
-    expect(cleanupDriveUnsigned.overallReady).toBe(false);
-
-    const cleanupDevice = evaluatePipelineHealth({
-      sources: [webDeviceSource],
-      destination: null,
-      workflowMode: "cleanup",
-      isDesktop: false,
-      googleConnected: false,
-      setupCompleted: true,
-    });
-    expect(cleanupDevice).toEqual({ sourcesReady: true, destinationReady: true, overallReady: true });
   });
 });

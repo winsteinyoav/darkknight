@@ -118,7 +118,6 @@ export interface InboxStageCanvasProps {
   activePhoto: PhotoRecord;
   nextKeepPhoto?: PhotoRecord | null;
   nextDiscardPhoto?: PhotoRecord | null;
-  isCleanupMode?: boolean;
   isDeleteAction?: boolean;
   comparePartnerPhoto: PhotoRecord | null;
   compareMode: boolean;
@@ -139,8 +138,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   activePhoto,
   nextKeepPhoto = null,
   nextDiscardPhoto = null,
-  isCleanupMode = false,
-  isDeleteAction = isCleanupMode,
+  isDeleteAction = false,
   comparePartnerPhoto,
   compareMode,
   showBeforeExternal,

@@ -25,7 +25,6 @@ import {
 } from "../services/outboxStore";
 import {
   getRejectedSourceAction,
-  getWorkflowMode,
   usePipelineConfig,
 } from "../services/pipelineConfig";
 import {
@@ -71,7 +70,6 @@ export const InboxView: React.FC = () => {
   } = useCatalog();
   const { backend, bridgeRef, cache } = useStoreInternals();
   const { config } = usePipelineConfig(isDesktop);
-  const isCleanupMode = getWorkflowMode(config) === "cleanup";
   const isDeleteAction = getRejectedSourceAction(config) === "delete";
   const cleanupTrashIds = useCleanupTrashIds();
   const outbox = useOutbox();
@@ -245,7 +243,7 @@ export const InboxView: React.FC = () => {
 
   useInboxBackgroundCache({
     catalogIdsKey,
-    autoEnhanceOnIngest: isCleanupMode ? false : config.autoEnhanceOnIngest,
+    autoEnhanceOnIngest: config.autoEnhanceOnIngest,
     activePhotoId,
     activeItemIdx,
     clampedPhotoIdx,
@@ -330,9 +328,7 @@ export const InboxView: React.FC = () => {
       pendingRawPurgeRef.current.delete(activePhoto.id);
       if (isDeleteAction) unstageFromCleanupTrash([activePhoto.id]);
       await setFlag("pick", activePhoto.id);
-      if (!isCleanupMode) {
-        enqueueApprovedPhoto(activePhoto, config.destination);
-      }
+      enqueueApprovedPhoto(activePhoto, config.destination);
       const autoSkippedSiblingIds: string[] = [];
       if (activeItem.photoIds.length > 1) {
         const toSkip = activeItem.photoIds
@@ -353,11 +349,8 @@ export const InboxView: React.FC = () => {
         }
       }
       if (!mountedRef.current) return;
-      const keepLabel = isCleanupMode
-        ? autoSkippedSiblingIds.length > 0
-          ? `Kept · ${autoSkippedSiblingIds.length} similar → Delete`
-          : "Kept"
-        : autoSkippedSiblingIds.length > 0
+      const keepLabel =
+        autoSkippedSiblingIds.length > 0
           ? `Kept · ${autoSkippedSiblingIds.length} similar ${isDeleteAction ? "→ Delete" : "skipped"}`
           : `Kept → ${destShortLabel}`;
       scheduleUndoPill(
@@ -373,7 +366,7 @@ export const InboxView: React.FC = () => {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, config.destination, destShortLabel, isCleanupMode, isDeleteAction, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
+  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, config.destination, destShortLabel, isDeleteAction, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
 
   const handleDiscard = useCallback(async () => {
     if (!activeItem || !activePhoto || busyRef.current) return;
@@ -532,7 +525,6 @@ export const InboxView: React.FC = () => {
   useInboxKeybindings({
     hasActivePhoto: Boolean(activePhoto),
     isBurstItem: Boolean(activeItem && activeItem.photoIds.length > 1),
-    isCleanupMode,
     isDeleteAction,
     canUndo: Boolean(lastUndo),
     onKeep: () => void handleKeep(),
@@ -570,7 +562,6 @@ export const InboxView: React.FC = () => {
   if (allPhotos.length === 0) {
     return (
       <InboxEmptyDeck
-        isCleanupMode={isCleanupMode}
         onPullPhotos={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}
         onOpenPipeline={() => setActiveModule("pipeline")}
       />
@@ -600,7 +591,7 @@ export const InboxView: React.FC = () => {
               · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
             </span>
           )}
-          {!isCleanupMode && autoStatus.active && (
+          {autoStatus.active && (
             <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
               <Sparkles size={10} />
             </span>
@@ -612,7 +603,7 @@ export const InboxView: React.FC = () => {
             className="deck-trash-pill tabular-nums"
             data-testid="cleanup-trash-pill"
             onClick={() => {
-              if (!isCleanupMode) setPendingOutboxTab("skipped");
+              setPendingOutboxTab("skipped");
               setActiveModule("library");
             }}
             title="Review staged source deletions & free space"
@@ -645,7 +636,6 @@ export const InboxView: React.FC = () => {
               activePhoto={activePhoto}
               nextKeepPhoto={nextKeepPhoto}
               nextDiscardPhoto={nextDiscardPhoto}
-              isCleanupMode={isCleanupMode}
               isDeleteAction={isDeleteAction}
               comparePartnerPhoto={comparePartnerPhoto}
               compareMode={compareMode}
@@ -690,7 +680,7 @@ export const InboxView: React.FC = () => {
             )}
 
             <div className="inbox-dock-anchor">
-              {!isCleanupMode && lookOpen && (
+              {lookOpen && (
                 <InboxLookPopover
                   activeLook={activeLook}
                   straightenDeg={activePhoto.edits.straighten}
@@ -705,7 +695,6 @@ export const InboxView: React.FC = () => {
               <InboxActionDock
                 activeFlag={activePhoto.flag}
                 isBurstItem={isBurstItem}
-                isCleanupMode={isCleanupMode}
                 isDeleteAction={isDeleteAction}
                 compareMode={compareMode}
                 isAutoEnhanced={isActiveAutoEnhanced}
@@ -721,7 +710,6 @@ export const InboxView: React.FC = () => {
           </>
         ) : (
           <InboxAllCaughtUp
-            isCleanupMode={isCleanupMode}
             isDeleteAction={isDeleteAction}
             keptPhotos={stats.keptPhotos}
             discardedPhotos={stats.discardedPhotos}
