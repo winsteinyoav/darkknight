@@ -15,7 +15,6 @@ import {
   ThreeWayGradingEdits,
 } from "../ColorGradingPanel";
 import { CatalogBackupModal } from "../CatalogBackupModal";
-import { TopBar } from "../TopBar";
 import { createDefaultColorGradingSlice } from "../../types/studioExport";
 import {
   PhotoRecord,
@@ -28,6 +27,7 @@ import {
 import {
   DarkKnightProvider,
   useCatalog,
+  useUi,
 } from "../../store/useDarkKnightStore";
 import { MediaCache } from "../../services/mediaCache";
 
@@ -364,9 +364,22 @@ describe("Sprint D10 Milestone — Catalog Backup, Restore & Batch XMP (ARCH-043
     const savedBackup = await backend.backupCatalog();
     await backend.updatePhotoMetadata("p1", { rating: 1 });
 
+    const OpenBackupTrigger: React.FC = () => {
+      const { setCatalogBackupModalOpen } = useUi();
+      return (
+        <button
+          type="button"
+          data-testid="btn-open-catalog-backup"
+          onClick={() => setCatalogBackupModalOpen(true)}
+        >
+          Backup
+        </button>
+      );
+    };
+
     render(
       <DarkKnightProvider backend={backend} cache={cache}>
-        <TopBar />
+        <OpenBackupTrigger />
         <CatalogBackupModal />
         <CatalogProbe />
       </DarkKnightProvider>
@@ -378,8 +391,6 @@ describe("Sprint D10 Milestone — Catalog Backup, Restore & Batch XMP (ARCH-043
       );
     });
 
-    // Open modal via TopBar Command Palette (v0.60.0)
-    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
     fireEvent.click(screen.getByTestId("btn-open-catalog-backup"));
     expect(screen.getByTestId("catalog-backup-modal")).toBeTruthy();
 

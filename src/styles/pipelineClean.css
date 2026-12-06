@@ -88,6 +88,9 @@
 .inbox-stage-column.is-clean-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; padding: 0; }
 .is-clean-stage .inbox-hud-pills { top: auto; bottom: 10px; left: 10px; }
 .is-clean-stage .inbox-pane-badge { top: 44px; }
+.inbox-two-up-pane.is-selectable-pane { cursor: pointer; }
+.inbox-two-up-pane.is-selectable-pane:hover { outline: 2px solid rgba(91, 140, 255, 0.55); outline-offset: -2px; }
+.inbox-two-up-pane.is-active-pane { outline: 2px solid rgba(52, 211, 153, 0.45); outline-offset: -2px; }
 .inbox-dock-anchor { position: relative; flex-shrink: 0; width: 100%; }
 .inbox-look-popover {
   position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); z-index: 35;

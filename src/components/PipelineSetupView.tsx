@@ -34,7 +34,9 @@ import { isSyncInFlight, useSyncStatus } from "../services/syncStatusStore";
 import {
   INBOX_AUTO_LOOKS,
   reapplyAutoLookToPendingPhotos,
+  setBurstSensitivity,
   setPreferredAutoLook,
+  useBurstSensitivity,
   usePreferredAutoLook,
 } from "../services/triageAutoEnhance";
 import { readInboxResumePhotoId } from "./useInboxBackgroundCache";
@@ -97,6 +99,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const [cfProxyInput, setCfProxyInput] = useState(() => getCloudflareProxyUrl());
   const [cfProxyError, setCfProxyError] = useState<string | null>(null);
   const defaultLook = usePreferredAutoLook();
+  const burstSensitivity = useBurstSensitivity();
   const allPhotosRef = useRef(allPhotos);
   allPhotosRef.current = allPhotos;
   const globalSync = useSyncStatus();
@@ -481,6 +484,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         {activeStage === "polish" && (
           <PipelineAutoPolishStage
             defaultLook={defaultLook}
+            burstSensitivity={burstSensitivity}
             autoEnhanceOnIngest={autoEnhanceOnIngest}
             preferCr3={preferCr3}
             pendingCount={isGate ? 0 : queueCounts.pending}
@@ -506,6 +510,10 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                   );
                 }
               }
+            }}
+            onChangeBurstSensitivity={(sens) => {
+              setBurstSensitivity(sens);
+              flashSaved();
             }}
             onToggleAutoEnhance={handleToggleAutoEnhance}
             onTogglePreferCr3={handleTogglePreferCr3}

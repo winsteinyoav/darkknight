@@ -8,6 +8,7 @@ import { createBrowserBackend } from "../../services/backend";
 import {
   DarkKnightProvider,
   useCatalog,
+  useUi,
 } from "../../store/useDarkKnightStore";
 import * as storeTypes from "../../store/storeTypes";
 import * as catalogStoreTypes from "../../store/catalogStoreTypes";
@@ -25,7 +26,6 @@ import {
   ContactSheetModal,
   ContactSheetOptionsLocal,
 } from "../ContactSheetModal";
-import { TopBar } from "../TopBar";
 import { Toast } from "../Toast";
 import type { HistogramData } from "../../engine/colorPipeline";
 
@@ -258,10 +258,13 @@ describe("ARCH-070: Broadcast BT.709 Vectorscope & 123° Skin-Tone I-Line", () =
 describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () => {
   const DuplicateHarness: React.FC = () => {
     const { allPhotos } = useCatalog();
+    const { openDuplicateModal } = useUi();
     return (
       <>
         <HydrationProbe />
-        <TopBar />
+        <button type="button" data-testid="btn-open-duplicate-review" onClick={openDuplicateModal}>
+          Dup
+        </button>
         <DuplicateReviewModal />
         <Toast />
         <div data-testid="photo-flags-debug">
@@ -308,7 +311,6 @@ describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () =
 
     await waitForProviderHydration();
 
-    fireEvent.click(await screen.findByTestId("btn-open-command-palette"));
     fireEvent.click(await screen.findByTestId("btn-open-duplicate-review"));
     const modal = await screen.findByTestId("duplicate-review-modal");
     expect(modal.getAttribute("role")).toBe("dialog");
@@ -337,14 +339,19 @@ describe("ARCH-071: Lazy DuplicateReviewModal & Non-Destructive Keep Best", () =
 });
 
 describe("ARCH-072: Lazy ContactSheetModal & Export Toast Flow", () => {
-  const ContactSheetHarness: React.FC = () => (
-    <>
-      <HydrationProbe />
-      <TopBar />
-      <ContactSheetModal />
-      <Toast />
-    </>
-  );
+  const ContactSheetHarness: React.FC = () => {
+    const { openContactSheetModal } = useUi();
+    return (
+      <>
+        <HydrationProbe />
+        <button type="button" data-testid="btn-open-contact-sheet" onClick={openContactSheetModal}>
+          Contact
+        </button>
+        <ContactSheetModal />
+        <Toast />
+      </>
+    );
+  };
 
   it("configures grid, paper, theme, title, toggles and exports cleanly with export-toast", async () => {
     const baseBackend = createBrowserBackend({ storage: new MemoryStorage() });
@@ -371,7 +378,6 @@ describe("ARCH-072: Lazy ContactSheetModal & Export Toast Flow", () => {
 
     await waitForProviderHydration();
 
-    fireEvent.click(await screen.findByTestId("btn-open-command-palette"));
     fireEvent.click(await screen.findByTestId("btn-open-contact-sheet"));
     const modal = await screen.findByTestId("contact-sheet-modal");
     expect(modal.getAttribute("role")).toBe("dialog");

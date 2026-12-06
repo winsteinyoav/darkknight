@@ -126,6 +126,7 @@ export interface InboxStageCanvasProps {
   hasNext: boolean;
   ensurePreview: (photoId: string) => void;
   onNavigate: (delta: -1 | 1) => void;
+  onSelectComparePartner?: (photoId: string) => void;
   onSwipeKeep: () => void;
   onSwipeDiscard: () => void;
 }
@@ -136,13 +137,14 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   compareMode,
   showBeforeExternal,
   activeAssessment,
-  partnerAssessment,
+  partnerAssessment: _partnerAssessment,
   isBestPick,
   partnerIsBestPick,
   hasPrev,
   hasNext,
   ensurePreview,
   onNavigate,
+  onSelectComparePartner,
   onSwipeKeep,
   onSwipeDiscard,
 }) => {
@@ -364,22 +366,16 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
             style={{ opacity: discardOpacity }}
             aria-hidden="true"
           >
-            DISCARD
+            SKIP
           </div>
         )}
-        <div className={showTwoUp ? "inbox-two-up-pane" : "inbox-single-pane"}>
+        <div className={showTwoUp ? "inbox-two-up-pane is-active-pane" : "inbox-single-pane"}>
           {showTwoUp ? (
             <div className={`inbox-pane-badge ${isBestPick ? "is-best" : ""}`}>
-              {isBestPick ? "Best Pick" : "Selected"}
-              {activeAssessment ? ` · ${Math.round(activeAssessment.qualityScore)}` : ""}
+              {isBestPick ? "Sharpest · Selected" : "Selected"}
             </div>
           ) : (
             <div className="inbox-hud-pills">
-              {isBestPick && (
-                <span className="inbox-hud-pill is-best" data-testid="inbox-best-pill">
-                  Best Pick
-                </span>
-              )}
               {activePhoto.flag === "pick" && (
                 <span className="inbox-hud-pill is-kept">Kept</span>
               )}
@@ -388,7 +384,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
                   className="inbox-hud-pill is-discarded"
                   data-testid="inbox-discarded-pill"
                 >
-                  Discarded · Original kept safe
+                  Skipped
                 </span>
               )}
               {activeAssessment?.tags.slice(0, 2).map((tag) => (
@@ -409,10 +405,21 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
         </div>
 
         {showTwoUp && comparePartnerPhoto && (
-          <div className="inbox-two-up-pane">
+          <div
+            className="inbox-two-up-pane is-selectable-pane"
+            role="button"
+            tabIndex={0}
+            aria-label={`Select ${comparePartnerPhoto.fileName}`}
+            onClick={() => onSelectComparePartner?.(comparePartnerPhoto.id)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelectComparePartner?.(comparePartnerPhoto.id);
+              }
+            }}
+          >
             <div className={`inbox-pane-badge ${partnerIsBestPick ? "is-best" : ""}`}>
-              {partnerIsBestPick ? "Best Pick" : "Compare"}
-              {partnerAssessment ? ` · ${Math.round(partnerAssessment.qualityScore)}` : ""}
+              {partnerIsBestPick ? "Sharpest · Tap to pick" : "Tap to pick"}
             </div>
             <LivePhotoCanvas
               photo={comparePartnerPhoto}

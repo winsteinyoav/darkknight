@@ -43,39 +43,14 @@ const LazySuperResolutionModal = lazy(() =>
     default: m.SuperResolutionModal,
   }))
 );
-const LazyRemoveConfirmModal = lazy(() =>
-  import("./components/RemoveConfirmModal").then((m) => ({
-    default: m.RemoveConfirmModal,
-  }))
-);
 const LazyCopySettingsModal = lazy(() =>
   import("./components/CopySettingsModal").then((m) => ({
     default: m.CopySettingsModal,
   }))
 );
-const LazyCatalogBackupModal = lazy(() =>
-  import("./components/CatalogBackupModal").then((m) => ({
-    default: m.CatalogBackupModal,
-  }))
-);
 const LazyShortcutsModal = lazy(() =>
   import("./components/ShortcutsModal").then((m) => ({
     default: m.ShortcutsModal,
-  }))
-);
-const LazyDuplicateReviewModal = lazy(() =>
-  import("./components/DuplicateReviewModal").then((m) => ({
-    default: m.DuplicateReviewModal,
-  }))
-);
-const LazyContactSheetModal = lazy(() =>
-  import("./components/ContactSheetModal").then((m) => ({
-    default: m.ContactSheetModal,
-  }))
-);
-const LazyDateTimeShiftModal = lazy(() =>
-  import("./components/DateTimeShiftModal").then((m) => ({
-    default: m.DateTimeShiftModal,
   }))
 );
 const LazyGooglePhotosPublishModal = lazy(() =>
@@ -222,15 +197,7 @@ const SuperResolutionModalConnected: React.FC = () => {
 
 const LazyDialogsHost: React.FC = () => {
   const {
-    removeModalPhotoId,
     copySettingsModalOpen,
-    catalogBackupModalOpen,
-    duplicateModalOpen,
-    closeDuplicateModal,
-    contactSheetModalOpen,
-    closeContactSheetModal,
-    dateShiftModalOpen,
-    closeDateShiftModal,
     shortcutsModalOpen,
     enhanceModalOpen,
     closeEnhanceModal,
@@ -248,41 +215,10 @@ const LazyDialogsHost: React.FC = () => {
           <SuperResolutionModalConnected />
         </ErrorBoundary>
       )}
-      {removeModalPhotoId && (
-        <Suspense fallback={null}>
-          <LazyRemoveConfirmModal />
-        </Suspense>
-      )}
       {copySettingsModalOpen && (
         <Suspense fallback={null}>
           <LazyCopySettingsModal />
         </Suspense>
-      )}
-      {catalogBackupModalOpen && (
-        <Suspense fallback={null}>
-          <LazyCatalogBackupModal />
-        </Suspense>
-      )}
-      {duplicateModalOpen && (
-        <ErrorBoundary panelName="Duplicate Review" resetKey="open" onReset={closeDuplicateModal}>
-          <Suspense fallback={null}>
-            <LazyDuplicateReviewModal />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-      {contactSheetModalOpen && (
-        <ErrorBoundary panelName="Contact Sheet" resetKey="open" onReset={closeContactSheetModal}>
-          <Suspense fallback={null}>
-            <LazyContactSheetModal />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-      {dateShiftModalOpen && (
-        <ErrorBoundary panelName="Date Shift" resetKey="open" onReset={closeDateShiftModal}>
-          <Suspense fallback={null}>
-            <LazyDateTimeShiftModal />
-          </Suspense>
-        </ErrorBoundary>
       )}
       {shortcutsModalOpen && (
         <Suspense fallback={null}>

@@ -2,9 +2,8 @@
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { DarkKnightProvider, useCatalog } from "../../store/useDarkKnightStore";
+import { DarkKnightProvider, useCatalog, useUi } from "../../store/useDarkKnightStore";
 import { createBrowserBackend } from "../../services/backend";
-import { TopBar } from "../TopBar";
 import { DuplicateReviewModal } from "../DuplicateReviewModal";
 import { CacheStatusIndicator } from "../CacheStatusIndicator";
 import { Toast } from "../Toast";
@@ -156,11 +155,20 @@ describe("v0.62.0 Calm Assisted Quality Culling & 2-Up Fullscreen Review", () =>
       scanCatalogDuplicatesAndIntegrity: vi.fn(async () => mockedReport),
     });
 
+    const OpenDupTrigger: React.FC = () => {
+      const { openDuplicateModal } = useUi();
+      return (
+        <button type="button" data-testid="btn-open-duplicate-review" onClick={openDuplicateModal}>
+          Dup
+        </button>
+      );
+    };
+
     render(
       <DarkKnightProvider backend={customBackend}>
         <ShortcutsHarness />
         <FlagsProbe />
-        <TopBar />
+        <OpenDupTrigger />
         <DuplicateReviewModal />
         <CacheStatusIndicator />
         <Toast />
@@ -171,8 +179,6 @@ describe("v0.62.0 Calm Assisted Quality Culling & 2-Up Fullscreen Review", () =>
       expect(screen.getByTestId("flags-probe").textContent).toContain(pA.id);
     });
 
-    // Open Duplicates via Command Palette and run scan
-    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
     fireEvent.click(screen.getByTestId("btn-open-duplicate-review"));
     fireEvent.click(await screen.findByTestId("btn-run-duplicate-scan"));
 

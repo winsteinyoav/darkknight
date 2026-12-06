@@ -231,19 +231,9 @@ describe("v0.65.0 Touch Press-and-Hold Before/After, Slider Reset & Sheet UX", (
         <CommandPaletteModal
           isOpen
           isDesktop={false}
-          hasSelection
-          lightsOutMode="normal"
           onClose={vi.fn()}
           onImport={vi.fn()}
-          onExport={vi.fn()}
-          onOpenDuplicates={vi.fn()}
-          onOpenDateShift={vi.fn()}
-          onOpenContactSheet={vi.fn()}
-          onOpenBackup={vi.fn()}
-          onCycleLightsOut={vi.fn()}
           onOpenShortcuts={vi.fn()}
-          onGoLibrary={vi.fn()}
-          onGoDevelop={vi.fn()}
         />
       );
       expect(document.activeElement).not.toBe(screen.getByTestId("command-palette-input"));

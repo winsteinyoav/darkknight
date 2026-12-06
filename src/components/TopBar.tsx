@@ -28,17 +28,10 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const {
     isDesktop,
     activeModule,
-    lightsOutMode,
-    duplicateModalOpen,
     exportModalOpen,
     enhanceModalOpen,
     setActiveModule,
-    cycleLightsOut,
     openExportModal,
-    openDuplicateModal,
-    openContactSheetModal,
-    openDateShiftModal,
-    setCatalogBackupModalOpen,
     toggleShortcutsModal,
     showToast,
   } = useUi();
@@ -85,7 +78,6 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
-        duplicateModalOpen ||
         exportModalOpen ||
         enhanceModalOpen ||
         publishModalOpen ||
@@ -112,7 +104,6 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       window.removeEventListener("dk-open-ios-install-guide", onOpenIosGuide);
     };
   }, [
-    duplicateModalOpen,
     exportModalOpen,
     enhanceModalOpen,
     publishModalOpen,
@@ -273,7 +264,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 data-testid="nav-library"
                 className={`module-tab ${activeModule === "library" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("library")}
-                title="Approved Uploadable Entities & Delivery Status (G)"
+                title="Approved keepers & delivery status (G)"
               >
                 <span>Outbox</span>
                 {outboxCount > 0 && (
@@ -331,23 +322,12 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       <CommandPaletteModal
         isOpen={paletteOpen}
         isDesktop={isDesktop}
-        hasSelection={Boolean(selectedPhotoId)}
-        lightsOutMode={lightsOutMode}
         onClose={() => setPaletteOpen(false)}
         onImport={triggerDevicePicker}
-        onExport={openExportModal}
-        onOpenGooglePhotos={() => openPublishModal("publish")}
         canInstallApp={canInstallApp}
         installMode={installMode}
         onInstallApp={() => void handleInstallApp()}
-        onOpenDuplicates={openDuplicateModal}
-        onOpenDateShift={openDateShiftModal}
-        onOpenContactSheet={openContactSheetModal}
-        onOpenBackup={() => setCatalogBackupModalOpen(true)}
-        onCycleLightsOut={() => cycleLightsOut(1)}
         onOpenShortcuts={toggleShortcutsModal}
-        onGoLibrary={() => setActiveModule("library")}
-        onGoDevelop={() => setActiveModule("develop")}
       />
 
       <PwaInstallGuideModal

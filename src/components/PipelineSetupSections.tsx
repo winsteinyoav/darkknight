@@ -18,7 +18,12 @@ import type {
   PipelineSourceConfig,
   PipelineSourceKind,
 } from "../types/pipeline";
-import { INBOX_AUTO_LOOKS, InboxAutoLook } from "../services/triageAutoEnhance";
+import {
+  BURST_SENSITIVITY_OPTIONS,
+  BurstSensitivity,
+  INBOX_AUTO_LOOKS,
+  InboxAutoLook,
+} from "../services/triageAutoEnhance";
 
 const LOOK_DESCRIPTIONS: Record<InboxAutoLook, string> = {
   balanced: "True-to-life color, recovered highlights, and clean contrast.",
@@ -310,10 +315,12 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
 
 export interface AutoPolishStageProps {
   defaultLook: InboxAutoLook;
+  burstSensitivity: BurstSensitivity;
   autoEnhanceOnIngest: boolean;
   preferCr3: boolean;
   pendingCount: number;
   onChangeDefaultLook: (look: InboxAutoLook) => void;
+  onChangeBurstSensitivity: (sens: BurstSensitivity) => void;
   onToggleAutoEnhance: (enabled: boolean) => void;
   onTogglePreferCr3: (enabled: boolean) => void;
   onOpenReview: () => void;
@@ -321,10 +328,12 @@ export interface AutoPolishStageProps {
 
 export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
   defaultLook,
+  burstSensitivity,
   autoEnhanceOnIngest,
   preferCr3,
   pendingCount,
   onChangeDefaultLook,
+  onChangeBurstSensitivity,
   onToggleAutoEnhance,
   onTogglePreferCr3,
   onOpenReview,
@@ -356,6 +365,30 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
         ))}
       </div>
       <p className="pipeline-look-desc">{LOOK_DESCRIPTIONS[defaultLook]}</p>
+    </div>
+
+    <div className="pipeline-subpanel">
+      <div className="pipeline-subhead">
+        <span>Burst &amp; Duplicate Grouping</span>
+      </div>
+      <div className="pipeline-look-segmented" role="radiogroup" aria-label="Burst and Duplicate Grouping">
+        {BURST_SENSITIVITY_OPTIONS.map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            role="radio"
+            aria-checked={burstSensitivity === opt.key}
+            data-testid={`pipeline-burst-${opt.key}`}
+            className={`pipeline-seg-btn ${burstSensitivity === opt.key ? "is-active" : ""}`}
+            onClick={() => onChangeBurstSensitivity(opt.key)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      <p className="pipeline-look-desc">
+        {BURST_SENSITIVITY_OPTIONS.find((o) => o.key === burstSensitivity)?.desc}
+      </p>
     </div>
 
     <div className="pipeline-subpanel pipeline-switches-list">

@@ -94,13 +94,16 @@ afterEach(() => {
 describe("ARCH-069: Lights Out Mode (L / Shift+L / Escape / TopBar)", () => {
   const LightsOutHarness: React.FC = () => {
     useKeyboardShortcuts();
-    const { lightsOutMode, openShortcutsModal } = useUi();
+    const { lightsOutMode, openShortcutsModal, cycleLightsOut } = useUi();
     const { toggleCropMode } = useViewport();
     return (
       <div data-testid="app-shell" data-lights-out={lightsOutMode}>
         <TopBar />
         <button type="button" data-testid="trigger-crop" onClick={toggleCropMode}>
           Crop
+        </button>
+        <button type="button" data-testid="trigger-lights-out" onClick={() => cycleLightsOut(1)}>
+          Lights Out
         </button>
         <button type="button" data-testid="trigger-shortcuts" onClick={openShortcutsModal}>
           Shortcuts
@@ -143,15 +146,14 @@ describe("ARCH-069: Lights Out Mode (L / Shift+L / Escape / TopBar)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(shell.getAttribute("data-lights-out")).toBe("normal");
 
-    // Clicking Lights Out inside Command Palette (v0.60.0) cycles forward
-    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
-    fireEvent.click(screen.getByTestId("btn-lights-out"));
+    // Programmatic Lights Out cycle works forward
+    fireEvent.click(screen.getByTestId("trigger-lights-out"));
     expect(shell.getAttribute("data-lights-out")).toBe("dimmed");
 
-    // Opening ShortcutsModal shows L & Shift+L docs, and Escape closes modal BEFORE Lights Out
+    // Opening ShortcutsModal shows L / Shift + L docs, and Escape closes modal BEFORE Lights Out
     fireEvent.click(screen.getByTestId("trigger-shortcuts"));
     expect(screen.getByTestId("shortcuts-modal")).toBeTruthy();
-    expect(screen.getByText("Shift + L")).toBeTruthy();
+    expect(screen.getByText(/Shift \+ L/)).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("shortcuts-modal")).toBeNull();

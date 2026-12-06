@@ -6,10 +6,12 @@ import { buildChronologicalTriageQueue, filterTriageItems } from "../engine/tria
 import {
   InboxAutoLook,
   applyInboxAutoLook,
+  burstSensitivityToMaxHamming,
   getAppliedAutoLook,
   hasToneOrColorEdits,
   toggleInboxAutoLevel,
   togglePhotoAutoEnhance,
+  useBurstSensitivity,
   usePreferredAutoLook,
   useTriageAutoEnhanceStatus,
 } from "../services/triageAutoEnhance";
@@ -77,6 +79,7 @@ export const InboxView: React.FC = () => {
   const restoredSelectionRef = useRef(false);
   const [lookByPhotoId, setLookByPhotoId] = useState<Record<string, InboxAutoLook>>({});
   const defaultLook = usePreferredAutoLook();
+  const burstSensitivity = useBurstSensitivity();
   const lastScannedKeyRef = useRef<string>("");
   const scanSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
@@ -112,19 +115,22 @@ export const InboxView: React.FC = () => {
     const seq = ++scanSeqRef.current;
     if (allPhotosRef.current.length < 2) { setScanReport(null); return; }
     try {
-      const report = await backend.scanCatalogDuplicatesAndIntegrity(10);
+      const report = await backend.scanCatalogDuplicatesAndIntegrity(
+        burstSensitivityToMaxHamming(burstSensitivity)
+      );
       if (mountedRef.current && scanSeqRef.current === seq) setScanReport(report);
     } catch {
       if (mountedRef.current && scanSeqRef.current === seq) setScanReport(null);
     }
-  }, [backend]);
+  }, [backend, burstSensitivity]);
 
   useEffect(() => {
+    const scanKey = `${catalogIdsKey}|${burstSensitivity}`;
     if (!catalogIdsKey) { lastScannedKeyRef.current = ""; scanSeqRef.current++; setScanReport(null); return; }
-    if (catalogIdsKey === lastScannedKeyRef.current) return;
-    lastScannedKeyRef.current = catalogIdsKey;
+    if (scanKey === lastScannedKeyRef.current) return;
+    lastScannedKeyRef.current = scanKey;
     void runBurstScan();
-  }, [catalogIdsKey, runBurstScan]);
+  }, [catalogIdsKey, burstSensitivity, runBurstScan]);
 
   const { items: allItems, stats } = useMemo(
     () => buildChronologicalTriageQueue(allPhotos, scanReport),
@@ -312,8 +318,12 @@ export const InboxView: React.FC = () => {
         }
       }
       if (!mountedRef.current) return;
+      const keepLabel =
+        autoSkippedSiblingIds.length > 0
+          ? `Kept · ${autoSkippedSiblingIds.length} similar skipped`
+          : `Kept → ${destShortLabel}`;
       scheduleUndoPill(
-        { kind: "approve", photo: activePhoto, autoSkippedSiblingIds, label: `Approved → ${destShortLabel}` },
+        { kind: "approve", photo: activePhoto, autoSkippedSiblingIds, label: keepLabel },
         autoSkippedSiblingIds
       );
     } catch (err) {
@@ -519,8 +529,8 @@ export const InboxView: React.FC = () => {
         <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
           {showAllReviewed ? `${Math.max(1, activeItemIdx + 1)} / ${visibleItems.length}` : `${stats.pendingItems} left`}
           {isBurstItem && activeItem && (
-            <span className="deck-burst-counter">
-              · {clampedPhotoIdx + 1}/{activeItem.photoIds.length}
+            <span className="deck-burst-counter" data-testid="inbox-burst-badge">
+              · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
             </span>
           )}
           {autoStatus.active && (
@@ -563,6 +573,10 @@ export const InboxView: React.FC = () => {
               }
               ensurePreview={ensurePreview}
               onNavigate={advanceToNext}
+              onSelectComparePartner={(pid) => {
+                const idx = activeItem.photoIds.indexOf(pid);
+                if (idx >= 0) setActivePhotoIdx(idx);
+              }}
               onSwipeKeep={() => void handleKeep()}
               onSwipeDiscard={() => void handleDiscard()}
             />

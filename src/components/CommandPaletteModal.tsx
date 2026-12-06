@@ -1,20 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Archive,
-  CalendarClock,
-  CloudUpload,
-  CopyCheck,
-  Download,
-  FolderPlus,
-  HelpCircle,
-  LayoutGrid,
-  Lightbulb,
-  Search,
-  SlidersHorizontal,
-  Images,
-} from "lucide-react";
+import { FolderPlus, HelpCircle, Search } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
-import type { LightsOutMode } from "../store/storeTypes";
 
 export interface CommandPaletteAction {
   id: string;
@@ -31,45 +17,23 @@ export interface CommandPaletteAction {
 export interface CommandPaletteModalProps {
   isOpen: boolean;
   isDesktop: boolean;
-  hasSelection: boolean;
-  lightsOutMode: LightsOutMode;
   onClose: () => void;
   onImport: () => void;
-  onExport: () => void;
-  onOpenGooglePhotos?: () => void;
   canInstallApp?: boolean;
   installMode?: "hidden" | "native" | "ios";
   onInstallApp?: () => void;
-  onOpenDuplicates: () => void;
-  onOpenDateShift: () => void;
-  onOpenContactSheet: () => void;
-  onOpenBackup: () => void;
-  onCycleLightsOut: () => void;
   onOpenShortcuts: () => void;
-  onGoLibrary: () => void;
-  onGoDevelop: () => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   isDesktop,
-  hasSelection,
-  lightsOutMode,
   onClose,
   onImport,
-  onExport,
-  onOpenGooglePhotos,
   canInstallApp = false,
   installMode = "hidden",
   onInstallApp,
-  onOpenDuplicates,
-  onOpenDateShift,
-  onOpenContactSheet,
-  onOpenBackup,
-  onCycleLightsOut,
   onOpenShortcuts,
-  onGoLibrary,
-  onGoDevelop,
 }) => {
   const [query, setQuery] = useState("");
   const [focusedIdx, setFocusedIdx] = useState(0);
@@ -98,8 +62,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               label: "Install DarkKnight App",
               subtitle:
                 installMode === "ios"
-                  ? "Add to iPhone / iPad Home Screen for full-screen offline darkroom"
-                  : "Install standalone app with offline RAW catalog & caching",
+                  ? "Add to iPhone / iPad Home Screen for full-screen offline sorting"
+                  : "Install standalone app with offline caching & background sync",
               keywords:
                 "install app pwa home screen offline standalone iphone ipad android mobile",
               icon: <BrandLogo size={16} framed />,
@@ -107,141 +71,27 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             },
           ]
         : []),
-      ...(onOpenGooglePhotos
-        ? [
-            {
-              id: "google-photos-publish",
-              testId: "btn-open-google-photos-publish",
-              label: "Publish to Google Photos & Drive Vault",
-              subtitle:
-                "Publish Ultra HDR keepers to Google Photos, sync Drive Vault, or Smart Relink",
-              keywords:
-                "google photos drive vault image.canon publish upload ultrahdr cloud relink xmp",
-              icon: <CloudUpload size={14} />,
-              run: onOpenGooglePhotos,
-            },
-          ]
-        : []),
       {
-        id: "duplicates",
-        testId: "btn-open-duplicate-review",
-        label: "Duplicates & Catalog Integrity",
-        subtitle: "Scan for exact duplicates, bursts, and offline files",
-        keywords: "duplicates burst integrity scan dhash offline",
-        icon: <CopyCheck size={14} />,
-        run: onOpenDuplicates,
-      },
-      {
-        id: "date-shift",
-        testId: "btn-open-date-shift",
-        label: "Edit Capture Time...",
-        subtitle: "Batch shift EXIF capture timestamps",
-        disabled: !hasSelection,
-        keywords: "time date shift exif timestamp clock",
-        icon: <CalendarClock size={14} />,
-        run: onOpenDateShift,
-      },
-      {
-        id: "contact-sheet",
-        testId: "btn-open-contact-sheet",
-        label: "Proof / Contact Sheet",
-        subtitle: "Export a grid proof sheet for client review or print",
-        keywords: "proof contact sheet print grid pdf jpeg",
-        icon: <LayoutGrid size={14} />,
-        run: onOpenContactSheet,
-      },
-      {
-        id: "backup",
-        testId: "btn-open-catalog-backup",
-        label: "Catalog Backup & XMP Sidecars",
-        subtitle: "Back up SQLite catalog, restore, or sync XMP sidecars",
-        keywords: "backup restore xmp sidecar sqlite catalog",
-        icon: <Archive size={14} />,
-        run: onOpenBackup,
-      },
-      {
-        id: "lights-out",
-        testId: "btn-lights-out",
-        label:
-          lightsOutMode === "normal"
-            ? "Lights Out (Dimmed / Blackout)"
-            : `Lights Out: ${lightsOutMode === "dimmed" ? "Dimmed" : "Blackout"}`,
-        subtitle: "Dim or hide UI chrome around the active photograph",
-        shortcut: "L",
-        keywords: "lights out dim blackout focus zen",
-        icon: <Lightbulb size={14} />,
-        run: onCycleLightsOut,
+        id: "import",
+        testId: "cmd-import-photos",
+        label: isDesktop ? "Add Folder / Photos…" : "Add Photos from Device…",
+        subtitle: "Drop RAW (.CR3/.DNG/.ARW/.NEF), HEIC, or JPEG shots straight into Review",
+        keywords: "import folder add photos raw cr3 heic jpeg device",
+        icon: <FolderPlus size={14} />,
+        run: onImport,
       },
       {
         id: "shortcuts",
         testId: "btn-shortcuts-help",
         label: "Keyboard Shortcuts",
-        subtitle: "View all Library, Develop, Masking, and Retouch hotkeys",
+        subtitle: "Swipe Review, Burst Compare, Outbox & Quick Edit hotkeys",
         shortcut: "?",
         keywords: "shortcuts keys hotkeys help cheat sheet",
         icon: <HelpCircle size={14} />,
         run: onOpenShortcuts,
       },
-      {
-        id: "import",
-        testId: "cmd-import-photos",
-        label: isDesktop ? "Import Folder..." : "Import Photos...",
-        subtitle: "Add RAW (.CR3/.DNG/.ARW/.NEF), HEIC, or JPEG photos",
-        keywords: "import folder add raw cr3 heic jpeg",
-        icon: <FolderPlus size={14} />,
-        run: onImport,
-      },
-      {
-        id: "export",
-        testId: "cmd-export-photos",
-        label: "Export Selected...",
-        subtitle: "JPEG, PNG, WebP, AVIF, TIFF 16/32f, Ultra HDR, PQ AVIF",
-        shortcut: "Ctrl+Shift+E",
-        disabled: !hasSelection,
-        keywords: "export save jpeg avif hdr tiff ultrahdr",
-        icon: <Download size={14} />,
-        run: onExport,
-      },
-      {
-        id: "library",
-        testId: "cmd-go-library",
-        label: "Switch to Library",
-        subtitle: "Grid, Loupe, Compare, and Survey culling views",
-        shortcut: "G",
-        keywords: "library grid cull browse",
-        icon: <Images size={14} />,
-        run: onGoLibrary,
-      },
-      {
-        id: "develop",
-        testId: "cmd-go-develop",
-        label: "Switch to Develop",
-        subtitle: "Non-destructive RAW darkroom editor",
-        shortcut: "D",
-        keywords: "develop edit raw darkroom",
-        icon: <SlidersHorizontal size={14} />,
-        run: onGoDevelop,
-      },
     ],
-    [
-      hasSelection,
-      isDesktop,
-      canInstallApp,
-      installMode,
-      onInstallApp,
-      lightsOutMode,
-      onCycleLightsOut,
-      onExport,
-      onGoDevelop,
-      onGoLibrary,
-      onImport,
-      onOpenBackup,
-      onOpenContactSheet,
-      onOpenDateShift,
-      onOpenDuplicates,
-      onOpenGooglePhotos,
-      onOpenShortcuts,
-    ]
+    [isDesktop, canInstallApp, installMode, onInstallApp, onImport, onOpenShortcuts]
   );
 
   const filtered = useMemo(() => {
@@ -286,7 +136,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       data-testid="command-palette-modal"
       role="dialog"
       aria-modal="true"
-      aria-label="DarkKnight Tools & Command Palette"
+      aria-label="DarkKnight Actions"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -321,7 +171,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="text"
             data-testid="command-palette-input"
             className="cmd-palette-input"
-            placeholder="Search tools & actions... (Duplicates, Backup, Proof Sheet, Time)"
+            placeholder="Search actions… (Add Photos, Shortcuts, Install)"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -331,7 +181,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             className="cmd-palette-mobile-close"
             data-testid="btn-close-command-palette"
             onClick={onClose}
-            aria-label="Close tools menu"
+            aria-label="Close actions menu"
           >
             ✕
           </button>

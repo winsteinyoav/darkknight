@@ -489,8 +489,8 @@ export const OutboxView: React.FC = () => {
             <CheckCircle2 size={28} className="outbox-empty-icon" />
             <h3>Outbox is clear</h3>
             <p>
-              Swipe Right on photos in <strong>Review</strong> and they immediately become
-              uploadable entities here for <strong>{destLabel}</strong>.
+              Swipe Right on photos in <strong>Review</strong> to queue keepers here for{" "}
+              <strong>{destLabel}</strong>.
             </p>
             <button
               type="button"

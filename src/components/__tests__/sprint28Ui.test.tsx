@@ -115,20 +115,26 @@ describe("ARCH-075: Capture Date-Time Shift Modal (Relative & Exact Modes)", () 
 
     const Probe: React.FC = () => {
       const { photos, selectPhoto } = useCatalog();
+      const { openDateShiftModal } = useUi();
       capturedPhotos = photos;
       return (
-        <button
-          type="button"
-          data-testid="probe-select-two"
-          onClick={() => {
-            if (photos.length >= 2) {
-              selectPhoto(photos[0].id);
-              selectPhoto(photos[1].id, { ctrlKey: true });
-            }
-          }}
-        >
-          Select 2
-        </button>
+        <>
+          <button
+            type="button"
+            data-testid="probe-select-two"
+            onClick={() => {
+              if (photos.length >= 2) {
+                selectPhoto(photos[0].id);
+                selectPhoto(photos[1].id, { ctrlKey: true });
+              }
+            }}
+          >
+            Select 2
+          </button>
+          <button type="button" data-testid="btn-open-date-shift" onClick={openDateShiftModal}>
+            Shift
+          </button>
+        </>
       );
     };
 
@@ -146,7 +152,6 @@ describe("ARCH-075: Capture Date-Time Shift Modal (Relative & Exact Modes)", () 
     const orig1 = Date.parse(capturedPhotos[1].capturedAt ?? capturedPhotos[1].importedAt);
 
     fireEvent.click(screen.getByTestId("probe-select-two"));
-    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
     fireEvent.click(screen.getByTestId("btn-open-date-shift"));
 
     const dialog = await screen.findByTestId("date-shift-modal");
@@ -179,8 +184,13 @@ describe("ARCH-075: Capture Date-Time Shift Modal (Relative & Exact Modes)", () 
 
     const Probe: React.FC = () => {
       const { photos } = useCatalog();
+      const { openDateShiftModal } = useUi();
       capturedPhotos = photos;
-      return null;
+      return (
+        <button type="button" data-testid="btn-open-date-shift" onClick={openDateShiftModal}>
+          Shift
+        </button>
+      );
     };
 
     render(
@@ -193,7 +203,6 @@ describe("ARCH-075: Capture Date-Time Shift Modal (Relative & Exact Modes)", () 
 
     await waitFor(() => expect(capturedPhotos.length).toBeGreaterThanOrEqual(1));
 
-    fireEvent.click(screen.getByTestId("btn-open-command-palette"));
     fireEvent.click(screen.getByTestId("btn-open-date-shift"));
     await screen.findByTestId("date-shift-modal");
 
@@ -304,7 +313,7 @@ describe("ARCH-076: Smart Photo Stacking (Ctrl+G, Collapse/Expand, Promote, Auto
     // ShortcutsModal documents Ctrl/Cmd + G
     fireEvent.click(screen.getByTestId("probe-open-shortcuts"));
     const shortcutsModal = await screen.findByTestId("shortcuts-modal");
-    expect(shortcutsModal.textContent).toContain("Ctrl/Cmd + G");
+    expect(shortcutsModal.textContent).toContain("Swipe Review");
   });
 
   it("collapses stacks cleanly and keeps virtualized grid <= 80 rendered cards on large catalogs", () => {

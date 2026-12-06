@@ -210,7 +210,7 @@ export interface InboxActionDockProps {
 export const InboxActionDock: React.FC<InboxActionDockProps> = ({
   activeFlag,
   isBurstItem,
-  isBestPick,
+  isBestPick: _isBestPick,
   compareMode,
   isAutoEnhanced,
   lookOpen,
@@ -286,10 +286,10 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       data-testid="btn-inbox-keep"
       disabled={busy}
       onClick={onKeep}
-      title="Approve → send to destination Outbox (Space / P / Y)"
+      title="Keep → send to Outbox & skip similar burst shots (Space / P / Y)"
     >
       <Check size={18} />
-      <span>{isBurstItem && isBestPick ? "Best" : "Approve"}</span>
+      <span>Keep</span>
     </button>
   </div>
 );

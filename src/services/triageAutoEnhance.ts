@@ -33,7 +33,64 @@ export const INBOX_AUTO_LOOKS: ReadonlyArray<{
 const HANDLED_STORAGE_KEY = "dk_triage_auto_enhanced_v1";
 const APPLIED_LOOK_MAP_KEY = "dk_triage_auto_look_map_v1";
 const PREFERRED_LOOK_KEY = "dk_preferred_auto_look_v1";
+const BURST_SENSITIVITY_KEY = "dk_burst_sensitivity_v1";
 const MAX_TRACKED_IDS = 4000;
+
+export type BurstSensitivity = "strict" | "balanced" | "loose";
+
+export const BURST_SENSITIVITY_OPTIONS: ReadonlyArray<{
+  key: BurstSensitivity;
+  label: string;
+  maxHamming: number;
+  desc: string;
+}> = [
+  { key: "strict", label: "Strict", maxHamming: 6, desc: "Groups only near-identical rapid bursts and exact duplicates." },
+  { key: "balanced", label: "Balanced", maxHamming: 10, desc: "Groups typical camera bursts and close handheld retakes." },
+  { key: "loose", label: "Loose", maxHamming: 14, desc: "Groups slightly reframed shots of the same subject or scene." },
+];
+
+const burstSensListeners = new Set<() => void>();
+let burstSensCache: BurstSensitivity | null = null;
+
+export function getBurstSensitivity(): BurstSensitivity {
+  if (burstSensCache) return burstSensCache;
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(BURST_SENSITIVITY_KEY) : null;
+    if (raw === "strict" || raw === "balanced" || raw === "loose") {
+      burstSensCache = raw;
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return "balanced";
+}
+
+export function setBurstSensitivity(sens: BurstSensitivity): void {
+  burstSensCache = sens;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(BURST_SENSITIVITY_KEY, sens);
+    }
+  } catch {
+    // ignore
+  }
+  for (const fn of burstSensListeners) fn();
+}
+
+export function burstSensitivityToMaxHamming(sens: BurstSensitivity): number {
+  return BURST_SENSITIVITY_OPTIONS.find((o) => o.key === sens)?.maxHamming ?? 10;
+}
+
+function subscribeBurstSens(fn: () => void): () => void {
+  burstSensListeners.add(fn);
+  return () => burstSensListeners.delete(fn);
+}
+
+export function useBurstSensitivity(): BurstSensitivity {
+  return useSyncExternalStore(subscribeBurstSens, getBurstSensitivity, getBurstSensitivity);
+}
 
 interface AppliedLookEntry {
   look: InboxAutoLook;
@@ -282,6 +339,7 @@ export function resetTriageAutoEnhanceStateForTests(): void {
   handledCache = new Set<string>();
   appliedLookCache = new Map<string, AppliedLookEntry>();
   preferredLookCache = null;
+  burstSensCache = null;
   inFlightIds.clear();
   queueChain = Promise.resolve();
   status = { active: false, completed: 0, total: 0 };
@@ -290,12 +348,14 @@ export function resetTriageAutoEnhanceStateForTests(): void {
       localStorage.removeItem(HANDLED_STORAGE_KEY);
       localStorage.removeItem(APPLIED_LOOK_MAP_KEY);
       localStorage.removeItem(PREFERRED_LOOK_KEY);
+      localStorage.removeItem(BURST_SENSITIVITY_KEY);
     }
   } catch {
     // ignore
   }
   emit();
   for (const fn of lookPrefListeners) fn();
+  for (const fn of burstSensListeners) fn();
 }
 
 function subscribe(fn: () => void): () => void {
