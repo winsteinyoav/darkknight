@@ -20,6 +20,7 @@ import {
   enqueueApprovedPhoto,
   reconcileOutboxPhotoEdits,
   removeOutboxItem,
+  setPendingOutboxTab,
   useOutbox,
 } from "../services/outboxStore";
 import {
@@ -545,6 +546,19 @@ export const InboxView: React.FC = () => {
     onShowBeforeChange: setShowBeforeKey,
   });
 
+  const { stagedTrashCount, stagedTrashSizeLabel } = useMemo(() => {
+    if (!isDeleteAction) return { stagedTrashCount: 0, stagedTrashSizeLabel: "0 B" };
+    let count = 0;
+    let bytes = 0;
+    for (const p of allPhotos) {
+      if (cleanupTrashIds.has(p.id)) {
+        count += 1;
+        bytes += Math.max(0, p.fileSize || 0);
+      }
+    }
+    return { stagedTrashCount: count, stagedTrashSizeLabel: formatFileSize(bytes) };
+  }, [allPhotos, cleanupTrashIds, isDeleteAction]);
+
   if (isLoading) {
     return (
       <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
@@ -562,16 +576,6 @@ export const InboxView: React.FC = () => {
       />
     );
   }
-
-  const stagedTrashPhotos = isDeleteAction
-    ? allPhotos.filter((p) => cleanupTrashIds.has(p.id))
-    : [];
-  const stagedTrashCount = stagedTrashPhotos.length;
-  const stagedTrashBytes = stagedTrashPhotos.reduce(
-    (sum, p) => sum + Math.max(0, p.fileSize || 0),
-    0
-  );
-  const stagedTrashSizeLabel = formatFileSize(stagedTrashBytes);
 
   const isBurstItem = Boolean(activeItem && activeItem.photoIds.length > 1);
   const isActiveBestPick = Boolean(isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId);
@@ -608,13 +612,7 @@ export const InboxView: React.FC = () => {
             className="deck-trash-pill tabular-nums"
             data-testid="cleanup-trash-pill"
             onClick={() => {
-              if (!isCleanupMode) {
-                try {
-                  sessionStorage.setItem("dk_outbox_open_tab", "skipped");
-                } catch {
-                  // ignore
-                }
-              }
+              if (!isCleanupMode) setPendingOutboxTab("skipped");
               setActiveModule("library");
             }}
             title="Review staged source deletions & free space"
@@ -653,7 +651,6 @@ export const InboxView: React.FC = () => {
               compareMode={compareMode}
               showBeforeExternal={showBeforeKey}
               activeAssessment={activeItem.assessments[activePhoto.id] ?? null}
-              partnerAssessment={comparePartnerPhoto ? activeItem.assessments[comparePartnerPhoto.id] ?? null : null}
               isBestPick={isActiveBestPick}
               partnerIsBestPick={Boolean(comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId)}
               hasPrev={clampedPhotoIdx > 0 || activeItemIdx > 0}
@@ -708,7 +705,6 @@ export const InboxView: React.FC = () => {
               <InboxActionDock
                 activeFlag={activePhoto.flag}
                 isBurstItem={isBurstItem}
-                isBestPick={isActiveBestPick}
                 isCleanupMode={isCleanupMode}
                 isDeleteAction={isDeleteAction}
                 compareMode={compareMode}

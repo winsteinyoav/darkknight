@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -39,12 +39,13 @@ struct CacheProgressState {
 #[derive(Debug, Default)]
 struct BgWorkerQueue {
     running: bool,
-    jobs: VecDeque<(PathBuf, PathBuf, Vec<PhotoRecord>)>,
+    jobs: VecDeque<(u64, PathBuf, PathBuf, Vec<PhotoRecord>)>,
 }
 
 static BG_PROGRESS: OnceLock<Mutex<CacheProgressState>> = OnceLock::new();
 static BG_QUEUE: OnceLock<Mutex<BgWorkerQueue>> = OnceLock::new();
-static BG_CANCEL: AtomicBool = AtomicBool::new(false);
+static BG_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static BG_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn progress_lock() -> &'static Mutex<CacheProgressState> {
     BG_PROGRESS.get_or_init(|| Mutex::new(CacheProgressState::default()))
@@ -63,9 +64,23 @@ pub struct BackgroundCacheStatus {
     pub label: String,
 }
 
-/// Signals the background pre-hash worker to stop cleanly during application shutdown.
+/// Signals the background pre-hash worker to stop permanently during application shutdown.
 pub fn cancel_background_cache_worker() {
-    BG_CANCEL.store(true, Ordering::Release);
+    BG_SHUTDOWN.store(true, Ordering::Release);
+    BG_CANCEL_GEN.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Aborts any currently queued or in-flight background pre-hash jobs (e.g. before moving
+/// files to OS Trash so Windows file handles are released) WITHOUT disabling future imports.
+pub fn abort_active_background_cache_jobs() {
+    BG_CANCEL_GEN.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut q) = queue_lock().lock() {
+        q.jobs.clear();
+    }
+}
+
+fn is_job_aborted(job_gen: u64) -> bool {
+    BG_SHUTDOWN.load(Ordering::Acquire) || BG_CANCEL_GEN.load(Ordering::Acquire) != job_gen
 }
 
 /// Returns an atomically consistent snapshot of background caching / scan progress (`X / Y`).
@@ -151,22 +166,18 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
         .enumerate()
         .map(|(idx, photo)| {
             let src = Path::new(&photo.file_path);
-            let res = if let Some((mtime, size)) = crate::db::file_mtime_and_size(src) {
-                if let Some(c) = cached_map.get(&photo.id) {
-                    if c.file_mtime == mtime && c.file_size == size {
-                        if let (Some(h), Some(fp)) = (c.dhash, c.rotation_fp) {
-                            (idx, true, Some((h, fp, mtime, size, false)))
-                        } else {
-                            compute_fingerprint_row(idx, photo, src, cache_dir, mtime, size)
-                        }
-                    } else {
-                        compute_fingerprint_row(idx, photo, src, cache_dir, mtime, size)
+            let res = match crate::db::file_mtime_and_size(src) {
+                None => (idx, false, None),
+                Some((mtime, size)) => {
+                    let hit = cached_map
+                        .get(&photo.id)
+                        .filter(|c| c.file_mtime == mtime && c.file_size == size)
+                        .and_then(|c| Some((c.dhash?, c.rotation_fp?)));
+                    match hit {
+                        Some((h, fp)) => (idx, true, Some((h, fp, mtime, size, false))),
+                        None => compute_fingerprint_row(idx, photo, src, cache_dir, mtime, size),
                     }
-                } else {
-                    compute_fingerprint_row(idx, photo, src, cache_dir, mtime, size)
                 }
-            } else {
-                (idx, false, None)
             };
             if report_progress {
                 let done = phase1_done.fetch_add(1, Ordering::AcqRel) + 1;
@@ -232,25 +243,17 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
             .filter_map(|&pid| {
                 let photo = *photo_by_id.get(pid)?;
                 let (mtime, size) = file_meta_by_id.get(pid).copied()?;
-                let out = if let Some(c) = cached_map.get(pid) {
-                    if c.file_mtime == mtime
-                        && c.file_size == size
-                        && c.analyzer_version == crate::db::CULL_ANALYZER_VERSION
-                    {
-                        if let Some(json) = &c.assessment_json {
-                            serde_json::from_str(json)
-                                .ok()
-                                .map(|parsed| (photo.id.clone(), parsed, None))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-                .or_else(|| {
+                let out = cached_map
+                    .get(pid)
+                    .filter(|c| {
+                        c.file_mtime == mtime
+                            && c.file_size == size
+                            && c.analyzer_version == crate::db::CULL_ANALYZER_VERSION
+                    })
+                    .and_then(|c| c.assessment_json.as_deref())
+                    .and_then(|json| serde_json::from_str(json).ok())
+                    .map(|parsed| (photo.id.clone(), parsed, None))
+                    .or_else(|| {
                     let src = Path::new(&photo.file_path);
                     let img = open_cull_analysis_image(src, cache_dir, &photo.id)?;
                     let raw_sensor =
@@ -311,6 +314,24 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
     }
 }
 
+fn compute_photo_fingerprints(
+    photo_id: &str,
+    src: &Path,
+    cache_dir: &Path,
+) -> Option<(u64, RotationBankFingerprint)> {
+    let thumb = thumbnail_cache_path(cache_dir, photo_id);
+    let img = if is_cache_entry_fresh(&thumb, src) {
+        open_dynamic_image(&thumb).or_else(|_| crate::imaging::open_analysis_image(src))
+    } else {
+        crate::imaging::open_analysis_image(src)
+    };
+    img.ok().map(|d| {
+        let legacy = compute_dhash_image(&d);
+        let fp = compute_rotation_fingerprint_image(&d);
+        (legacy, fp)
+    })
+}
+
 fn compute_fingerprint_row(
     idx: usize,
     photo: &PhotoRecord,
@@ -319,17 +340,8 @@ fn compute_fingerprint_row(
     mtime: i64,
     size: i64,
 ) -> ScannedFingerprintRow {
-    let thumb = thumbnail_cache_path(cache_dir, &photo.id);
-    let img = if is_cache_entry_fresh(&thumb, src) {
-        open_dynamic_image(&thumb).or_else(|_| crate::imaging::open_analysis_image(src))
-    } else {
-        crate::imaging::open_analysis_image(src)
-    };
-    let computed = img.ok().map(|d| {
-        let legacy = compute_dhash_image(&d);
-        let fp = compute_rotation_fingerprint_image(&d);
-        (legacy, fp, mtime, size, true)
-    });
+    let computed = compute_photo_fingerprints(&photo.id, src, cache_dir)
+        .map(|(legacy, fp)| (legacy, fp, mtime, size, true));
     (idx, true, computed)
 }
 
@@ -342,7 +354,7 @@ pub fn preindex_photos_dhash_background(
     photos: Vec<PhotoRecord>,
 ) {
     if photos.is_empty()
-        || BG_CANCEL.load(Ordering::Acquire)
+        || BG_SHUTDOWN.load(Ordering::Acquire)
         || std::env::var_os("DK_DISABLE_BG_PREINDEX").is_some()
     {
         return;
@@ -353,7 +365,8 @@ pub fn preindex_photos_dhash_background(
             return;
         };
         let added = photos.len();
-        q.jobs.push_back((db_path, cache_dir, photos));
+        let gen = BG_CANCEL_GEN.load(Ordering::Acquire);
+        q.jobs.push_back((gen, db_path, cache_dir, photos));
         if let Ok(mut st) = progress_lock().lock() {
             if st.active {
                 st.total += added;
@@ -380,7 +393,7 @@ pub fn preindex_photos_dhash_background(
         .name("dk-prehash".to_string())
         .spawn(move || {
             loop {
-                if BG_CANCEL.load(Ordering::Acquire) {
+                if BG_SHUTDOWN.load(Ordering::Acquire) {
                     break;
                 }
                 let next_job = queue_lock().lock().ok().and_then(|mut q| {
@@ -390,9 +403,12 @@ pub fn preindex_photos_dhash_background(
                     }
                     job
                 });
-                let Some((db_path, cache_dir, job_photos)) = next_job else {
+                let Some((job_gen, db_path, cache_dir, job_photos)) = next_job else {
                     break;
                 };
+                if is_job_aborted(job_gen) {
+                    continue;
+                }
 
                 let Ok(db) = crate::db::CatalogDb::open_worker(&db_path) else {
                     continue;
@@ -400,12 +416,12 @@ pub fn preindex_photos_dhash_background(
                 let existing = db.load_analysis_dhash_meta().unwrap_or_default();
 
                 for chunk in job_photos.chunks(16) {
-                    if BG_CANCEL.load(Ordering::Acquire) {
+                    if is_job_aborted(job_gen) {
                         break;
                     }
                     let mut batch: Vec<(String, i64, i64, String)> = Vec::new();
                     for photo in chunk {
-                        if BG_CANCEL.load(Ordering::Acquire) {
+                        if is_job_aborted(job_gen) {
                             break;
                         }
                         let src = Path::new(&photo.file_path);
@@ -419,16 +435,9 @@ pub fn preindex_photos_dhash_background(
                                 continue;
                             }
                         }
-                        let thumb = thumbnail_cache_path(&cache_dir, &photo.id);
-                        let img = if is_cache_entry_fresh(&thumb, src) {
-                            open_dynamic_image(&thumb)
-                                .or_else(|_| crate::imaging::open_analysis_image(src))
-                        } else {
-                            crate::imaging::open_analysis_image(src)
-                        };
-                        if let Ok(d) = img {
-                            let legacy = compute_dhash_image(&d);
-                            let fp = compute_rotation_fingerprint_image(&d);
+                        if let Some((legacy, fp)) =
+                            compute_photo_fingerprints(&photo.id, src, &cache_dir)
+                        {
                             batch.push((
                                 photo.id.clone(),
                                 mtime,

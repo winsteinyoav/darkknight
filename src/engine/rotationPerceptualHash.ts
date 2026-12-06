@@ -12,6 +12,9 @@
  */
 
 export const BANK_ANGLES_DEG = [-6, -3, 0, 3, 6] as const;
+const WORDS_PER_ANGLE = 8;
+const ZERO_ANGLE_IDX = 2;
+const ZERO_ANGLE_OFFSET = ZERO_ANGLE_IDX * WORDS_PER_ANGLE;
 const MAX_ANGLE_RAD = (6 * Math.PI) / 180;
 const COS_MAX = Math.cos(MAX_ANGLE_RAD);
 const SIN_MAX = Math.sin(MAX_ANGLE_RAD);
@@ -67,7 +70,7 @@ const RADIAL_CHROMA_BURST_BOOST_MAX = 0.09;
 const MAX_ASPECT_RATIO_DIFF = 1.25;
 const CONSECUTIVE_BURST_WINDOW_MS = 20_000;
 
-function popcount32(v: number): number {
+export function popcount32(v: number): number {
   let x = v >>> 0;
   x -= (x >>> 1) & 0x55555555;
   x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
@@ -111,7 +114,7 @@ export function computeRotationFingerprint(
 ): RotationPerceptualFingerprint {
   const w = Math.max(0, width | 0);
   const h = Math.max(0, height | 0);
-  const bank = new Uint32Array(BANK_ANGLES_DEG.length * 8);
+  const bank = new Uint32Array(BANK_ANGLES_DEG.length * WORDS_PER_ANGLE);
   const radialChroma = new Float32Array(6);
 
   if (w < 4 || h < 4 || rgba.length < w * h * 4) {
@@ -270,7 +273,7 @@ export function computeRotationFingerprint(
       }
     }
 
-    const base = ai * 8;
+    const base = ai * WORDS_PER_ANGLE;
     bank[base] = hLo >>> 0;
     bank[base + 1] = hHi >>> 0;
     bank[base + 2] = vLo >>> 0;
@@ -280,7 +283,7 @@ export function computeRotationFingerprint(
     bank[base + 6] = mvLo >>> 0;
     bank[base + 7] = mvHi >>> 0;
 
-    if (ai === 2) {
+    if (ai === ZERO_ANGLE_IDX) {
       const meanL = sumL / 81;
       lumaStd0 = Math.sqrt(Math.max(0, sumSq / 81 - meanL * meanL));
       const actCount =
@@ -365,6 +368,10 @@ function singleAngleMaskedDistance(
   return Math.max(0, Math.min(64, Math.round(mutualDist + penalty)));
 }
 
+function noMatch(chromaDist: number): RotationMatchResult {
+  return { dist: 64, visualDist: 64, bestDeltaDeg: 0, chromaDist, isDuplicate: false };
+}
+
 /**
  * Computes rotation-tolerant similarity distance (`0..=64`) between two fingerprints,
  * enforcing aspect-ratio, rotation-invariant radial chroma, and low-entropy guards,
@@ -381,14 +388,14 @@ export function rotationFingerprintDistance(
   const chromaDist = radialChromaDistance(a, b);
 
   if (arRatio > MAX_ASPECT_RATIO_DIFF || chromaDist > RADIAL_CHROMA_BURST_VETO) {
-    return { dist: 64, visualDist: 64, bestDeltaDeg: 0, chromaDist, isDuplicate: false };
+    return noMatch(chromaDist);
   }
 
   // Low-entropy guard (blank skies / dark frames): restrict to 0° exact-only, never search angles
   if (a.isLowEntropy || b.isLowEntropy) {
-    const d0 = singleAngleMaskedDistance(a.bank, 16, b.bank, 16);
+    const d0 = singleAngleMaskedDistance(a.bank, ZERO_ANGLE_OFFSET, b.bank, ZERO_ANGLE_OFFSET);
     if (d0 > 2 || chromaDist > RADIAL_CHROMA_DUPLICATE_MAX) {
-      return { dist: 64, visualDist: 64, bestDeltaDeg: 0, chromaDist, isDuplicate: false };
+      return noMatch(chromaDist);
     }
     return { dist: d0, visualDist: d0, bestDeltaDeg: 0, chromaDist, isDuplicate: true };
   }
@@ -399,7 +406,12 @@ export function rotationFingerprintDistance(
 
   for (let p = 0; p < CROSS_ANGLE_PAIRS.length; p++) {
     const [ia, ib, deltaDeg, pen] = CROSS_ANGLE_PAIRS[p];
-    const raw = singleAngleMaskedDistance(a.bank, ia * 8, b.bank, ib * 8);
+    const raw = singleAngleMaskedDistance(
+      a.bank,
+      ia * WORDS_PER_ANGLE,
+      b.bank,
+      ib * WORDS_PER_ANGLE
+    );
     if (p === 0) zeroAngleDist = raw;
     const scored = Math.min(64, raw + pen);
     if (scored < bestDist) {

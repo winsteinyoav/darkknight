@@ -23,6 +23,7 @@ pub mod cloud;
 pub mod develop;
 pub mod export;
 pub mod studio;
+pub mod trash;
 
 use std::fs;
 #[cfg(feature = "desktop")]
@@ -47,6 +48,8 @@ pub use develop::*;
 pub use export::*;
 #[cfg(feature = "desktop")]
 pub use studio::*;
+#[cfg(feature = "desktop")]
+pub use trash::*;
 
 pub struct CatalogService {
     db: CatalogDb,

@@ -21,14 +21,13 @@ import {
   useCleanupTrashIds,
 } from "../services/cleanupTrashStore";
 import { forgetDiscardedPhoto } from "../services/discardMemory";
-import { getOutboxSnapshot, removeOutboxItem } from "../services/outboxStore";
-import { extractGoogleDriveFileId } from "../services/googleDriveWebImport";
 import {
-  getGoogleWebClientId,
-  hasGoogleDriveTrashScope,
-  signInForGoogleDriveTrash,
-} from "../services/googleWebAuth";
+  classifyTrashCandidates,
+  copyPhotoChecklistToClipboard,
+  executeSafePhotoTrash,
+} from "../services/trashExecution";
 import { SafeImage } from "./SafeImage";
+import { TrashConfirmModal } from "./TrashConfirmModal";
 
 type TrashTab = "queued" | "kept";
 
@@ -131,62 +130,23 @@ export const TrashQueueView: React.FC = () => {
     [allPhotos, stagedIds]
   );
 
-  const totalTrashBytes = useMemo(
-    () => queuedPhotos.reduce((acc, p) => acc + Math.max(0, p.fileSize || 0), 0),
-    [queuedPhotos]
+  const classified = useMemo(
+    () => classifyTrashCandidates(queuedPhotos, isDesktop),
+    [queuedPhotos, isDesktop]
   );
-
-  // Classify queued items so every platform gets 100% honest deletion copy & behavior
-  const queueKinds = useMemo(() => {
-    let demoCount = 0;
-    let driveCount = 0;
-    let diskCount = 0;
-    let browserLocalCount = 0;
-    for (const p of queuedPhotos) {
-      if (p.filePath.startsWith("demo://")) demoCount += 1;
-      else if (extractGoogleDriveFileId(p)) driveCount += 1;
-      else if (isDesktop && !p.filePath.startsWith("browser://")) diskCount += 1;
-      else browserLocalCount += 1;
-    }
-    return { demoCount, driveCount, diskCount, browserLocalCount };
-  }, [isDesktop, queuedPhotos]);
-
-  const deletablePhotos = useMemo(
-    () =>
-      queuedPhotos.filter(
-        (p) =>
-          p.filePath.startsWith("demo://") ||
-          Boolean(extractGoogleDriveFileId(p)) ||
-          (isDesktop && !p.filePath.startsWith("browser://"))
-      ),
-    [isDesktop, queuedPhotos]
-  );
-  const deletableBytes = useMemo(
-    () => deletablePhotos.reduce((acc, p) => acc + Math.max(0, p.fileSize || 0), 0),
-    [deletablePhotos]
-  );
-
+  const {
+    demoCount,
+    driveCount,
+    diskCount,
+    browserLocalCount,
+    deletablePhotos,
+    browserLocalPhotos,
+    totalBytes,
+    deletableBytes,
+    destinationLabel,
+  } = classified;
   const hasDeletableItems = deletablePhotos.length > 0;
-  const hasBrowserLocalItems = queueKinds.browserLocalCount > 0;
-
-  const osTrashName = useMemo(() => {
-    if (typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent)) {
-      return "Recycle Bin";
-    }
-    return "Trash";
-  }, []);
-
-  const primaryDestinationLabel = useMemo(() => {
-    if (queueKinds.demoCount === queuedPhotos.length && queueKinds.demoCount > 0) {
-      return "Sample Trash (Demo)";
-    }
-    if (queueKinds.diskCount > 0 && queueKinds.driveCount > 0) {
-      return `${osTrashName} & Google Drive Trash`;
-    }
-    if (queueKinds.driveCount > 0) return "Google Drive Trash";
-    if (queueKinds.diskCount > 0) return osTrashName;
-    return "Trash Checklist";
-  }, [osTrashName, queueKinds, queuedPhotos.length]);
+  const hasBrowserLocalItems = browserLocalCount > 0;
 
   const handleRestoreOne = async (photo: PhotoRecord) => {
     if (busy) return;
@@ -239,80 +199,60 @@ export const TrashQueueView: React.FC = () => {
   };
 
   const handleCopyChecklist = async () => {
-    if (queuedPhotos.length === 0) return;
-    const lines = queuedPhotos.map(
-      (p) => `${p.fileName}${p.fileSize > 0 ? ` (${formatFileSize(p.fileSize)})` : ""}`
+    if (browserLocalPhotos.length === 0) return;
+    const ok = await copyPhotoChecklistToClipboard(
+      "DarkKnight Trash Checklist",
+      browserLocalPhotos,
+      true
     );
-    const text = `DarkKnight Trash Checklist (${queuedPhotos.length} photos · ${formatFileSize(totalTrashBytes)}):\n${lines.join("\n")}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(
-        "Trash checklist copied",
-        `${queuedPhotos.length} filenames ready to search & delete in your Photos app`,
-        "success"
-      );
-    } catch {
-      showToast("Copy unavailable", `${queuedPhotos.length} photos staged in Trash`, "info");
-    }
+    showToast(
+      ok ? "Trash checklist copied" : "Copy unavailable",
+      ok
+        ? `${browserLocalPhotos.length} filenames ready to search & delete in your Photos app`
+        : `${browserLocalPhotos.length} photos staged in Trash`,
+      ok ? "success" : "info"
+    );
   };
 
   const handleExecuteTrash = async () => {
-    if (busy || queuedPhotos.length === 0 || !backend.trashPhotos) return;
+    if (busy || deletablePhotos.length === 0) return;
     setConfirmOpen(false);
     setBusy(true);
     try {
-      // Request incremental Google Drive write scope strictly inside user click if Drive files are queued
-      if (queueKinds.driveCount > 0 && !hasGoogleDriveTrashScope()) {
-        const cid = getGoogleWebClientId();
-        if (!cid) {
+      const outcome = await executeSafePhotoTrash({
+        photos: deletablePhotos,
+        backend,
+        refreshCatalog: () => bridgeRef.current.refreshCatalog(),
+      });
+      if (!outcome.ok) {
+        if (outcome.reason === "missing_google_client_id") {
           showToast(
             "Google App ID needed",
             "Configure Google Sign-In in Setup to move Google Drive files to Drive Trash.",
             "error"
           );
-          return;
         }
-        await signInForGoogleDriveTrash(cid);
+        return;
       }
-
-      // Cancel any conflicting pending Outbox deliveries before trashing backing files
-      const outboxByPhoto = getOutboxSnapshot().byPhotoId;
-      const targetIds = queuedPhotos
-        .filter(
-          (p) =>
-            p.filePath.startsWith("demo://") ||
-            Boolean(extractGoogleDriveFileId(p)) ||
-            (isDesktop && !p.filePath.startsWith("browser://"))
-        )
-        .map((p) => p.id);
-
-      for (const id of targetIds) {
-        if (outboxByPhoto.has(id)) removeOutboxItem(id);
-      }
-
-      const result = await backend.trashPhotos(targetIds);
+      const { result } = outcome;
       if (result.trashedIds.length > 0) {
-        unstageFromCleanupTrash(result.trashedIds);
-        await bridgeRef.current.refreshCatalog();
         setCelebration({
           count: result.trashedIds.length,
           freedBytes: result.freedBytes,
-          destinationLabel: primaryDestinationLabel,
+          destinationLabel,
         });
       }
-
       if (result.failed.length > 0) {
-        const firstErr = result.failed[0]?.error ?? "Some files could not be trashed";
         showToast(
           result.trashedIds.length > 0
             ? `Moved ${result.trashedIds.length} to Trash · ${result.failed.length} skipped`
             : "Could not move to Trash",
-          firstErr,
+          result.failed[0]?.error ?? "Some files could not be trashed",
           result.trashedIds.length > 0 ? "info" : "error"
         );
       } else if (result.trashedIds.length > 0) {
         showToast(
-          `Moved ${result.trashedIds.length} to ${primaryDestinationLabel}`,
+          `Moved ${result.trashedIds.length} to ${destinationLabel}`,
           `Freed ${formatFileSize(result.freedBytes)}`,
           "success"
         );
@@ -357,7 +297,7 @@ export const TrashQueueView: React.FC = () => {
         <div className="outbox-header-actions">
           <span className="outbox-dest-pill tabular-nums" data-testid="trash-total-size">
             {queuedPhotos.length} {queuedPhotos.length === 1 ? "photo" : "photos"} ·{" "}
-            {formatFileSize(totalTrashBytes)}
+            {formatFileSize(totalBytes)}
           </span>
 
           {queuedPhotos.length > 0 && (
@@ -383,15 +323,15 @@ export const TrashQueueView: React.FC = () => {
             >
               {busy ? (
                 <Loader2 size={14} className="spin" />
-              ) : queueKinds.driveCount > 0 && queueKinds.diskCount === 0 ? (
+              ) : driveCount > 0 && diskCount === 0 ? (
                 <Cloud size={14} />
               ) : (
                 <Trash2 size={14} />
               )}
               <span>
-                {queueKinds.demoCount === deletablePhotos.length
+                {demoCount === deletablePhotos.length
                   ? `Move ${deletablePhotos.length} Sample Photos to Trash`
-                  : `Move ${deletablePhotos.length} to ${primaryDestinationLabel}`}
+                  : `Move ${deletablePhotos.length} to ${destinationLabel}`}
               </span>
             </button>
           )}
@@ -405,7 +345,7 @@ export const TrashQueueView: React.FC = () => {
               onClick={() => void handleCopyChecklist()}
             >
               <ClipboardCopy size={14} />
-              <span>Copy Trash List ({queueKinds.browserLocalCount})</span>
+              <span>Copy Trash List ({browserLocalCount})</span>
             </button>
           )}
         </div>
@@ -484,83 +424,46 @@ export const TrashQueueView: React.FC = () => {
         )}
       </div>
 
-      {confirmOpen && (
-        <div
-          className="cmd-palette-backdrop"
-          data-testid="trash-confirm-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Confirm Move to Trash"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setConfirmOpen(false);
-          }}
-        >
-          <div className="trash-confirm-card">
-            <div className="trash-confirm-head">
-              <Trash2 size={20} className="trash-confirm-icon" />
-              <h3>
-                Move {deletablePhotos.length} {deletablePhotos.length === 1 ? "photo" : "photos"} to{" "}
-                {primaryDestinationLabel}?
-              </h3>
-            </div>
-            <p className="trash-confirm-body">
-              {queueKinds.demoCount === deletablePhotos.length ? (
+      <TrashConfirmModal
+        open={confirmOpen}
+        busy={busy}
+        photos={deletablePhotos}
+        destinationLabel={destinationLabel}
+        ariaLabel="Confirm Move to Trash"
+        modalTestId="trash-confirm-modal"
+        cancelTestId="btn-trash-confirm-cancel"
+        confirmTestId="btn-trash-confirm-ok"
+        title={
+          <>
+            Move {deletablePhotos.length} {deletablePhotos.length === 1 ? "photo" : "photos"} to{" "}
+            {destinationLabel}?
+          </>
+        }
+        body={
+          demoCount === deletablePhotos.length ? (
+            <>
+              This removes <strong>{deletablePhotos.length} sample demo photos</strong> (
+              {formatFileSize(deletableBytes)}) from the preview session. No real files are touched.
+            </>
+          ) : (
+            <>
+              This will move <strong>{deletablePhotos.length} files</strong> (
+              <strong>{formatFileSize(deletableBytes)}</strong>) into{" "}
+              <strong>{destinationLabel}</strong> — never permanently deleted. You can still recover
+              them from {destinationLabel} if needed.
+              {hasBrowserLocalItems && (
                 <>
-                  This removes <strong>{deletablePhotos.length} sample demo photos</strong> (
-                  {formatFileSize(deletableBytes)}) from the preview session. No real files are
-                  touched.
-                </>
-              ) : (
-                <>
-                  This will move <strong>{deletablePhotos.length} files</strong> (
-                  <strong>{formatFileSize(deletableBytes)}</strong>) into{" "}
-                  <strong>{primaryDestinationLabel}</strong> — never permanently deleted. You can
-                  still recover them from {primaryDestinationLabel} if needed.
-                  {hasBrowserLocalItems && (
-                    <>
-                      {" "}
-                      ({queueKinds.browserLocalCount} browser-picked device{" "}
-                      {queueKinds.browserLocalCount === 1 ? "photo" : "photos"} will remain in the
-                      checklist.)
-                    </>
-                  )}
+                  {" "}
+                  ({browserLocalCount} browser-picked device{" "}
+                  {browserLocalCount === 1 ? "photo" : "photos"} will remain in the checklist.)
                 </>
               )}
-            </p>
-            <ul className="trash-confirm-preview">
-              {deletablePhotos.slice(0, 5).map((p) => (
-                <li key={p.id}>
-                  <span>{p.fileName}</span>
-                  <span className="tabular-nums">{formatFileSize(p.fileSize)}</span>
-                </li>
-              ))}
-              {deletablePhotos.length > 5 && (
-                <li className="is-more">+ {deletablePhotos.length - 5} more files…</li>
-              )}
-            </ul>
-            <div className="trash-confirm-actions">
-              <button
-                type="button"
-                className="dk-btn dk-btn-secondary"
-                data-testid="btn-trash-confirm-cancel"
-                onClick={() => setConfirmOpen(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="dk-btn dk-btn-danger"
-                data-testid="btn-trash-confirm-ok"
-                disabled={busy}
-                onClick={() => void handleExecuteTrash()}
-              >
-                <Trash2 size={14} />
-                <span>Move to {primaryDestinationLabel}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            </>
+          )
+        }
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={() => void handleExecuteTrash()}
+      />
     </section>
   );
 };

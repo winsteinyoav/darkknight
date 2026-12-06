@@ -88,7 +88,7 @@ impl CatalogDb {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT photo_id, file_mtime, file_size, dhash LIKE '%;v2;%' \
+                "SELECT photo_id, file_mtime, file_size, COALESCE(dhash LIKE '%;v2;%', 0) \
                  FROM photo_analysis_cache",
             )
             .map_err(|e| format!("Failed to prepare dhash meta query: {}", e))?;
@@ -111,109 +111,81 @@ impl CatalogDb {
         Ok(map)
     }
 
-    pub fn upsert_analysis_dhashes(
+    fn upsert_analysis_entries(
         &self,
-        entries: &[(String, i64, i64, u64)],
+        entries: &[(String, i64, i64, String)],
+        sql: &str,
+        label: &str,
     ) -> Result<(), String> {
-        let encoded: Vec<(String, i64, i64, String)> = entries
-            .iter()
-            .map(|(id, m, s, h)| (id.clone(), *m, *s, format!("{:016x}", h)))
-            .collect();
-        self.upsert_analysis_fingerprints(&encoded)
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin {} cache tx: {}", label, e))?;
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut stmt = tx
+                .prepare(sql)
+                .map_err(|e| format!("Failed to prepare {} upsert: {}", label, e))?;
+            for (photo_id, mtime, size, payload) in entries {
+                let _ = stmt.execute(params![
+                    photo_id,
+                    mtime,
+                    size,
+                    CULL_ANALYZER_VERSION,
+                    payload,
+                    now
+                ]);
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit {} cache tx: {}", label, e))
     }
 
     pub fn upsert_analysis_fingerprints(
         &self,
         entries: &[(String, i64, i64, String)],
     ) -> Result<(), String> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to begin dhash cache tx: {}", e))?;
-        let now = Utc::now().to_rfc3339();
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO photo_analysis_cache \
-                     (photo_id, file_mtime, file_size, analyzer_version, dhash, assessment_json, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6) \
-                     ON CONFLICT(photo_id) DO UPDATE SET \
-                       dhash = excluded.dhash, \
-                       assessment_json = CASE \
-                         WHEN photo_analysis_cache.file_mtime = excluded.file_mtime \
-                          AND photo_analysis_cache.file_size = excluded.file_size \
-                          AND photo_analysis_cache.analyzer_version = excluded.analyzer_version \
-                         THEN photo_analysis_cache.assessment_json \
-                         ELSE NULL \
-                       END, \
-                       file_mtime = excluded.file_mtime, \
-                       file_size = excluded.file_size, \
-                       analyzer_version = excluded.analyzer_version, \
-                       updated_at = excluded.updated_at",
-                )
-                .map_err(|e| format!("Failed to prepare dhash upsert: {}", e))?;
-            for (photo_id, mtime, size, encoded_fp) in entries {
-                let _ = stmt.execute(params![
-                    photo_id,
-                    mtime,
-                    size,
-                    CULL_ANALYZER_VERSION,
-                    encoded_fp,
-                    now
-                ]);
-            }
-        }
-        tx.commit()
-            .map_err(|e| format!("Failed to commit dhash cache tx: {}", e))
+        const SQL: &str = "INSERT INTO photo_analysis_cache \
+             (photo_id, file_mtime, file_size, analyzer_version, dhash, assessment_json, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6) \
+             ON CONFLICT(photo_id) DO UPDATE SET \
+               dhash = excluded.dhash, \
+               assessment_json = CASE \
+                 WHEN photo_analysis_cache.file_mtime = excluded.file_mtime \
+                  AND photo_analysis_cache.file_size = excluded.file_size \
+                  AND photo_analysis_cache.analyzer_version = excluded.analyzer_version \
+                 THEN photo_analysis_cache.assessment_json \
+                 ELSE NULL \
+               END, \
+               file_mtime = excluded.file_mtime, \
+               file_size = excluded.file_size, \
+               analyzer_version = excluded.analyzer_version, \
+               updated_at = excluded.updated_at";
+        self.upsert_analysis_entries(entries, SQL, "dhash")
     }
 
     pub fn upsert_analysis_assessments(
         &self,
         entries: &[(String, i64, i64, String)],
     ) -> Result<(), String> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to begin assessment cache tx: {}", e))?;
-        let now = Utc::now().to_rfc3339();
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO photo_analysis_cache \
-                     (photo_id, file_mtime, file_size, analyzer_version, dhash, assessment_json, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6) \
-                     ON CONFLICT(photo_id) DO UPDATE SET \
-                       assessment_json = excluded.assessment_json, \
-                       dhash = CASE \
-                         WHEN photo_analysis_cache.file_mtime = excluded.file_mtime \
-                          AND photo_analysis_cache.file_size = excluded.file_size \
-                         THEN photo_analysis_cache.dhash \
-                         ELSE NULL \
-                       END, \
-                       file_mtime = excluded.file_mtime, \
-                       file_size = excluded.file_size, \
-                       analyzer_version = excluded.analyzer_version, \
-                       updated_at = excluded.updated_at",
-                )
-                .map_err(|e| format!("Failed to prepare assessment upsert: {}", e))?;
-            for (photo_id, mtime, size, json) in entries {
-                let _ = stmt.execute(params![
-                    photo_id,
-                    mtime,
-                    size,
-                    CULL_ANALYZER_VERSION,
-                    json,
-                    now
-                ]);
-            }
-        }
-        tx.commit()
-            .map_err(|e| format!("Failed to commit assessment cache tx: {}", e))
+        const SQL: &str = "INSERT INTO photo_analysis_cache \
+             (photo_id, file_mtime, file_size, analyzer_version, dhash, assessment_json, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6) \
+             ON CONFLICT(photo_id) DO UPDATE SET \
+               assessment_json = excluded.assessment_json, \
+               dhash = CASE \
+                 WHEN photo_analysis_cache.file_mtime = excluded.file_mtime \
+                  AND photo_analysis_cache.file_size = excluded.file_size \
+                 THEN photo_analysis_cache.dhash \
+                 ELSE NULL \
+               END, \
+               file_mtime = excluded.file_mtime, \
+               file_size = excluded.file_size, \
+               analyzer_version = excluded.analyzer_version, \
+               updated_at = excluded.updated_at";
+        self.upsert_analysis_entries(entries, SQL, "assessment")
     }
 }

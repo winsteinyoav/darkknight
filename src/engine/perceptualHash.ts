@@ -1,6 +1,7 @@
 import type { DuplicateGroup, DuplicateGroupKind, Flag } from "../types/darkknight";
 import {
   RotationPerceptualFingerprint,
+  popcount32,
   rotationFingerprintDistance,
 } from "./rotationPerceptualHash";
 
@@ -31,13 +32,7 @@ export interface PerceptualHashEntry {
 }
 
 const MASK_32 = 0xffffffffn;
-
-function popcount32(v: number): number {
-  let x = v >>> 0;
-  x -= (x >>> 1) & 0x55555555;
-  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
-  return (Math.imul((x + (x >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24) & 0x3f;
-}
+const DUPLICATE_HAMMING_THRESHOLD = 4;
 
 export function computeDHash64(
   rgba: Uint8Array | Uint8ClampedArray,
@@ -123,7 +118,39 @@ function pairMetrics(
     return { dist: m.dist, isDuplicate: m.isDuplicate };
   }
   const d = hammingDistance64(a.hash, b.hash);
-  return { dist: d, isDuplicate: d <= 4 };
+  return { dist: d, isDuplicate: d <= DUPLICATE_HAMMING_THRESHOLD };
+}
+
+function buildDuplicateGroup(
+  entries: readonly PerceptualHashEntry[],
+  indices: readonly number[],
+  maxDist: number,
+  allDuplicate: boolean
+): DuplicateGroup {
+  const members = indices.map((idx) => entries[idx]).sort(compareBestEntry);
+  const kind: DuplicateGroupKind =
+    allDuplicate && maxDist <= DUPLICATE_HAMMING_THRESHOLD ? "duplicate" : "burst";
+  return {
+    id: "",
+    kind,
+    photoIds: members.map((m) => m.photoId),
+    bestPhotoId: members[0].photoId,
+    maxHammingDistance: maxDist,
+    similarityPct: Math.max(0, Math.min(100, Math.round(((64 - maxDist) / 64) * 100))),
+  };
+}
+
+function finalizeDuplicateGroups(groups: DuplicateGroup[]): DuplicateGroup[] {
+  groups.sort((a, b) =>
+    a.kind !== b.kind
+      ? a.kind === "duplicate" ? -1 : 1
+      : a.maxHammingDistance !== b.maxHammingDistance
+        ? a.maxHammingDistance - b.maxHammingDistance
+        : b.photoIds.length !== a.photoIds.length
+          ? b.photoIds.length - a.photoIds.length
+          : a.bestPhotoId.localeCompare(b.bestPhotoId)
+  );
+  return groups.map((g, idx) => ({ ...g, id: `group-${idx + 1}` }));
 }
 
 export function clusterPhotoDuplicates(
@@ -136,7 +163,6 @@ export function clusterPhotoDuplicates(
   const useRotationCompleteLinkage = entries.some((e) => Boolean(e.fingerprint));
   const allowTemporalBoost = threshold > 0;
 
-  const clusters: number[][] = [];
   if (useRotationCompleteLinkage) {
     // Bounded-diameter complete-linkage prevents A-B-C panning chains under rotation tolerance
     const maxDiameter = Math.min(64, threshold + 2);
@@ -195,25 +221,10 @@ export function clusterPhotoDuplicates(
           if (!dupMatrix[indices[a] * n + indices[b]]) allDup = false;
         }
       }
-      const members = indices.map((idx) => entries[idx]).sort(compareBestEntry);
-      const kind: DuplicateGroupKind = allDup && maxDist <= 4 ? "duplicate" : "burst";
-      groups.push({
-        id: "",
-        kind,
-        photoIds: members.map((m) => m.photoId),
-        bestPhotoId: members[0].photoId,
-        maxHammingDistance: maxDist,
-        similarityPct: Math.max(0, Math.min(100, Math.round(((64 - maxDist) / 64) * 100))),
-      });
+      groups.push(buildDuplicateGroup(entries, indices, maxDist, allDup));
     }
 
-    groups.sort((a, b) =>
-      a.kind !== b.kind ? (a.kind === "duplicate" ? -1 : 1)
-        : a.maxHammingDistance !== b.maxHammingDistance ? a.maxHammingDistance - b.maxHammingDistance
-        : b.photoIds.length !== a.photoIds.length ? b.photoIds.length - a.photoIds.length
-        : a.bestPhotoId.localeCompare(b.bestPhotoId)
-    );
-    return groups.map((g, idx) => ({ ...g, id: `group-${idx + 1}` }));
+    return finalizeDuplicateGroups(groups);
   }
 
   // Legacy raw-dHash single-linkage path (100% preserved for direct hash-only callers)
@@ -240,7 +251,7 @@ export function clusterPhotoDuplicates(
     const list = buckets.get(r);
     if (list) list.push(i); else buckets.set(r, [i]);
   }
-  for (const list of buckets.values()) clusters.push(list);
+  const clusters: number[][] = Array.from(buckets.values());
 
   const groups: DuplicateGroup[] = [];
   for (const indices of clusters) {
@@ -252,25 +263,10 @@ export function clusterPhotoDuplicates(
         if (d > maxDist) maxDist = d;
       }
     }
-    const members = indices.map((idx) => entries[idx]).sort(compareBestEntry);
-    const kind: DuplicateGroupKind = maxDist <= 4 ? "duplicate" : "burst";
-    groups.push({
-      id: "",
-      kind,
-      photoIds: members.map((m) => m.photoId),
-      bestPhotoId: members[0].photoId,
-      maxHammingDistance: maxDist,
-      similarityPct: Math.max(0, Math.min(100, Math.round(((64 - maxDist) / 64) * 100))),
-    });
+    groups.push(buildDuplicateGroup(entries, indices, maxDist, true));
   }
 
-  groups.sort((a, b) =>
-    a.kind !== b.kind ? (a.kind === "duplicate" ? -1 : 1)
-      : a.maxHammingDistance !== b.maxHammingDistance ? a.maxHammingDistance - b.maxHammingDistance
-      : b.photoIds.length !== a.photoIds.length ? b.photoIds.length - a.photoIds.length
-      : a.bestPhotoId.localeCompare(b.bestPhotoId)
-  );
-  return groups.map((g, idx) => ({ ...g, id: `group-${idx + 1}` }));
+  return finalizeDuplicateGroups(groups);
 }
 
 export function deterministicFallbackHash64(seedKey: string): bigint {

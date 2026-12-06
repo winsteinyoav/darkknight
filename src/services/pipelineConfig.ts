@@ -26,6 +26,69 @@ export function getRejectedSourceAction(
   return config.rejectedSourceAction === "skip" ? "skip" : "delete";
 }
 
+export function defaultDestinationForPlatform(
+  isDesktop: boolean,
+  overrides?: Partial<PipelineDestinationConfig>
+): PipelineDestinationConfig {
+  return {
+    kind: isDesktop ? "google_photos" : "mobile_share",
+    albumTitle: "DarkKnight",
+    outputDir: null,
+    format: isDesktop ? "ultraHdrJpeg" : "jpeg",
+    quality: 92,
+    writeXmpSidecar: isDesktop,
+    autoDeliverOnApprove: true,
+    ...overrides,
+  };
+}
+
+export function hasAutoSyncPipelineSource(
+  sources: readonly PipelineSourceConfig[],
+  isDesktop: boolean
+): boolean {
+  return sources.some(
+    (s) =>
+      s.enabled &&
+      (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath)))
+  );
+}
+
+export function buildSwitchedWorkflowModeConfig(
+  config: PipelineConfig,
+  nextMode: AppWorkflowMode,
+  isDesktop: boolean
+): PipelineConfig {
+  const isCleanup = nextMode === "cleanup";
+  const primaryKind = isDesktop ? "local_folder" : "device_picker";
+  const hasUsableSource = isCleanup
+    ? config.sources.some((s) => s.enabled && (s.kind === primaryKind || s.kind === "google_drive"))
+    : config.sources.some((s) => s.enabled);
+
+  const sources: PipelineSourceConfig[] = hasUsableSource
+    ? config.sources
+    : [
+        {
+          id: isDesktop ? "src-local-folder" : "src-device-picker",
+          kind: primaryKind,
+          enabled: true,
+          label: isDesktop ? "Local Folder" : "iPhone Photos",
+          preferCr3: true,
+          localPath: null,
+        },
+      ];
+
+  return {
+    ...config,
+    workflowMode: nextMode,
+    rejectedSourceAction: isCleanup ? "delete" : (config.rejectedSourceAction ?? "delete"),
+    sources,
+    destination: isCleanup
+      ? null
+      : (config.destination ?? defaultDestinationForPlatform(isDesktop)),
+    autoEnhanceOnIngest: isCleanup ? false : true,
+  };
+}
+
 export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig {
   return {
     schemaVersion: 1,
@@ -33,25 +96,7 @@ export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig 
     rejectedSourceAction: "delete",
     setupCompleted: false,
     sources: [],
-    destination: isDesktop
-      ? {
-          kind: "google_photos",
-          albumTitle: "DarkKnight",
-          outputDir: null,
-          format: "ultraHdrJpeg",
-          quality: 92,
-          writeXmpSidecar: true,
-          autoDeliverOnApprove: true,
-        }
-      : {
-          kind: "mobile_share",
-          albumTitle: "DarkKnight",
-          outputDir: null,
-          format: "jpeg",
-          quality: 92,
-          writeXmpSidecar: false,
-          autoDeliverOnApprove: true,
-        },
+    destination: defaultDestinationForPlatform(isDesktop),
     autoEnhanceOnIngest: true,
   };
 }
@@ -239,17 +284,6 @@ export function savePipelineConfig(next: PipelineConfig): PipelineConfig {
   }
   emit();
   return normalized;
-}
-
-export function updatePipelineDestination(
-  updater: (prev: PipelineDestinationConfig | null) => PipelineDestinationConfig | null,
-  isDesktop = false
-): PipelineConfig {
-  const cur = loadPipelineConfig(isDesktop);
-  return savePipelineConfig({
-    ...cur,
-    destination: updater(cur.destination),
-  });
 }
 
 export function updatePipelineSourceSyncCursor(

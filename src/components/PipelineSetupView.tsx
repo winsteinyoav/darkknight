@@ -26,10 +26,12 @@ import {
 } from "../services/googleWebAuth";
 import {
   clearAllPipelineSourceSyncCursors,
+  defaultDestinationForPlatform,
   enterSampleSandbox,
   exitSampleSandbox,
   getRejectedSourceAction,
   getWorkflowMode,
+  hasAutoSyncPipelineSource,
   savePipelineConfig,
   usePipelineConfig,
 } from "../services/pipelineConfig";
@@ -101,15 +103,10 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       : [defaultSourceForKind(isDesktop ? "google_drive" : "device_picker", isDesktop)]
   );
   const [draftDest, setDraftDest] = useState<PipelineDestinationConfig>(() =>
-    config.destination ?? {
-      kind: isDesktop ? "google_photos" : "mobile_share",
+    config.destination ??
+    defaultDestinationForPlatform(isDesktop, {
       albumTitle: cloudSettings?.defaultAlbumTitle ?? "DarkKnight",
-      outputDir: null,
-      format: isDesktop ? "ultraHdrJpeg" : "jpeg",
-      quality: 92,
-      writeXmpSidecar: isDesktop,
-      autoDeliverOnApprove: true,
-    }
+    })
   );
   const [autoEnhanceOnIngest, setAutoEnhanceOnIngest] = useState(() => config.autoEnhanceOnIngest);
   const [driveFolderName, setDriveFolderName] = useState(
@@ -412,16 +409,50 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     await bridgeRef.current.refreshCatalog();
   };
 
+  const persistWebCredentialsIfNeeded = (): boolean => {
+    if (isDesktop) return true;
+    if (draftMode === "pipeline") {
+      setGoogleWebClientId(googleClientId);
+      return persistWebProxy(cfProxyInput);
+    }
+    if (googleClientId.trim()) {
+      setGoogleWebClientId(googleClientId);
+    }
+    return true;
+  };
+
+  const executeSyncForSources = async (sources: PipelineSourceConfig[]) => {
+    locksRef.current.sync = true;
+    try {
+      if (isSandbox) await clearDemoPhotosIfPureDemo();
+      const activeCfg = savePipelineConfig(
+        buildConfig(sources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
+      );
+      const res = await syncPipelineSources({
+        config: activeCfg, isDesktop, backend, existingPhotos: allPhotos,
+        importBrowserFiles: async (files) => { await importBrowserFiles(files); },
+        refreshCatalog: () => bridgeRef.current.refreshCatalog(),
+        triggerDevicePicker: () => onTriggerDevicePicker?.(),
+        openGooglePhotosPicker: () => openPublishModal("publish"),
+        allowInteractiveAuth: true,
+      });
+      if (!res.joinedExistingSync) {
+        showToast(res.message, undefined, "success");
+        if (res.importedCount > 0) setActiveModule("inbox");
+      }
+    } catch (err) {
+      showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      locksRef.current.sync = false;
+    }
+  };
+
   const handleStartPipeline = async () => {
     if (locksRef.current.gate) return;
     locksRef.current.gate = true;
     setGateBusy(true);
     try {
-      if (!isDesktop && draftMode === "pipeline") setGoogleWebClientId(googleClientId);
-      if (!isDesktop && draftMode === "pipeline" && !persistWebProxy(cfProxyInput)) return;
-      if (!isDesktop && draftMode === "cleanup" && googleClientId.trim()) {
-        setGoogleWebClientId(googleClientId);
-      }
+      if (!persistWebCredentialsIfNeeded()) return;
       if (enabledSources.length === 0) {
         showToast("Select at least one source", "Pick where photos come from.", "error");
         return;
@@ -438,10 +469,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
           : `${sourcesSummary} → ${destSummary}`,
         "success"
       );
-      const hasAuto = finalCfg.sources.some(
-        (s) => s.enabled && (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && s.localPath))
-      );
-      if (hasAuto) {
+      if (hasAutoSyncPipelineSource(finalCfg.sources, isDesktop)) {
         void syncPipelineSources({
           config: finalCfg, isDesktop, backend, existingPhotos: allPhotos,
           importBrowserFiles: async (files) => { await importBrowserFiles(files); },
@@ -461,22 +489,14 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
 
   const handleSyncNow = async () => {
     if (locksRef.current.sync || isSyncInFlight()) return;
-    if (!isDesktop && draftMode === "pipeline") setGoogleWebClientId(googleClientId);
-    if (!isDesktop && draftMode === "pipeline" && !persistWebProxy(cfProxyInput)) return;
-    if (!isDesktop && draftMode === "cleanup" && googleClientId.trim()) {
-      setGoogleWebClientId(googleClientId);
-    }
+    if (!persistWebCredentialsIfNeeded()) return;
     if (enabledSources.length === 0) {
       setActiveStage("sources");
       showToast("Select at least one source", "Enable a photo source before syncing.", "error");
       return;
     }
 
-    const hasAuto = enabledSources.some(
-      (s) =>
-        s.kind === "google_drive" ||
-        (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
-    );
+    const hasAuto = hasAutoSyncPipelineSource(enabledSources, isDesktop);
 
     // Synchronous user-gesture fast path for mobile/web device picker (preserves iOS Safari activation!)
     if (!isDesktop && !hasAuto && enabledKinds.has("device_picker")) {
@@ -495,55 +515,11 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         s.kind === "local_folder" ? { ...s, enabled: true, localPath: picked } : s
       );
       setDraftSources(updatedSources);
-      locksRef.current.sync = true;
-      try {
-        if (isSandbox) await clearDemoPhotosIfPureDemo();
-        const activeCfg = savePipelineConfig(
-          buildConfig(updatedSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
-        );
-        const res = await syncPipelineSources({
-          config: activeCfg, isDesktop, backend, existingPhotos: allPhotos,
-          importBrowserFiles: async (files) => { await importBrowserFiles(files); },
-          refreshCatalog: () => bridgeRef.current.refreshCatalog(),
-          triggerDevicePicker: () => onTriggerDevicePicker?.(),
-          openGooglePhotosPicker: () => openPublishModal("publish"),
-          allowInteractiveAuth: true,
-        });
-        if (!res.joinedExistingSync) {
-          showToast(res.message, undefined, "success");
-          if (res.importedCount > 0) setActiveModule("inbox");
-        }
-      } catch (err) {
-        showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
-      } finally {
-        locksRef.current.sync = false;
-      }
+      await executeSyncForSources(updatedSources);
       return;
     }
 
-    locksRef.current.sync = true;
-    try {
-      if (isSandbox) await clearDemoPhotosIfPureDemo();
-      const activeCfg = savePipelineConfig(
-        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
-      );
-      const res = await syncPipelineSources({
-        config: activeCfg, isDesktop, backend, existingPhotos: allPhotos,
-        importBrowserFiles: async (files) => { await importBrowserFiles(files); },
-        refreshCatalog: () => bridgeRef.current.refreshCatalog(),
-        triggerDevicePicker: () => onTriggerDevicePicker?.(),
-        openGooglePhotosPicker: () => openPublishModal("publish"),
-        allowInteractiveAuth: true,
-      });
-      if (!res.joinedExistingSync) {
-        showToast(res.message, undefined, "success");
-        if (res.importedCount > 0) setActiveModule("inbox");
-      }
-    } catch (err) {
-      showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      locksRef.current.sync = false;
-    }
+    await executeSyncForSources(draftSources);
   };
 
   const handlePreviewSample = async () => {

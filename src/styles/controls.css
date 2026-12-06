@@ -5,6 +5,10 @@
   to { transform: rotate(360deg); }
 }
 
+.spin {
+  animation: dk-spin 1s linear infinite;
+}
+
 /* ============================================================================
    Buttons
    ============================================================================ */
@@ -170,6 +174,22 @@
 }
 
 .dk-text-input:focus {
+  border-color: var(--accent);
+}
+
+.dk-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0f0f15;
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+.dk-input:focus {
   border-color: var(--accent);
 }
 

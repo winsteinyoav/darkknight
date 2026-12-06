@@ -1,32 +1,6 @@
 /* ============================================================================
-   v0.67.0 — Minimalist Inbox Auto-Look Pills & 1-Tap Auto-Level Strip
+   v0.67.0 — Minimalist Inbox Auto-Look Pills & 1-Tap Auto-Level Controls
    ============================================================================ */
-
-.inbox-polish-strip {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 5px max(10px, var(--sar, 0px)) 5px max(10px, var(--sal, 0px));
-  background: #111115;
-  border-top: 1px solid rgba(255, 255, 255, 0.045);
-  flex-shrink: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.inbox-look-pills {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  min-width: 0;
-  flex-shrink: 1;
-}
-.inbox-look-pills::-webkit-scrollbar {
-  display: none;
-}
 
 .inbox-look-pill {
   height: 28px;
@@ -58,13 +32,6 @@
 .inbox-look-pill:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.inbox-polish-divider {
-  width: 1px;
-  height: 18px;
-  background: rgba(255, 255, 255, 0.09);
-  flex-shrink: 0;
 }
 
 .inbox-level-btn {
@@ -100,11 +67,6 @@
 }
 
 @media (max-width: 768px) {
-  .inbox-polish-strip {
-    justify-content: space-between;
-    gap: 6px;
-    padding: 4px max(8px, var(--sar, 0px)) 4px max(8px, var(--sal, 0px));
-  }
   .inbox-look-pill,
   .inbox-level-btn {
     height: 34px;
@@ -114,9 +76,6 @@
 }
 
 @media (max-height: 500px) and (pointer: coarse) {
-  .inbox-polish-strip {
-    padding: 3px max(8px, var(--sar, 0px)) 3px max(8px, var(--sal, 0px));
-  }
   .inbox-look-pill,
   .inbox-level-btn {
     height: 28px;

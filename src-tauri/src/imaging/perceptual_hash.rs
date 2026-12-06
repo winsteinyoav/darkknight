@@ -9,8 +9,8 @@ pub use crate::imaging::cull_scan::{
     preindex_photos_dhash_background, scan_catalog_duplicates_and_integrity_cached,
 };
 use crate::imaging::rotation_hash::{
-    compute_rotation_fingerprint_interleaved, rotation_bank_structural_distance,
-    RotationBankFingerprint,
+    compute_rotation_fingerprint_interleaved, masked_hv_hamming_distance,
+    rotation_bank_structural_distance, RotationBankFingerprint,
 };
 use crate::models::{CatalogScanReport, DuplicateGroup, DuplicateGroupKind, Flag, PhotoRecord};
 
@@ -218,57 +218,10 @@ pub fn compute_fingerprint_image(img: &DynamicImage) -> PerceptualFingerprint {
 /// horizontal + vertical gradient bits, guarding against horizon-dominated matches
 /// and penalizing severe structural-mask mismatch.
 pub fn fingerprint_hamming_distance(a: &PerceptualFingerprint, b: &PerceptualFingerprint) -> u32 {
-    let mutual_h = a.active_mask_h & b.active_mask_h;
-    let mutual_v = a.active_mask_v & b.active_mask_v;
-    let active_h = mutual_h.count_ones();
-    let active_v = mutual_v.count_ones();
-    let mutual_cnt = active_h + active_v;
-    let union_h = (a.active_mask_h | b.active_mask_h).count_ones();
-    let union_v = (a.active_mask_v | b.active_mask_v).count_ones();
-    let union_cnt = union_h + union_v;
-    if mutual_cnt < 12 || union_cnt == 0 {
-        return 64;
-    }
-    let diff_h = ((a.h_hash ^ b.h_hash) & mutual_h).count_ones();
-    let diff_v = ((a.v_hash ^ b.v_hash) & mutual_v).count_ones();
-    let exact_match = diff_h == 0 && diff_v == 0 && union_cnt == mutual_cnt;
-    let base_rate = if active_h >= 6 && active_v >= 6 {
-        let rate_h = diff_h as f64 / active_h as f64;
-        let rate_v = diff_v as f64 / active_v as f64;
-        let horizon_pen = if !exact_match && active_h < 10 && active_v >= 20 {
-            0.18
-        } else {
-            0.0
-        };
-        0.55 * rate_h + 0.45 * rate_v + horizon_pen
-    } else if active_h < 10 && active_v >= 20 {
-        if exact_match {
-            0.0
-        } else {
-            let rate_v = diff_v as f64 / active_v as f64;
-            let rate_h = if union_h > 0 {
-                1.0 - (active_h.saturating_sub(diff_h) as f64 / union_h as f64)
-            } else {
-                0.0
-            };
-            let horizon_pen = if rate_h > 0.0 || diff_v > 0 {
-                0.18
-            } else {
-                0.0
-            };
-            0.55 * rate_h + 0.45 * rate_v + horizon_pen
-        }
-    } else {
-        (diff_h + diff_v) as f64 / mutual_cnt as f64
-    };
-    let mutual_dist = base_rate * 64.0;
-    let overlap_ratio = mutual_cnt as f64 / union_cnt as f64;
-    let penalty = if overlap_ratio < 0.6 {
-        (0.6 - overlap_ratio) * 64.0
-    } else {
-        0.0
-    };
-    let d0 = (mutual_dist + penalty).round().clamp(0.0, 64.0) as u32;
+    let d0 = masked_hv_hamming_distance(
+        &[a.h_hash, a.v_hash, a.active_mask_h, a.active_mask_v],
+        &[b.h_hash, b.v_hash, b.active_mask_h, b.active_mask_v],
+    );
     if d0 == 0 || a.is_low_entropy() || b.is_low_entropy() {
         return d0;
     }
@@ -296,25 +249,7 @@ fn compute_dhash_interleaved(buf: &[u8], width: u32, height: u32, ch: usize) -> 
         return 0;
     }
     let mut luma = [0.0_f64; 72];
-    for gy in 0..8usize {
-        let y0 = ((gy * h) / 8).min(h - 1);
-        let y1 = (((gy + 1) * h) / 8).max(y0 + 1).min(h);
-        for gx in 0..9usize {
-            let x0 = ((gx * w) / 9).min(w - 1);
-            let x1 = (((gx + 1) * w) / 9).max(x0 + 1).min(w);
-            let (mut sum, mut count) = (0.0_f64, 0u64);
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let o = (y * w + x) * ch;
-                    sum += 0.2126 * buf[o] as f64
-                        + 0.7152 * buf[o + 1] as f64
-                        + 0.0722 * buf[o + 2] as f64;
-                    count += 1;
-                }
-            }
-            luma[gy * 9 + gx] = sum / count.max(1) as f64;
-        }
-    }
+    average_luma_grid(buf, w, h, ch, 9, 8, &mut luma);
     let mut hash = 0u64;
     for y in 0..8usize {
         for x in 0..8usize {
@@ -368,7 +303,11 @@ fn dsu_find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-fn select_best_photo_id(entries: &[(&PhotoRecord, u64)], indices: &[usize]) -> String {
+/// Selects the highest-ranked photo ID in a group using strict first-wins tie-breaking
+/// on `(is_pick, rating, pixel_area)`.
+pub(crate) fn select_best_photo_id<'a>(
+    photos: impl IntoIterator<Item = &'a PhotoRecord>,
+) -> String {
     let rank = |p: &PhotoRecord| {
         (
             u8::from(p.flag == Flag::Pick),
@@ -376,14 +315,30 @@ fn select_best_photo_id(entries: &[(&PhotoRecord, u64)], indices: &[usize]) -> S
             (p.width as u64) * (p.height as u64),
         )
     };
-    let mut best = (indices[0], rank(entries[indices[0]].0));
-    for &i in &indices[1..] {
-        let r = rank(entries[i].0);
+    let mut iter = photos.into_iter();
+    let Some(first) = iter.next() else {
+        return String::new();
+    };
+    let mut best = (first, rank(first));
+    for p in iter {
+        let r = rank(p);
         if r > best.1 {
-            best = (i, r);
+            best = (p, r);
         }
     }
-    entries[best.0].0.id.clone()
+    best.0.id.clone()
+}
+
+pub(crate) fn finalize_duplicate_groups(groups: &mut [DuplicateGroup]) {
+    groups.sort_by(|a, b| {
+        u8::from(a.kind == DuplicateGroupKind::Burst)
+            .cmp(&u8::from(b.kind == DuplicateGroupKind::Burst))
+            .then_with(|| a.max_hamming.cmp(&b.max_hamming))
+            .then_with(|| a.best_photo_id.cmp(&b.best_photo_id))
+    });
+    for (idx, g) in groups.iter_mut().enumerate() {
+        g.id = format!("dup-{}", idx + 1);
+    }
 }
 
 /// Clusters `(photo, dhash)` entries via Union-Find connected components (`<= max_hamming`).
@@ -429,21 +384,13 @@ pub fn cluster_dhashes(entries: &[(&PhotoRecord, u64)], max_hamming: u32) -> Vec
             id: String::new(),
             kind,
             photo_ids: indices.iter().map(|&i| entries[i].0.id.clone()).collect(),
-            best_photo_id: select_best_photo_id(entries, &indices),
+            best_photo_id: select_best_photo_id(indices.iter().map(|&i| entries[i].0)),
             similarity_pct: similarity_pct_from_hamming(group_max),
             max_hamming: group_max,
             assessments: Vec::new(),
         });
     }
-    groups.sort_by(|a, b| {
-        u8::from(a.kind == DuplicateGroupKind::Burst)
-            .cmp(&u8::from(b.kind == DuplicateGroupKind::Burst))
-            .then_with(|| a.max_hamming.cmp(&b.max_hamming))
-            .then_with(|| a.best_photo_id.cmp(&b.best_photo_id))
-    });
-    for (idx, g) in groups.iter_mut().enumerate() {
-        g.id = format!("dup-{}", idx + 1);
-    }
+    finalize_duplicate_groups(&mut groups);
     groups
 }
 

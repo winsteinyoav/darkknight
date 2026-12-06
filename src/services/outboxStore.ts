@@ -8,7 +8,11 @@ import {
   deleteOutboxBlobFromIdb,
   prewarmOutboxBlobs,
 } from "./backend/browserOutboxBlobs";
-import { getWorkflowMode, loadPipelineConfig } from "./pipelineConfig";
+import {
+  defaultDestinationForPlatform,
+  getWorkflowMode,
+  loadPipelineConfig,
+} from "./pipelineConfig";
 import {
   classifyTransientOutboxError,
   executeOutboxDelivery,
@@ -21,8 +25,32 @@ import {
 } from "./outboxShareDelivery";
 
 const OUTBOX_STORAGE_KEY = "dk_pipeline_outbox_v1";
+const OUTBOX_PENDING_TAB_KEY = "dk_outbox_open_tab";
 /** Strictly longer than the 5000ms Undo pill so Undo always cancels before upload begins! */
 const GRACE_UNDO_MS = 5200;
+
+export type OutboxTabKind = "ready" | "delivered" | "skipped";
+
+export function setPendingOutboxTab(tab: OutboxTabKind): void {
+  try {
+    sessionStorage.setItem(OUTBOX_PENDING_TAB_KEY, tab);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumePendingOutboxTab(): OutboxTabKind | null {
+  try {
+    const raw = sessionStorage.getItem(OUTBOX_PENDING_TAB_KEY);
+    if (raw === "ready" || raw === "delivered" || raw === "skipped") {
+      sessionStorage.removeItem(OUTBOX_PENDING_TAB_KEY);
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
 const MAX_OUTBOX_HISTORY = 1000;
 
 export interface OutboxSnapshot {
@@ -236,16 +264,8 @@ export function enqueueApprovedPhoto(
 ): OutboxItem {
   ensureLoaded();
   const cfg = loadPipelineConfig(workerContext?.isDesktop ?? false);
-  const dest: PipelineDestinationConfig = destination ??
-    cfg.destination ?? {
-      kind: "mobile_share",
-      albumTitle: "DarkKnight",
-      outputDir: null,
-      format: "jpeg",
-      quality: 92,
-      writeXmpSidecar: false,
-      autoDeliverOnApprove: true,
-    };
+  const dest: PipelineDestinationConfig =
+    destination ?? cfg.destination ?? defaultDestinationForPlatform(false);
 
   const editHash = computeOutboxEditHash(photo.edits);
   const existing = items.find((i) => i.photoId === photo.id);

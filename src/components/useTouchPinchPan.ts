@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type React from "react";
 import type { ZoomLevel } from "../types/darkknight";
+import { shouldCommitSwipeRelease } from "./useSwipeCardPhysics";
 
 export interface TouchPinchPanOptions {
   enabled: boolean;
@@ -271,9 +272,7 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
         const dt = performance.now() - s.startTime;
 
         const canSwipeCommit = Boolean(s.moved && !opts.isZoomed && opts.onSwipeCommit);
-        const pastDist = Math.abs(dx) >= 68;
-        const fastFlick = dt < 320 && Math.abs(dx) >= 40 && Math.abs(dx) >= Math.abs(dy) * 0.65;
-        const willCommitSwipe = canSwipeCommit && (pastDist || fastFlick);
+        const willCommitSwipe = canSwipeCommit && shouldCommitSwipeRelease(dx, dy, dt);
 
         if (willCommitSwipe && opts.onSwipeCommit) {
           // Hand off directly from live drag position into fly-out animation without snapping back to 0!

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -16,8 +16,10 @@ import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
 import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
 import { clearCleanupTrashQueue, useCleanupTrashIds } from "../services/cleanupTrashStore";
 import {
+  buildSwitchedWorkflowModeConfig,
   enterSampleSandbox,
   getWorkflowMode,
+  hasAutoSyncPipelineSource,
   savePipelineConfig,
   usePipelineConfig,
 } from "../services/pipelineConfig";
@@ -57,24 +59,30 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const syncState = useSyncStatus();
   const syncing = syncState.syncing;
 
-  const pendingReviewCount = allPhotos.filter((p) => p.flag === "none").length;
-  const livePhotoIdSet = new Set(allPhotos.map((p) => p.id));
-  const livePendingOutbox = outbox.items.filter(
-    (it) => it.status !== "delivered" && livePhotoIdSet.has(it.photoId)
-  ).length;
-  const unenqueuedPicks = allPhotos.filter(
-    (p) => p.flag === "pick" && !outbox.byPhotoId.has(p.id)
-  ).length;
-  const outboxCount = livePendingOutbox + unenqueuedPicks;
-  const cleanupTrashCount = allPhotos.filter((p) => cleanupTrashIds.has(p.id)).length;
+  const { pendingReviewCount, outboxCount, cleanupTrashCount } = useMemo(() => {
+    let pending = 0;
+    let unenqueued = 0;
+    let trashCount = 0;
+    const liveIds = new Set<string>();
+    for (const p of allPhotos) {
+      liveIds.add(p.id);
+      if (p.flag === "none") pending += 1;
+      if (p.flag === "pick" && !outbox.byPhotoId.has(p.id)) unenqueued += 1;
+      if (cleanupTrashIds.has(p.id)) trashCount += 1;
+    }
+    let livePending = 0;
+    for (const it of outbox.items) {
+      if (it.status !== "delivered" && liveIds.has(it.photoId)) livePending += 1;
+    }
+    return {
+      pendingReviewCount: pending,
+      outboxCount: livePending + unenqueued,
+      cleanupTrashCount: trashCount,
+    };
+  }, [allPhotos, outbox.items, outbox.byPhotoId, cleanupTrashIds]);
+
   const canInstallApp = !isDesktop && installMode !== "hidden";
-  const hasAutoSyncSource =
-    isReady &&
-    config.sources.some(
-      (s) =>
-        s.enabled &&
-        (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath)))
-    );
+  const hasAutoSyncSource = isReady && hasAutoSyncPipelineSource(config.sources, isDesktop);
 
   const triggerDevicePicker = useCallback(() => {
     fileInputRef.current?.click();
@@ -101,16 +109,13 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       }
     };
     const onOpenPicker = () => fileInputRef.current?.click();
-    const onOpenPipeline = () => setActiveModule("pipeline");
     const onOpenIosGuide = () => setIosInstallOpen(true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("dk-trigger-device-picker", onOpenPicker);
-    window.addEventListener("dk-open-import-hub", onOpenPipeline);
     window.addEventListener("dk-open-ios-install-guide", onOpenIosGuide);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("dk-trigger-device-picker", onOpenPicker);
-      window.removeEventListener("dk-open-import-hub", onOpenPipeline);
       window.removeEventListener("dk-open-ios-install-guide", onOpenIosGuide);
     };
   }, [
@@ -130,9 +135,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       return;
     }
     const enabled = config.sources.filter((s) => s.enabled);
-    const hasAuto = enabled.some(
-      (s) => s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
-    );
+    const hasAuto = hasAutoSyncPipelineSource(enabled, isDesktop);
     if (!hasAuto) {
       if (isDesktop && enabled.some((s) => s.kind === "local_folder")) {
         try {
@@ -386,35 +389,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
           if (isSandbox) {
             enterSampleSandbox(nextMode);
           } else {
-            savePipelineConfig({
-              ...config,
-              workflowMode: nextMode,
-              sources:
-                config.sources.length > 0
-                  ? config.sources
-                  : [
-                      {
-                        id: isDesktop ? "src-local-folder" : "src-device-picker",
-                        kind: isDesktop ? "local_folder" : "device_picker",
-                        enabled: true,
-                        label: isDesktop ? "Local Folder" : "Device Photos",
-                        preferCr3: true,
-                      },
-                    ],
-              destination:
-                nextMode === "cleanup"
-                  ? null
-                  : config.destination ?? {
-                      kind: isDesktop ? "google_photos" : "mobile_share",
-                      albumTitle: "DarkKnight",
-                      outputDir: null,
-                      format: isDesktop ? "ultraHdrJpeg" : "jpeg",
-                      quality: 92,
-                      writeXmpSidecar: isDesktop,
-                      autoDeliverOnApprove: true,
-                    },
-              autoEnhanceOnIngest: nextMode === "cleanup" ? false : true,
-            });
+            savePipelineConfig(buildSwitchedWorkflowModeConfig(config, nextMode, isDesktop));
           }
           setActiveModule("pipeline");
           showToast(

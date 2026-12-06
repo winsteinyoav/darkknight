@@ -196,7 +196,6 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
 export interface InboxActionDockProps {
   activeFlag: string;
   isBurstItem: boolean;
-  isBestPick: boolean;
   isCleanupMode?: boolean;
   isDeleteAction?: boolean;
   compareMode: boolean;
@@ -213,7 +212,6 @@ export interface InboxActionDockProps {
 export const InboxActionDock: React.FC<InboxActionDockProps> = ({
   activeFlag,
   isBurstItem,
-  isBestPick: _isBestPick,
   isCleanupMode = false,
   isDeleteAction = isCleanupMode,
   compareMode,

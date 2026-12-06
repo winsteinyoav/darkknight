@@ -16,8 +16,11 @@ use chrono::{DateTime, NaiveDateTime};
 use image::imageops::FilterType;
 use image::DynamicImage;
 
-use crate::imaging::perceptual_hash::{similarity_pct_from_hamming, DUPLICATE_HAMMING_THRESHOLD};
-use crate::models::{DuplicateGroup, DuplicateGroupKind, Flag, PhotoRecord};
+use crate::imaging::perceptual_hash::{
+    finalize_duplicate_groups, select_best_photo_id, similarity_pct_from_hamming,
+    DUPLICATE_HAMMING_THRESHOLD,
+};
+use crate::models::{DuplicateGroup, DuplicateGroupKind, PhotoRecord};
 
 pub const BANK_ANGLES_DEG: [f64; 5] = [-6.0, -3.0, 0.0, 3.0, 6.0];
 const MAX_ANGLE_RAD: f64 = 6.0 * std::f64::consts::PI / 180.0;
@@ -73,19 +76,24 @@ pub struct RotationMatchResult {
     pub is_duplicate: bool,
 }
 
-fn empty_rotation_fp(width: u32, height: u32) -> RotationBankFingerprint {
+fn empty_rotation_fp_with_ar(aspect_ratio: f32) -> RotationBankFingerprint {
     RotationBankFingerprint {
         bank: [[0u64; 4]; 5],
         radial_chroma: [0.0; 6],
-        aspect_ratio: if width > 0 && height > 0 {
-            width as f32 / height as f32
-        } else {
-            1.0
-        },
+        aspect_ratio,
         luma_std: 0.0,
         active_fraction: 0.0,
         is_low_entropy: true,
     }
+}
+
+fn empty_rotation_fp(width: u32, height: u32) -> RotationBankFingerprint {
+    let ar = if width > 0 && height > 0 {
+        width as f32 / height as f32
+    } else {
+        1.0
+    };
+    empty_rotation_fp_with_ar(ar)
 }
 
 #[inline]
@@ -164,14 +172,7 @@ fn compute_rotation_fingerprint_small(
     let mut radial_chroma = [0.0_f32; 6];
 
     if w < 4 || h < 4 || ch < 3 || buf.len() < w * h * ch {
-        return RotationBankFingerprint {
-            bank,
-            radial_chroma,
-            aspect_ratio: orig_ar,
-            luma_std: 0.0,
-            active_fraction: 0.0,
-            is_low_entropy: true,
-        };
+        return empty_rotation_fp_with_ar(orig_ar);
     }
 
     let mut luma = vec![0.0_f32; w * h];
@@ -416,8 +417,11 @@ pub fn radial_chroma_distance(a: &RotationBankFingerprint, b: &RotationBankFinge
     0.45 * d_in + 0.45 * d_out + 0.10 * d_std
 }
 
+/// Computes normalized perceptual Hamming distance (`0..=64`) over mutually active
+/// horizontal + vertical gradient bits (`[h_hash, v_hash, active_mask_h, active_mask_v]`),
+/// guarding against horizon-dominated matches and penalizing severe structural-mask mismatch.
 #[inline]
-fn single_angle_masked_distance(a: &[u64; 4], b: &[u64; 4]) -> u32 {
+pub(crate) fn masked_hv_hamming_distance(a: &[u64; 4], b: &[u64; 4]) -> u32 {
     let mutual_h = a[2] & b[2];
     let mutual_v = a[3] & b[3];
     let active_h = mutual_h.count_ones();
@@ -475,6 +479,43 @@ fn single_angle_masked_distance(a: &[u64; 4], b: &[u64; 4]) -> u32 {
     (mutual_dist + penalty).round().clamp(0.0, 64.0) as u32
 }
 
+#[inline]
+fn no_match(chroma_dist: f32) -> RotationMatchResult {
+    RotationMatchResult {
+        dist: 64,
+        visual_dist: 64,
+        best_delta_deg: 0,
+        chroma_dist,
+        is_duplicate: false,
+    }
+}
+
+/// Evaluates all 13 symmetric cross-angle pairs and returns `(best_dist, best_delta_deg, zero_angle_dist)`.
+fn best_cross_angle_match(
+    a: &RotationBankFingerprint,
+    b: &RotationBankFingerprint,
+) -> (u32, u8, u32) {
+    let mut best_dist = 64u32;
+    let mut best_delta_deg = 0u8;
+    let mut zero_angle_dist = 64u32;
+
+    for (p, &(ia, ib, delta_deg, pen)) in CROSS_ANGLE_PAIRS.iter().enumerate() {
+        let raw = masked_hv_hamming_distance(&a.bank[ia], &b.bank[ib]);
+        if p == 0 {
+            zero_angle_dist = raw;
+        }
+        let scored = (raw + pen).min(64);
+        if scored < best_dist {
+            best_dist = scored;
+            best_delta_deg = delta_deg;
+            if best_dist == 0 {
+                break;
+            }
+        }
+    }
+    (best_dist, best_delta_deg, zero_angle_dist)
+}
+
 /// Structural-only rotation-tolerant Hamming distance (`0..=64`) across the 13 symmetric
 /// cross-angle pairs (no chroma veto), used by SDK exposure-bracket and similarity pipelines
 /// that apply their own color / EV policies separately.
@@ -483,20 +524,9 @@ pub fn rotation_bank_structural_distance(
     b: &RotationBankFingerprint,
 ) -> u32 {
     if a.is_low_entropy || b.is_low_entropy {
-        return single_angle_masked_distance(&a.bank[2], &b.bank[2]);
+        return masked_hv_hamming_distance(&a.bank[2], &b.bank[2]);
     }
-    let mut best = 64u32;
-    for &(ia, ib, _deg, pen) in &CROSS_ANGLE_PAIRS {
-        let raw = single_angle_masked_distance(&a.bank[ia], &b.bank[ib]);
-        let scored = (raw + pen).min(64);
-        if scored < best {
-            best = scored;
-            if best == 0 {
-                break;
-            }
-        }
-    }
-    best
+    best_cross_angle_match(a, b).0
 }
 
 /// Full rotation-tolerant similarity match with aspect-ratio, rotation-invariant radial chroma,
@@ -515,25 +545,13 @@ pub fn rotation_fingerprint_distance(
     let chroma_dist = radial_chroma_distance(a, b);
 
     if ar_ratio > MAX_ASPECT_RATIO_DIFF || chroma_dist > RADIAL_CHROMA_BURST_VETO {
-        return RotationMatchResult {
-            dist: 64,
-            visual_dist: 64,
-            best_delta_deg: 0,
-            chroma_dist,
-            is_duplicate: false,
-        };
+        return no_match(chroma_dist);
     }
 
     if a.is_low_entropy || b.is_low_entropy {
-        let d0 = single_angle_masked_distance(&a.bank[2], &b.bank[2]);
+        let d0 = masked_hv_hamming_distance(&a.bank[2], &b.bank[2]);
         if d0 > 2 || chroma_dist > RADIAL_CHROMA_DUPLICATE_MAX {
-            return RotationMatchResult {
-                dist: 64,
-                visual_dist: 64,
-                best_delta_deg: 0,
-                chroma_dist,
-                is_duplicate: false,
-            };
+            return no_match(chroma_dist);
         }
         return RotationMatchResult {
             dist: d0,
@@ -544,24 +562,7 @@ pub fn rotation_fingerprint_distance(
         };
     }
 
-    let mut best_dist = 64u32;
-    let mut best_delta_deg = 0u8;
-    let mut zero_angle_dist = 64u32;
-
-    for (p, &(ia, ib, delta_deg, pen)) in CROSS_ANGLE_PAIRS.iter().enumerate() {
-        let raw = single_angle_masked_distance(&a.bank[ia], &b.bank[ib]);
-        if p == 0 {
-            zero_angle_dist = raw;
-        }
-        let scored = (raw + pen).min(64);
-        if scored < best_dist {
-            best_dist = scored;
-            best_delta_deg = delta_deg;
-            if best_dist == 0 {
-                break;
-            }
-        }
-    }
+    let (best_dist, best_delta_deg, zero_angle_dist) = best_cross_angle_match(a, b);
 
     let is_duplicate =
         zero_angle_dist <= 4 && best_delta_deg <= 3 && chroma_dist <= RADIAL_CHROMA_DUPLICATE_MAX;
@@ -636,6 +637,26 @@ pub fn encode_cached_dhash_v2(legacy_dhash: u64, fp: &RotationBankFingerprint) -
     out
 }
 
+#[inline]
+fn read_be_u64(bytes: &[u8], off: &mut usize) -> u64 {
+    let val = u64::from_be_bytes(bytes[*off..*off + 8].try_into().unwrap());
+    *off += 8;
+    val
+}
+
+#[inline]
+fn read_be_finite_f32(bytes: &[u8], off: &mut usize) -> Option<f32> {
+    let val = f32::from_be_bytes(bytes[*off..*off + 4].try_into().unwrap());
+    *off += 4;
+    val.is_finite().then_some(val)
+}
+
+#[inline]
+fn pair_key(a: usize, b: usize) -> u64 {
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    ((lo as u64) << 32) | (hi as u64)
+}
+
 /// Decodes either a legacy 16-hex `dhash` row or a `v2` rotation-bank row.
 pub fn decode_cached_dhash_v2(raw: &str) -> (Option<u64>, Option<RotationBankFingerprint>) {
     let trimmed = raw.trim();
@@ -670,30 +691,24 @@ pub fn decode_cached_dhash_v2(raw: &str) -> (Option<u64>, Option<RotationBankFin
     let mut bank = [[0u64; 4]; 5];
     for angle in &mut bank {
         for word in angle.iter_mut() {
-            *word = u64::from_be_bytes(bytes[off..off + 8].try_into().unwrap());
-            off += 8;
+            *word = read_be_u64(&bytes, &mut off);
         }
     }
     let mut radial_chroma = [0.0_f32; 6];
     for c in &mut radial_chroma {
-        let v = f32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
-        if !v.is_finite() {
+        let Some(v) = read_be_finite_f32(&bytes, &mut off) else {
             return (legacy, None);
-        }
+        };
         *c = v;
-        off += 4;
     }
-    let aspect_ratio = f32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
-    off += 4;
-    let luma_std = f32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
-    off += 4;
-    let active_fraction = f32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
-    off += 4;
-    let is_low_entropy = bytes[off] != 0;
-
-    if !aspect_ratio.is_finite() || !luma_std.is_finite() || !active_fraction.is_finite() {
+    let (Some(aspect_ratio), Some(luma_std), Some(active_fraction)) = (
+        read_be_finite_f32(&bytes, &mut off),
+        read_be_finite_f32(&bytes, &mut off),
+        read_be_finite_f32(&bytes, &mut off),
+    ) else {
         return (legacy, None);
-    }
+    };
+    let is_low_entropy = bytes[off] != 0;
 
     (
         legacy,
@@ -706,27 +721,6 @@ pub fn decode_cached_dhash_v2(raw: &str) -> (Option<u64>, Option<RotationBankFin
             is_low_entropy,
         }),
     )
-}
-
-fn select_best_photo_id(
-    entries: &[(&PhotoRecord, RotationBankFingerprint, Option<i64>)],
-    indices: &[usize],
-) -> String {
-    let rank = |p: &PhotoRecord| {
-        (
-            u8::from(p.flag == Flag::Pick),
-            p.rating,
-            (p.width as u64) * (p.height as u64),
-        )
-    };
-    let mut best = (indices[0], rank(entries[indices[0]].0));
-    for &i in &indices[1..] {
-        let r = rank(entries[i].0);
-        if r > best.1 {
-            best = (i, r);
-        }
-    }
-    entries[best.0].0.id.clone()
 }
 
 /// Clusters photos using rotation-tolerant fingerprints + bounded-diameter complete-linkage
@@ -755,8 +749,7 @@ pub fn cluster_rotation_fingerprints(
                 true,
             );
             if res.dist <= max_diameter {
-                let key = ((i as u64) << 32) | (j as u64);
-                pair_cache.insert(key, res);
+                pair_cache.insert(pair_key(i, j), res);
                 if res.dist <= threshold {
                     edges.push((res.dist, i, j));
                 }
@@ -782,9 +775,7 @@ pub fn cluster_rotation_fingerprints(
         let mut can_merge = true;
         'outer: for &a in &clusters[ci] {
             for &b in &clusters[cj] {
-                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                let key = ((lo as u64) << 32) | (hi as u64);
-                match pair_cache.get(&key) {
+                match pair_cache.get(&pair_key(a, b)) {
                     Some(m) if m.dist <= max_diameter => {}
                     _ => {
                         can_merge = false;
@@ -811,8 +802,7 @@ pub fn cluster_rotation_fingerprints(
         for a in 0..indices.len() {
             for b in (a + 1)..indices.len() {
                 let (lo, hi) = (indices[a], indices[b]);
-                let key = ((lo as u64) << 32) | (hi as u64);
-                let m = pair_cache.get(&key).copied().unwrap_or_else(|| {
+                let m = pair_cache.get(&pair_key(lo, hi)).copied().unwrap_or_else(|| {
                     rotation_fingerprint_distance(
                         &entries[lo].1,
                         &entries[hi].1,
@@ -840,29 +830,21 @@ pub fn cluster_rotation_fingerprints(
             id: String::new(),
             kind,
             photo_ids: indices.iter().map(|&i| entries[i].0.id.clone()).collect(),
-            best_photo_id: select_best_photo_id(entries, &indices),
+            best_photo_id: select_best_photo_id(indices.iter().map(|&i| entries[i].0)),
             similarity_pct: similarity_pct_from_hamming(group_max),
             max_hamming: group_max,
             assessments: Vec::new(),
         });
     }
 
-    groups.sort_by(|a, b| {
-        u8::from(a.kind == DuplicateGroupKind::Burst)
-            .cmp(&u8::from(b.kind == DuplicateGroupKind::Burst))
-            .then_with(|| a.max_hamming.cmp(&b.max_hamming))
-            .then_with(|| a.best_photo_id.cmp(&b.best_photo_id))
-    });
-    for (idx, g) in groups.iter_mut().enumerate() {
-        g.id = format!("dup-{}", idx + 1);
-    }
+    finalize_duplicate_groups(&mut groups);
     groups
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ColorLabel, EditSettings, ExifData};
+    use crate::models::{ColorLabel, EditSettings, ExifData, Flag};
 
     fn make_photo_record(id: &str, captured_at: Option<&str>) -> PhotoRecord {
         PhotoRecord {

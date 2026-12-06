@@ -452,7 +452,7 @@ impl CatalogDb {
         Ok(copy)
     }
 
-    /// Returns active catalog photo IDs (outside `exclude_ids`) that share the same
+    /// Returns active catalog photo IDs (other than `photo_id`) that share the same
     /// backing `file_path` or are virtual copies of `photo_id`, preventing disk deletion
     /// of a file still referenced by surviving catalog entries.
     pub fn find_other_active_refs_for_path(

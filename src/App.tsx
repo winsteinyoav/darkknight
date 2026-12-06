@@ -27,7 +27,12 @@ import { CacheStatusIndicator } from "./components/CacheStatusIndicator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useKeyboardShortcuts } from "./components/KeyboardShortcuts";
 import { getBackend } from "./services/backend";
-import { getWorkflowMode, savePipelineConfig, usePipelineConfig } from "./services/pipelineConfig";
+import {
+  getWorkflowMode,
+  hasAutoSyncPipelineSource,
+  savePipelineConfig,
+  usePipelineConfig,
+} from "./services/pipelineConfig";
 import { configureOutboxWorkerContext, pumpOutboxWorker } from "./services/outboxStore";
 import { syncPipelineSources } from "./services/pipelineSync";
 import { getValidGoogleAccessToken, useGoogleWebAuth } from "./services/googleWebAuth";
@@ -349,11 +354,7 @@ const DarkKnightWorkspace: React.FC = () => {
 
   // Automatic background pipeline sync: runs on Google Sign-In transition, app resume/reconnect,
   // Wi-Fi transitions, and periodically while open & online (never fires redundant syncs on config edits!).
-  const hasAutoSource = config.sources.some(
-    (s) =>
-      s.enabled &&
-      (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath)))
-  );
+  const hasAutoSource = hasAutoSyncPipelineSource(config.sources, isDesktop);
 
   useEffect(() => {
     const justConnected = !prevConnectedRef.current && webAuth.connected;
