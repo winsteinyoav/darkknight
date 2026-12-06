@@ -337,27 +337,32 @@ export const CleanupSetupBody: React.FC<CleanupSetupBodyProps> = ({
     )}
 
     <div className="pipeline-subpanel">
-      <div className="pipeline-setting-row">
-        <div className="pipeline-setting-meta">
-          <strong>
-            <Sparkles size={13} style={{ display: "inline", verticalAlign: "-2px", marginRight: 5 }} />
-            Group Similar Shots &amp; Duplicates
-          </strong>
-          <span>Stacks retakes together so 1 swipe right keeps the sharpest and trashes the rest.</span>
-        </div>
-        <div className="segmented-control" role="group" aria-label="Similar Photo Grouping">
-          {BURST_SENSITIVITY_OPTIONS.map((opt) => (
-            <button
-              key={opt.key}
-              type="button"
-              className={`segmented-btn ${burstSensitivity === opt.key ? "is-active" : ""}`}
-              onClick={() => onChangeBurstSensitivity(opt.key)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+      <div className="pipeline-subhead">
+        <Sparkles size={13} />
+        <span>Group Similar Shots &amp; Duplicates</span>
       </div>
+      <div
+        className="pipeline-look-segmented"
+        role="radiogroup"
+        aria-label="Similar Photo Grouping"
+      >
+        {BURST_SENSITIVITY_OPTIONS.map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            role="radio"
+            aria-checked={burstSensitivity === opt.key}
+            data-testid={`cleanup-burst-${opt.key}`}
+            className={`pipeline-seg-btn ${burstSensitivity === opt.key ? "is-active" : ""}`}
+            onClick={() => onChangeBurstSensitivity(opt.key)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      <p className="pipeline-look-desc">
+        {BURST_SENSITIVITY_OPTIONS.find((o) => o.key === burstSensitivity)?.desc}
+      </p>
     </div>
   </div>
 );
