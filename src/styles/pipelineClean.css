@@ -19,7 +19,6 @@
 }
 .pipeline-top-bar .nav-pending-badge.is-outbox { background: rgba(91, 140, 255, 0.25); color: #9ec0ff; }
 .pipeline-status-dot { width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; flex-shrink: 0; }
-.pipeline-status-check { color: #34d399; flex-shrink: 0; }
 .pipeline-sync-icon-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
   border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.12);

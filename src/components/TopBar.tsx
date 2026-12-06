@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
-  Check,
   Download,
   Loader2,
   MoreHorizontal,
@@ -336,15 +335,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 }
               >
                 <span>Settings</span>
-                {pipelineHealth.overallReady ? (
-                  <Check
-                    size={12}
-                    strokeWidth={2.75}
-                    className="pipeline-status-check"
-                    data-testid="pipeline-nav-status-ok"
-                    aria-hidden="true"
-                  />
-                ) : (
+                {!pipelineHealth.overallReady && (
                   <span
                     className="pipeline-status-dot"
                     data-testid="pipeline-nav-status-warn"
