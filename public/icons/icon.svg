@@ -2,71 +2,45 @@
 
   <defs>
     <radialGradient id="dk-bg" cx="50%" cy="38%" r="68%">
-      <stop offset="0%" stop-color="#151822"/>
+      <stop offset="0%" stop-color="#151924"/>
       <stop offset="72%" stop-color="#0a0b0e"/>
       <stop offset="100%" stop-color="#08090c"/>
     </radialGradient>
-    <linearGradient id="dk-cloak-rim" x1="86" y1="274" x2="306" y2="210" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#b4bcc7"/>
-      <stop offset="52%" stop-color="#edf0f5"/>
-      <stop offset="100%" stop-color="#cfd6e0"/>
+    <linearGradient id="dk-ring" x1="88" y1="88" x2="424" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#69a3ff"/>
+      <stop offset="52%" stop-color="#4c8bf5"/>
+      <stop offset="100%" stop-color="#2e67d4"/>
     </linearGradient>
-    <linearGradient id="dk-cloak-body" x1="120" y1="205" x2="292" y2="282" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3c4452"/>
-      <stop offset="100%" stop-color="#2c323d"/>
-    </linearGradient>
-    <linearGradient id="dk-helm-dome" x1="286" y1="132" x2="352" y2="238" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#606978"/>
-      <stop offset="55%" stop-color="#454d5b"/>
-      <stop offset="100%" stop-color="#323844"/>
-    </linearGradient>
-    <linearGradient id="dk-visor" x1="306" y1="158" x2="368" y2="246" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e7ebf2"/>
-      <stop offset="65%" stop-color="#cbd1db"/>
-      <stop offset="100%" stop-color="#b5bcc8"/>
-    </linearGradient>
-    <linearGradient id="dk-shaft" x1="54" y1="328" x2="368" y2="328" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#bfc6d1"/>
-      <stop offset="55%" stop-color="#d4dae3"/>
-      <stop offset="100%" stop-color="#c3cad5"/>
-    </linearGradient>
-    <linearGradient id="dk-cobalt" x1="366" y1="280" x2="460" y2="328" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5a9bff"/>
-      <stop offset="100%" stop-color="#3478f6"/>
-    </linearGradient>
+    <radialGradient id="dk-glass" cx="40%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#1d2740"/>
+      <stop offset="65%" stop-color="#0e121c"/>
+      <stop offset="100%" stop-color="#090b10"/>
+    </radialGradient>
+    <clipPath id="dk-iris-clip">
+      <circle cx="256" cy="256" r="164"/>
+    </clipPath>
   </defs>
     <rect width="512" height="512" rx="112" fill="url(#dk-bg)"/>
   <rect x="4" y="4" width="504" height="504" rx="108" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="4"/>
-  <g id="dk-prism-joust" transform="translate(256 256) scale(0.9400) translate(-256 -256)">
-    <!-- Sweeping Bauhaus cloak arch (rich dark-slate shadow body + sleek brushed-silver crest rim) -->
-    <path d="M 86 284 C 134 164 266 144 306 238 C 308 253 308 270 305 284 C 282 214 196 206 160 284 Z" fill="url(#dk-cloak-body)"/>
-    <path d="M 86 284 C 134 164 266 144 306 238 C 308 253 308 270 305 284 C 296 234 252 182 192 194 C 148 203 122 242 108 284 Z" fill="url(#dk-cloak-rim)"/>
+  <g id="dk-lens-mark" transform="translate(256 256) scale(0.9400) translate(-256 -256)">
+    <!-- Deep optical glass interior -->
+    <circle cx="256" cy="256" r="168" fill="url(#dk-glass)"/>
 
-    <!-- Faceted minimalist knight helmet leaning forward -->
-    <path d="M 272 184 C 276 140 308 124 338 130 C 352 133 363 144 369 159 L 344 252 L 306 226 C 296 208 286 193 272 184 Z" fill="url(#dk-helm-dome)"/>
-    <path d="M 307 166 L 366 153 L 374 195 L 334 181 L 339 195 L 376 209 L 344 252 L 307 210 Z" fill="url(#dk-visor)"/>
-    <polygon points="360,203 376,209 344,252" fill="#f2f5fa"/>
+    <!-- 6 clean symmetric camera aperture blades clipped strictly inside the lens barrel -->
+    <g clip-path="url(#dk-iris-clip)" stroke="#dce2ec" stroke-width="22" stroke-linecap="round">
+      <line x1="256.0" y1="180.0" x2="421.4" y2="226.8"/>
+      <line x1="321.8" y1="218.0" x2="364.0" y2="384.7"/>
+      <line x1="321.8" y1="294.0" x2="198.5" y2="413.9"/>
+      <line x1="256.0" y1="332.0" x2="90.6" y2="285.2"/>
+      <line x1="190.2" y1="294.0" x2="148.0" y2="127.3"/>
+      <line x1="190.2" y1="218.0" x2="313.5" y2="98.1"/>
+    </g>
 
-    <!-- 3 parallel speed/pipeline input bars (RAW ingest) -->
-    <polygon points="82,299 156,299 150,312 76,312" fill="url(#dk-shaft)"/>
-    <polygon points="56,321 146,321 140,335 50,335" fill="url(#dk-shaft)"/>
-    <polygon points="70,344 138,344 132,357 64,357" fill="url(#dk-shaft)"/>
+    <!-- Precision outer optical cobalt lens ring -->
+    <circle cx="256" cy="256" r="174" fill="none" stroke="url(#dk-ring)" stroke-width="28"/>
 
-    <!-- Straight horizontal titanium spear shaft -->
-    <polygon points="157,321 222,321 222,335 151,335" fill="url(#dk-shaft)"/>
-    <rect x="282" y="321" width="84" height="14" fill="url(#dk-shaft)"/>
-
-    <!-- Minimal geometric clenched gauntlet gripping the shaft -->
-    <path d="M 240 298 L 267 298 Q 274 298 279 304 L 283 310 Q 285 313 285 317 L 285 321 L 275 321 L 275 347 Q 275 359 263 359 L 239 359 Q 227 359 227 347 L 227 310 Q 227 298 240 298 Z" fill="#c3cad5"/>
-
-    <!-- Faceted dark diamond prism node (Auto-Polish optics) -->
-    <polygon points="322,294 295,328 322,328" fill="#535c6b"/>
-    <polygon points="322,294 349,328 322,328" fill="#687385"/>
-    <polygon points="295,328 322,362 322,328" fill="#2d333d"/>
-    <polygon points="349,328 322,362 322,328" fill="#3e4654"/>
-
-    <!-- Sharp two-tone cobalt & white triangular spearhead (Polished export) -->
-    <polygon points="366,281 460,328 366,328" fill="url(#dk-cobalt)"/>
-    <polygon points="366,328 460,328 366,375" fill="#ffffff"/>
+    <!-- Center aperture core & crisp lens reflection glint -->
+    <circle cx="256" cy="256" r="68" fill="#0b0e16" stroke="url(#dk-ring)" stroke-width="20"/>
+    <circle cx="234" cy="234" r="14" fill="#ffffff" fill-opacity="0.88"/>
   </g>
 </svg>
