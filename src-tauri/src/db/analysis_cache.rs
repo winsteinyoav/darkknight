@@ -13,7 +13,9 @@ use chrono::Utc;
 use rusqlite::params;
 
 use super::CatalogDb;
-use crate::imaging::rotation_hash::{decode_cached_dhash_v2, RotationBankFingerprint};
+use crate::imaging::rotation_hash::{
+    decode_cached_dhash_v3, RotationBankFingerprint, CACHE_DHASH_V3_MARKER,
+};
 
 /// Bump whenever the noise/focus/sensor scoring algorithm changes to auto-invalidate stale rows.
 pub const CULL_ANALYZER_VERSION: i32 = 2;
@@ -59,7 +61,7 @@ impl CatalogDb {
                 let assessment_json: Option<String> = row.get(5)?;
                 let (dhash, rotation_fp) = dhash_hex
                     .as_deref()
-                    .map(decode_cached_dhash_v2)
+                    .map(decode_cached_dhash_v3)
                     .unwrap_or((None, None));
                 Ok((
                     id,
@@ -83,17 +85,18 @@ impl CatalogDb {
     }
 
     /// Lightweight metadata-only scan for background pre-hasher (skips `assessment_json` blobs).
-    /// Checks for `;v2;` suffix so legacy 0°-only rows automatically upgrade to rotation banks.
+    /// Checks for `;v3;` marker so legacy 0°-only and old `;v2;` rows automatically upgrade.
     pub fn load_analysis_dhash_meta(&self) -> Result<HashMap<String, (i64, i64, bool)>, String> {
         let conn = self.lock_conn()?;
+        let pattern = format!("%{}%", CACHE_DHASH_V3_MARKER);
         let mut stmt = conn
             .prepare(
-                "SELECT photo_id, file_mtime, file_size, COALESCE(dhash LIKE '%;v2;%', 0) \
+                "SELECT photo_id, file_mtime, file_size, COALESCE(dhash LIKE ?1, 0) \
                  FROM photo_analysis_cache",
             )
             .map_err(|e| format!("Failed to prepare dhash meta query: {}", e))?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![pattern], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     (

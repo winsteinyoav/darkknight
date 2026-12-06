@@ -328,11 +328,13 @@ export async function decodeDataUrlToSmallRgba(
     });
     const nw = img.naturalWidth || img.width || 1, nh = img.naturalHeight || img.height || 1;
     const scale = Math.min(1, maxDim / Math.max(nw, nh));
-    const w = Math.max(9, Math.round(nw * scale)), h = Math.max(8, Math.round(nh * scale));
+    const w = Math.max(4, Math.round(nw * scale)), h = Math.max(4, Math.round(nh * scale));
     const canvas = document.createElement("canvas");
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, w, h);
     return { rgba: ctx.getImageData(0, 0, w, h).data, width: w, height: h };
   } catch {

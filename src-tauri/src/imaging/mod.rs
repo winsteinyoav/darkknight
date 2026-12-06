@@ -162,9 +162,10 @@ pub use perceptual_hash::{
 };
 pub use rotation_hash::{
     cluster_rotation_fingerprints, compute_rotation_fingerprint_image,
-    compute_rotation_fingerprint_interleaved, decode_cached_dhash_v2, encode_cached_dhash_v2,
-    radial_chroma_distance, rotation_bank_structural_distance, rotation_fingerprint_distance,
-    RotationBankFingerprint, RotationMatchResult,
+    compute_rotation_fingerprint_interleaved, decode_cached_dhash_v2, decode_cached_dhash_v3,
+    encode_cached_dhash_v2, encode_cached_dhash_v3, radial_chroma_distance,
+    rotation_bank_structural_distance, rotation_fingerprint_distance, RotationBankFingerprint,
+    RotationMatchResult, CACHE_DHASH_V3_MARKER,
 };
 pub use photo_metrics::{
     analyze_dynamic_image_metrics, analyze_rgb_metrics, PhotoHistogram, PhotoMetrics, SceneClass,

@@ -247,10 +247,18 @@ export function createBrowserPhotoMutationMethods(
 
       const hardRemoveLocalRecord = (photoId: string) => {
         const idx = state.catalog.findIndex((p) => p.id === photoId);
+        const removed = idx >= 0 ? state.catalog[idx] : null;
         if (idx >= 0) state.catalog.splice(idx, 1);
         softDeleted.delete(photoId);
         cancelRawWasmJobsForPhoto(photoId);
         state.perceptualCache.delete(photoId);
+        state.perceptualCache.delete(`master:${photoId}`);
+        if (removed?.filePath?.trim()) {
+          state.perceptualCache.delete(`file:${removed.filePath.trim()}`);
+        }
+        if (removed?.fileName) {
+          state.perceptualCache.delete(`name:${removed.fileName.toLowerCase()}`);
+        }
         void state.deleteImportedMediaAsync(photoId).catch(() => {});
         void deleteRawOriginalFromIdb(photoId).catch(() => {});
         state.snapshots = state.snapshots.filter((s) => s.photoId !== photoId);

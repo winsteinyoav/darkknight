@@ -361,11 +361,18 @@ export function createBrowserStudioHelperMethods(
             dataUrl.startsWith("data:image/svg+xml");
           const decoded =
             dataUrl && !isPlaceholderSvg
-              ? await decodeDataUrlToSmallRgba(dataUrl, 48)
+              ? await decodeDataUrlToSmallRgba(dataUrl, 64)
               : null;
-          if (decoded && decoded.width >= 9 && decoded.height >= 9) {
+          if (decoded && decoded.width >= 4 && decoded.height >= 4) {
             hash = computeDHash64(decoded.rgba, decoded.width, decoded.height);
-            fingerprint = computeRotationFingerprint(decoded.rgba, decoded.width, decoded.height);
+            const trueAr =
+              photo.width > 0 && photo.height > 0 ? photo.width / photo.height : undefined;
+            fingerprint = computeRotationFingerprint(
+              decoded.rgba,
+              decoded.width,
+              decoded.height,
+              trueAr
+            );
             state.perceptualCache.set(sourceKey, { hash, fingerprint });
           } else {
             const fb = localFallbackCache.get(sourceKey) ?? deterministicFallbackHash64(sourceKey);

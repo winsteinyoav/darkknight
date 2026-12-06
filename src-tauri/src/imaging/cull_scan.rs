@@ -19,7 +19,7 @@ use crate::imaging::cache::{is_cache_entry_fresh, thumbnail_cache_path};
 use crate::imaging::open_dynamic_image;
 use crate::imaging::perceptual_hash::{compute_dhash_image, DEFAULT_MAX_HAMMING};
 use crate::imaging::rotation_hash::{
-    cluster_rotation_fingerprints, compute_rotation_fingerprint_image, encode_cached_dhash_v2,
+    cluster_rotation_fingerprints, compute_rotation_fingerprint_image, encode_cached_dhash_v3,
     parse_capture_timestamp_ms, RotationBankFingerprint,
 };
 use crate::models::catalog_tools::DuplicatePhotoAssessment;
@@ -207,7 +207,7 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
                     photos[idx].id.clone(),
                     mtime,
                     size,
-                    encode_cached_dhash_v2(hash, &fp),
+                    encode_cached_dhash_v3(hash, &fp),
                 ));
             }
         }
@@ -442,7 +442,7 @@ pub fn preindex_photos_dhash_background(
                                 photo.id.clone(),
                                 mtime,
                                 size,
-                                encode_cached_dhash_v2(legacy, &fp),
+                                encode_cached_dhash_v3(legacy, &fp),
                             ));
                         }
                         bump_completed();

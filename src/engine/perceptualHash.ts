@@ -1,8 +1,12 @@
 import type { DuplicateGroup, DuplicateGroupKind, Flag } from "../types/darkknight";
 import {
+  AlignmentLimits,
+  PreparedRotationBank,
   RotationPerceptualFingerprint,
+  getAlignmentLimitsForThreshold,
+  matchPreparedRotationBanks,
   popcount32,
-  rotationFingerprintDistance,
+  prepareRotationBank,
 } from "./rotationPerceptualHash";
 
 export type { RotationPerceptualFingerprint } from "./rotationPerceptualHash";
@@ -101,7 +105,10 @@ function compareBestEntry(a: PerceptualHashEntry, b: PerceptualHashEntry): numbe
 function pairMetrics(
   a: PerceptualHashEntry,
   b: PerceptualHashEntry,
-  allowTemporalBoost: boolean
+  bankA: PreparedRotationBank | null,
+  bankB: PreparedRotationBank | null,
+  allowTemporalBoost: boolean,
+  limits: AlignmentLimits
 ): { dist: number; isDuplicate: boolean } {
   if ((a.parentPhotoId || a.photoId) === (b.parentPhotoId || b.photoId)) {
     return { dist: 0, isDuplicate: true };
@@ -109,11 +116,12 @@ function pairMetrics(
   if (a.sourceKey && b.sourceKey && a.sourceKey === b.sourceKey) {
     return { dist: 0, isDuplicate: true };
   }
-  if (a.fingerprint && b.fingerprint) {
-    const m = rotationFingerprintDistance(a.fingerprint, b.fingerprint, {
+  if (bankA && bankB) {
+    const m = matchPreparedRotationBanks(bankA, bankB, {
       capturedAtMsA: a.capturedAtMs,
       capturedAtMsB: b.capturedAtMs,
       allowTemporalBoost,
+      limits,
     });
     return { dist: m.dist, isDuplicate: m.isDuplicate };
   }
@@ -164,15 +172,33 @@ export function clusterPhotoDuplicates(
   const allowTemporalBoost = threshold > 0;
 
   if (useRotationCompleteLinkage) {
-    // Bounded-diameter complete-linkage prevents A-B-C panning chains under rotation tolerance
-    const maxDiameter = Math.min(64, threshold + 2);
+    // Medoid-Anchored Bounded-Linkage: keeps real 6–14 shot handheld bursts unified while
+    // blocking transitive panning chains & cross-day burst false positives (exact Rust parity).
+    const limits = getAlignmentLimitsForThreshold(threshold);
+    const dHardTs =
+      threshold <= DUPLICATE_HAMMING_THRESHOLD
+        ? threshold
+        : Math.min(64, threshold + Math.max(4, Math.round(threshold * 0.6)));
+    const dHardNoTs = Math.min(64, threshold + 2);
+    const anchorLimit = Math.min(64, threshold + 1);
+
+    const prepared: Array<PreparedRotationBank | null> = entries.map((e) =>
+      e.fingerprint ? prepareRotationBank(e.fingerprint) : null
+    );
     const distMatrix = new Uint8Array(n * n);
     const dupMatrix = new Uint8Array(n * n);
     const edges: Array<{ i: number; j: number; d: number }> = [];
 
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
-        const m = pairMetrics(entries[i], entries[j], allowTemporalBoost);
+        const m = pairMetrics(
+          entries[i],
+          entries[j],
+          prepared[i],
+          prepared[j],
+          allowTemporalBoost,
+          limits
+        );
         distMatrix[i * n + j] = m.dist;
         distMatrix[j * n + i] = m.dist;
         dupMatrix[i * n + j] = m.isDuplicate ? 1 : 0;
@@ -191,17 +217,74 @@ export function clusterPhotoDuplicates(
       if (ca === cb) continue;
       const listA = clusterMembers[ca];
       const listB = clusterMembers[cb];
+
+      let allHaveTs = true;
+      let minTs = Number.POSITIVE_INFINITY;
+      let maxTs = Number.NEGATIVE_INFINITY;
+      for (const idx of listA) {
+        const ts = entries[idx].capturedAtMs;
+        if (typeof ts === "number" && ts > 0) {
+          if (ts < minTs) minTs = ts;
+          if (ts > maxTs) maxTs = ts;
+        } else {
+          allHaveTs = false;
+        }
+      }
+      for (const idx of listB) {
+        const ts = entries[idx].capturedAtMs;
+        if (typeof ts === "number" && ts > 0) {
+          if (ts < minTs) minTs = ts;
+          if (ts > maxTs) maxTs = ts;
+        } else {
+          allHaveTs = false;
+        }
+      }
+
+      const dHard = allHaveTs ? dHardTs : dHardNoTs;
+      let crossSum = 0;
+      let crossCnt = 0;
+      let allCrossDups = true;
       let canMerge = true;
       for (let a = 0; a < listA.length && canMerge; a++) {
         const rowOff = listA[a] * n;
         for (let b = 0; b < listB.length; b++) {
-          if (distMatrix[rowOff + listB[b]] > maxDiameter) {
+          const d = distMatrix[rowOff + listB[b]];
+          if (d > dHard) {
             canMerge = false;
             break;
           }
+          crossSum += d;
+          crossCnt += 1;
+          if (!dupMatrix[rowOff + listB[b]]) allCrossDups = false;
         }
       }
       if (!canMerge) continue;
+      if (allHaveTs && !allCrossDups && maxTs - minTs > limits.maxBurstSpanMs) continue;
+      if (crossCnt > 0 && crossSum > threshold * crossCnt) continue;
+
+      // Medoid Anchor gate
+      const unionLen = listA.length + listB.length;
+      if (unionLen > 2) {
+        const union = [...listA, ...listB];
+        let hasAnchor = false;
+        for (let u = 0; u < union.length; u++) {
+          const rowOff = union[u] * n;
+          let ok = true;
+          for (let v = 0; v < union.length; v++) {
+            if (u === v) continue;
+            if (distMatrix[rowOff + union[v]] > anchorLimit) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            hasAnchor = true;
+            break;
+          }
+        }
+        if (!hasAnchor) continue;
+      }
+
       for (const idx of listB) {
         listA.push(idx);
         memberCluster[idx] = ca;
@@ -228,6 +311,7 @@ export function clusterPhotoDuplicates(
   }
 
   // Legacy raw-dHash single-linkage path (100% preserved for direct hash-only callers)
+  const legacyLimits = getAlignmentLimitsForThreshold(threshold);
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const find = (x: number): number => {
     let r = x;
@@ -238,7 +322,7 @@ export function clusterPhotoDuplicates(
 
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      if (pairMetrics(entries[i], entries[j], false).dist <= threshold) {
+      if (pairMetrics(entries[i], entries[j], null, null, false, legacyLimits).dist <= threshold) {
         const ra = find(i), rb = find(j);
         if (ra !== rb) parent[rb] = ra;
       }
@@ -259,7 +343,7 @@ export function clusterPhotoDuplicates(
     let maxDist = 0;
     for (let a = 0; a < indices.length; a++) {
       for (let b = a + 1; b < indices.length; b++) {
-        const d = pairMetrics(entries[indices[a]], entries[indices[b]], false).dist;
+        const d = pairMetrics(entries[indices[a]], entries[indices[b]], null, null, false, legacyLimits).dist;
         if (d > maxDist) maxDist = d;
       }
     }

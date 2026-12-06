@@ -15,7 +15,8 @@ function renderSyntheticSceneRgba(
   deg: number,
   panX = 0,
   panY = 0,
-  tint: readonly [number, number, number] = [1.0, 0.96, 0.92]
+  tint: readonly [number, number, number] = [1.0, 0.96, 0.92],
+  zoom = 1.0
 ): Uint8ClampedArray {
   const rgba = new Uint8ClampedArray(w * h * 4);
   const cx = (w - 1) * 0.5;
@@ -23,11 +24,12 @@ function renderSyntheticSceneRgba(
   const rad = (deg * Math.PI) / 180;
   const cosA = Math.cos(rad);
   const sinA = Math.sin(rad);
+  const invZoom = 1 / Math.max(0.5, zoom);
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const dx = x - cx + panX;
-      const dy = y - cy + panY;
+      const dx = (x - cx + panX) * invZoom;
+      const dy = (y - cy + panY) * invZoom;
       const sx = (dx * cosA - dy * sinA) / (w * 0.5);
       const sy = (dx * sinA + dy * cosA) / (h * 0.5);
 
@@ -231,5 +233,213 @@ describe("v0.75.0 rotation-tolerant perceptual similarity", () => {
       );
       expect(shared).toBe(false);
     }
+  });
+
+  it("recovers combined framing shift (~10%), micro-zoom (1.06x), and roll tilt (7°) as a burst", () => {
+    const w = 64;
+    const h = 42;
+    const base = renderSyntheticSceneRgba(w, h, 8, 0, 0, 0, [1.0, 0.96, 0.92], 1.0);
+    const reframed = renderSyntheticSceneRgba(w, h, 8, 7.0, 6.0, -3.5, [1.0, 0.96, 0.92], 1.06);
+    const fpBase = computeRotationFingerprint(base, w, h);
+    const fpReframed = computeRotationFingerprint(reframed, w, h);
+
+    const match = rotationFingerprintDistance(fpBase, fpReframed, {
+      allowTemporalBoost: false,
+    });
+    expect(match.dist).toBeLessThanOrEqual(10);
+    expect(match.isDuplicate).toBe(false);
+
+    const t0 = Date.parse("2026-06-02T09:00:00Z");
+    const groups = clusterPhotoDuplicates(
+      [
+        {
+          photoId: "handheld-1",
+          hash: computeDHash64(base, w, h),
+          fingerprint: fpBase,
+          capturedAtMs: t0,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+        {
+          photoId: "handheld-2",
+          hash: computeDHash64(reframed, w, h),
+          fingerprint: fpReframed,
+          capturedAtMs: t0 + 3_000,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+      ],
+      10
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0].kind).toBe("burst");
+    expect(groups[0].photoIds).toEqual(["handheld-1", "handheld-2"]);
+  });
+
+  it("rejects localized single-quadrant subject swaps against an otherwise identical background", () => {
+    const w = 64;
+    const h = 42;
+    const baseA = renderSyntheticSceneRgba(w, h, 11, 0);
+    const baseB = new Uint8ClampedArray(baseA);
+
+    // Replace one full quadrant (bottom-right) with an inverted/contrasting subject
+    for (let y = Math.floor(h * 0.45); y < h; y++) {
+      for (let x = Math.floor(w * 0.45); x < w; x++) {
+        const o = (y * w + x) * 4;
+        const checker = ((Math.floor(x / 4) + Math.floor(y / 4)) & 1) === 0;
+        baseB[o] = checker ? 235 : 22;
+        baseB[o + 1] = checker ? 48 : 210;
+        baseB[o + 2] = checker ? 35 : 240;
+      }
+    }
+
+    const fpA = computeRotationFingerprint(baseA, w, h);
+    const fpB = computeRotationFingerprint(baseB, w, h);
+    const match = rotationFingerprintDistance(fpA, fpB, {
+      allowTemporalBoost: false,
+    });
+    expect(match.dist).toBeGreaterThan(10);
+  });
+
+  it("blocks cross-day reframed bursts while preserving cross-day exact duplicates", () => {
+    const w = 64;
+    const h = 42;
+    const day1 = renderSyntheticSceneRgba(w, h, 4, 0, 0, 0);
+    const day3Reframed = renderSyntheticSceneRgba(w, h, 4, 5.0, 3.0, -2.0);
+    const day3Exact = new Uint8ClampedArray(day1);
+
+    const t0 = Date.parse("2026-06-01T10:00:00Z");
+    const tTwoDaysLater = t0 + 48 * 3_600_000;
+
+    // Cross-day reframed shot must NOT merge as a burst
+    const burstBlocked = clusterPhotoDuplicates(
+      [
+        {
+          photoId: "day1-a",
+          hash: computeDHash64(day1, w, h),
+          fingerprint: computeRotationFingerprint(day1, w, h),
+          capturedAtMs: t0,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+        {
+          photoId: "day3-reframed",
+          hash: computeDHash64(day3Reframed, w, h),
+          fingerprint: computeRotationFingerprint(day3Reframed, w, h),
+          capturedAtMs: tTwoDaysLater,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+      ],
+      10
+    );
+    expect(burstBlocked).toHaveLength(0);
+
+    // Cross-day exact re-import MUST still cluster as a duplicate
+    const exactMerged = clusterPhotoDuplicates(
+      [
+        {
+          photoId: "day1-orig",
+          hash: computeDHash64(day1, w, h),
+          fingerprint: computeRotationFingerprint(day1, w, h),
+          capturedAtMs: t0,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+        {
+          photoId: "day3-copy",
+          hash: computeDHash64(day3Exact, w, h),
+          fingerprint: computeRotationFingerprint(day3Exact, w, h),
+          capturedAtMs: tTwoDaysLater,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+      ],
+      10
+    );
+    expect(exactMerged).toHaveLength(1);
+    expect(exactMerged[0].kind).toBe("duplicate");
+  });
+
+  it("keeps multi-shot handheld burst unified around its medoid and preserves low-entropy virtual copy lineage", () => {
+    const w = 64;
+    const h = 42;
+    const t0 = Date.parse("2026-06-05T14:00:00Z");
+    const offsets: Array<[number, number, number, number]> = [
+      [-4.0, -3.5, -1.5, 1.0],
+      [-2.0, -1.5, -0.5, 1.01],
+      [0.0, 0.0, 0.0, 1.02],
+      [2.5, 2.0, 1.0, 1.03],
+      [4.5, 3.5, 1.5, 1.04],
+    ];
+    const burstEntries: PerceptualHashEntry[] = offsets.map(([deg, px, py, zoom], idx) => {
+      const img = renderSyntheticSceneRgba(w, h, 9, deg, px, py, [1.0, 0.96, 0.92], zoom);
+      return {
+        photoId: `burst-${idx}`,
+        hash: computeDHash64(img, w, h),
+        fingerprint: computeRotationFingerprint(img, w, h),
+        capturedAtMs: t0 + idx * 2_000,
+        width: 4000,
+        height: 2667,
+        rating: 0,
+        flag: "none",
+      };
+    });
+
+    const groups = clusterPhotoDuplicates(burstEntries, 10);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].photoIds).toHaveLength(5);
+    expect(groups[0].kind).toBe("burst");
+
+    // Low-entropy virtual copy lineage still clusters with its master
+    const flat = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      flat[i * 4] = flat[i * 4 + 1] = flat[i * 4 + 2] = 28;
+      flat[i * 4 + 3] = 255;
+    }
+    const flatFp = computeRotationFingerprint(flat, w, h);
+    expect(flatFp.isLowEntropy).toBe(true);
+    const flatHash = computeDHash64(flat, w, h);
+    const lineageGroups = clusterPhotoDuplicates(
+      [
+        {
+          photoId: "master-dark",
+          hash: flatHash,
+          fingerprint: flatFp,
+          capturedAtMs: t0,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+        {
+          photoId: "vc-dark",
+          isVirtualCopy: true,
+          parentPhotoId: "master-dark",
+          hash: flatHash,
+          fingerprint: flatFp,
+          capturedAtMs: t0 + 1_000,
+          width: 4000,
+          height: 2667,
+          rating: 0,
+          flag: "none",
+        },
+      ],
+      10
+    );
+    expect(lineageGroups).toHaveLength(1);
+    expect(lineageGroups[0].photoIds).toEqual(["master-dark", "vc-dark"]);
   });
 });
