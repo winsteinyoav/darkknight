@@ -28,6 +28,8 @@ export interface DriveMediaFile {
   name: string;
   mimeType: string;
   size: number;
+  /** EXIF capture timestamp from Google Drive `imageMediaMetadata.time` (normalized ISO when available). */
+  capturedTime?: string | null;
   modifiedTime: string | null;
   createdTime: string | null;
   isRaw: boolean;
@@ -145,6 +147,50 @@ export function isRawFileName(name: string): boolean {
   return RAW_EXTS.has(getExtLower(name));
 }
 
+/**
+ * Normalizes EXIF timestamps returned by Google Drive (`"YYYY:MM:DD HH:MM:SS"`)
+ * into ISO-8601 (`"YYYY-MM-DDTHH:MM:SS"`) for reliable chronological comparison.
+ */
+export function normalizeDriveExifTime(raw?: string | null): string | null {
+  const s = (raw ?? "").trim();
+  if (!s) return null;
+  if (/^\d{4}:\d{2}:\d{2}\s/.test(s)) {
+    return `${s.slice(0, 4)}-${s.slice(5, 7)}-${s.slice(8, 10)}T${s.slice(11)}`;
+  }
+  return s;
+}
+
+function parseDriveChronoMs(file: DriveMediaFile): number {
+  const candidates = [file.capturedTime, file.modifiedTime, file.createdTime];
+  for (const raw of candidates) {
+    const norm = normalizeDriveExifTime(raw);
+    if (!norm) continue;
+    const ms = Date.parse(norm);
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+  return 0;
+}
+
+/**
+ * Sorts Drive media files strictly oldest-to-newest using EXIF capture time first
+ * (`imageMediaMetadata.time`), then original file `modifiedTime`, then `createdTime`,
+ * with natural numeric filename tie-breaking (`IMG_0001` < `IMG_0002` < `IMG_0010`).
+ */
+export function sortDriveFilesChronologically(
+  files: readonly DriveMediaFile[]
+): DriveMediaFile[] {
+  return [...files].sort((a, b) => {
+    const ta = parseDriveChronoMs(a);
+    const tb = parseDriveChronoMs(b);
+    if (ta !== tb) {
+      if (ta === 0) return 1;
+      if (tb === 0) return -1;
+      return ta - tb;
+    }
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+}
+
 export function dedupePreferRawDriveFiles(
   files: readonly DriveMediaFile[]
 ): { selected: DriveMediaFile[]; upgradedCount: number } {
@@ -164,18 +210,20 @@ export function dedupePreferRawDriveFiles(
     const nextRank = rank(file);
     if (nextRank > prevRank) {
       if (prevRank === 1 && nextRank >= 2) upgradedCount += 1;
-      byStem.set(stem, file);
+      // Preserve EXIF captureTime from the JPEG twin if Drive did not index EXIF on the RAW yet
+      byStem.set(stem, {
+        ...file,
+        capturedTime: file.capturedTime ?? prev.capturedTime ?? null,
+      });
     } else if (prevRank >= 2 && nextRank === 1) {
       upgradedCount += 1;
+      if (!prev.capturedTime && file.capturedTime) {
+        byStem.set(stem, { ...prev, capturedTime: file.capturedTime });
+      }
     }
   }
 
-  const selected = Array.from(byStem.values()).sort((a, b) => {
-    const ta = a.createdTime ?? a.modifiedTime ?? "";
-    const tb = b.createdTime ?? b.modifiedTime ?? "";
-    if (ta && tb && ta !== tb) return ta.localeCompare(tb);
-    return a.name.localeCompare(b.name);
-  });
+  const selected = sortDriveFilesChronologically(Array.from(byStem.values()));
   return { selected, upgradedCount };
 }
 
@@ -232,11 +280,11 @@ export async function listDriveImageFiles(options: {
   const parsed: DriveMediaFile[] = [];
   let pageToken: string | undefined;
   let truncated = false;
-  for (let page = 0; page < 3; page += 1) {
+  for (let page = 0; page < 10; page += 1) {
     let url =
       `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}` +
-      `&orderBy=modifiedTime%20desc&pageSize=${pageSize}` +
-      `&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime)`;
+      `&orderBy=modifiedTime%20asc&pageSize=${pageSize}` +
+      `&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,imageMediaMetadata(time))`;
     if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
     const resp = await fetchWithTimeout(
       fetchImpl,
@@ -254,6 +302,7 @@ export async function listDriveImageFiles(options: {
         size?: string | number;
         modifiedTime?: string;
         createdTime?: string;
+        imageMediaMetadata?: { time?: string };
       }>;
     };
     for (const raw of json.files ?? []) {
@@ -264,6 +313,7 @@ export async function listDriveImageFiles(options: {
         name: raw.name,
         mimeType: raw.mimeType || "application/octet-stream",
         size: Number.isFinite(sizeNum) ? Math.max(0, sizeNum) : 0,
+        capturedTime: normalizeDriveExifTime(raw.imageMediaMetadata?.time),
         modifiedTime: raw.modifiedTime ?? null,
         createdTime: raw.createdTime ?? null,
         isRaw: isRawFileName(raw.name),
@@ -271,7 +321,7 @@ export async function listDriveImageFiles(options: {
       });
     }
     if (!json.nextPageToken) break;
-    if (page === 2 || parsed.length >= 300) {
+    if (page === 9 || parsed.length >= 1000) {
       truncated = true;
       break;
     }
@@ -282,7 +332,12 @@ export async function listDriveImageFiles(options: {
     const { selected, upgradedCount } = dedupePreferRawDriveFiles(parsed);
     return { files: selected, upgradedCount, folderMatched: Boolean(folderId), truncated };
   }
-  return { files: parsed, upgradedCount: 0, folderMatched: Boolean(folderId), truncated };
+  return {
+    files: sortDriveFilesChronologically(parsed),
+    upgradedCount: 0,
+    folderMatched: Boolean(folderId),
+    truncated,
+  };
 }
 
 /** Downloads a complete Google Drive file via background Web Worker (or main-thread fallback). */
@@ -295,7 +350,7 @@ export async function downloadDriveFileAsFile(
   if (!token) throw new Error("Google Drive access token is required");
   const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(file.id)}?alt=media`;
   const buf = await fetchDriveBinaryBytes(url, token, null, fetchImpl);
-  const tsRaw = file.createdTime ?? file.modifiedTime;
+  const tsRaw = normalizeDriveExifTime(file.capturedTime) ?? file.modifiedTime ?? file.createdTime;
   const lastModified = tsRaw ? Date.parse(tsRaw) : Date.now();
   const out = new File([buf], file.name, {
     type: file.mimeType || "application/octet-stream",

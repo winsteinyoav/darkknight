@@ -6,6 +6,8 @@ import { isSlowOrMeteredConnection } from "./driveFileMeta";
 import {
   downloadDriveFileFast,
   listDriveImageFiles,
+  sortDriveFilesChronologically,
+  type DriveMediaFile,
 } from "./googleDriveWebImport";
 import {
   getValidGoogleAccessToken,
@@ -316,8 +318,10 @@ async function syncDriveSource(opts: {
     return { imported: 0, skipped: totalSkipped, upgraded: listed.upgradedCount, fastPreviews: 0 };
   }
 
+  // Strictly oldest-to-newest chronological pull so earlier photos arrive first while viewing!
+  const orderedFresh = sortDriveFilesChronologically(fresh);
   // Continuously drain up to 150 new files in background (pausing cleanly if Wi-Fi drops)
-  const batch = fresh.slice(0, 150);
+  const batch = orderedFresh.slice(0, 150);
   let completed = 0;
   let imported = 0;
   let failedCount = 0;
@@ -328,6 +332,15 @@ async function syncDriveSource(opts: {
   let pausedForNetwork = false;
   let lastRefreshAt = 0;
   let needsFinalRefresh = false;
+
+  // Ordered commit queue: parallel workers prefetch ahead for speed, while catalog ingest
+  // commits strictly in chronological index order (0, 1, 2, ...) so cards never jump around!
+  let nextCommitIdx = 0;
+  const readySlots = new Map<
+    number,
+    { file: File; usedFastPreview: boolean; item: DriveMediaFile } | null
+  >();
+  let commitDrainPromise: Promise<void> = Promise.resolve();
 
   const maybeRefreshCatalog = async (forceNow = false) => {
     const now = Date.now();
@@ -340,6 +353,36 @@ async function syncDriveSource(opts: {
     }
   };
 
+  const drainOrderedCommits = (): Promise<void> => {
+    commitDrainPromise = commitDrainPromise.then(async () => {
+      while (readySlots.has(nextCommitIdx)) {
+        const slot = readySlots.get(nextCommitIdx) ?? null;
+        readySlots.delete(nextCommitIdx);
+        nextCommitIdx += 1;
+        if (!slot) continue;
+        try {
+          const res = await backend.importBrowserFiles([slot.file]);
+          if (res.importedCount > 0) {
+            imported += res.importedCount;
+            if (slot.usedFastPreview) fastPreviews += 1;
+            await maybeRefreshCatalog(false);
+          }
+          const modMs = Date.parse(slot.item.modifiedTime ?? "");
+          if (Number.isFinite(modMs) && modMs > maxSeenMs) maxSeenMs = modMs;
+        } catch {
+          failedCount += 1;
+        }
+        updateSyncStatus({
+          completed,
+          imported,
+          fastPreviewCount: fastPreviews,
+          message: `Pulled ${completed}/${batch.length} (${imported} new${totalSkipped > 0 ? ` · ${totalSkipped} skipped` : ""})`,
+        });
+      }
+    });
+    return commitDrainPromise;
+  };
+
   updateSyncStatus({
     phase: "downloading",
     completed: 0,
@@ -349,7 +392,7 @@ async function syncDriveSource(opts: {
     message: `Importing 0/${batch.length} from ${folderName}…`,
   });
 
-  // 3-way parallel streaming download + immediate 1-by-1 catalog ingest (first photo lands in ~1-2s!)
+  // 3-way parallel chronological prefetch + strict oldest-to-newest 1-by-1 catalog ingest
   const workerLoop = async () => {
     while (true) {
       const liveToken = getValidGoogleAccessToken();
@@ -371,16 +414,10 @@ async function syncDriveSource(opts: {
       onStatus?.(`Pulling ${completed + 1}/${batch.length}: ${item.name}…`);
       try {
         const { file, usedFastPreview } = await downloadDriveFileFast(item, liveToken);
-        const res = await backend.importBrowserFiles([file]);
-        if (res.importedCount > 0) {
-          imported += res.importedCount;
-          if (usedFastPreview) fastPreviews += 1;
-          await maybeRefreshCatalog(false);
-        }
-        const modMs = Date.parse(item.modifiedTime ?? "");
-        if (Number.isFinite(modMs) && modMs > maxSeenMs) maxSeenMs = modMs;
+        readySlots.set(idx, { file, usedFastPreview, item });
       } catch (err) {
         failedCount += 1;
+        readySlots.set(idx, null);
         const msg = err instanceof Error ? err.message : String(err);
         if (/HTTP 401|unauthorized/i.test(msg)) {
           authExpired = true;
@@ -396,12 +433,14 @@ async function syncDriveSource(opts: {
           fastPreviewCount: fastPreviews,
           message: `Pulled ${completed}/${batch.length} (${imported} new${totalSkipped > 0 ? ` · ${totalSkipped} skipped` : ""})`,
         });
+        await drainOrderedCommits();
       }
     }
   };
 
   const workerCount = Math.min(CONCURRENT_DRIVE_DOWNLOADS, batch.length);
   await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+  await drainOrderedCommits();
   if (needsFinalRefresh) await maybeRefreshCatalog(true);
 
   if (authExpired) {

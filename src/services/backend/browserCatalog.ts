@@ -272,10 +272,24 @@ export function createBrowserCatalogMethods(
       let out!: ImportFolderResult;
       const run = importQueueChain.then(async () => {
         out = await (async (): Promise<ImportFolderResult> => {
-      const { selected: fileList } = dedupePreferCr3Batch(
+      const { selected: dedupedList } = dedupePreferCr3Batch(
         rawList,
         (f) => (f && typeof f.name === "string" ? f.name : "")
       );
+      // Import strictly oldest-to-newest (lastModified ascending, natural numeric filename tie-break)
+      const fileList = [...dedupedList].sort((a, b) => {
+        const ta = typeof a?.lastModified === "number" && a.lastModified > 0 ? a.lastModified : 0;
+        const tb = typeof b?.lastModified === "number" && b.lastModified > 0 ? b.lastModified : 0;
+        if (ta !== tb) {
+          if (ta === 0) return 1;
+          if (tb === 0) return -1;
+          return ta - tb;
+        }
+        return (a?.name ?? "").localeCompare(b?.name ?? "", undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+      });
       await state.ensureInitialized();
       const added: PhotoRecord[] = [];
       let skippedCount = 0;

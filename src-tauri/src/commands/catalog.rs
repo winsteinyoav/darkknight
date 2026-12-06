@@ -156,6 +156,19 @@ impl CatalogService {
                 None => skipped_count += 1,
             }
         }
+        // Order oldest-to-newest chronologically (missing capture timestamps last, filename tie-break)
+        records_to_insert.sort_by(|a, b| {
+            let ca = a.captured_at.as_deref().filter(|s| !s.is_empty());
+            let cb = b.captured_at.as_deref().filter(|s| !s.is_empty());
+            match (ca, cb) {
+                (Some(ta), Some(tb)) => ta
+                    .cmp(tb)
+                    .then_with(|| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase())),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()),
+            }
+        });
 
         let attempted = records_to_insert.len();
         let kw_by_id: std::collections::HashMap<String, Vec<String>> = records_to_insert
