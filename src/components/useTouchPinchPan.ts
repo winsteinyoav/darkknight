@@ -15,7 +15,10 @@ export interface TouchPinchPanOptions {
   toggleZoomFit100: () => void;
   onSwipeNavigate?: (delta: -1 | 1) => void;
   onSwipeDrag?: (drag: { dx: number; dy: number; active: boolean }) => void;
-  onSwipeCommit?: (direction: "right" | "left") => void;
+  onSwipeCommit?: (
+    direction: "right" | "left",
+    release?: { dx: number; dy: number; dt: number }
+  ) => void;
   onEdgeTap?: (side: "left" | "right") => void;
   edgeTapZoneFraction?: number;
   onHoldPreviewChange?: (active: boolean) => void;
@@ -266,53 +269,56 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
         const dx = e.clientX - s.startX;
         const dy = e.clientY - s.startY;
         const dt = performance.now() - s.startTime;
-        clearSwipeDrag();
 
-        if (!s.moved && dt < 300) {
-          if (!opts.isZoomed && opts.onEdgeTap) {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const zone = Math.max(0.12, Math.min(0.32, opts.edgeTapZoneFraction ?? 0.22));
-            if (rect.width > 40) {
-              const relX = (e.clientX - rect.left) / rect.width;
-              if (relX <= zone) {
-                lastTapRef.current = { time: 0, x: 0, y: 0 };
-                opts.onEdgeTap("left");
-                sessionRef.current.mode = "idle";
-                return true;
-              }
-              if (relX >= 1 - zone) {
-                lastTapRef.current = { time: 0, x: 0, y: 0 };
-                opts.onEdgeTap("right");
-                sessionRef.current.mode = "idle";
-                return true;
+        const canSwipeCommit = Boolean(s.moved && !opts.isZoomed && opts.onSwipeCommit);
+        const pastDist = Math.abs(dx) >= 68;
+        const fastFlick = dt < 320 && Math.abs(dx) >= 40 && Math.abs(dx) >= Math.abs(dy) * 0.65;
+        const willCommitSwipe = canSwipeCommit && (pastDist || fastFlick);
+
+        if (willCommitSwipe && opts.onSwipeCommit) {
+          // Hand off directly from live drag position into fly-out animation without snapping back to 0!
+          swipeDragActiveRef.current = false;
+          opts.onSwipeCommit(dx > 0 ? "right" : "left", { dx, dy, dt });
+        } else {
+          clearSwipeDrag();
+
+          if (!s.moved && dt < 300) {
+            if (!opts.isZoomed && opts.onEdgeTap) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const zone = Math.max(0.12, Math.min(0.32, opts.edgeTapZoneFraction ?? 0.22));
+              if (rect.width > 40) {
+                const relX = (e.clientX - rect.left) / rect.width;
+                if (relX <= zone) {
+                  lastTapRef.current = { time: 0, x: 0, y: 0 };
+                  opts.onEdgeTap("left");
+                  sessionRef.current.mode = "idle";
+                  return true;
+                }
+                if (relX >= 1 - zone) {
+                  lastTapRef.current = { time: 0, x: 0, y: 0 };
+                  opts.onEdgeTap("right");
+                  sessionRef.current.mode = "idle";
+                  return true;
+                }
               }
             }
+            const now = performance.now();
+            const prev = lastTapRef.current;
+            if (now - prev.time < 300 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 32) {
+              lastTapRef.current = { time: 0, x: 0, y: 0 };
+              opts.toggleZoomFit100();
+            } else {
+              lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+            }
+          } else if (
+            !opts.isZoomed &&
+            opts.onSwipeNavigate &&
+            dt < 380 &&
+            Math.abs(dx) > 56 &&
+            Math.abs(dx) > Math.abs(dy) * 1.7
+          ) {
+            opts.onSwipeNavigate(dx < 0 ? 1 : -1);
           }
-          const now = performance.now();
-          const prev = lastTapRef.current;
-          if (now - prev.time < 300 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 32) {
-            lastTapRef.current = { time: 0, x: 0, y: 0 };
-            opts.toggleZoomFit100();
-          } else {
-            lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
-          }
-        } else if (!opts.isZoomed && opts.onSwipeCommit) {
-          // Commit natural diagonal/curved thumb swipes (up-right, down-right, up-left, down-left):
-          // - Distance commit: >= 68px horizontal travel regardless of vertical arc
-          // - Flick commit: quick flick >= 40px horizontal (up to ~57deg diagonal)
-          const pastDist = Math.abs(dx) >= 68;
-          const fastFlick = dt < 320 && Math.abs(dx) >= 40 && Math.abs(dx) >= Math.abs(dy) * 0.65;
-          if (pastDist || fastFlick) {
-            opts.onSwipeCommit(dx > 0 ? "right" : "left");
-          }
-        } else if (
-          !opts.isZoomed &&
-          opts.onSwipeNavigate &&
-          dt < 380 &&
-          Math.abs(dx) > 56 &&
-          Math.abs(dx) > Math.abs(dy) * 1.7
-        ) {
-          opts.onSwipeNavigate(dx < 0 ? 1 : -1);
         }
       }
 

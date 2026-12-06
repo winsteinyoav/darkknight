@@ -210,6 +210,22 @@ export const InboxView: React.FC = () => {
   }, [activeItem, activePhotoId]);
   const comparePartnerPhoto = comparePartnerId ? photoById.get(comparePartnerId) ?? null : null;
 
+  const { nextKeepPhoto, nextDiscardPhoto } = useMemo(() => {
+    if (!activeItem || activeItemIdx < 0) {
+      return { nextKeepPhoto: null, nextDiscardPhoto: null };
+    }
+    const neighbor = visibleItems[activeItemIdx + 1] ?? visibleItems[activeItemIdx - 1] ?? null;
+    const neighborPhoto = neighbor?.photoIds[0] ? photoById.get(neighbor.photoIds[0]) ?? null : null;
+    let discardTarget = neighborPhoto;
+    if (activeItem.photoIds.length > 1) {
+      const nextSibId = activeItem.photoIds.find(
+        (id, idx) => idx !== clampedPhotoIdx && (photoById.get(id)?.flag ?? "none") !== "reject"
+      );
+      if (nextSibId) discardTarget = photoById.get(nextSibId) ?? neighborPhoto;
+    }
+    return { nextKeepPhoto: neighborPhoto, nextDiscardPhoto: discardTarget };
+  }, [activeItem, activeItemIdx, clampedPhotoIdx, photoById, visibleItems]);
+
   useEffect(() => {
     if (activePhotoId) selectPhoto(activePhotoId);
   }, [activePhotoId, selectPhoto]);
@@ -559,6 +575,8 @@ export const InboxView: React.FC = () => {
           <>
             <InboxStageCanvas
               activePhoto={activePhoto}
+              nextKeepPhoto={nextKeepPhoto}
+              nextDiscardPhoto={nextDiscardPhoto}
               comparePartnerPhoto={comparePartnerPhoto}
               compareMode={compareMode}
               showBeforeExternal={showBeforeKey}
