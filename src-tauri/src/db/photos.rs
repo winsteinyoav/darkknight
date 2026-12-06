@@ -451,4 +451,72 @@ impl CatalogDb {
 
         Ok(copy)
     }
+
+    /// Returns active catalog photo IDs (outside `exclude_ids`) that share the same
+    /// backing `file_path` or are virtual copies of `photo_id`, preventing disk deletion
+    /// of a file still referenced by surviving catalog entries.
+    pub fn find_other_active_refs_for_path(
+        &self,
+        photo_id: &str,
+        file_path: &str,
+        parent_photo_id: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM photos \
+                 WHERE deleted_at IS NULL \
+                   AND id != ?1 \
+                   AND (file_path = ?2 OR parent_photo_id = ?1 OR (?3 IS NOT NULL AND (id = ?3 OR parent_photo_id = ?3)))",
+            )
+            .map_err(|e| format!("Failed to prepare shared-path reference query: {}", e))?;
+        let rows = stmt
+            .query_map(params![photo_id, file_path, parent_photo_id], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| format!("Failed to query shared-path references: {}", e))?;
+        let mut ids = Vec::new();
+        for row in rows.flatten() {
+            ids.push(row);
+        }
+        Ok(ids)
+    }
+
+    /// Permanently removes a photo row from SQLite (cascading all 6 child tables via
+    /// `ON DELETE CASCADE`) after its backing file has been safely moved to OS Trash.
+    /// Also unstacks any remaining singleton stack left with `< 2` photos.
+    pub fn hard_delete_photo(&self, photo_id: &str) -> Result<bool, String> {
+        let conn = self.lock_conn()?;
+        let prev_stack: Option<String> = conn
+            .query_row(
+                "SELECT stack_id FROM photos WHERE id = ?1",
+                params![photo_id],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+
+        let affected = conn
+            .execute("DELETE FROM photos WHERE id = ?1", params![photo_id])
+            .map_err(|e| format!("Failed to hard-delete trashed photo '{}': {}", photo_id, e))?;
+
+        if affected > 0 {
+            if let Some(sid) = prev_stack {
+                let remaining: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM photos WHERE deleted_at IS NULL AND stack_id = ?1",
+                        params![sid],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(0);
+                if remaining < 2 {
+                    let _ = conn.execute(
+                        "UPDATE photos SET stack_id = NULL, stack_order = 0 WHERE stack_id = ?1",
+                        params![sid],
+                    );
+                }
+            }
+        }
+        Ok(affected > 0)
+    }
 }

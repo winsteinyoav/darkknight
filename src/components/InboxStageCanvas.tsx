@@ -13,6 +13,7 @@ import {
   useZoomPanViewport,
 } from "./useZoomPanViewport";
 import { useTouchPinchPan } from "./useTouchPinchPan";
+import { SafeImage } from "./SafeImage";
 
 interface LivePhotoCanvasProps {
   photo: PhotoRecord;
@@ -117,6 +118,7 @@ export interface InboxStageCanvasProps {
   activePhoto: PhotoRecord;
   nextKeepPhoto?: PhotoRecord | null;
   nextDiscardPhoto?: PhotoRecord | null;
+  isCleanupMode?: boolean;
   comparePartnerPhoto: PhotoRecord | null;
   compareMode: boolean;
   showBeforeExternal: boolean;
@@ -149,6 +151,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   activePhoto,
   nextKeepPhoto = null,
   nextDiscardPhoto = null,
+  isCleanupMode = false,
   comparePartnerPhoto,
   compareMode,
   showBeforeExternal,
@@ -604,7 +607,13 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           style={underlayStyle}
           aria-hidden="true"
         >
-          <img src={underlayUrl} alt="" className="inbox-stage-canvas" draggable={false} />
+          <SafeImage
+            src={underlayUrl}
+            alt=""
+            className="inbox-stage-canvas"
+            draggable={false}
+            renderFallback={() => null}
+          />
         </div>
       )}
 
@@ -669,7 +678,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
             style={{ opacity: discardOpacity }}
             aria-hidden="true"
           >
-            SKIP
+            {isCleanupMode ? "TRASH" : "SKIP"}
           </div>
         )}
         <div className={showTwoUp ? "inbox-two-up-pane is-active-pane" : "inbox-single-pane"}>
@@ -687,7 +696,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
                   className="inbox-hud-pill is-discarded"
                   data-testid="inbox-discarded-pill"
                 >
-                  Skipped
+                  {isCleanupMode ? "Trashed" : "Skipped"}
                 </span>
               )}
               {activeAssessment?.tags.slice(0, 2).map((tag) => (

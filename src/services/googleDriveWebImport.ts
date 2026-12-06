@@ -366,3 +366,58 @@ export async function downloadDriveRawBytesById(
   const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(driveFileId)}?alt=media`;
   return fetchDriveBinaryBytes(url, token, null, fetchImpl);
 }
+
+/** Extracts a validated Google Drive file ID from `photo.sourceUid` (`"gdrive:<fileId>"`). */
+export function extractGoogleDriveFileId(photo: { sourceUid?: string | null }): string | null {
+  const uid = photo.sourceUid?.trim() ?? "";
+  if (!uid.startsWith("gdrive:")) return null;
+  const id = uid.slice("gdrive:".length).trim();
+  return /^[A-Za-z0-9_-]{8,128}$/.test(id) ? id : null;
+}
+
+/**
+ * Moves a Google Drive file to 30-day recoverable Google Drive Trash (`PATCH { trashed: true }`).
+ * NEVER sends HTTP DELETE (permanent delete). Retries transient 429/5xx up to 2 times.
+ */
+export async function trashGoogleDriveFile(
+  driveFileId: string,
+  accessToken: string,
+  fetchImpl?: typeof fetch
+): Promise<void> {
+  const token = accessToken.trim();
+  if (!token) throw new Error("Google Drive sign-in is required to move files to Drive Trash.");
+  const cleanId = driveFileId.trim();
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(cleanId)) {
+    throw new Error("Invalid Google Drive file ID.");
+  }
+  const doFetch = fetchImpl ?? fetch;
+  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(cleanId)}?supportsAllDrives=true`;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const resp = await doFetch(url, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ trashed: true }),
+    });
+    if (resp.ok) return;
+    if (resp.status === 401) {
+      throw new Error("HTTP 401: Google session expired — sign in again to move files to Drive Trash.");
+    }
+    if (resp.status === 403) {
+      throw new Error(
+        "HTTP 403: Google Drive Trash permission needed (or file is read-only/shared by someone else)."
+      );
+    }
+    if (resp.status === 404) {
+      throw new Error("HTTP 404: File no longer exists on Google Drive.");
+    }
+    if ((resp.status === 429 || resp.status >= 500) && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+      continue;
+    }
+    throw new Error(`Google Drive Trash failed (HTTP ${resp.status}).`);
+  }
+}

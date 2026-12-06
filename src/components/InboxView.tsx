@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles, Undo2 } from "lucide-react";
+import { Sparkles, Trash2, Undo2 } from "lucide-react";
 import type { CatalogScanReport } from "../types/ipc";
-import type { PhotoRecord } from "../types/darkknight";
+import { formatFileSize, type PhotoRecord } from "../types/darkknight";
 import { buildChronologicalTriageQueue, filterTriageItems } from "../engine/triageQueue";
 import {
   InboxAutoLook,
@@ -22,7 +22,12 @@ import {
   removeOutboxItem,
   useOutbox,
 } from "../services/outboxStore";
-import { usePipelineConfig } from "../services/pipelineConfig";
+import { getWorkflowMode, usePipelineConfig } from "../services/pipelineConfig";
+import {
+  stageForCleanupTrash,
+  unstageFromCleanupTrash,
+  useCleanupTrashIds,
+} from "../services/cleanupTrashStore";
 import { reclaimProcessedPhotoCache } from "../services/backend/browserCacheHygiene";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
@@ -61,6 +66,8 @@ export const InboxView: React.FC = () => {
   } = useCatalog();
   const { backend, bridgeRef, cache } = useStoreInternals();
   const { config } = usePipelineConfig(isDesktop);
+  const isCleanupMode = getWorkflowMode(config) === "cleanup";
+  const cleanupTrashIds = useCleanupTrashIds();
   const outbox = useOutbox();
   const autoStatus = useTriageAutoEnhanceStatus();
 
@@ -232,7 +239,7 @@ export const InboxView: React.FC = () => {
 
   useInboxBackgroundCache({
     catalogIdsKey,
-    autoEnhanceOnIngest: config.autoEnhanceOnIngest,
+    autoEnhanceOnIngest: isCleanupMode ? false : config.autoEnhanceOnIngest,
     activePhotoId,
     activeItemIdx,
     clampedPhotoIdx,
@@ -315,8 +322,11 @@ export const InboxView: React.FC = () => {
         setActivePhotoIdx(0);
       }
       pendingRawPurgeRef.current.delete(activePhoto.id);
+      if (isCleanupMode) unstageFromCleanupTrash([activePhoto.id]);
       await setFlag("pick", activePhoto.id);
-      enqueueApprovedPhoto(activePhoto, config.destination);
+      if (!isCleanupMode) {
+        enqueueApprovedPhoto(activePhoto, config.destination);
+      }
       const autoSkippedSiblingIds: string[] = [];
       if (activeItem.photoIds.length > 1) {
         const toSkip = activeItem.photoIds
@@ -326,21 +336,27 @@ export const InboxView: React.FC = () => {
         if (toSkip.length > 0) {
           await Promise.all(
             toSkip.map((sib) => {
-              rememberDiscardedPhoto(sib);
+              if (!isCleanupMode) rememberDiscardedPhoto(sib);
               autoSkippedSiblingIds.push(sib.id);
               return setFlag("reject", sib.id);
             })
           );
+          if (isCleanupMode) {
+            stageForCleanupTrash(autoSkippedSiblingIds);
+          }
         }
       }
       if (!mountedRef.current) return;
-      const keepLabel =
-        autoSkippedSiblingIds.length > 0
+      const keepLabel = isCleanupMode
+        ? autoSkippedSiblingIds.length > 0
+          ? `Kept · ${autoSkippedSiblingIds.length} similar → Trash`
+          : "Kept"
+        : autoSkippedSiblingIds.length > 0
           ? `Kept · ${autoSkippedSiblingIds.length} similar skipped`
           : `Kept → ${destShortLabel}`;
       scheduleUndoPill(
         { kind: "approve", photo: activePhoto, autoSkippedSiblingIds, label: keepLabel },
-        autoSkippedSiblingIds
+        isCleanupMode ? [] : autoSkippedSiblingIds
       );
     } catch (err) {
       pinnedPhotoIdRef.current = prevPinned;
@@ -351,7 +367,7 @@ export const InboxView: React.FC = () => {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, config.destination, destShortLabel, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
+  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, config.destination, destShortLabel, isCleanupMode, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
 
   const handleDiscard = useCallback(async () => {
     if (!activeItem || !activePhoto || busyRef.current) return;
@@ -375,19 +391,31 @@ export const InboxView: React.FC = () => {
         setActivePhotoIdx(0);
       }
       await setFlag("reject", activePhoto.id);
-      rememberDiscardedPhoto(activePhoto);
+      if (isCleanupMode) {
+        stageForCleanupTrash([activePhoto.id]);
+      } else {
+        rememberDiscardedPhoto(activePhoto);
+      }
       if (!mountedRef.current) return;
-      scheduleUndoPill({ kind: "skip", photo: activePhoto, autoSkippedSiblingIds: [], label: "Skipped" }, [activePhoto.id]);
+      const discardLabel = isCleanupMode
+        ? activePhoto.fileSize > 0
+          ? `Trashed (${formatFileSize(activePhoto.fileSize)})`
+          : "Staged for Trash"
+        : "Skipped";
+      scheduleUndoPill(
+        { kind: "skip", photo: activePhoto, autoSkippedSiblingIds: [], label: discardLabel },
+        isCleanupMode ? [] : [activePhoto.id]
+      );
     } catch (err) {
       pinnedPhotoIdRef.current = prevPinned;
       setActiveItemId(prevItemId);
       setActivePhotoIdx(prevPhotoIdx);
-      if (mountedRef.current) showToast("Skip failed", err instanceof Error ? err.message : String(err), "error");
+      if (mountedRef.current) showToast(isCleanupMode ? "Trash failed" : "Skip failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
+  }, [activeItem, activeItemIdx, activePhoto, clampedPhotoIdx, isCleanupMode, photoById, scheduleUndoPill, setFlag, showToast, visibleItems]);
 
   const runWithBusy = useCallback(async (label: string, fn: () => Promise<void>) => {
     if (busyRef.current) return;
@@ -411,6 +439,7 @@ export const InboxView: React.FC = () => {
     await runWithBusy("Undo failed", async () => {
       if (action.kind === "approve") removeOutboxItem(action.photo.id);
       else forgetDiscardedPhoto(action.photo);
+      unstageFromCleanupTrash([action.photo.id, ...action.autoSkippedSiblingIds]);
       await Promise.all([
         setFlag("none", action.photo.id),
         ...action.autoSkippedSiblingIds.map((sibId) => {
@@ -497,6 +526,7 @@ export const InboxView: React.FC = () => {
   useInboxKeybindings({
     hasActivePhoto: Boolean(activePhoto),
     isBurstItem: Boolean(activeItem && activeItem.photoIds.length > 1),
+    isCleanupMode,
     canUndo: Boolean(lastUndo),
     onKeep: () => void handleKeep(),
     onDiscard: () => void handleDiscard(),
@@ -520,11 +550,22 @@ export const InboxView: React.FC = () => {
   if (allPhotos.length === 0) {
     return (
       <InboxEmptyDeck
+        isCleanupMode={isCleanupMode}
         onPullPhotos={() => window.dispatchEvent(new Event("dk-trigger-pipeline-sync"))}
         onOpenPipeline={() => setActiveModule("pipeline")}
       />
     );
   }
+
+  const stagedTrashPhotos = isCleanupMode
+    ? allPhotos.filter((p) => cleanupTrashIds.has(p.id))
+    : [];
+  const stagedTrashCount = stagedTrashPhotos.length;
+  const stagedTrashBytes = stagedTrashPhotos.reduce(
+    (sum, p) => sum + Math.max(0, p.fileSize || 0),
+    0
+  );
+  const stagedTrashSizeLabel = formatFileSize(stagedTrashBytes);
 
   const isBurstItem = Boolean(activeItem && activeItem.photoIds.length > 1);
   const isActiveBestPick = Boolean(isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId);
@@ -549,12 +590,26 @@ export const InboxView: React.FC = () => {
               · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
             </span>
           )}
-          {autoStatus.active && (
+          {!isCleanupMode && autoStatus.active && (
             <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
               <Sparkles size={10} />
             </span>
           )}
         </span>
+        {isCleanupMode && stagedTrashCount > 0 && !lastUndo && (
+          <button
+            type="button"
+            className="deck-trash-pill tabular-nums"
+            data-testid="cleanup-trash-pill"
+            onClick={() => setActiveModule("library")}
+            title="Review Trash Queue & free space"
+          >
+            <Trash2 size={12} />
+            <span>
+              {stagedTrashSizeLabel} · {stagedTrashCount}
+            </span>
+          </button>
+        )}
         {lastUndo && (
           <button
             type="button"
@@ -577,6 +632,7 @@ export const InboxView: React.FC = () => {
               activePhoto={activePhoto}
               nextKeepPhoto={nextKeepPhoto}
               nextDiscardPhoto={nextDiscardPhoto}
+              isCleanupMode={isCleanupMode}
               comparePartnerPhoto={comparePartnerPhoto}
               compareMode={compareMode}
               showBeforeExternal={showBeforeKey}
@@ -621,7 +677,7 @@ export const InboxView: React.FC = () => {
             )}
 
             <div className="inbox-dock-anchor">
-              {lookOpen && (
+              {!isCleanupMode && lookOpen && (
                 <InboxLookPopover
                   activeLook={activeLook}
                   straightenDeg={activePhoto.edits.straighten}
@@ -637,6 +693,7 @@ export const InboxView: React.FC = () => {
                 activeFlag={activePhoto.flag}
                 isBurstItem={isBurstItem}
                 isBestPick={isActiveBestPick}
+                isCleanupMode={isCleanupMode}
                 compareMode={compareMode}
                 isAutoEnhanced={isActiveAutoEnhanced}
                 lookOpen={lookOpen}
@@ -651,8 +708,11 @@ export const InboxView: React.FC = () => {
           </>
         ) : (
           <InboxAllCaughtUp
+            isCleanupMode={isCleanupMode}
             keptPhotos={stats.keptPhotos}
             discardedPhotos={stats.discardedPhotos}
+            stagedTrashCount={stagedTrashCount}
+            stagedTrashSizeLabel={stagedTrashSizeLabel}
             totalItems={stats.totalItems}
             pendingOutboxCount={outbox.activePendingCount}
             onOpenOutbox={() => setActiveModule("library")}

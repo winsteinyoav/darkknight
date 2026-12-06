@@ -12,7 +12,7 @@ import {
   invalidateGoogleAccessTokenInRam,
   signInWithGoogleWeb,
 } from "./googleWebAuth";
-import { updatePipelineSourceSyncCursor } from "./pipelineConfig";
+import { getWorkflowMode, updatePipelineSourceSyncCursor } from "./pipelineConfig";
 import { filterUnprocessedCloudItems, lookupProcessedPhoto } from "./processedLedger";
 import {
   beginSyncRun,
@@ -125,15 +125,17 @@ async function runPipelineSyncInternal(options: {
     // Always fetch fresh catalog directly from backend so dedupe never reads stale React state!
     const liveCatalog = await backend.listPhotos().catch(() => options.existingPhotos ?? []);
 
+    const isCleanupMode = getWorkflowMode(config) === "cleanup";
     for (const src of enabled) {
       if (src.kind === "google_drive") {
         const res = await syncDriveSource({
           src,
           isDesktop,
+          isCleanupMode,
           backend,
           liveCatalog,
           refreshCatalog,
-          applyLedgerFlags,
+          applyLedgerFlags: isCleanupMode ? async () => {} : applyLedgerFlags,
           onStatus,
           allowInteractiveAuth,
         });
@@ -147,7 +149,7 @@ async function runPipelineSyncInternal(options: {
         updateSyncStatus({ phase: "listing", message: msg });
         const res = await backend.importFolder(src.localPath);
         if (res.photos.length > 0) {
-          await applyLedgerFlags(res.photos);
+          if (!isCleanupMode) await applyLedgerFlags(res.photos);
           await refreshCatalog();
         }
         importedCount += res.importedCount;
@@ -219,6 +221,7 @@ async function runPipelineSyncInternal(options: {
 async function syncDriveSource(opts: {
   src: PipelineSourceConfig;
   isDesktop: boolean;
+  isCleanupMode: boolean;
   backend: BackendService;
   liveCatalog: readonly PhotoRecord[];
   refreshCatalog: () => Promise<void>;
@@ -229,6 +232,7 @@ async function syncDriveSource(opts: {
   const {
     src,
     isDesktop,
+    isCleanupMode,
     backend,
     liveCatalog,
     refreshCatalog,
@@ -278,7 +282,7 @@ async function syncDriveSource(opts: {
     listed = await listDriveImageFiles({
       accessToken: token,
       folderName,
-      preferRaw: src.preferCr3,
+      preferRaw: isCleanupMode ? false : src.preferCr3,
       pageSize: 100,
       modifiedAfterIso: src.lastSyncedAt ?? null,
     });

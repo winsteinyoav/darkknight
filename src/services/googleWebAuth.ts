@@ -10,6 +10,8 @@ export const GOOGLE_PIPELINE_SCOPES = [
   "https://www.googleapis.com/auth/photospicker.mediaitems.readonly",
 ] as const;
 
+export const GOOGLE_DRIVE_WRITE_SCOPE = "https://www.googleapis.com/auth/drive";
+
 export interface GoogleWebAuthState {
   clientId: string;
   connected: boolean;
@@ -36,6 +38,7 @@ interface GoogleOAuth2Global {
       initTokenClient: (config: {
         client_id: string;
         scope: string;
+        include_granted_scopes?: boolean;
         callback: (resp: GisTokenResponse) => void;
         error_callback?: (err: { type?: string; message?: string }) => void;
       }) => GisTokenClient;
@@ -257,6 +260,7 @@ export async function signInWithGoogleWeb(options?: {
         const tokenClient = oauth2.initTokenClient({
           client_id: clientId,
           scope: scopes.join(" "),
+          include_granted_scopes: true,
           callback: (resp) => {
             finish(() => {
               if (myEpoch !== authEpoch) {
@@ -309,6 +313,25 @@ export async function signInWithGoogleWeb(options?: {
   return run;
 }
 
+export function hasGoogleDriveTrashScope(): boolean {
+  return (
+    getValidGoogleAccessToken(5_000) !== null &&
+    ramGrantedScopes.includes(GOOGLE_DRIVE_WRITE_SCOPE)
+  );
+}
+
+/**
+ * Requests incremental Google Drive write scope (`drive`) strictly on user click when
+ * moving Google Drive files to 30-day recoverable Drive Trash in Gallery Cleanup Mode.
+ */
+export async function signInForGoogleDriveTrash(clientId?: string): Promise<string> {
+  return signInWithGoogleWeb({
+    clientId,
+    scopes: [...GOOGLE_PIPELINE_SCOPES, GOOGLE_DRIVE_WRITE_SCOPE],
+    prompt: "consent",
+  });
+}
+
 export function getGoogleWebAuthState(): GoogleWebAuthState {
   const connected = getValidGoogleAccessToken(5_000) !== null;
   return {
@@ -328,7 +351,7 @@ export function useGoogleWebAuth(): GoogleWebAuthState {
     },
     () => {
       const st = getGoogleWebAuthState();
-      return `${st.clientId}|${st.connected ? 1 : 0}|${st.expiresAtMs}|${st.error ?? ""}`;
+      return `${st.clientId}|${st.connected ? 1 : 0}|${st.expiresAtMs}|${st.grantedScopes.join(",")}|${st.error ?? ""}`;
     },
     () => "|0|0|"
   );

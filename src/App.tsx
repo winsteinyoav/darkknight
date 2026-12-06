@@ -14,6 +14,7 @@ import { TopBar } from "./components/TopBar";
 import { PipelineSyncBanner } from "./components/PipelineSyncBanner";
 import { InboxView } from "./components/InboxView";
 import { OutboxView } from "./components/OutboxView";
+import { TrashQueueView } from "./components/TrashQueueView";
 import { PipelineSetupView } from "./components/PipelineSetupView";
 import { DevelopView } from "./components/DevelopView";
 import { DevelopPanel } from "./components/DevelopPanel";
@@ -26,7 +27,7 @@ import { CacheStatusIndicator } from "./components/CacheStatusIndicator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useKeyboardShortcuts } from "./components/KeyboardShortcuts";
 import { getBackend } from "./services/backend";
-import { savePipelineConfig, usePipelineConfig } from "./services/pipelineConfig";
+import { getWorkflowMode, savePipelineConfig, usePipelineConfig } from "./services/pipelineConfig";
 import { configureOutboxWorkerContext, pumpOutboxWorker } from "./services/outboxStore";
 import { syncPipelineSources } from "./services/pipelineSync";
 import { getValidGoogleAccessToken, useGoogleWebAuth } from "./services/googleWebAuth";
@@ -249,6 +250,7 @@ const DarkKnightWorkspace: React.FC = () => {
   const { cloudSettings } = useCloudPublish();
   const { mode: viewportMode, isMobile } = useViewportMode();
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
+  const isCleanupMode = getWorkflowMode(config) === "cleanup";
   const webAuth = useGoogleWebAuth();
 
   const [returnModule, setReturnModule] = useState<"inbox" | "library" | "pipeline">("inbox");
@@ -274,6 +276,7 @@ const DarkKnightWorkspace: React.FC = () => {
     if (!hasRealPhotos && !hasCloudSetup) return;
     savePipelineConfig({
       schemaVersion: 1,
+      workflowMode: "pipeline",
       setupCompleted: true,
       sources: [
         {
@@ -329,10 +332,16 @@ const DarkKnightWorkspace: React.FC = () => {
   }, [isDesktop]);
 
   useEffect(() => {
-    if (!isLoading) {
+    if (!isLoading && !isCleanupMode) {
       void pumpOutboxWorker();
     }
-  }, [isLoading, webAuth.connected]);
+  }, [isLoading, isCleanupMode, webAuth.connected]);
+
+  useEffect(() => {
+    if (isCleanupMode && activeModule === "develop") {
+      setActiveModule("inbox");
+    }
+  }, [isCleanupMode, activeModule, setActiveModule]);
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -488,8 +497,11 @@ const DarkKnightWorkspace: React.FC = () => {
               <InboxView />
             </ErrorBoundary>
           ) : activeModule === "library" ? (
-            <ErrorBoundary panelName="Outbox" resetKey="outbox">
-              <OutboxView />
+            <ErrorBoundary
+              panelName={isCleanupMode ? "Trash Queue" : "Outbox"}
+              resetKey={isCleanupMode ? "trash-queue" : "outbox"}
+            >
+              {isCleanupMode ? <TrashQueueView /> : <OutboxView />}
             </ErrorBoundary>
           ) : activeModule === "pipeline" ? (
             <ErrorBoundary panelName="Pipeline Setup" resetKey="pipeline">

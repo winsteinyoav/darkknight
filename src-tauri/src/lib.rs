@@ -249,6 +249,7 @@ pub fn run() {
             commands::export_photo,
             commands::delete_photo_from_catalog,
             commands::restore_photo_to_catalog,
+            commands::trash_photos_from_disk,
             commands::list_presets,
             commands::create_preset,
             commands::delete_preset,

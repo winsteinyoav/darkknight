@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type {
+  AppWorkflowMode,
   PipelineConfig,
   PipelineDestinationConfig,
   PipelineSourceConfig,
@@ -7,9 +8,16 @@ import type {
 
 const PIPELINE_CONFIG_KEY = "dk_pipeline_config_v1";
 
+/** Returns `"cleanup"` only when explicitly selected; all legacy/unspecified configs default to `"pipeline"`. */
+export function getWorkflowMode(config: Pick<PipelineConfig, "workflowMode">): AppWorkflowMode {
+  if (sampleSandboxActive) return sampleSandboxMode;
+  return config.workflowMode === "cleanup" ? "cleanup" : "pipeline";
+}
+
 export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig {
   return {
     schemaVersion: 1,
+    workflowMode: "pipeline",
     setupCompleted: false,
     sources: [],
     destination: isDesktop
@@ -37,6 +45,7 @@ export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig 
 
 let cachedConfig: PipelineConfig | null = null;
 let sampleSandboxActive = false;
+let sampleSandboxMode: AppWorkflowMode = "pipeline";
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -86,6 +95,7 @@ function inferReturningUserConfig(isDesktop: boolean): PipelineConfig | null {
         }
         return {
           schemaVersion: 1,
+          workflowMode: "pipeline",
           setupCompleted: true,
           sources,
           destination: {
@@ -115,6 +125,7 @@ function inferReturningUserConfig(isDesktop: boolean): PipelineConfig | null {
       if (hasRealPhotos) {
         return {
           schemaVersion: 1,
+          workflowMode: "pipeline",
           setupCompleted: true,
           sources: [
             {
@@ -176,20 +187,29 @@ export function loadPipelineConfig(isDesktop = false): PipelineConfig {
 
 export function isPipelineReady(config: PipelineConfig): boolean {
   const hasEnabledSource = config.sources.some((s) => s.enabled);
-  return config.setupCompleted && hasEnabledSource && config.destination !== null;
+  const isCleanup = getWorkflowMode(config) === "cleanup";
+  return config.setupCompleted && hasEnabledSource && (isCleanup || config.destination !== null);
 }
 
 export function savePipelineConfig(next: PipelineConfig): PipelineConfig {
   const hasEnabledSource = next.sources.some((s) => s.enabled);
+  const mode: AppWorkflowMode = next.workflowMode === "cleanup" ? "cleanup" : "pipeline";
+  const isCleanup = mode === "cleanup";
   const normalized: PipelineConfig = {
     ...next,
     schemaVersion: 1,
-    setupCompleted: Boolean(next.setupCompleted && hasEnabledSource && next.destination),
+    workflowMode: mode,
+    destination: isCleanup ? null : next.destination,
+    autoEnhanceOnIngest: isCleanup ? false : next.autoEnhanceOnIngest,
+    setupCompleted: Boolean(
+      next.setupCompleted && hasEnabledSource && (isCleanup || next.destination !== null)
+    ),
   };
   cachedConfig = normalized;
   cachedFromStorage = true;
   if (normalized.setupCompleted) {
     sampleSandboxActive = false;
+    sampleSandboxMode = mode;
   }
   try {
     if (typeof localStorage !== "undefined") {
@@ -238,13 +258,15 @@ export function clearAllPipelineSourceSyncCursors(): void {
   savePipelineConfig({ ...cur, sources: nextSources });
 }
 
-export function enterSampleSandbox(): void {
+export function enterSampleSandbox(mode: AppWorkflowMode = "pipeline"): void {
   sampleSandboxActive = true;
+  sampleSandboxMode = mode;
   emit();
 }
 
 export function exitSampleSandbox(): void {
   sampleSandboxActive = false;
+  sampleSandboxMode = "pipeline";
   emit();
 }
 
@@ -266,7 +288,7 @@ export function usePipelineConfig(isDesktop = false): {
     subscribePipelineConfig,
     () => {
       const cfg = loadPipelineConfig(isDesktop);
-      return `${cfg.setupCompleted ? 1 : 0}|${sampleSandboxActive ? 1 : 0}|${JSON.stringify(cfg)}`;
+      return `${cfg.setupCompleted ? 1 : 0}|${sampleSandboxActive ? 1 : 0}|${sampleSandboxMode}|${JSON.stringify(cfg)}`;
     },
     () => "0|0|{}"
   );
@@ -285,6 +307,7 @@ export function resetPipelineConfigForTests(): void {
   cachedIsDesktop = null;
   cachedFromStorage = false;
   sampleSandboxActive = false;
+  sampleSandboxMode = "pipeline";
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(PIPELINE_CONFIG_KEY);

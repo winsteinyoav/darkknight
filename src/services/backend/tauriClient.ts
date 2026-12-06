@@ -260,6 +260,42 @@ export function createTauriClient(
       return restored ? cloneRecord(restored) : null;
     },
 
+    async trashPhotos(
+      photoIds: string[]
+    ): Promise<import("../../types/ipc").TrashPhotosResult> {
+      if (!Array.isArray(photoIds) || photoIds.length === 0) {
+        return { trashedIds: [], failed: [], freedBytes: 0 };
+      }
+      const fallbackIds: string[] = [];
+      const diskIds: string[] = [];
+      for (const id of photoIds) {
+        if (typeof id !== "string" || !id.trim()) continue;
+        if (isDemoOrDemoCopy(id)) fallbackIds.push(id);
+        else diskIds.push(id);
+      }
+      const trashedIds: string[] = [];
+      const failed: import("../../types/ipc").TrashPhotoFailure[] = [];
+      let freedBytes = 0;
+
+      if (diskIds.length > 0) {
+        const res = await invokeCmd<import("../../types/ipc").TrashPhotosResult>(
+          "trash_photos_from_disk",
+          { photoIds: diskIds }
+        );
+        trashedIds.push(...res.trashedIds);
+        failed.push(...res.failed);
+        freedBytes += res.freedBytes;
+      }
+      if (fallbackIds.length > 0 && demoFallback.trashPhotos) {
+        const res = await demoFallback.trashPhotos(fallbackIds);
+        for (const id of res.trashedIds) demoCopyIds.delete(id);
+        trashedIds.push(...res.trashedIds);
+        failed.push(...res.failed);
+        freedBytes += res.freedBytes;
+      }
+      return { trashedIds, failed, freedBytes };
+    },
+
     async pickImportFolder(): Promise<string | null> {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({

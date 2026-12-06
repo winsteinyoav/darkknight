@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Loader2, RefreshCw } from "lucide-react";
 import type {
+  AppWorkflowMode,
   PipelineConfig,
   PipelineDestinationConfig,
   PipelineDestinationKind,
   PipelineSourceConfig,
   PipelineSourceKind,
 } from "../types/pipeline";
+import { BrandLogo } from "./BrandLogo";
+import { CleanupSetupBody, RoleModeSwitcher } from "./CleanupSetupPanel";
+import { clearCleanupTrashQueue, unstageFromCleanupTrash } from "../services/cleanupTrashStore";
 import { useCatalog, useMediaCache, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
@@ -23,6 +27,7 @@ import {
   clearAllPipelineSourceSyncCursors,
   enterSampleSandbox,
   exitSampleSandbox,
+  getWorkflowMode,
   savePipelineConfig,
   usePipelineConfig,
 } from "../services/pipelineConfig";
@@ -74,7 +79,16 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const webAuth = useGoogleWebAuth();
   const { installMode } = usePwaInstall();
 
+  const persistedMode = getWorkflowMode(config);
+  const [draftMode, setDraftMode] = useState<AppWorkflowMode>(() => persistedMode);
   const [activeStage, setActiveStage] = useState<PipelineStageId>("sources");
+
+  // Keep draftMode synced if switched externally (e.g. via Command Palette while already on Setup tab)
+  useEffect(() => {
+    if (!isGate) {
+      setDraftMode(persistedMode);
+    }
+  }, [isGate, persistedMode]);
   const [draftSources, setDraftSources] = useState<PipelineSourceConfig[]>(() =>
     config.sources.length > 0
       ? config.sources
@@ -154,9 +168,23 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const googleConnected = Boolean(isDesktop ? authStatus?.connected : webAuth.connected);
 
   const buildConfig = useCallback(
-    (s: PipelineSourceConfig[], d: PipelineDestinationConfig, a: boolean, f: string): PipelineConfig =>
-      buildPipelineConfigFromDraft(isDesktop, s, d, a, f),
-    [isDesktop]
+    (
+      s: PipelineSourceConfig[],
+      d: PipelineDestinationConfig,
+      a: boolean,
+      f: string,
+      modeOverride?: AppWorkflowMode
+    ): PipelineConfig => {
+      const m = modeOverride ?? draftMode;
+      const base = buildPipelineConfigFromDraft(isDesktop, s, d, a, f);
+      return {
+        ...base,
+        workflowMode: m,
+        destination: m === "cleanup" ? null : base.destination,
+        autoEnhanceOnIngest: m === "cleanup" ? false : base.autoEnhanceOnIngest,
+      };
+    },
+    [draftMode, isDesktop]
   );
 
   // Instant auto-save on live Pipeline tab (never locks user back onto Gate if 0 sources momentarily unchecked)
@@ -165,15 +193,51 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       sources: PipelineSourceConfig[],
       dest: PipelineDestinationConfig,
       autoEnhance: boolean,
-      folder: string
+      folder: string,
+      modeOverride?: AppWorkflowMode
     ) => {
       if (isGate || isSandbox) return;
       if (!sources.some((s) => s.enabled)) return;
-      savePipelineConfig(buildConfig(sources, dest, autoEnhance, folder));
+      savePipelineConfig(buildConfig(sources, dest, autoEnhance, folder, modeOverride));
       flashSaved();
     },
     [isGate, isSandbox, buildConfig, flashSaved]
   );
+
+  const handleSelectWorkflowMode = (nextMode: AppWorkflowMode) => {
+    if (nextMode === draftMode) return;
+    if (draftMode === "cleanup" && nextMode === "pipeline") {
+      clearCleanupTrashQueue();
+    }
+    setDraftMode(nextMode);
+    let nextSources = draftSources;
+    if (nextMode === "cleanup") {
+      const primaryKind: PipelineSourceKind = isDesktop ? "local_folder" : "device_picker";
+      const hasCleanupSrc = draftSources.some(
+        (s) => s.enabled && (s.kind === primaryKind || s.kind === "google_drive")
+      );
+      if (!hasCleanupSrc) {
+        nextSources = [defaultSourceForKind(primaryKind, isDesktop)];
+        setDraftSources(nextSources);
+      }
+    }
+    if (!isGate && !isSandbox) {
+      autoSaveLive(
+        nextSources,
+        draftDest,
+        nextMode === "cleanup" ? false : autoEnhanceOnIngest,
+        driveFolderName,
+        nextMode
+      );
+      showToast(
+        nextMode === "cleanup" ? "Gallery Cleanup Mode" : "Photo Pipeline Mode",
+        nextMode === "cleanup"
+          ? "Swipe left to trash clutter, swipe right to keep."
+          : "Full photographer Auto-Polish & Outbox delivery restored.",
+        "info"
+      );
+    }
+  };
 
   const persistWebProxy = useCallback(
     (rawUrl: string): boolean => {
@@ -297,6 +361,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       const targets = live.filter(predicate);
       for (const p of targets) {
         removeOutboxItem(p.id);
+        unstageFromCleanupTrash([p.id]);
         await backend.deletePhotoFromCatalog(p.id).catch(() => {});
       }
       await bridgeRef.current.refreshCatalog();
@@ -314,6 +379,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     if (live.length === 0 || !live.every((p) => p.filePath.startsWith("demo://"))) return;
     for (const demo of live) {
       removeOutboxItem(demo.id);
+      unstageFromCleanupTrash([demo.id]);
       await backend.deletePhotoFromCatalog(demo.id).catch(() => {});
     }
     await bridgeRef.current.refreshCatalog();
@@ -324,8 +390,11 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     locksRef.current.gate = true;
     setGateBusy(true);
     try {
-      if (!isDesktop) setGoogleWebClientId(googleClientId);
-      if (!persistWebProxy(cfProxyInput)) return;
+      if (!isDesktop && draftMode === "pipeline") setGoogleWebClientId(googleClientId);
+      if (!isDesktop && draftMode === "pipeline" && !persistWebProxy(cfProxyInput)) return;
+      if (!isDesktop && draftMode === "cleanup" && googleClientId.trim()) {
+        setGoogleWebClientId(googleClientId);
+      }
       if (enabledSources.length === 0) {
         showToast("Select at least one source", "Pick where photos come from.", "error");
         return;
@@ -333,9 +402,15 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       await clearDemoPhotosIfPureDemo();
       setActiveModule("inbox");
       const finalCfg = savePipelineConfig(
-        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
+        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
       );
-      showToast("Pipeline active", `${sourcesSummary} → ${destSummary}`, "success");
+      showToast(
+        draftMode === "cleanup" ? "Cleanup mode ready" : "Pipeline active",
+        draftMode === "cleanup"
+          ? "Swipe Left to Trash · Swipe Right to Keep"
+          : `${sourcesSummary} → ${destSummary}`,
+        "success"
+      );
       const hasAuto = finalCfg.sources.some(
         (s) => s.enabled && (s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && s.localPath))
       );
@@ -359,18 +434,71 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
 
   const handleSyncNow = async () => {
     if (locksRef.current.sync || isSyncInFlight()) return;
-    if (!isDesktop) setGoogleWebClientId(googleClientId);
-    if (!persistWebProxy(cfProxyInput)) return;
+    if (!isDesktop && draftMode === "pipeline") setGoogleWebClientId(googleClientId);
+    if (!isDesktop && draftMode === "pipeline" && !persistWebProxy(cfProxyInput)) return;
+    if (!isDesktop && draftMode === "cleanup" && googleClientId.trim()) {
+      setGoogleWebClientId(googleClientId);
+    }
     if (enabledSources.length === 0) {
       setActiveStage("sources");
       showToast("Select at least one source", "Enable a photo source before syncing.", "error");
       return;
     }
+
+    const hasAuto = enabledSources.some(
+      (s) =>
+        s.kind === "google_drive" ||
+        (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
+    );
+
+    // Synchronous user-gesture fast path for mobile/web device picker (preserves iOS Safari activation!)
+    if (!isDesktop && !hasAuto && enabledKinds.has("device_picker")) {
+      savePipelineConfig(
+        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
+      );
+      onTriggerDevicePicker?.();
+      return;
+    }
+
+    // Desktop local folder with no path chosen yet -> prompt native folder picker instead of browser <input>
+    if (isDesktop && !hasAuto && enabledKinds.has("local_folder")) {
+      const picked = await backend.pickImportFolder().catch(() => null);
+      if (!picked) return;
+      const updatedSources = draftSources.map((s) =>
+        s.kind === "local_folder" ? { ...s, enabled: true, localPath: picked } : s
+      );
+      setDraftSources(updatedSources);
+      locksRef.current.sync = true;
+      try {
+        if (isSandbox) await clearDemoPhotosIfPureDemo();
+        const activeCfg = savePipelineConfig(
+          buildConfig(updatedSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
+        );
+        const res = await syncPipelineSources({
+          config: activeCfg, isDesktop, backend, existingPhotos: allPhotos,
+          importBrowserFiles: async (files) => { await importBrowserFiles(files); },
+          refreshCatalog: () => bridgeRef.current.refreshCatalog(),
+          triggerDevicePicker: () => onTriggerDevicePicker?.(),
+          openGooglePhotosPicker: () => openPublishModal("publish"),
+          allowInteractiveAuth: true,
+        });
+        if (!res.joinedExistingSync) {
+          showToast(res.message, undefined, "success");
+          if (res.importedCount > 0) setActiveModule("inbox");
+        }
+      } catch (err) {
+        showToast("Sync error", err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        locksRef.current.sync = false;
+      }
+      return;
+    }
+
     locksRef.current.sync = true;
     try {
       if (isSandbox) await clearDemoPhotosIfPureDemo();
       const activeCfg = savePipelineConfig(
-        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
+        buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, draftMode)
       );
       const res = await syncPipelineSources({
         config: activeCfg, isDesktop, backend, existingPhotos: allPhotos,
@@ -396,10 +524,16 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     locksRef.current.gate = true;
     setGateBusy(true);
     try {
-      enterSampleSandbox();
+      enterSampleSandbox(draftMode);
       await loadDemoGallery();
       setActiveModule("inbox");
-      showToast("Sample Pipeline active", "Swipe right to approve — no real uploads happen", "info");
+      showToast(
+        draftMode === "cleanup" ? "Sample Cleanup active" : "Sample Pipeline active",
+        draftMode === "cleanup"
+          ? "Swipe left to stage Trash — no real files are touched"
+          : "Swipe right to approve — no real uploads happen",
+        "info"
+      );
     } finally {
       locksRef.current.gate = false;
       setGateBusy(false);
@@ -435,120 +569,200 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       data-testid={isGate ? "pipeline-setup-gate" : "pipeline-view"}
     >
       <div className="pipeline-container">
-        <PipelineStageHeader
-          isGate={isGate}
-          isSandbox={isSandbox}
-          activeStage={activeStage}
-          sourcesSummary={sourcesSummary}
-          polishSummary={polishSummary}
-          destSummary={destSummary}
-          sourcesReady={sourcesReady}
-          destReady={destReady}
-          hasEnabledSources={enabledSources.length > 0}
-          justSaved={justSaved}
-          syncing={syncing}
-          syncStatus={syncStatus}
-          onSelectStage={setActiveStage}
-          onExitSandbox={() => exitSampleSandbox()}
-          onSyncNow={() => void handleSyncNow()}
-        />
+        {draftMode === "cleanup" ? (
+          <>
+            <header className={`pipeline-live-header ${isGate ? "pipeline-gate-unified" : ""}`}>
+              {isSandbox && !isGate && (
+                <div className="pipeline-sandbox-banner">
+                  <span>Sample cleanup preview · No real files touched</span>
+                  <button
+                    type="button"
+                    className="dk-btn dk-btn-secondary"
+                    data-testid="btn-exit-sandbox"
+                    onClick={() => exitSampleSandbox()}
+                  >
+                    Configure Real Folder
+                  </button>
+                </div>
+              )}
+              <div className="pipeline-command-bar">
+                <div className="pipeline-command-left">
+                  {isGate && (
+                    <div className="pipeline-brand-mark">
+                      <BrandLogo size={20} />
+                      <span>DarkKnight</span>
+                    </div>
+                  )}
+                  <h1>{isGate ? "Welcome to DarkKnight" : "Cleanup Setup"}</h1>
+                </div>
+                {!isGate && (
+                  <button
+                    type="button"
+                    className="dk-btn dk-btn-primary pipeline-sync-btn"
+                    data-testid="btn-pipeline-sync-now"
+                    disabled={syncing || enabledSources.length === 0}
+                    onClick={() => void handleSyncNow()}
+                  >
+                    {syncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                    <span>{syncing ? "Scanning…" : "Load Photos"}</span>
+                  </button>
+                )}
+              </div>
+              <p className="pipeline-sync-status">
+                Choose how you want to use DarkKnight — you can switch anytime.
+              </p>
+              <RoleModeSwitcher mode={draftMode} onSelectMode={handleSelectWorkflowMode} />
+            </header>
 
-        {activeStage === "sources" && (
-          <PipelineSourcesStage
-            isDesktop={isDesktop}
-            draftSources={draftSources}
-            enabledKinds={enabledKinds}
-            driveFolderName={driveFolderName}
-            vaultFolderFallback={cloudSettings?.vaultFolder}
-            googleConnected={googleConnected}
-            googleClientId={googleClientId}
-            authBusy={authBusy}
-            onToggleSource={handleToggleSource}
-            onChangeDriveFolderName={setDriveFolderName}
-            onBlurDriveFolderName={() =>
-              autoSaveLive(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
-            }
-            onPickDesktopFolder={(t) => void handlePickDesktopFolder(t)}
-            onChangeClientId={setGoogleClientId}
-            onBlurClientId={() => {
-              if (!isDesktop) {
-                setGoogleWebClientId(googleClientId);
-                flashSaved();
+            <CleanupSetupBody
+              isDesktop={isDesktop}
+              draftSources={draftSources}
+              enabledKinds={enabledKinds}
+              driveFolderName={driveFolderName}
+              googleConnected={googleConnected}
+              googleClientId={googleClientId}
+              authBusy={authBusy}
+              burstSensitivity={burstSensitivity}
+              onToggleSource={handleToggleSource}
+              onChangeDriveFolderName={setDriveFolderName}
+              onBlurDriveFolderName={() =>
+                autoSaveLive(draftSources, draftDest, false, driveFolderName, "cleanup")
               }
-            }}
-            onSignIn={() => void handleGoogleSignIn()}
-            onSignOut={signOutGoogleWeb}
-          />
-        )}
-
-        {activeStage === "polish" && (
-          <PipelineAutoPolishStage
-            defaultLook={defaultLook}
-            burstSensitivity={burstSensitivity}
-            autoEnhanceOnIngest={autoEnhanceOnIngest}
-            preferCr3={preferCr3}
-            pendingCount={isGate ? 0 : queueCounts.pending}
-            onChangeDefaultLook={(look) => {
-              setPreferredAutoLook(look);
-              flashSaved();
-              if (!isGate && autoEnhanceOnIngest) {
-                const count = reapplyAutoLookToPendingPhotos({
-                  photos: allPhotosRef.current,
-                  look,
-                  priorityPhotoId: readInboxResumePhotoId(),
-                  backend,
-                  getCachedThumbUrl: (id) => cache.getThumbnail(id)?.dataUrl ?? null,
-                  getLatestPhoto: (id) => allPhotosRef.current.find((p) => p.id === id) ?? null,
-                  onPhotoEnhanced: (updated) => bridgeRef.current.patchLocalPhoto(updated),
-                });
-                const label = INBOX_AUTO_LOOKS.find((l) => l.key === look)?.label ?? look;
-                if (count > 0) {
-                  showToast(
-                    `Auto-Polish: ${label}`,
-                    `Updating ${count} pending ${count === 1 ? "photo" : "photos"} in Review`,
-                    "success"
-                  );
+              onPickLocalFolder={() => void handlePickDesktopFolder("source_local")}
+              onChangeClientId={setGoogleClientId}
+              onBlurClientId={() => {
+                if (!isDesktop) {
+                  setGoogleWebClientId(googleClientId);
+                  flashSaved();
                 }
-              }
-            }}
-            onChangeBurstSensitivity={(sens) => {
-              setBurstSensitivity(sens);
-              flashSaved();
-            }}
-            onToggleAutoEnhance={handleToggleAutoEnhance}
-            onTogglePreferCr3={handleTogglePreferCr3}
-            onOpenReview={() => setActiveModule("inbox")}
-          />
-        )}
-
-        {activeStage === "destination" && (
-          <PipelineDestinationStage
-            isDesktop={isDesktop}
-            draftDest={draftDest}
-            cfProxyInput={cfProxyInput}
-            cfProxyError={cfProxyError}
-            googleConnected={googleConnected}
-            googleClientId={googleClientId}
-            authBusy={authBusy}
-            onSelectDestKind={handleSelectDestKind}
-            onUpdateDest={handleUpdateDest}
-            onBlurAlbum={() => autoSaveLive(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)}
-            onChangeCfProxy={(v) => {
-              setCfProxyInput(v);
-              if (cfProxyError) setCfProxyError(null);
-            }}
-            onBlurCfProxy={() => persistWebProxy(cfProxyInput)}
-            onPickDestFolder={() => void handlePickDesktopFolder("dest_local")}
-            onChangeClientId={setGoogleClientId}
-            onBlurClientId={() => {
-              if (!isDesktop) {
-                setGoogleWebClientId(googleClientId);
+              }}
+              onSignIn={() => void handleGoogleSignIn()}
+              onSignOut={signOutGoogleWeb}
+              onChangeBurstSensitivity={(sens) => {
+                setBurstSensitivity(sens);
                 flashSaved();
-              }
-            }}
-            onSignIn={() => void handleGoogleSignIn()}
-            onSignOut={signOutGoogleWeb}
-          />
+              }}
+            />
+          </>
+        ) : (
+          <>
+            <RoleModeSwitcher mode={draftMode} onSelectMode={handleSelectWorkflowMode} />
+            <PipelineStageHeader
+              isGate={isGate}
+              isSandbox={isSandbox}
+              activeStage={activeStage}
+              sourcesSummary={sourcesSummary}
+              polishSummary={polishSummary}
+              destSummary={destSummary}
+              sourcesReady={sourcesReady}
+              destReady={destReady}
+              hasEnabledSources={enabledSources.length > 0}
+              justSaved={justSaved}
+              syncing={syncing}
+              syncStatus={syncStatus}
+              onSelectStage={setActiveStage}
+              onExitSandbox={() => exitSampleSandbox()}
+              onSyncNow={() => void handleSyncNow()}
+            />
+
+            {activeStage === "sources" && (
+              <PipelineSourcesStage
+                isDesktop={isDesktop}
+                draftSources={draftSources}
+                enabledKinds={enabledKinds}
+                driveFolderName={driveFolderName}
+                vaultFolderFallback={cloudSettings?.vaultFolder}
+                googleConnected={googleConnected}
+                googleClientId={googleClientId}
+                authBusy={authBusy}
+                onToggleSource={handleToggleSource}
+                onChangeDriveFolderName={setDriveFolderName}
+                onBlurDriveFolderName={() =>
+                  autoSaveLive(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
+                }
+                onPickDesktopFolder={(t) => void handlePickDesktopFolder(t)}
+                onChangeClientId={setGoogleClientId}
+                onBlurClientId={() => {
+                  if (!isDesktop) {
+                    setGoogleWebClientId(googleClientId);
+                    flashSaved();
+                  }
+                }}
+                onSignIn={() => void handleGoogleSignIn()}
+                onSignOut={signOutGoogleWeb}
+              />
+            )}
+
+            {activeStage === "polish" && (
+              <PipelineAutoPolishStage
+                defaultLook={defaultLook}
+                burstSensitivity={burstSensitivity}
+                autoEnhanceOnIngest={autoEnhanceOnIngest}
+                preferCr3={preferCr3}
+                pendingCount={isGate ? 0 : queueCounts.pending}
+                onChangeDefaultLook={(look) => {
+                  setPreferredAutoLook(look);
+                  flashSaved();
+                  if (!isGate && autoEnhanceOnIngest) {
+                    const count = reapplyAutoLookToPendingPhotos({
+                      photos: allPhotosRef.current,
+                      look,
+                      priorityPhotoId: readInboxResumePhotoId(),
+                      backend,
+                      getCachedThumbUrl: (id) => cache.getThumbnail(id)?.dataUrl ?? null,
+                      getLatestPhoto: (id) => allPhotosRef.current.find((p) => p.id === id) ?? null,
+                      onPhotoEnhanced: (updated) => bridgeRef.current.patchLocalPhoto(updated),
+                    });
+                    const label = INBOX_AUTO_LOOKS.find((l) => l.key === look)?.label ?? look;
+                    if (count > 0) {
+                      showToast(
+                        `Auto-Polish: ${label}`,
+                        `Updating ${count} pending ${count === 1 ? "photo" : "photos"} in Review`,
+                        "success"
+                      );
+                    }
+                  }
+                }}
+                onChangeBurstSensitivity={(sens) => {
+                  setBurstSensitivity(sens);
+                  flashSaved();
+                }}
+                onToggleAutoEnhance={handleToggleAutoEnhance}
+                onTogglePreferCr3={handleTogglePreferCr3}
+                onOpenReview={() => setActiveModule("inbox")}
+              />
+            )}
+
+            {activeStage === "destination" && (
+              <PipelineDestinationStage
+                isDesktop={isDesktop}
+                draftDest={draftDest}
+                cfProxyInput={cfProxyInput}
+                cfProxyError={cfProxyError}
+                googleConnected={googleConnected}
+                googleClientId={googleClientId}
+                authBusy={authBusy}
+                onSelectDestKind={handleSelectDestKind}
+                onUpdateDest={handleUpdateDest}
+                onBlurAlbum={() => autoSaveLive(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)}
+                onChangeCfProxy={(v) => {
+                  setCfProxyInput(v);
+                  if (cfProxyError) setCfProxyError(null);
+                }}
+                onBlurCfProxy={() => persistWebProxy(cfProxyInput)}
+                onPickDestFolder={() => void handlePickDesktopFolder("dest_local")}
+                onChangeClientId={setGoogleClientId}
+                onBlurClientId={() => {
+                  if (!isDesktop) {
+                    setGoogleWebClientId(googleClientId);
+                    flashSaved();
+                  }
+                }}
+                onSignIn={() => void handleGoogleSignIn()}
+                onSignOut={signOutGoogleWeb}
+              />
+            )}
+          </>
         )}
 
         {!isGate && (
@@ -591,49 +805,64 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         {isGate && (
           <footer className="pipeline-footer">
             <div className="pipeline-gate-actions">
-              {activeStage !== "sources" && (
-                <button
-                  type="button"
-                  className="dk-btn dk-btn-secondary"
-                  onClick={() =>
-                    setActiveStage(activeStage === "destination" ? "polish" : "sources")
-                  }
-                >
-                  ← Back
-                </button>
-              )}
-              {activeStage === "sources" ? (
+              {draftMode === "cleanup" ? (
                 <button
                   type="button"
                   className="dk-btn dk-btn-primary pipeline-hero-cta"
-                  data-testid="btn-gate-next-polish"
-                  disabled={enabledSources.length === 0}
-                  onClick={() => setActiveStage("polish")}
+                  data-testid="btn-gate-start-cleanup"
+                  disabled={gateBusy || enabledSources.length === 0}
+                  onClick={() => void handleStartPipeline()}
                 >
-                  <span>Next: Auto-Polish</span>
-                  <ArrowRight size={15} />
-                </button>
-              ) : activeStage === "polish" ? (
-                <button
-                  type="button"
-                  className="dk-btn dk-btn-primary pipeline-hero-cta"
-                  data-testid="btn-gate-next-dest"
-                  onClick={() => setActiveStage("destination")}
-                >
-                  <span>Next: Destination</span>
+                  <span>{gateBusy ? "Starting…" : "Start Cleaning"}</span>
                   <ArrowRight size={15} />
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="dk-btn dk-btn-primary pipeline-hero-cta"
-                  data-testid="btn-gate-start-pipeline"
-                  disabled={gateBusy}
-                  onClick={() => void handleStartPipeline()}
-                >
-                  <span>{gateBusy ? "Starting…" : "Start Pipeline"}</span>
-                  <ArrowRight size={15} />
-                </button>
+                <>
+                  {activeStage !== "sources" && (
+                    <button
+                      type="button"
+                      className="dk-btn dk-btn-secondary"
+                      onClick={() =>
+                        setActiveStage(activeStage === "destination" ? "polish" : "sources")
+                      }
+                    >
+                      ← Back
+                    </button>
+                  )}
+                  {activeStage === "sources" ? (
+                    <button
+                      type="button"
+                      className="dk-btn dk-btn-primary pipeline-hero-cta"
+                      data-testid="btn-gate-next-polish"
+                      disabled={enabledSources.length === 0}
+                      onClick={() => setActiveStage("polish")}
+                    >
+                      <span>Next: Auto-Polish</span>
+                      <ArrowRight size={15} />
+                    </button>
+                  ) : activeStage === "polish" ? (
+                    <button
+                      type="button"
+                      className="dk-btn dk-btn-primary pipeline-hero-cta"
+                      data-testid="btn-gate-next-dest"
+                      onClick={() => setActiveStage("destination")}
+                    >
+                      <span>Next: Destination</span>
+                      <ArrowRight size={15} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dk-btn dk-btn-primary pipeline-hero-cta"
+                      data-testid="btn-gate-start-pipeline"
+                      disabled={gateBusy}
+                      onClick={() => void handleStartPipeline()}
+                    >
+                      <span>{gateBusy ? "Starting…" : "Start Pipeline"}</span>
+                      <ArrowRight size={15} />
+                    </button>
+                  )}
+                </>
               )}
             </div>
             <button
@@ -643,7 +872,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
               disabled={gateBusy}
               onClick={() => void handlePreviewSample()}
             >
-              Preview with sample photos
+              {draftMode === "cleanup"
+                ? "Try with sample photos"
+                : "Preview with sample photos"}
             </button>
           </footer>
         )}

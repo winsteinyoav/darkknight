@@ -8,7 +8,7 @@ import {
   deleteOutboxBlobFromIdb,
   prewarmOutboxBlobs,
 } from "./backend/browserOutboxBlobs";
-import { loadPipelineConfig } from "./pipelineConfig";
+import { getWorkflowMode, loadPipelineConfig } from "./pipelineConfig";
 import {
   classifyTransientOutboxError,
   executeOutboxDelivery,
@@ -409,6 +409,8 @@ export async function pumpOutboxWorker(opts?: { force?: boolean }): Promise<void
   }
   if (workerContext.isCatalogReady && !workerContext.isCatalogReady()) return;
   const initialCfg = loadPipelineConfig(workerContext.isDesktop);
+  // Never run background Outbox delivery while in Gallery Cleanup Mode!
+  if (getWorkflowMode(initialCfg) === "cleanup") return;
   const autoSend = initialCfg.destination?.autoDeliverOnApprove ?? true;
   if (!opts?.force && !autoSend && initialCfg.destination?.kind !== "mobile_share") return;
 

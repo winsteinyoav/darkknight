@@ -1,3 +1,5 @@
+export type AppWorkflowMode = "pipeline" | "cleanup";
+
 export type PipelineSourceKind =
   | "google_drive"
   | "local_folder"
@@ -36,6 +38,8 @@ export interface PipelineDestinationConfig {
 
 export interface PipelineConfig {
   schemaVersion: 1;
+  /** Photographer delivery pipeline (`"pipeline"`, default) vs. everyday gallery declutter (`"cleanup"`). */
+  workflowMode?: AppWorkflowMode;
   setupCompleted: boolean;
   sources: PipelineSourceConfig[];
   destination: PipelineDestinationConfig | null;

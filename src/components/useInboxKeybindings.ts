@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 export interface UseInboxKeybindingsOptions {
   hasActivePhoto: boolean;
   isBurstItem: boolean;
+  isCleanupMode?: boolean;
   canUndo: boolean;
   onKeep: () => void;
   onDiscard: () => void;
@@ -57,7 +58,12 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         if (e.repeat) return;
         e.preventDefault();
         cur.onKeep();
-      } else if ((key === "x" || key === "n") && cur.hasActivePhoto) {
+      } else if (
+        (key === "x" ||
+          key === "n" ||
+          (cur.isCleanupMode && (e.key === "Delete" || e.key === "Backspace"))) &&
+        cur.hasActivePhoto
+      ) {
         if (e.repeat) return;
         e.preventDefault();
         cur.onDiscard();
@@ -75,18 +81,18 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         if (e.repeat) return;
         e.preventDefault();
         cur.onToggleCompare();
-      } else if ((e.key === "\\" || e.code === "Backslash") && cur.hasActivePhoto) {
+      } else if (!cur.isCleanupMode && (e.key === "\\" || e.code === "Backslash") && cur.hasActivePhoto) {
         e.preventDefault();
         cur.onShowBeforeChange(true);
-      } else if (key === "a" && cur.hasActivePhoto) {
+      } else if (!cur.isCleanupMode && key === "a" && cur.hasActivePhoto) {
         if (e.repeat) return;
         e.preventDefault();
         cur.onToggleAuto();
-      } else if (key === "h" && cur.hasActivePhoto) {
+      } else if (!cur.isCleanupMode && key === "h" && cur.hasActivePhoto) {
         if (e.repeat) return;
         e.preventDefault();
         cur.onAutoLevel();
-      } else if ((key === "d" || key === "e") && cur.hasActivePhoto) {
+      } else if (!cur.isCleanupMode && (key === "d" || key === "e") && cur.hasActivePhoto) {
         if (e.repeat) return;
         e.preventDefault();
         cur.onOpenEdit();

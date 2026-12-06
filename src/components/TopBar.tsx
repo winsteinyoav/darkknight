@@ -14,7 +14,13 @@ import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
 import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
 import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
-import { usePipelineConfig } from "../services/pipelineConfig";
+import { clearCleanupTrashQueue, useCleanupTrashIds } from "../services/cleanupTrashStore";
+import {
+  enterSampleSandbox,
+  getWorkflowMode,
+  savePipelineConfig,
+  usePipelineConfig,
+} from "../services/pipelineConfig";
 import { syncPipelineSources } from "../services/pipelineSync";
 import { isSyncInFlight, useSyncStatus } from "../services/syncStatusStore";
 import { CommandPaletteModal } from "./CommandPaletteModal";
@@ -40,6 +46,8 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const { backend, bridgeRef } = useStoreInternals();
   const { publishModalOpen, openPublishModal } = useCloudPublish();
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
+  const isCleanupMode = getWorkflowMode(config) === "cleanup";
+  const cleanupTrashIds = useCleanupTrashIds();
   const outbox = useOutbox();
   const { installMode } = usePwaInstall();
 
@@ -58,6 +66,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
     (p) => p.flag === "pick" && !outbox.byPhotoId.has(p.id)
   ).length;
   const outboxCount = livePendingOutbox + unenqueuedPicks;
+  const cleanupTrashCount = allPhotos.filter((p) => cleanupTrashIds.has(p.id)).length;
   const canInstallApp = !isDesktop && installMode !== "hidden";
   const hasAutoSyncSource =
     isReady &&
@@ -125,6 +134,28 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       (s) => s.kind === "google_drive" || (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
     );
     if (!hasAuto) {
+      if (isDesktop && enabled.some((s) => s.kind === "local_folder")) {
+        try {
+          const picked = await backend.pickImportFolder();
+          if (!picked) return;
+          const nextSources = config.sources.map((s) =>
+            s.kind === "local_folder" ? { ...s, enabled: true, localPath: picked } : s
+          );
+          savePipelineConfig({ ...config, sources: nextSources });
+          const res = await backend.importFolder(picked);
+          await bridgeRef.current.refreshCatalog();
+          showToast(
+            res.importedCount > 0
+              ? `Loaded ${res.importedCount} ${res.importedCount === 1 ? "photo" : "photos"}`
+              : "Folder already up to date",
+            picked,
+            "success"
+          );
+        } catch (err) {
+          showToast("Folder import failed", err instanceof Error ? err.message : String(err), "error");
+        }
+        return;
+      }
       triggerDevicePicker();
       return;
     }
@@ -253,9 +284,9 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 data-testid="nav-inbox"
                 className={`module-tab ${activeModule === "inbox" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("inbox")}
-                title="Swipe Review (I)"
+                title={isCleanupMode ? "Swipe to clean up photos (I)" : "Swipe Review (I)"}
               >
-                <span>Review</span>
+                <span>{isCleanupMode ? "Clean" : "Review"}</span>
                 {pendingReviewCount > 0 && (
                   <span className="nav-pending-badge tabular-nums">{pendingReviewCount}</span>
                 )}
@@ -265,21 +296,35 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 data-testid="nav-library"
                 className={`module-tab ${activeModule === "library" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("library")}
-                title="Approved keepers & delivery status (G)"
+                title={
+                  isCleanupMode
+                    ? "Review staged Trash & free space (G)"
+                    : "Approved keepers & delivery status (G)"
+                }
               >
-                <span>Outbox</span>
-                {outboxCount > 0 && (
-                  <span className="nav-pending-badge is-outbox tabular-nums">{outboxCount}</span>
-                )}
+                <span>{isCleanupMode ? "Trash" : "Outbox"}</span>
+                {isCleanupMode
+                  ? cleanupTrashCount > 0 && (
+                      <span className="nav-pending-badge is-trash tabular-nums">
+                        {cleanupTrashCount}
+                      </span>
+                    )
+                  : outboxCount > 0 && (
+                      <span className="nav-pending-badge is-outbox tabular-nums">{outboxCount}</span>
+                    )}
               </button>
               <button
                 type="button"
                 data-testid="nav-pipeline"
                 className={`module-tab ${activeModule === "pipeline" ? "is-active" : ""}`}
                 onClick={() => setActiveModule("pipeline")}
-                title="Sources & Destination Pipeline Setup"
+                title={
+                  isCleanupMode
+                    ? "Cleanup Source & Mode Setup"
+                    : "Sources & Destination Pipeline Setup"
+                }
               >
-                <span>Pipeline</span>
+                <span>{isCleanupMode ? "Setup" : "Pipeline"}</span>
                 {isReady ? (
                   <Check
                     size={12}
@@ -332,8 +377,52 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       <CommandPaletteModal
         isOpen={paletteOpen}
         isDesktop={isDesktop}
+        isCleanupMode={isCleanupMode}
         onClose={() => setPaletteOpen(false)}
         onImport={triggerDevicePicker}
+        onSwitchWorkflowMode={() => {
+          const nextMode = isCleanupMode ? "pipeline" : "cleanup";
+          if (isCleanupMode) clearCleanupTrashQueue();
+          if (isSandbox) {
+            enterSampleSandbox(nextMode);
+          } else {
+            savePipelineConfig({
+              ...config,
+              workflowMode: nextMode,
+              sources:
+                config.sources.length > 0
+                  ? config.sources
+                  : [
+                      {
+                        id: isDesktop ? "src-local-folder" : "src-device-picker",
+                        kind: isDesktop ? "local_folder" : "device_picker",
+                        enabled: true,
+                        label: isDesktop ? "Local Folder" : "Device Photos",
+                        preferCr3: true,
+                      },
+                    ],
+              destination:
+                nextMode === "cleanup"
+                  ? null
+                  : config.destination ?? {
+                      kind: isDesktop ? "google_photos" : "mobile_share",
+                      albumTitle: "DarkKnight",
+                      outputDir: null,
+                      format: isDesktop ? "ultraHdrJpeg" : "jpeg",
+                      quality: 92,
+                      writeXmpSidecar: isDesktop,
+                      autoDeliverOnApprove: true,
+                    },
+              autoEnhanceOnIngest: nextMode === "cleanup" ? false : true,
+            });
+          }
+          setActiveModule("pipeline");
+          showToast(
+            nextMode === "cleanup" ? "Switched to Gallery Cleanup" : "Switched to Photo Pipeline",
+            undefined,
+            "info"
+          );
+        }}
         canInstallApp={canInstallApp}
         installMode={installMode}
         onInstallApp={() => void handleInstallApp()}

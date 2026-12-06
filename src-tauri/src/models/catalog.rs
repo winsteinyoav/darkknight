@@ -546,3 +546,19 @@ impl SuperResolutionOptions {
 
 pub type SuperResOptions = SuperResolutionOptions;
 pub type SuperResResult = SuperResolutionResult;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashPhotoFailure {
+    pub photo_id: String,
+    pub file_name: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashPhotosResult {
+    pub trashed_ids: Vec<String>,
+    pub failed: Vec<TrashPhotoFailure>,
+    pub freed_bytes: u64,
+}

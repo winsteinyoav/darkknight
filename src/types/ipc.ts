@@ -450,3 +450,17 @@ export interface GooglePhotosPickerImportResult {
   photos: PhotoRecord[];
   errors: string[];
 }
+
+// --- Sprint v0.75.0: Safe OS Recycle Bin / Trash & Google Drive Trash ---
+
+export interface TrashPhotoFailure {
+  photoId: string;
+  fileName: string;
+  error: string;
+}
+
+export interface TrashPhotosResult {
+  trashedIds: string[];
+  failed: TrashPhotoFailure[];
+  freedBytes: number;
+}

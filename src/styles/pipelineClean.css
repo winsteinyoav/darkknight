@@ -436,3 +436,201 @@
   .pipeline-view .dk-input { height: 38px; border-radius: 9px; font-size: 16px; }
   .pipeline-seg-btn { font-size: 11px; }
 }
+
+/* --- Sprint v0.75.0: Dual-Mode Role Picker & Gallery Cleanup Trash Queue --- */
+.pipeline-top-bar .nav-pending-badge.is-trash {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+}
+.role-mode-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.role-mode-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.role-mode-card:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+.role-mode-card.is-selected {
+  border-color: rgba(91, 140, 255, 0.6);
+  background: rgba(91, 140, 255, 0.14);
+}
+.role-mode-card.is-cleanup.is-selected {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(239, 68, 68, 0.13);
+}
+.role-mode-card.is-cleanup.is-selected .pipeline-check.is-on {
+  background: #ef4444;
+  border-color: #ef4444;
+}
+.role-mode-card .pipeline-check {
+  position: static;
+}
+.role-mode-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(91, 140, 255, 0.18);
+  color: #93c5fd;
+  flex-shrink: 0;
+}
+.role-mode-icon.is-cleanup {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+.role-mode-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.role-mode-copy strong {
+  font-size: 13px;
+  color: #f8fafc;
+}
+.role-mode-copy span {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #94a3b8;
+}
+.cleanup-honest-callout,
+.trash-browser-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.cleanup-honest-callout svg,
+.trash-browser-callout svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #fbbf24;
+}
+.trash-browser-callout {
+  margin: 10px 14px 0;
+}
+.deck-trash-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(34, 14, 18, 0.88);
+  backdrop-filter: blur(8px);
+  color: #fecaca;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.deck-trash-pill:hover {
+  background: rgba(239, 68, 68, 0.28);
+}
+.trash-size-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(10, 12, 16, 0.8);
+  color: #e2e8f0;
+  font-size: 10.5px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+}
+.trash-confirm-card {
+  width: min(440px, calc(100vw - 28px));
+  padding: 18px;
+  border-radius: 16px;
+  background: #12151e;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.trash-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.trash-confirm-head h3 {
+  margin: 0;
+  font-size: 15.5px;
+  color: #f8fafc;
+}
+.trash-confirm-icon {
+  color: #f87171;
+  flex-shrink: 0;
+}
+.trash-confirm-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+.trash-confirm-preview {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+.trash-confirm-preview li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.trash-confirm-preview li span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e2e8f0;
+}
+.trash-confirm-preview li.is-more {
+  color: #94a3b8;
+  font-style: italic;
+}
+.trash-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+@media (max-width: 640px) {
+  .role-mode-picker {
+    grid-template-columns: 1fr;
+  }
+}

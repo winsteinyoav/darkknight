@@ -14,7 +14,17 @@ import {
   normalizeIptcMetadata,
 } from "../../types/darkknight";
 import type { BrowserBackendState } from "./browserState";
+import type { TrashPhotoFailure, TrashPhotosResult } from "../../types/ipc";
 import { cancelRawWasmJobsForPhoto } from "../../engine/rawWasmClient";
+import { deleteRawOriginalFromIdb } from "./browserIdbCache";
+import {
+  extractGoogleDriveFileId,
+  trashGoogleDriveFile,
+} from "../googleDriveWebImport";
+import {
+  getValidGoogleAccessToken,
+  invalidateGoogleAccessTokenInRam,
+} from "../googleWebAuth";
 import { BackendService, cloneRecord, generateUuid } from "./types";
 
 export type BrowserPhotoMutationMethods = Pick<
@@ -26,6 +36,7 @@ export type BrowserPhotoMutationMethods = Pick<
   | "resetPhotoEdits"
   | "deletePhotoFromCatalog"
   | "restorePhotoToCatalog"
+  | "trashPhotos"
   | "createVirtualCopy"
   | "shiftCaptureTimeBatch"
   | "stackPhotos"
@@ -216,6 +227,130 @@ export function createBrowserPhotoMutationMethods(
       }
       state.persist();
       return cloneRecord(entry.photo);
+    },
+
+    async trashPhotos(photoIds: string[]): Promise<TrashPhotosResult> {
+      await state.ensureInitialized();
+      const uniqueIds: string[] = [];
+      const seen = new Set<string>();
+      for (const id of photoIds) {
+        if (typeof id === "string" && id.trim() && !seen.has(id)) {
+          seen.add(id);
+          uniqueIds.push(id);
+          if (uniqueIds.length >= 5000) break;
+        }
+      }
+      const idSet = new Set(uniqueIds);
+      const trashedIds: string[] = [];
+      const failed: TrashPhotoFailure[] = [];
+      let freedBytes = 0;
+
+      const hardRemoveLocalRecord = (photoId: string) => {
+        const idx = state.catalog.findIndex((p) => p.id === photoId);
+        if (idx >= 0) state.catalog.splice(idx, 1);
+        softDeleted.delete(photoId);
+        cancelRawWasmJobsForPhoto(photoId);
+        state.perceptualCache.delete(photoId);
+        void state.deleteImportedMediaAsync(photoId).catch(() => {});
+        void deleteRawOriginalFromIdb(photoId).catch(() => {});
+        state.snapshots = state.snapshots.filter((s) => s.photoId !== photoId);
+        for (const colId of Object.keys(state.collectionPhotos)) {
+          state.collectionPhotos[colId] = state.collectionPhotos[colId].filter((x) => x !== photoId);
+        }
+      };
+
+      let authHalted = false;
+      const trashedDriveIds = new Set<string>();
+
+      for (const photoId of uniqueIds) {
+        const photo = state.catalog.find((p) => p.id === photoId);
+        if (!photo) {
+          failed.push({ photoId, fileName: photoId, error: "Photo no longer in catalog" });
+          continue;
+        }
+
+        // Sample demo photos: safe catalog removal only
+        if (photo.filePath.startsWith("demo://")) {
+          freedBytes += Math.max(0, Math.round(photo.fileSize || 0));
+          hardRemoveLocalRecord(photoId);
+          trashedIds.push(photoId);
+          continue;
+        }
+
+        // Google Drive imported files: move to 30-day recoverable Google Drive Trash via PATCH
+        const driveId = extractGoogleDriveFileId(photo);
+        if (driveId) {
+          if (authHalted) {
+            failed.push({
+              photoId,
+              fileName: photo.fileName,
+              error: "Google session expired — sign in again to trash remaining Drive files.",
+            });
+            continue;
+          }
+          // Virtual copy / shared backing guard
+          const hasUnbatchedSibling = state.catalog.some(
+            (other) =>
+              other.id !== photo.id &&
+              !idSet.has(other.id) &&
+              (other.parentPhotoId === photo.id ||
+                (photo.isVirtualCopy && photo.parentPhotoId === other.id) ||
+                (other.sourceUid && other.sourceUid === photo.sourceUid))
+          );
+          if (hasUnbatchedSibling) {
+            failed.push({
+              photoId,
+              fileName: photo.fileName,
+              error: "Photo has active virtual copies; include or remove copies before trashing.",
+            });
+            continue;
+          }
+          const token = getValidGoogleAccessToken();
+          if (!token) {
+            authHalted = true;
+            failed.push({
+              photoId,
+              fileName: photo.fileName,
+              error: "Sign in to Google Drive with Trash permission to move Drive files to Trash.",
+            });
+            continue;
+          }
+          try {
+            const firstTrash = !trashedDriveIds.has(driveId);
+            if (firstTrash) {
+              await trashGoogleDriveFile(driveId, token);
+              trashedDriveIds.add(driveId);
+              freedBytes += Math.max(0, Math.round(photo.fileSize || 0));
+            }
+            hardRemoveLocalRecord(photoId);
+            trashedIds.push(photoId);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/HTTP 401/i.test(msg)) {
+              invalidateGoogleAccessTokenInRam("Google session expired", token);
+              authHalted = true;
+            }
+            failed.push({ photoId, fileName: photo.fileName, error: msg });
+          }
+          continue;
+        }
+
+        // Browser-picked local files cannot be deleted from OS/Camera Roll due to browser sandboxing
+        failed.push({
+          photoId,
+          fileName: photo.fileName,
+          error:
+            "Web browsers cannot delete local device files — copy the Trash checklist or use Google Drive / Desktop app.",
+        });
+      }
+
+      if (trashedIds.length > 0) {
+        cleanupSingletonStacks(state.catalog);
+        state.persist();
+        state.persistSnapshots();
+        state.persistCollections();
+      }
+      return { trashedIds, failed, freedBytes };
     },
 
     async createVirtualCopy(
