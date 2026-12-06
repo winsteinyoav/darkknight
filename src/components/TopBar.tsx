@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Check,
   Download,
   Loader2,
   MoreHorizontal,
@@ -279,10 +280,19 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 title="Sources & Destination Pipeline Setup"
               >
                 <span>Pipeline</span>
-                <span
-                  className={`pipeline-status-dot ${isReady ? "is-ready" : "is-sandbox"}`}
-                  aria-hidden="true"
-                />
+                {isReady ? (
+                  <Check
+                    size={12}
+                    strokeWidth={2.75}
+                    className="pipeline-status-check"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <span
+                    className="pipeline-status-dot is-sandbox"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             </nav>
 

@@ -143,7 +143,11 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
       >
         <span className="stage-tab-top">
           <span className="stage-num">1</span>
-          <span className={`stage-dot ${sourcesReady ? "is-ok" : "is-warn"}`} />
+          {sourcesReady ? (
+            <Check size={13} strokeWidth={2.75} className="stage-check is-ok" aria-hidden="true" />
+          ) : (
+            <span className="stage-dot is-warn" aria-hidden="true" />
+          )}
         </span>
         <strong className="stage-title">Sources</strong>
         <span className="stage-summary">{sourcesSummary}</span>
@@ -160,7 +164,7 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
       >
         <span className="stage-tab-top">
           <span className="stage-num">2</span>
-          <span className="stage-dot is-ok" />
+          <Check size={13} strokeWidth={2.75} className="stage-check is-ok" aria-hidden="true" />
         </span>
         <strong className="stage-title">Auto-Polish</strong>
         <span className="stage-summary">{polishSummary}</span>
@@ -177,7 +181,11 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
       >
         <span className="stage-tab-top">
           <span className="stage-num">3</span>
-          <span className={`stage-dot ${destReady ? "is-ok" : "is-warn"}`} />
+          {destReady ? (
+            <Check size={13} strokeWidth={2.75} className="stage-check is-ok" aria-hidden="true" />
+          ) : (
+            <span className="stage-dot is-warn" aria-hidden="true" />
+          )}
         </span>
         <strong className="stage-title">Destination</strong>
         <span className="stage-summary">{destSummary}</span>
@@ -237,12 +245,12 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
               </>
             ) : sourcesReady && destReady ? (
               <>
-                <span className="state-dot" />
+                <Check size={11} strokeWidth={2.75} className="state-check" aria-hidden="true" />
                 <span>Active</span>
               </>
             ) : (
               <>
-                <span className="state-dot" />
+                <span className="state-dot" aria-hidden="true" />
                 <span>Needs setup</span>
               </>
             )}

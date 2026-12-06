@@ -18,8 +18,9 @@
   font-size: 10.5px; font-weight: 700; background: rgba(255, 255, 255, 0.12); color: #e8ecf5;
 }
 .pipeline-top-bar .nav-pending-badge.is-outbox { background: rgba(91, 140, 255, 0.25); color: #9ec0ff; }
-.pipeline-status-dot { width: 7px; height: 7px; border-radius: 999px; background: #34d399; }
+.pipeline-status-dot { width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; flex-shrink: 0; }
 .pipeline-status-dot.is-sandbox { background: #f59e0b; }
+.pipeline-status-check { color: #34d399; flex-shrink: 0; }
 .pipeline-sync-icon-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
   border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.12);
@@ -176,7 +177,8 @@
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
   font-size: 11px; font-weight: 600; background: rgba(255, 255, 255, 0.06); color: #cbd5e1;
 }
-.pipeline-state-pill .state-dot { width: 6px; height: 6px; border-radius: 999px; background: #34d399; }
+.pipeline-state-pill .state-dot { width: 6px; height: 6px; border-radius: 999px; background: #f59e0b; flex-shrink: 0; }
+.pipeline-state-pill .state-check { color: #34d399; flex-shrink: 0; }
 .pipeline-state-pill.is-warn .state-dot { background: #f59e0b; }
 .pipeline-state-pill.is-saved { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
 .pipeline-sync-btn { height: 34px; padding: 0 13px; border-radius: 9px; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
@@ -209,9 +211,9 @@
 .stage-tab-top { display: flex; align-items: center; justify-content: space-between; width: 100%; }
 .stage-num { font-size: 10.5px; font-weight: 700; color: #64748b; }
 .pipeline-stage-tab.is-active .stage-num { color: #8ab4ff; }
-.stage-dot { width: 6px; height: 6px; border-radius: 999px; }
-.stage-dot.is-ok { background: #34d399; }
+.stage-dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; }
 .stage-dot.is-warn { background: #f59e0b; }
+.stage-check.is-ok { color: #34d399; flex-shrink: 0; }
 .stage-title { font-size: 13px; font-weight: 650; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pipeline-stage-tab.is-active .stage-title { color: #f8fafc; }
 .stage-summary { font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -271,9 +273,9 @@
 .pipeline-account-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .pipeline-account-meta strong { font-size: 13px; color: #f1f5f9; }
 .pipeline-account-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: #94a3b8; }
-.pipeline-account-status .status-dot { width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; }
+.pipeline-account-status .status-dot { width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; flex-shrink: 0; }
 .pipeline-account-status.is-ok { color: #6ee7b7; }
-.pipeline-account-status.is-ok .status-dot { background: #34d399; }
+.pipeline-account-status.is-ok .status-check { color: #34d399; flex-shrink: 0; }
 .pipeline-account-actions { display: inline-flex; align-items: center; gap: 8px; }
 .dk-btn-accent-outline { background: rgba(91, 140, 255, 0.16); border: 1px solid rgba(91, 140, 255, 0.5); color: #dbeafe; }
 .dk-btn-danger { background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }

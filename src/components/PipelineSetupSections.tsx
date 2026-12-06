@@ -62,7 +62,11 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
       <div className="pipeline-account-meta">
         <strong>Google Account</strong>
         <span className={`pipeline-account-status ${connected ? "is-ok" : "is-warn"}`}>
-          <span className="status-dot" aria-hidden="true" />
+          {connected ? (
+            <Check size={12} strokeWidth={2.75} className="status-check" aria-hidden="true" />
+          ) : (
+            <span className="status-dot" aria-hidden="true" />
+          )}
           {connected ? "Connected · 60m session" : "Sign-in required for cloud sync"}
         </span>
       </div>
