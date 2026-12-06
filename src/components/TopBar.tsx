@@ -8,7 +8,6 @@ import {
   Plus,
   RefreshCw,
 } from "lucide-react";
-import { BrandLogo } from "./BrandLogo";
 import { useCatalog, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
@@ -309,11 +308,10 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
         ) : (
           <>
             <div className="top-bar-brand">
-              <BrandLogo size={18} className="brand-icon" />
               <span className="brand-name">DarkKnight</span>
             </div>
 
-            <nav className="module-tabs pipeline-nav-tabs" aria-label="Pipeline Views">
+            <nav className="module-tabs pipeline-nav-tabs" aria-label="Main Views">
               <button
                 type="button"
                 data-testid="nav-inbox"
@@ -334,10 +332,10 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 title={
                   isCleanupMode
                     ? "Review staged Trash & free space (G)"
-                    : "Approved keepers & delivery status (G)"
+                    : "Approved keepers & output delivery status (G)"
                 }
               >
-                <span>{isCleanupMode ? "Trash" : "Outbox"}</span>
+                <span>{isCleanupMode ? "Trash" : "Output"}</span>
                 {isCleanupMode
                   ? cleanupTrashCount > 0 && (
                       <span className="nav-pending-badge is-trash tabular-nums">
@@ -355,15 +353,13 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 onClick={() => setActiveModule("pipeline")}
                 title={
                   !pipelineHealth.overallReady
-                    ? isCleanupMode
-                      ? "Setup requires attention"
-                      : "Pipeline requires attention"
+                    ? "Settings require attention"
                     : isCleanupMode
-                      ? "Cleanup Source & Mode Setup"
-                      : "Sources & Destination Pipeline Setup"
+                      ? "Cleanup Source & Mode Settings"
+                      : "Sources, Auto-Polish & Output Settings"
                 }
               >
-                <span>{isCleanupMode ? "Setup" : "Pipeline"}</span>
+                <span>Settings</span>
                 {pipelineHealth.overallReady ? (
                   <Check
                     size={12}

@@ -162,7 +162,7 @@ export const OutboxView: React.FC = () => {
       if (res.delivered > 0) {
         showToast(
           `Saved ${res.delivered} photo${res.delivered === 1 ? "" : "s"}`,
-          "Delivered & cleared from Outbox",
+          "Delivered & cleared from Output",
           "success"
         );
       } else if (res.needsTapAgain) {
@@ -233,7 +233,7 @@ export const OutboxView: React.FC = () => {
       forgetDiscardedPhoto(photo);
       await setFlag("pick", photo.id);
       enqueueApprovedPhoto(photo, config.destination);
-      showToast("Approved → Outbox", photo.fileName, "success");
+      showToast("Approved → Output", photo.fileName, "success");
     } catch (err) {
       showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -269,7 +269,7 @@ export const OutboxView: React.FC = () => {
         if (outcome.reason === "missing_google_client_id") {
           showToast(
             "Google App ID needed",
-            "Configure Google Sign-In in Pipeline to move Drive RAW/source files to Drive Trash.",
+            "Configure Google Sign-In in Settings to move Drive RAW/source files to Drive Trash.",
             "error"
           );
         }
@@ -308,7 +308,7 @@ export const OutboxView: React.FC = () => {
   return (
     <section className="outbox-shell" data-testid="outbox-view">
       <div className="outbox-header">
-        <div className="outbox-filter-tabs" role="tablist" aria-label="Outbox filter">
+        <div className="outbox-filter-tabs" role="tablist" aria-label="Output filter">
           <button
             type="button"
             role="tab"
@@ -428,7 +428,7 @@ export const OutboxView: React.FC = () => {
         {filter === "ready" && readyPhotos.length === 0 && (
           <div className="outbox-empty">
             <CheckCircle2 size={28} className="outbox-empty-icon" />
-            <h3>Outbox is clear</h3>
+            <h3>Output is clear</h3>
             <p>
               Swipe Right on photos in <strong>Review</strong> to queue keepers here for{" "}
               <strong>{destLabel}</strong>.

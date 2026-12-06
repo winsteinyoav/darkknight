@@ -110,7 +110,7 @@ export const PipelineSyncBanner: React.FC = () => {
         ? "Google Photos"
         : config.destination?.kind === "local_folder"
           ? "Local Folder"
-          : "Outbox";
+          : "Output";
     return (
       <div
         className="pipeline-sync-banner is-downloading"

@@ -302,7 +302,7 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       title={
         isCleanupMode
           ? "Keep photo untouched & stage similar retakes for Trash (Space / P / Y)"
-          : "Keep → send to Outbox & skip similar burst shots (Space / P / Y)"
+          : "Keep → send to Output & skip similar burst shots (Space / P / Y)"
       }
     >
       <Check size={18} />
@@ -327,7 +327,7 @@ export const InboxEmptyDeck: React.FC<{
         <p className="empty-subtitle">
           {isCleanupMode
             ? "Load photos from your folder or Google Drive — swipe Left to stage junk for Trash, swipe Right to keep."
-            : "Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Outbox."}
+            : "Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Output."}
         </p>
         <div className="inbox-empty-actions">
           <button
@@ -400,7 +400,7 @@ export const InboxAllCaughtUp: React.FC<{
           ? stagedTrashCount > 0
             ? `Review Trash (${stagedTrashCount} · ${stagedTrashSizeLabel})`
             : "Open Trash Queue"
-          : `Open Outbox ${pendingOutboxCount > 0 ? `(${pendingOutboxCount})` : ""}`}
+          : `Open Output ${pendingOutboxCount > 0 ? `(${pendingOutboxCount})` : ""}`}
       </button>
       <button type="button" className="dk-btn dk-btn-secondary" onClick={onPullMore}>
         {isCleanupMode ? "Load More Photos" : "Pull More Photos"}

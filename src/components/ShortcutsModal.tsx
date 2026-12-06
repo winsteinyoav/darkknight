@@ -29,7 +29,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<{
     title: "Navigation & Quick Edit",
     items: [
       { keys: "I", desc: "Swipe Review" },
-      { keys: "G", desc: "Outbox & Delivery Status" },
+      { keys: "G", desc: "Output & Delivery Status" },
       { keys: "E / D", desc: "Open active photo in Edit" },
       { keys: "R", desc: "Crop & Straighten (in Edit)" },
       { keys: "V", desc: "Toggle Black & White (in Edit)" },

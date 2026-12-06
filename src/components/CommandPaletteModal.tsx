@@ -91,7 +91,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               testId: "cmd-switch-workflow-mode",
               label: isCleanupMode ? "Switch to Photo Pipeline Mode" : "Switch to Gallery Cleanup Mode",
               subtitle: isCleanupMode
-                ? "Photographer workflow · Auto-Polish, RAW, & Outbox delivery"
+                ? "Photographer workflow · Auto-Polish, RAW, & Output delivery"
                 : "Everyday mode · Swipe left to trash clutter & free storage",
               keywords: "mode switch cleanup trash delete gallery photographer pipeline",
               icon: isCleanupMode ? <Camera size={14} /> : <Trash2 size={14} />,
@@ -103,7 +103,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: "shortcuts",
         testId: "btn-shortcuts-help",
         label: "Keyboard Shortcuts",
-        subtitle: "Swipe Review, Burst Compare, Outbox & Quick Edit hotkeys",
+        subtitle: "Swipe Review, Burst Compare, Output & Quick Edit hotkeys",
         shortcut: "?",
         keywords: "shortcuts keys hotkeys help cheat sheet",
         icon: <HelpCircle size={14} />,

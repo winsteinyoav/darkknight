@@ -309,7 +309,7 @@ export const InboxView: React.FC = () => {
       ? "Google Photos"
       : config.destination?.kind === "local_folder"
         ? "Local Folder"
-        : "Outbox";
+        : "Output";
 
   const handleKeep = useCallback(async () => {
     if (!activeItem || !activePhoto || busyRef.current) return;

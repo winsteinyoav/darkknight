@@ -27,7 +27,7 @@ test.describe("v0.75.0 Dual-Mode Initial Setup & Gallery Cleanup Flow", () => {
     await expect(page.getByTestId("inbox-view")).toBeVisible();
     await expect(page.getByTestId("nav-inbox")).toContainText("Clean");
     await expect(page.getByTestId("nav-library")).toContainText("Trash");
-    await expect(page.getByTestId("nav-pipeline")).toContainText("Setup");
+    await expect(page.getByTestId("nav-pipeline")).toContainText("Settings");
     await expect(page.getByTestId("btn-inbox-look-toggle")).toHaveCount(0);
     await expect(page.getByTestId("btn-inbox-edit")).toHaveCount(0);
 

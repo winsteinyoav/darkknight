@@ -74,10 +74,11 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     await page.getByTestId("btn-gate-try-sample").click();
     await expect(page.getByTestId("inbox-view")).toBeVisible();
 
-    // 2. Slim 3-tab shell: Review / Outbox / Pipeline — zero workstation clutter
+    // 2. Slim 3-tab shell: Review / Output / Settings — zero workstation clutter & no header brand icon
     await expect(page.getByTestId("nav-inbox")).toContainText("Review");
-    await expect(page.getByTestId("nav-library")).toContainText("Outbox");
-    await expect(page.getByTestId("nav-pipeline")).toContainText("Pipeline");
+    await expect(page.getByTestId("nav-library")).toContainText("Output");
+    await expect(page.getByTestId("nav-pipeline")).toContainText("Settings");
+    await expect(page.locator(".top-bar .brand-icon")).toHaveCount(0);
     await expect(page.getByTestId("filter-bar")).toHaveCount(0);
     await expect(page.getByTestId("left-panel")).toHaveCount(0);
 
