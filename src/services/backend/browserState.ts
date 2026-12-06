@@ -6,6 +6,7 @@ import {
   SmartCollectionRecord,
   SnapshotRecord,
 } from "../../types/darkknight";
+import type { RotationPerceptualFingerprint } from "../../engine/perceptualHash";
 import {
   StoredCollectionRecord,
   safeReadJson,
@@ -100,6 +101,11 @@ export interface BrowserBackendState {
   userSmartCollections: SmartCollectionRecord[];
   userExportPresets: ExportPresetRecord[];
   xmpCache: Record<string, string>;
+  /** Session-persistent rotation-tolerant perceptual fingerprint cache keyed by sourceKey. */
+  perceptualCache: Map<
+    string,
+    { hash: bigint; fingerprint: RotationPerceptualFingerprint }
+  >;
   /** Bounded in-memory LRU cache (`<= 8` entries) backed by lazy on-demand IndexedDB/storage reads. */
   importedMedia: Record<string, ImportedMediaEntry>;
   setImportedMedia(photoId: string, entry: ImportedMediaEntry): Promise<void>;
@@ -204,6 +210,7 @@ export function createBrowserBackendState(
     userSmartCollections: [],
     userExportPresets: [],
     xmpCache: {},
+    perceptualCache: new Map(),
     importedMedia: importedMediaLru.proxy,
 
     async setImportedMedia(

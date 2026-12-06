@@ -1,10 +1,25 @@
 import type { DuplicateGroup, DuplicateGroupKind, Flag } from "../types/darkknight";
+import {
+  RotationPerceptualFingerprint,
+  rotationFingerprintDistance,
+} from "./rotationPerceptualHash";
 
-/** Perceptual 64-bit dHash & Duplicate/Burst Clustering Engine (`ARCH-071`, Spec §3.2). */
+export type { RotationPerceptualFingerprint } from "./rotationPerceptualHash";
+export {
+  computeRotationFingerprint,
+  radialChromaDistance,
+  rotationFingerprintDistance,
+} from "./rotationPerceptualHash";
+
+/** Perceptual 64-bit dHash & Rotation-Tolerant Duplicate/Burst Clustering Engine (`ARCH-071`, `v0.75.0`). */
 
 export interface PerceptualHashEntry {
   photoId: string;
   hash: bigint;
+  /** Optional v2 5-angle rotation-tolerant fingerprint + radial chroma guard. */
+  fingerprint?: RotationPerceptualFingerprint | null;
+  /** Optional EXIF capture timestamp (ms since epoch; omit if unavailable) for burst proximity boost. */
+  capturedAtMs?: number | null;
   rating?: number;
   flag?: Flag;
   width?: number;
@@ -88,10 +103,27 @@ function compareBestEntry(a: PerceptualHashEntry, b: PerceptualHashEntry): numbe
   return a.photoId.localeCompare(b.photoId);
 }
 
-function pairDistance(a: PerceptualHashEntry, b: PerceptualHashEntry): number {
-  if ((a.parentPhotoId || a.photoId) === (b.parentPhotoId || b.photoId)) return 0;
-  if (a.sourceKey && b.sourceKey && a.sourceKey === b.sourceKey) return 0;
-  return hammingDistance64(a.hash, b.hash);
+function pairMetrics(
+  a: PerceptualHashEntry,
+  b: PerceptualHashEntry,
+  allowTemporalBoost: boolean
+): { dist: number; isDuplicate: boolean } {
+  if ((a.parentPhotoId || a.photoId) === (b.parentPhotoId || b.photoId)) {
+    return { dist: 0, isDuplicate: true };
+  }
+  if (a.sourceKey && b.sourceKey && a.sourceKey === b.sourceKey) {
+    return { dist: 0, isDuplicate: true };
+  }
+  if (a.fingerprint && b.fingerprint) {
+    const m = rotationFingerprintDistance(a.fingerprint, b.fingerprint, {
+      capturedAtMsA: a.capturedAtMs,
+      capturedAtMsB: b.capturedAtMs,
+      allowTemporalBoost,
+    });
+    return { dist: m.dist, isDuplicate: m.isDuplicate };
+  }
+  const d = hammingDistance64(a.hash, b.hash);
+  return { dist: d, isDuplicate: d <= 4 };
 }
 
 export function clusterPhotoDuplicates(
@@ -101,6 +133,90 @@ export function clusterPhotoDuplicates(
   const n = entries.length;
   if (n < 2) return [];
   const threshold = Math.max(0, Math.min(64, Math.round(maxHamming)));
+  const useRotationCompleteLinkage = entries.some((e) => Boolean(e.fingerprint));
+  const allowTemporalBoost = threshold > 0;
+
+  const clusters: number[][] = [];
+  if (useRotationCompleteLinkage) {
+    // Bounded-diameter complete-linkage prevents A-B-C panning chains under rotation tolerance
+    const maxDiameter = Math.min(64, threshold + 2);
+    const distMatrix = new Uint8Array(n * n);
+    const dupMatrix = new Uint8Array(n * n);
+    const edges: Array<{ i: number; j: number; d: number }> = [];
+
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const m = pairMetrics(entries[i], entries[j], allowTemporalBoost);
+        distMatrix[i * n + j] = m.dist;
+        distMatrix[j * n + i] = m.dist;
+        dupMatrix[i * n + j] = m.isDuplicate ? 1 : 0;
+        dupMatrix[j * n + i] = m.isDuplicate ? 1 : 0;
+        if (m.dist <= threshold) edges.push({ i, j, d: m.dist });
+      }
+    }
+
+    edges.sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j);
+    const memberCluster = Int32Array.from({ length: n }, (_, i) => i);
+    const clusterMembers: number[][] = Array.from({ length: n }, (_, i) => [i]);
+
+    for (const edge of edges) {
+      const ca = memberCluster[edge.i];
+      const cb = memberCluster[edge.j];
+      if (ca === cb) continue;
+      const listA = clusterMembers[ca];
+      const listB = clusterMembers[cb];
+      let canMerge = true;
+      for (let a = 0; a < listA.length && canMerge; a++) {
+        const rowOff = listA[a] * n;
+        for (let b = 0; b < listB.length; b++) {
+          if (distMatrix[rowOff + listB[b]] > maxDiameter) {
+            canMerge = false;
+            break;
+          }
+        }
+      }
+      if (!canMerge) continue;
+      for (const idx of listB) {
+        listA.push(idx);
+        memberCluster[idx] = ca;
+      }
+      clusterMembers[cb] = [];
+    }
+
+    const groups: DuplicateGroup[] = [];
+    for (const indices of clusterMembers) {
+      if (indices.length < 2) continue;
+      let maxDist = 0;
+      let allDup = true;
+      for (let a = 0; a < indices.length; a++) {
+        for (let b = a + 1; b < indices.length; b++) {
+          const d = distMatrix[indices[a] * n + indices[b]];
+          if (d > maxDist) maxDist = d;
+          if (!dupMatrix[indices[a] * n + indices[b]]) allDup = false;
+        }
+      }
+      const members = indices.map((idx) => entries[idx]).sort(compareBestEntry);
+      const kind: DuplicateGroupKind = allDup && maxDist <= 4 ? "duplicate" : "burst";
+      groups.push({
+        id: "",
+        kind,
+        photoIds: members.map((m) => m.photoId),
+        bestPhotoId: members[0].photoId,
+        maxHammingDistance: maxDist,
+        similarityPct: Math.max(0, Math.min(100, Math.round(((64 - maxDist) / 64) * 100))),
+      });
+    }
+
+    groups.sort((a, b) =>
+      a.kind !== b.kind ? (a.kind === "duplicate" ? -1 : 1)
+        : a.maxHammingDistance !== b.maxHammingDistance ? a.maxHammingDistance - b.maxHammingDistance
+        : b.photoIds.length !== a.photoIds.length ? b.photoIds.length - a.photoIds.length
+        : a.bestPhotoId.localeCompare(b.bestPhotoId)
+    );
+    return groups.map((g, idx) => ({ ...g, id: `group-${idx + 1}` }));
+  }
+
+  // Legacy raw-dHash single-linkage path (100% preserved for direct hash-only callers)
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const find = (x: number): number => {
     let r = x;
@@ -111,7 +227,7 @@ export function clusterPhotoDuplicates(
 
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      if (pairDistance(entries[i], entries[j]) <= threshold) {
+      if (pairMetrics(entries[i], entries[j], false).dist <= threshold) {
         const ra = find(i), rb = find(j);
         if (ra !== rb) parent[rb] = ra;
       }
@@ -124,14 +240,15 @@ export function clusterPhotoDuplicates(
     const list = buckets.get(r);
     if (list) list.push(i); else buckets.set(r, [i]);
   }
+  for (const list of buckets.values()) clusters.push(list);
 
   const groups: DuplicateGroup[] = [];
-  for (const indices of buckets.values()) {
+  for (const indices of clusters) {
     if (indices.length < 2) continue;
     let maxDist = 0;
     for (let a = 0; a < indices.length; a++) {
       for (let b = a + 1; b < indices.length; b++) {
-        const d = pairDistance(entries[indices[a]], entries[indices[b]]);
+        const d = pairMetrics(entries[indices[a]], entries[indices[b]], false).dist;
         if (d > maxDist) maxDist = d;
       }
     }

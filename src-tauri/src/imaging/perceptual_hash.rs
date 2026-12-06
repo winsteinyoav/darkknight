@@ -8,6 +8,10 @@ use image::DynamicImage;
 pub use crate::imaging::cull_scan::{
     preindex_photos_dhash_background, scan_catalog_duplicates_and_integrity_cached,
 };
+use crate::imaging::rotation_hash::{
+    compute_rotation_fingerprint_interleaved, rotation_bank_structural_distance,
+    RotationBankFingerprint,
+};
 use crate::models::{CatalogScanReport, DuplicateGroup, DuplicateGroupKind, Flag, PhotoRecord};
 
 pub const DUPLICATE_HAMMING_THRESHOLD: u32 = 4;
@@ -26,6 +30,7 @@ pub struct PerceptualFingerprint {
     pub active_fraction: f32,
     pub chroma_grid: [[f32; 2]; 16],
     pub aspect_ratio: f32,
+    pub(crate) rotation_bank: Option<RotationBankFingerprint>,
 }
 
 impl PerceptualFingerprint {
@@ -51,6 +56,7 @@ fn empty_fingerprint(width: u32, height: u32) -> PerceptualFingerprint {
         } else {
             1.0
         },
+        rotation_bank: None,
     }
 }
 
@@ -170,6 +176,12 @@ fn compute_fingerprint_interleaved(
         }
     }
 
+    let rotation_bank = if w >= 4 && h >= 4 {
+        Some(compute_rotation_fingerprint_interleaved(buf, width, height, ch))
+    } else {
+        None
+    };
+
     PerceptualFingerprint {
         h_hash,
         v_hash,
@@ -179,6 +191,7 @@ fn compute_fingerprint_interleaved(
         active_fraction,
         chroma_grid,
         aspect_ratio: width as f32 / height as f32,
+        rotation_bank,
     }
 }
 
@@ -255,7 +268,15 @@ pub fn fingerprint_hamming_distance(a: &PerceptualFingerprint, b: &PerceptualFin
     } else {
         0.0
     };
-    (mutual_dist + penalty).round().clamp(0.0, 64.0) as u32
+    let d0 = (mutual_dist + penalty).round().clamp(0.0, 64.0) as u32;
+    if d0 == 0 || a.is_low_entropy() || b.is_low_entropy() {
+        return d0;
+    }
+    if let (Some(ra), Some(rb)) = (&a.rotation_bank, &b.rotation_bank) {
+        let rot_d = rotation_bank_structural_distance(ra, rb);
+        return d0.min(rot_d);
+    }
+    d0
 }
 
 /// Computes mean Euclidean `(Cb, Cr)` spatial chroma distance across the 4×4 grid.

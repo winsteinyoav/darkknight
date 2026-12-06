@@ -13,6 +13,7 @@ use chrono::Utc;
 use rusqlite::params;
 
 use super::CatalogDb;
+use crate::imaging::rotation_hash::{decode_cached_dhash_v2, RotationBankFingerprint};
 
 /// Bump whenever the noise/focus/sensor scoring algorithm changes to auto-invalidate stale rows.
 pub const CULL_ANALYZER_VERSION: i32 = 2;
@@ -23,6 +24,7 @@ pub struct CachedPhotoAnalysis {
     pub file_size: i64,
     pub analyzer_version: i32,
     pub dhash: Option<u64>,
+    pub rotation_fp: Option<RotationBankFingerprint>,
     pub assessment_json: Option<String>,
 }
 
@@ -55,7 +57,10 @@ impl CatalogDb {
                 let analyzer_version: i32 = row.get(3)?;
                 let dhash_hex: Option<String> = row.get(4)?;
                 let assessment_json: Option<String> = row.get(5)?;
-                let dhash = dhash_hex.and_then(|s| u64::from_str_radix(s.trim(), 16).ok());
+                let (dhash, rotation_fp) = dhash_hex
+                    .as_deref()
+                    .map(decode_cached_dhash_v2)
+                    .unwrap_or((None, None));
                 Ok((
                     id,
                     CachedPhotoAnalysis {
@@ -63,6 +68,7 @@ impl CatalogDb {
                         file_size,
                         analyzer_version,
                         dhash,
+                        rotation_fp,
                         assessment_json,
                     },
                 ))
@@ -77,11 +83,12 @@ impl CatalogDb {
     }
 
     /// Lightweight metadata-only scan for background pre-hasher (skips `assessment_json` blobs).
+    /// Checks for `;v2;` suffix so legacy 0°-only rows automatically upgrade to rotation banks.
     pub fn load_analysis_dhash_meta(&self) -> Result<HashMap<String, (i64, i64, bool)>, String> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT photo_id, file_mtime, file_size, dhash IS NOT NULL \
+                "SELECT photo_id, file_mtime, file_size, dhash LIKE '%;v2;%' \
                  FROM photo_analysis_cache",
             )
             .map_err(|e| format!("Failed to prepare dhash meta query: {}", e))?;
@@ -107,6 +114,17 @@ impl CatalogDb {
     pub fn upsert_analysis_dhashes(
         &self,
         entries: &[(String, i64, i64, u64)],
+    ) -> Result<(), String> {
+        let encoded: Vec<(String, i64, i64, String)> = entries
+            .iter()
+            .map(|(id, m, s, h)| (id.clone(), *m, *s, format!("{:016x}", h)))
+            .collect();
+        self.upsert_analysis_fingerprints(&encoded)
+    }
+
+    pub fn upsert_analysis_fingerprints(
+        &self,
+        entries: &[(String, i64, i64, String)],
     ) -> Result<(), String> {
         if entries.is_empty() {
             return Ok(());
@@ -137,14 +155,13 @@ impl CatalogDb {
                        updated_at = excluded.updated_at",
                 )
                 .map_err(|e| format!("Failed to prepare dhash upsert: {}", e))?;
-            for (photo_id, mtime, size, hash) in entries {
-                let hex = format!("{:016x}", hash);
+            for (photo_id, mtime, size, encoded_fp) in entries {
                 let _ = stmt.execute(params![
                     photo_id,
                     mtime,
                     size,
                     CULL_ANALYZER_VERSION,
-                    hex,
+                    encoded_fp,
                     now
                 ]);
             }

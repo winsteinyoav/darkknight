@@ -17,11 +17,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::imaging::cache::{is_cache_entry_fresh, thumbnail_cache_path};
 use crate::imaging::open_dynamic_image;
-use crate::imaging::perceptual_hash::{cluster_dhashes, compute_dhash_image, DEFAULT_MAX_HAMMING};
+use crate::imaging::perceptual_hash::{compute_dhash_image, DEFAULT_MAX_HAMMING};
+use crate::imaging::rotation_hash::{
+    cluster_rotation_fingerprints, compute_rotation_fingerprint_image, encode_cached_dhash_v2,
+    parse_capture_timestamp_ms, RotationBankFingerprint,
+};
 use crate::models::catalog_tools::DuplicatePhotoAssessment;
 use crate::models::{CatalogScanReport, DuplicateGroupKind, PhotoRecord};
 
-type ScannedDhashRow = (usize, bool, Option<(u64, i64, i64, bool)>);
+type ScannedFingerprintRow = (usize, bool, Option<(u64, RotationBankFingerprint, i64, i64, bool)>);
 type AssessedPhotoRow = (String, DuplicatePhotoAssessment, Option<(i64, i64)>);
 
 #[derive(Debug, Clone, Default)]
@@ -141,8 +145,8 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
         set_scan_progress(true, 0, photos.len(), "Caching catalog");
     }
 
-    // Phase 1: Parallel offline check + cached-or-computed 64-bit dHash
-    let scanned: Vec<ScannedDhashRow> = photos
+    // Phase 1: Parallel offline check + cached-or-computed rotation-tolerant perceptual fingerprint
+    let scanned: Vec<ScannedFingerprintRow> = photos
         .par_iter()
         .enumerate()
         .map(|(idx, photo)| {
@@ -150,16 +154,16 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
             let res = if let Some((mtime, size)) = crate::db::file_mtime_and_size(src) {
                 if let Some(c) = cached_map.get(&photo.id) {
                     if c.file_mtime == mtime && c.file_size == size {
-                        if let Some(h) = c.dhash {
-                            (idx, true, Some((h, mtime, size, false)))
+                        if let (Some(h), Some(fp)) = (c.dhash, c.rotation_fp) {
+                            (idx, true, Some((h, fp, mtime, size, false)))
                         } else {
-                            compute_dhash_row(idx, photo, src, cache_dir, mtime, size)
+                            compute_fingerprint_row(idx, photo, src, cache_dir, mtime, size)
                         }
                     } else {
-                        compute_dhash_row(idx, photo, src, cache_dir, mtime, size)
+                        compute_fingerprint_row(idx, photo, src, cache_dir, mtime, size)
                     }
                 } else {
-                    compute_dhash_row(idx, photo, src, cache_dir, mtime, size)
+                    compute_fingerprint_row(idx, photo, src, cache_dir, mtime, size)
                 }
             } else {
                 (idx, false, None)
@@ -175,26 +179,33 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
         .collect();
 
     let mut offline_photo_ids = Vec::new();
-    let mut hashed_entries: Vec<(&PhotoRecord, u64)> = Vec::with_capacity(photos.len());
-    let mut new_dhashes: Vec<(String, i64, i64, u64)> = Vec::new();
+    let mut fp_entries: Vec<(&PhotoRecord, RotationBankFingerprint, Option<i64>)> =
+        Vec::with_capacity(photos.len());
+    let mut new_fingerprints: Vec<(String, i64, i64, String)> = Vec::new();
     let mut file_meta_by_id: HashMap<&str, (i64, i64)> = HashMap::with_capacity(photos.len());
 
-    for (idx, exists, maybe_hash) in scanned {
+    for (idx, exists, maybe_row) in scanned {
         if !exists {
             offline_photo_ids.push(photos[idx].id.clone());
-        } else if let Some((hash, mtime, size, dirty)) = maybe_hash {
+        } else if let Some((hash, fp, mtime, size, dirty)) = maybe_row {
             file_meta_by_id.insert(photos[idx].id.as_str(), (mtime, size));
-            hashed_entries.push((&photos[idx], hash));
+            let captured_ms = parse_capture_timestamp_ms(photos[idx].captured_at.as_deref());
+            fp_entries.push((&photos[idx], fp, captured_ms));
             if dirty {
-                new_dhashes.push((photos[idx].id.clone(), mtime, size, hash));
+                new_fingerprints.push((
+                    photos[idx].id.clone(),
+                    mtime,
+                    size,
+                    encode_cached_dhash_v2(hash, &fp),
+                ));
             }
         }
     }
     if let Some(d) = db {
-        let _ = d.upsert_analysis_dhashes(&new_dhashes);
+        let _ = d.upsert_analysis_fingerprints(&new_fingerprints);
     }
 
-    let mut groups = cluster_dhashes(&hashed_entries, max_hamming);
+    let mut groups = cluster_rotation_fingerprints(&fp_entries, max_hamming);
 
     // Phase 2: Native 1:1 + 14-bit Raw Bayer sensor quality analysis ONLY on grouped photos
     if !groups.is_empty() {
@@ -300,23 +311,25 @@ pub fn scan_catalog_duplicates_and_integrity_cached(
     }
 }
 
-fn compute_dhash_row(
+fn compute_fingerprint_row(
     idx: usize,
     photo: &PhotoRecord,
     src: &Path,
     cache_dir: &Path,
     mtime: i64,
     size: i64,
-) -> ScannedDhashRow {
+) -> ScannedFingerprintRow {
     let thumb = thumbnail_cache_path(cache_dir, &photo.id);
     let img = if is_cache_entry_fresh(&thumb, src) {
         open_dynamic_image(&thumb).or_else(|_| crate::imaging::open_analysis_image(src))
     } else {
         crate::imaging::open_analysis_image(src)
     };
-    let computed = img
-        .ok()
-        .map(|d| (compute_dhash_image(&d), mtime, size, true));
+    let computed = img.ok().map(|d| {
+        let legacy = compute_dhash_image(&d);
+        let fp = compute_rotation_fingerprint_image(&d);
+        (legacy, fp, mtime, size, true)
+    });
     (idx, true, computed)
 }
 
@@ -390,7 +403,7 @@ pub fn preindex_photos_dhash_background(
                     if BG_CANCEL.load(Ordering::Acquire) {
                         break;
                     }
-                    let mut batch: Vec<(String, i64, i64, u64)> = Vec::new();
+                    let mut batch: Vec<(String, i64, i64, String)> = Vec::new();
                     for photo in chunk {
                         if BG_CANCEL.load(Ordering::Acquire) {
                             break;
@@ -400,8 +413,8 @@ pub fn preindex_photos_dhash_background(
                             bump_completed();
                             continue;
                         };
-                        if let Some(&(cm, cs, has_dhash)) = existing.get(&photo.id) {
-                            if cm == mtime && cs == size && has_dhash {
+                        if let Some(&(cm, cs, has_v2)) = existing.get(&photo.id) {
+                            if cm == mtime && cs == size && has_v2 {
                                 bump_completed();
                                 continue;
                             }
@@ -414,12 +427,19 @@ pub fn preindex_photos_dhash_background(
                             crate::imaging::open_analysis_image(src)
                         };
                         if let Ok(d) = img {
-                            batch.push((photo.id.clone(), mtime, size, compute_dhash_image(&d)));
+                            let legacy = compute_dhash_image(&d);
+                            let fp = compute_rotation_fingerprint_image(&d);
+                            batch.push((
+                                photo.id.clone(),
+                                mtime,
+                                size,
+                                encode_cached_dhash_v2(legacy, &fp),
+                            ));
                         }
                         bump_completed();
                     }
                     if !batch.is_empty() {
-                        let _ = db.upsert_analysis_dhashes(&batch);
+                        let _ = db.upsert_analysis_fingerprints(&batch);
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }

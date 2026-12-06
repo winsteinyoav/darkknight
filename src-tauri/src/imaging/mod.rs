@@ -41,6 +41,7 @@ pub mod pipeline_hdr16;
 pub mod raw_sensor_metrics;
 pub mod retouch;
 pub mod retouch_eyes;
+pub mod rotation_hash;
 pub mod split_toning;
 pub mod super_res;
 pub(crate) mod super_res_tensor;
@@ -158,6 +159,12 @@ pub use perceptual_hash::{
     fingerprint_chroma_distance, fingerprint_hamming_distance, hamming_distance,
     scan_catalog_duplicates_and_integrity, similarity_pct_from_hamming, PerceptualFingerprint,
     DEFAULT_MAX_HAMMING, DUPLICATE_HAMMING_THRESHOLD,
+};
+pub use rotation_hash::{
+    cluster_rotation_fingerprints, compute_rotation_fingerprint_image,
+    compute_rotation_fingerprint_interleaved, decode_cached_dhash_v2, encode_cached_dhash_v2,
+    radial_chroma_distance, rotation_bank_structural_distance, rotation_fingerprint_distance,
+    RotationBankFingerprint, RotationMatchResult,
 };
 pub use photo_metrics::{
     analyze_dynamic_image_metrics, analyze_rgb_metrics, PhotoHistogram, PhotoMetrics, SceneClass,

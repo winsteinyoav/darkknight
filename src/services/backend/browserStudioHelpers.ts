@@ -7,7 +7,12 @@ import {
 } from "../../types/darkknight";
 import { fuseExposureBracketRgba } from "../../engine/exposureFusion";
 import {
-  PerceptualHashEntry, clusterPhotoDuplicates, computeDHash64, deterministicFallbackHash64,
+  PerceptualHashEntry,
+  RotationPerceptualFingerprint,
+  clusterPhotoDuplicates,
+  computeDHash64,
+  computeRotationFingerprint,
+  deterministicFallbackHash64,
 } from "../../engine/perceptualHash";
 import {
   assessPhotoQualityTs, sortAndAnnotateDuplicateGroupTs,
@@ -309,9 +314,19 @@ export function createBrowserStudioHelperMethods(
           ? Math.max(0, Math.min(64, Math.round(maxHammingDistance)))
           : 10;
       const offlinePhotoIds: string[] = [];
-      const hashCache = new Map<string, bigint>();
+      const localFallbackCache = new Map<string, bigint>();
       const entries: PerceptualHashEntry[] = [];
       const { renderDemoImage } = await loadDemoGalleryModule();
+
+      const parseExifCaptureMs = (raw?: string | null): number | null => {
+        const s = (raw ?? "").trim();
+        if (!s) return null;
+        const norm = /^\d{4}:\d{2}:\d{2}\s/.test(s)
+          ? `${s.slice(0, 4)}-${s.slice(5, 7)}-${s.slice(8, 10)}T${s.slice(11)}`
+          : s;
+        const ms = Date.parse(norm);
+        return Number.isFinite(ms) && ms > 0 ? ms : null;
+      };
 
       for (const photo of state.catalog) {
         const fp = (photo.filePath ?? "").trim();
@@ -326,8 +341,13 @@ export function createBrowserStudioHelperMethods(
               ? `file:${fp}`
               : `name:${photo.fileName.toLowerCase()}`;
 
-        let hash = hashCache.get(sourceKey);
-        if (hash === undefined) {
+        let hash: bigint;
+        let fingerprint: RotationPerceptualFingerprint | null = null;
+        const cached = state.perceptualCache.get(sourceKey);
+        if (cached) {
+          hash = cached.hash;
+          fingerprint = cached.fingerprint;
+        } else {
           const imported =
             (await state.getImportedMediaAsync(photo.id)) ??
             (photo.parentPhotoId ? await state.getImportedMediaAsync(photo.parentPhotoId) : null);
@@ -341,16 +361,23 @@ export function createBrowserStudioHelperMethods(
             dataUrl.startsWith("data:image/svg+xml");
           const decoded =
             dataUrl && !isPlaceholderSvg
-              ? await decodeDataUrlToSmallRgba(dataUrl, 36)
+              ? await decodeDataUrlToSmallRgba(dataUrl, 48)
               : null;
-          hash = decoded
-            ? computeDHash64(decoded.rgba, decoded.width, decoded.height)
-            : deterministicFallbackHash64(sourceKey);
-          hashCache.set(sourceKey, hash);
+          if (decoded && decoded.width >= 9 && decoded.height >= 9) {
+            hash = computeDHash64(decoded.rgba, decoded.width, decoded.height);
+            fingerprint = computeRotationFingerprint(decoded.rgba, decoded.width, decoded.height);
+            state.perceptualCache.set(sourceKey, { hash, fingerprint });
+          } else {
+            const fb = localFallbackCache.get(sourceKey) ?? deterministicFallbackHash64(sourceKey);
+            localFallbackCache.set(sourceKey, fb);
+            hash = fb;
+          }
         }
         entries.push({
           photoId: photo.id,
           hash,
+          fingerprint,
+          capturedAtMs: parseExifCaptureMs(photo.capturedAt),
           rating: photo.rating,
           flag: photo.flag,
           width: photo.width,
