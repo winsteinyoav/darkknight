@@ -1,5 +1,7 @@
 import {
   BeforeAfterMode,
+  MAX_DEVELOP_ZOOM,
+  MIN_DEVELOP_ZOOM,
   MaskLayer,
   SpotRemoval,
   ZoomLevel,
@@ -20,28 +22,18 @@ export const DEFAULT_LOUPE_CENTER: Readonly<DetailLoupeCenter> = Object.freeze({
 export const MIN_SPLIT_POSITION = 0.05;
 export const MAX_SPLIT_POSITION = 0.95;
 
-const VALID_NUMERIC_ZOOMS: readonly (0.5 | 1 | 2)[] = [0.5, 1, 2];
-
 /** Clamps Before/After split divider position to `[0.05, 0.95]`. */
 export function clampSplitPosition(pos: number): number {
   if (!Number.isFinite(pos)) return 0.5;
   return Math.max(MIN_SPLIT_POSITION, Math.min(MAX_SPLIT_POSITION, pos));
 }
 
-/** Validates/normalizes a ZoomLevel to `"fit" | 0.5 | 1 | 2`. */
+/** Validates/normalizes a ZoomLevel to `"fit"` or a continuous zoom factor in `[0.5, 8]`. */
 export function clampZoom(level: ZoomLevel | number): ZoomLevel {
   if (level === "fit") return "fit";
   if (typeof level !== "number" || !Number.isFinite(level)) return "fit";
-  let best: 0.5 | 1 | 2 = 1;
-  let bestDiff = Infinity;
-  for (const candidate of VALID_NUMERIC_ZOOMS) {
-    const diff = Math.abs(level - candidate);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = candidate;
-    }
-  }
-  return best;
+  const clamped = Math.max(MIN_DEVELOP_ZOOM, Math.min(MAX_DEVELOP_ZOOM, level));
+  return Math.round(clamped * 100) / 100;
 }
 
 /** Toggles between `"fit"` and `1` (100% 1:1). */

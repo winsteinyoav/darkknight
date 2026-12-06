@@ -96,7 +96,10 @@ describe("viewportToolHelpers — pure clamping & reconciliation", () => {
     expect(clampZoom(0.5)).toBe(0.5);
     expect(clampZoom(1)).toBe(1);
     expect(clampZoom(2)).toBe(2);
-    expect(clampZoom(1.8)).toBe(2);
+    expect(clampZoom(1.8)).toBe(1.8);
+    expect(clampZoom(4.5)).toBe(4.5);
+    expect(clampZoom(8)).toBe(8);
+    expect(clampZoom(14)).toBe(8);
     expect(clampZoom(0.2)).toBe(0.5);
     expect(clampZoom(Number.POSITIVE_INFINITY)).toBe("fit");
     expect(computeNextZoomToggle("fit")).toBe(1);

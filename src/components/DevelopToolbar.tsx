@@ -278,7 +278,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
               if (v === "fit") vp.setZoomLevel("fit");
               else {
                 const factor = Number(v) / 100;
-                if (factor === 0.5 || factor === 1 || factor === 2) {
+                if (Number.isFinite(factor) && factor >= 0.5 && factor <= 8) {
                   vp.setZoomLevel(factor as ZoomLevel);
                 }
               }
@@ -289,6 +289,12 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
             <option value="50">50%</option>
             <option value="100">100%</option>
             <option value="200">200%</option>
+            <option value="400">400%</option>
+            <option value="800">800%</option>
+            {zoomAttr !== "fit" &&
+              !["50", "100", "200", "400", "800"].includes(zoomAttr) && (
+                <option value={zoomAttr}>{zoomAttr}%</option>
+              )}
           </select>
         </div>
 

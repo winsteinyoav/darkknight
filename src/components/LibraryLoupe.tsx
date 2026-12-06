@@ -26,7 +26,10 @@ import {
   useUi,
 } from "../store/useDarkKnightStore";
 import {
+  MAX_STAGE_ZOOM,
+  MIN_STAGE_ZOOM,
   clampPanOffset,
+  computeStageMaxPan,
   computeZoomTransformStyle,
   useZoomPanViewport,
 } from "./useZoomPanViewport";
@@ -62,16 +65,20 @@ export const LibraryLoupe: React.FC = () => {
   const { zoom, pan, isDragging, setZoom, setPan, toggleFit100, createHandlers } =
     useZoomPanViewport("fit");
   const zoomHandlers = createHandlers();
+  const maxPan = computeStageMaxPan(zoom);
   const touchGestures = useTouchPinchPan({
     enabled: Boolean(selectedPhoto),
     isZoomed: zoom !== "fit",
     zoomLevel: zoom,
     panOffset: pan,
-    maxPanX: zoom === 2 ? 900 : 480,
-    maxPanY: zoom === 2 ? 900 : 480,
+    maxPanX: maxPan.x,
+    maxPanY: maxPan.y,
+    getMaxPanForZoom: (z) => computeStageMaxPan(z),
+    minZoom: MIN_STAGE_ZOOM,
+    maxZoom: MAX_STAGE_ZOOM,
+    fitBaseZoom: 0.5,
     setZoomLevel: (lvl) => {
-      const mapped = lvl === 0.5 ? 1 : lvl;
-      if (mapped !== zoom) setZoom(mapped);
+      if (lvl !== zoom) setZoom(lvl);
     },
     setPanOffset: (next) => setPan(clampPanOffset(next, zoom)),
     toggleZoomFit100: toggleFit100,
@@ -477,6 +484,24 @@ export const LibraryLoupe: React.FC = () => {
             title="Zoom 2:1 close-up"
           >
             2:1
+          </button>
+          <button
+            type="button"
+            data-testid="btn-loupe-zoom-400"
+            className={`dk-btn dk-btn-ghost dk-btn-sm ${zoom === 4 ? "is-active" : ""}`}
+            onClick={() => setZoom(4)}
+            title="Zoom 4:1 micro-detail"
+          >
+            4:1
+          </button>
+          <button
+            type="button"
+            data-testid="btn-loupe-zoom-800"
+            className={`dk-btn dk-btn-ghost dk-btn-sm ${zoom === 8 ? "is-active" : ""}`}
+            onClick={() => setZoom(8)}
+            title="Zoom 8:1 extreme detail"
+          >
+            8:1
           </button>
         </div>
 

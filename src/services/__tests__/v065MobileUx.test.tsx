@@ -242,4 +242,54 @@ describe("v0.65.0 Touch Press-and-Hold Before/After, Slider Reset & Sheet UX", (
       Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true });
     }
   });
+
+  it("supports continuous pinch-to-zoom well past 1:1 and 2:1 up to 8x", () => {
+    const zoomUpdates: Array<"fit" | number> = [];
+    const Harness: React.FC = () => {
+      const [zoom, setZoom] = useState<"fit" | number>(2);
+      const [pan, setPan] = useState({ x: 0, y: 0 });
+      const g = useTouchPinchPan({
+        enabled: true,
+        isZoomed: zoom !== "fit",
+        zoomLevel: zoom,
+        panOffset: pan,
+        minZoom: 0.54,
+        maxZoom: 8,
+        fitBaseZoom: 0.5,
+        setZoomLevel: (lvl) => {
+          zoomUpdates.push(lvl);
+          setZoom(lvl);
+        },
+        setPanOffset: setPan,
+        toggleZoomFit100: vi.fn(),
+      });
+      return (
+        <div
+          data-testid="deep-pinch-stage"
+          data-zoom={String(zoom)}
+          onPointerDown={g.onTouchPointerDown}
+          onPointerMove={g.onTouchPointerMove}
+          onPointerUp={g.onTouchPointerUpOrCancel}
+        />
+      );
+    };
+
+    render(<Harness />);
+    const stage = screen.getByTestId("deep-pinch-stage");
+    const fireTouch = (type: string, id: number, x: number, y: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(ev, { pointerId: id, pointerType: "touch", clientX: x, clientY: y, isPrimary: id === 1 });
+      fireEvent(stage, ev);
+    };
+
+    // Start 2-finger pinch 40px apart at zoom=2, then spread to 120px (3x -> zoom=6), then 240px (clamped to 8)
+    fireTouch("pointerdown", 1, 100, 100);
+    fireTouch("pointerdown", 2, 140, 100);
+    fireTouch("pointermove", 2, 220, 100);
+    expect(Number(stage.getAttribute("data-zoom"))).toBeCloseTo(6, 1);
+
+    fireTouch("pointermove", 2, 340, 100);
+    expect(Number(stage.getAttribute("data-zoom"))).toBe(8);
+    expect(zoomUpdates.some((z) => typeof z === "number" && z > 2)).toBe(true);
+  });
 });

@@ -51,7 +51,7 @@ export interface DuplicateFullscreenStageProps {
   safeGroupCount: number;
   compareMode: boolean;
   canCompare: boolean;
-  zoom: "fit" | 1 | 2;
+  zoom: "fit" | number;
   sharedZoomStyle: React.CSSProperties;
   stageHandlers: ZoomPanHandlers;
   activePhotoId: string;

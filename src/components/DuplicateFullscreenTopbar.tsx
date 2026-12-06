@@ -30,7 +30,7 @@ export interface DuplicateFullscreenTopbarProps {
   compareMode: boolean;
   canCompare: boolean;
   autoAdvance: boolean;
-  zoom: "fit" | 1 | 2;
+  zoom: "fit" | number;
   showInspector: boolean;
   onGoGroup: (nextIdx: number) => void;
   onSetDecision: (photoId: string, decision: CullDecision) => void;
@@ -39,7 +39,7 @@ export interface DuplicateFullscreenTopbarProps {
   onSwapLeader: () => void;
   onToggleAutoAdvance: () => void;
   onResetView: () => void;
-  onSetZoom: (zoom: "fit" | 1 | 2) => void;
+  onSetZoom: (zoom: "fit" | number) => void;
   onToggleInspector: () => void;
   onClose: () => void;
 }
@@ -246,6 +246,24 @@ export const DuplicateFullscreenTopbar: React.FC<DuplicateFullscreenTopbarProps>
             title="2:1 Micro-Focus Zoom (2) — stays locked across frames"
           >
             2:1
+          </button>
+          <button
+            type="button"
+            data-testid="dup-fs-zoom-400"
+            className={`dup-fs-zoom-btn ${zoom === 4 ? "is-active" : ""}`}
+            onClick={() => onSetZoom(4)}
+            title="4:1 Detail Zoom — stays locked across frames"
+          >
+            4:1
+          </button>
+          <button
+            type="button"
+            data-testid="dup-fs-zoom-800"
+            className={`dup-fs-zoom-btn ${zoom === 8 ? "is-active" : ""}`}
+            onClick={() => onSetZoom(8)}
+            title="8:1 Extreme Detail Zoom — stays locked across frames"
+          >
+            8:1
           </button>
         </div>
         {zoom !== "fit" && (

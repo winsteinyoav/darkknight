@@ -8,8 +8,12 @@ import { usePhotoPreview } from "../services/mediaCache";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { useViewportMode } from "../hooks/useViewportMode";
 import {
+  MAX_STAGE_ZOOM,
+  MIN_STAGE_ZOOM,
   clampPanOffset,
+  computeStageMaxPan,
   computeZoomTransformStyle,
+  stageZoomToCssScale,
   useZoomPanViewport,
 } from "./useZoomPanViewport";
 import { useTouchPinchPan } from "./useTouchPinchPan";
@@ -155,13 +159,14 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const { isMobile } = useViewportMode();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [holdBefore, setHoldBefore] = useState(false);
+  const [isPinching, setIsPinching] = useState(false);
   const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
   const edgeFlashTimerRef = useRef<number | null>(null);
   const lastTouchTsRef = useRef(0);
   const resetGesturesRef = useRef<() => void>(() => {});
 
   const { zoom, pan, isDragging, setZoom, setPan, toggleFit100, resetView, createHandlers } =
-    useZoomPanViewport("fit");
+    useZoomPanViewport("fit", viewportRef);
   const zoomHandlers = createHandlers();
 
   const showTwoUp = Boolean(
@@ -202,19 +207,31 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     }, 200);
   };
 
+  const getViewportBox = () => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    return rect && rect.width > 40 && rect.height > 40
+      ? { width: rect.width, height: rect.height }
+      : null;
+  };
+  const stageMaxPan = computeStageMaxPan(zoom, getViewportBox());
+
   const touchGestures = useTouchPinchPan({
     enabled: true,
     isZoomed: zoom !== "fit",
     zoomLevel: zoom,
     panOffset: pan,
-    maxPanX: zoom === 2 ? 900 : 480,
-    maxPanY: zoom === 2 ? 900 : 480,
+    maxPanX: stageMaxPan.x,
+    maxPanY: stageMaxPan.y,
+    getMaxPanForZoom: (z) => computeStageMaxPan(z, getViewportBox()),
+    minZoom: MIN_STAGE_ZOOM,
+    maxZoom: MAX_STAGE_ZOOM,
+    fitBaseZoom: 0.5,
     setZoomLevel: (lvl) => {
-      const mapped = lvl === 0.5 ? 1 : lvl;
-      if (mapped !== zoom) setZoom(mapped);
+      if (lvl !== zoom) setZoom(lvl);
     },
-    setPanOffset: (next) => setPan(clampPanOffset(next, zoom)),
+    setPanOffset: (next) => setPan(clampPanOffset(next, zoom, getViewportBox())),
     toggleZoomFit100: toggleFit100,
+    onPinchStateChange: setIsPinching,
     onSwipeDrag: swipe.handleSwipeDragUpdate,
     onSwipeCommit: swipe.triggerSwipeExit,
     onEdgeTap: (side) => {
@@ -232,7 +249,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   resetGesturesRef.current = touchGestures.resetGestures;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
-  const transformStyle = computeZoomTransformStyle(zoom, pan, isDragging);
+  const transformStyle = computeZoomTransformStyle(zoom, pan, isDragging || isPinching);
 
   return (
     <div
@@ -319,6 +336,18 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
         <div className="inbox-before-pill" data-testid="inbox-before-badge">
           ORIGINAL (BEFORE AUTO)
         </div>
+      )}
+
+      {zoom !== "fit" && (
+        <button
+          type="button"
+          className="inbox-zoom-pill tabular-nums"
+          data-testid="inbox-zoom-pill"
+          onClick={resetView}
+          title="Reset zoom to Fit"
+        >
+          {stageZoomToCssScale(zoom).toFixed(1)}× · Fit
+        </button>
       )}
 
       {!isMobile && hasPrev && (

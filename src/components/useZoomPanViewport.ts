@@ -1,10 +1,25 @@
 import React, { useCallback, useRef, useState } from "react";
 
-export type StageZoomLevel = "fit" | 1 | 2;
+export type StageZoomLevel = "fit" | number;
+
+/**
+ * Stage zoom range:
+ * - `"fit"` renders at CSS `scale(1)`.
+ * - Numeric `zoom` in `[0.54, 8]` renders at CSS `scale(zoom * 2)` (`1.08×` → `16×` relative to Fit),
+ *   so `zoom = 1` is 2× Fit (~1:1 on mobile), `zoom = 2` is 4× Fit, `zoom = 4` is 8× Fit,
+ *   and `zoom = 8` is 16× Fit (deep pattern/pixel inspection well past 1:1 on any screen).
+ */
+export const MIN_STAGE_ZOOM = 0.54;
+export const MAX_STAGE_ZOOM = 8;
 
 export interface PanOffset {
   x: number;
   y: number;
+}
+
+export interface ViewportBox {
+  width: number;
+  height: number;
 }
 
 export interface ZoomPanHandlers {
@@ -16,41 +31,96 @@ export interface ZoomPanHandlers {
   onWheel: (e: React.WheelEvent<HTMLElement>) => void;
 }
 
-export function clampPanOffset(pan: PanOffset, zoom: StageZoomLevel): PanOffset {
+export function clampStageZoom(zoom: StageZoomLevel): StageZoomLevel {
+  if (zoom === "fit" || typeof zoom !== "number" || !Number.isFinite(zoom)) return "fit";
+  if (zoom < MIN_STAGE_ZOOM) return "fit";
+  const clamped = Math.min(MAX_STAGE_ZOOM, zoom);
+  return Math.round(clamped * 1000) / 1000;
+}
+
+export function stageZoomToCssScale(zoom: StageZoomLevel): number {
+  if (zoom === "fit" || typeof zoom !== "number" || !Number.isFinite(zoom)) return 1;
+  return Math.max(1, zoom * 2);
+}
+
+export function stepStageZoom(zoom: StageZoomLevel, dir: 1 | -1): StageZoomLevel {
+  const cur = zoom === "fit" ? 0.5 : zoom;
+  if (dir > 0) {
+    const next = zoom === "fit" ? 1 : cur * 1.45;
+    return clampStageZoom(next);
+  }
+  const next = cur / 1.45;
+  return next < MIN_STAGE_ZOOM ? "fit" : clampStageZoom(next);
+}
+
+export function computeStageMaxPan(
+  zoom: StageZoomLevel,
+  viewport?: ViewportBox | null
+): { x: number; y: number } {
   if (zoom === "fit") return { x: 0, y: 0 };
-  // Bound pan proportionally so photo never slides fully off-screen
-  const limit = zoom === 2 ? 900 : 480;
+  const scale = stageZoomToCssScale(zoom);
+  if (viewport && viewport.width > 40 && viewport.height > 40) {
+    const overX = Math.max(0, ((scale - 1) * viewport.width) / 2);
+    const overY = Math.max(0, ((scale - 1) * viewport.height) / 2);
+    return {
+      x: Math.round(Math.max(160, overX + 48)),
+      y: Math.round(Math.max(160, overY + 48)),
+    };
+  }
+  const fallback = Math.round(Math.max(240, (scale - 1) * 420));
+  return { x: fallback, y: fallback };
+}
+
+export function clampPanOffset(
+  pan: PanOffset,
+  zoom: StageZoomLevel,
+  viewport?: ViewportBox | null
+): PanOffset {
+  if (zoom === "fit") return { x: 0, y: 0 };
+  const { x: limX, y: limY } = computeStageMaxPan(zoom, viewport);
   return {
-    x: Math.max(-limit, Math.min(limit, Math.round(pan.x))),
-    y: Math.max(-limit, Math.min(limit, Math.round(pan.y))),
+    x: Math.max(-limX, Math.min(limX, Math.round(pan.x))),
+    y: Math.max(-limY, Math.min(limY, Math.round(pan.y))),
   };
 }
 
 export function computeZoomTransformStyle(
   zoom: StageZoomLevel,
   pan: PanOffset,
-  isDragging: boolean
+  isInteracting: boolean
 ): React.CSSProperties {
   if (zoom === "fit") {
     return {
       transform: "translate3d(0px, 0px, 0px) scale(1)",
       cursor: "zoom-in",
-      transition: "transform 120ms ease-out",
+      transition: isInteracting ? "none" : "transform 120ms ease-out",
     };
   }
-  const scale = zoom === 2 ? 2.6 : 1.75;
+  const scale = stageZoomToCssScale(zoom);
   return {
     transform: `translate3d(${pan.x}px, ${pan.y}px, 0px) scale(${scale})`,
     transformOrigin: "center center",
-    cursor: isDragging ? "grabbing" : "grab",
-    transition: isDragging ? "none" : "transform 110ms ease-out",
+    cursor: isInteracting ? "grabbing" : "grab",
+    transition: isInteracting ? "none" : "transform 110ms ease-out",
   };
 }
 
-export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
-  const [zoom, setZoomState] = useState<StageZoomLevel>(initialZoom);
+export function useZoomPanViewport(
+  initialZoom: StageZoomLevel = "fit",
+  viewportRef?: React.RefObject<HTMLElement | null>
+) {
+  const [zoom, setZoomState] = useState<StageZoomLevel>(() => clampStageZoom(initialZoom));
   const [pan, setPan] = useState<PanOffset>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
+
+  const getViewportBox = useCallback((): ViewportBox | null => {
+    const el = viewportRef?.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 40 && rect.height > 40
+      ? { width: rect.width, height: rect.height }
+      : null;
+  }, [viewportRef]);
 
   const dragRef = useRef<{
     pointerId: number;
@@ -61,18 +131,22 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
     moved: boolean;
   } | null>(null);
 
-  const setZoom = useCallback((next: StageZoomLevel) => {
-    setZoomState(next);
-    setPan((prev) => clampPanOffset(prev, next));
-  }, []);
+  const setZoom = useCallback(
+    (next: StageZoomLevel) => {
+      const normalized = clampStageZoom(next);
+      setZoomState(normalized);
+      setPan((prev) => clampPanOffset(prev, normalized, getViewportBox()));
+    },
+    [getViewportBox]
+  );
 
   const toggleFit100 = useCallback(() => {
     setZoomState((prev) => {
       const next: StageZoomLevel = prev === "fit" ? 1 : "fit";
-      setPan((p) => clampPanOffset(p, next));
+      setPan((p) => clampPanOffset(p, next, getViewportBox()));
       return next;
     });
-  }, []);
+  }, [getViewportBox]);
 
   const resetView = useCallback(() => {
     dragRef.current = null;
@@ -106,7 +180,7 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
         if (onPanDelta) {
           onPanDelta(dx, dy);
         } else {
-          setPan(clampPanOffset({ x: d.basePanX + dx, y: d.basePanY + dy }, zoom));
+          setPan(clampPanOffset({ x: d.basePanX + dx, y: d.basePanY + dy }, zoom, getViewportBox()));
         }
       },
       onPointerUp: (e) => {
@@ -152,14 +226,10 @@ export function useZoomPanViewport(initialZoom: StageZoomLevel = "fit") {
       onWheel: (e) => {
         if (!e.ctrlKey && !e.metaKey && zoom === "fit") return;
         e.preventDefault();
-        if (e.deltaY < 0) {
-          setZoom(zoom === "fit" ? 1 : 2);
-        } else {
-          setZoom(zoom === 2 ? 1 : "fit");
-        }
+        setZoom(stepStageZoom(zoom, e.deltaY < 0 ? 1 : -1));
       },
     }),
-    [zoom, pan.x, pan.y, toggleFit100, setZoom]
+    [zoom, pan.x, pan.y, toggleFit100, setZoom, getViewportBox]
   );
 
   return {

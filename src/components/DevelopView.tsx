@@ -418,6 +418,16 @@ const DevelopStageInner: React.FC = () => {
 
   const touchZoomScale = vp.zoomLevel === "fit" ? 0 : Number(vp.zoomLevel);
   const touchZoomCss = computeTrue1to1CssSize(sourceDims.width, sourceDims.height, dpr);
+  const getDevelopMaxPan = useCallback(
+    (lvl: number | "fit") => {
+      const z = lvl === "fit" ? 0 : Number(lvl);
+      return {
+        x: Math.max(200, Math.round(touchZoomCss.cssWidth * z * 0.55)),
+        y: Math.max(200, Math.round(touchZoomCss.cssHeight * z * 0.55)),
+      };
+    },
+    [touchZoomCss.cssWidth, touchZoomCss.cssHeight]
+  );
   const touchGestures = useTouchPinchPan({
     enabled: Boolean(
       selectedPhoto &&
@@ -431,8 +441,12 @@ const DevelopStageInner: React.FC = () => {
     isZoomed,
     zoomLevel: vp.zoomLevel,
     panOffset: vp.panOffset,
-    maxPanX: Math.max(200, touchZoomCss.cssWidth * touchZoomScale * 0.5),
-    maxPanY: Math.max(200, touchZoomCss.cssHeight * touchZoomScale * 0.5),
+    maxPanX: Math.max(200, touchZoomCss.cssWidth * touchZoomScale * 0.55),
+    maxPanY: Math.max(200, touchZoomCss.cssHeight * touchZoomScale * 0.55),
+    getMaxPanForZoom: getDevelopMaxPan,
+    minZoom: 0.5,
+    maxZoom: 8,
+    fitBaseZoom: 0.5,
     setZoomLevel: vp.setZoomLevel,
     setPanOffset,
     toggleZoomFit100,

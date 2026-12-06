@@ -14,7 +14,10 @@ export type ColorLabel =
   | "blue"
   | "purple";
 
-export type ZoomLevel = "fit" | 0.5 | 1 | 2;
+export const MIN_DEVELOP_ZOOM = 0.5;
+export const MAX_DEVELOP_ZOOM = 8;
+
+export type ZoomLevel = "fit" | number;
 
 export type ActiveModule = "inbox" | "library" | "pipeline" | "develop";
 export type LibraryView = "grid" | "loupe" | "compare" | "survey";

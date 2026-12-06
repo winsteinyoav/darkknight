@@ -24,6 +24,8 @@ const ZOOM_OPTIONS: ReadonlyArray<{
   { level: "fit", label: "Fit", testId: "btn-nav-zoom-fit", title: "Fit photo in viewport" },
   { level: 1, label: "1:1", testId: "btn-nav-zoom-100", title: "Zoom to 100% (1:1)" },
   { level: 2, label: "2:1", testId: "btn-nav-zoom-200", title: "Zoom to 200% (2:1)" },
+  { level: 4, label: "4:1", testId: "btn-nav-zoom-400", title: "Zoom to 400% (4:1)" },
+  { level: 8, label: "8:1", testId: "btn-nav-zoom-800", title: "Zoom to 800% (8:1)" },
 ];
 
 const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v));
@@ -53,8 +55,8 @@ export function computeNavigatorViewportRect(
   const zoomedW = Math.max(1, true1to1.cssWidth * numericZoom);
   const zoomedH = Math.max(1, true1to1.cssHeight * numericZoom);
 
-  const fracW = clamp(safeStageW / zoomedW, 0.14, 0.82);
-  const fracH = clamp(safeStageH / zoomedH, 0.14, 0.82);
+  const fracW = clamp(safeStageW / zoomedW, 0.05, 0.82);
+  const fracH = clamp(safeStageH / zoomedH, 0.05, 0.82);
   const maxCenterShiftX = Math.max(0.05, 0.5 - fracW / 2);
   const maxCenterShiftY = Math.max(0.05, 0.5 - fracH / 2);
   const panSpanX = Math.max(160, Math.round((zoomedW - safeStageW) * 0.5), Math.round(240 * numericZoom));

@@ -16,6 +16,7 @@ import {
   PanOffset,
   StageZoomLevel,
   clampPanOffset,
+  stepStageZoom,
   useZoomPanViewport,
 } from "./useZoomPanViewport";
 
@@ -69,8 +70,7 @@ export const CompareView: React.FC = () => {
 
   const handleWheelZoom = useCallback(
     (dir: 1 | -1) => {
-      if (dir > 0) handleZoomChange(zoom === "fit" ? 1 : 2);
-      else handleZoomChange(zoom === 2 ? 1 : "fit");
+      handleZoomChange(stepStageZoom(zoom, dir));
     },
     [zoom, handleZoomChange]
   );
@@ -165,6 +165,24 @@ export const CompareView: React.FC = () => {
             title="Zoom 2:1 close-up"
           >
             2:1
+          </button>
+          <button
+            type="button"
+            data-testid="btn-compare-zoom-400"
+            className={`dk-btn dk-btn-ghost dk-btn-sm ${zoom === 4 ? "is-active" : ""}`}
+            onClick={() => handleZoomChange(4)}
+            title="Zoom 4:1 micro-detail"
+          >
+            4:1
+          </button>
+          <button
+            type="button"
+            data-testid="btn-compare-zoom-800"
+            className={`dk-btn dk-btn-ghost dk-btn-sm ${zoom === 8 ? "is-active" : ""}`}
+            onClick={() => handleZoomChange(8)}
+            title="Zoom 8:1 extreme detail"
+          >
+            8:1
           </button>
           <button
             type="button"
