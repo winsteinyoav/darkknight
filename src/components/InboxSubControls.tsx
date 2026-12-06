@@ -326,7 +326,7 @@ export const InboxEmptyDeck: React.FC<{
         </h2>
         <p className="empty-subtitle">
           {isCleanupMode
-            ? "Load photos from your folder or Google Drive — swipe Left to stage junk for Trash, swipe Right to keep."
+            ? "Load photos from your gallery — swipe Left to stage junk for Trash, swipe Right to keep."
             : "Pull photos from your configured source. Every shot auto-enhances in the background — swipe Right to approve straight into your Output."}
         </p>
         <div className="inbox-empty-actions">

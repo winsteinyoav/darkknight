@@ -559,6 +559,189 @@
   font-weight: 600;
   backdrop-filter: blur(6px);
 }
+
+/* --- Sprint v0.76.3: Fast 2-Step Role Welcome Gate & Install Web App Card --- */
+.role-welcome-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 560px;
+  width: 100%;
+  margin: 24px auto 0;
+}
+.role-welcome-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+.role-welcome-logo {
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+.role-welcome-head h1 {
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: -0.02em;
+}
+.role-welcome-head p {
+  margin: 0;
+  font-size: 13px;
+  color: #94a3b8;
+  max-width: 420px;
+  line-height: 1.45;
+}
+.role-welcome-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.role-welcome-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.035);
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
+}
+.role-welcome-card:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.06);
+}
+.role-welcome-card.is-cleanup:hover {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(239, 68, 68, 0.1);
+}
+.role-welcome-card.is-pipeline:hover {
+  border-color: rgba(91, 140, 255, 0.6);
+  background: rgba(91, 140, 255, 0.11);
+}
+.role-welcome-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+.role-welcome-arrow {
+  color: #64748b;
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+.role-welcome-card:hover .role-welcome-arrow {
+  color: #f8fafc;
+  transform: translateX(3px);
+}
+.role-welcome-card strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.role-welcome-card span {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+.role-welcome-footer {
+  display: flex;
+  justify-content: center;
+}
+.gate-step-backbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.gate-back-role-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gate-back-role-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #f8fafc;
+}
+.gate-step-indicator {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748b;
+}
+.setup-install-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid rgba(91, 140, 255, 0.28);
+  background: rgba(91, 140, 255, 0.08);
+  color: #dbeafe;
+}
+.setup-install-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(91, 140, 255, 0.2);
+  color: #93c5fd;
+  flex-shrink: 0;
+}
+.setup-install-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.setup-install-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+.setup-install-copy span {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+.setup-install-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.pipeline-choice-card.is-static {
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .role-welcome-gate {
+    margin-top: 8px;
+    gap: 14px;
+  }
+  .role-welcome-head h1 {
+    font-size: 19px;
+  }
+  .role-welcome-grid {
+    grid-template-columns: 1fr;
+  }
+  .setup-install-card {
+    flex-wrap: wrap;
+  }
+}
 .trash-confirm-card {
   width: min(440px, calc(100vw - 28px));
   padding: 18px;

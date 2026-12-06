@@ -61,22 +61,33 @@ export function buildSwitchedWorkflowModeConfig(
 ): PipelineConfig {
   const isCleanup = nextMode === "cleanup";
   const primaryKind = isDesktop ? "local_folder" : "device_picker";
-  const hasUsableSource = isCleanup
-    ? config.sources.some((s) => s.enabled && (s.kind === primaryKind || s.kind === "google_drive"))
-    : config.sources.some((s) => s.enabled);
+  const existingLocal = config.sources.find((s) => s.kind === primaryKind);
 
-  const sources: PipelineSourceConfig[] = hasUsableSource
-    ? config.sources
-    : [
-        {
-          id: isDesktop ? "src-local-folder" : "src-device-picker",
-          kind: primaryKind,
-          enabled: true,
-          label: isDesktop ? "Local Folder" : "iPhone Photos",
-          preferCr3: true,
-          localPath: null,
-        },
-      ];
+  const sources: PipelineSourceConfig[] = isCleanup
+    ? [
+        existingLocal
+          ? { ...existingLocal, enabled: true }
+          : {
+              id: isDesktop ? "src-local-folder" : "src-device-picker",
+              kind: primaryKind,
+              enabled: true,
+              label: isDesktop ? "Local Folder" : "Device Photos",
+              preferCr3: true,
+              localPath: null,
+            },
+      ]
+    : config.sources.some((s) => s.enabled)
+      ? config.sources
+      : [
+          {
+            id: isDesktop ? "src-local-folder" : "src-device-picker",
+            kind: primaryKind,
+            enabled: true,
+            label: isDesktop ? "Local Folder" : "Device Photos",
+            preferCr3: true,
+            localPath: null,
+          },
+        ];
 
   return {
     ...config,
@@ -196,7 +207,12 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
 
   const hasValidWebProxy =
     !cloudflareProxyInvalid && Boolean(normalizeCloudflareProxyUrl(cloudflareProxyUrl ?? ""));
-  const enabledSources = sources.filter((s) => s.enabled);
+  const enabledSources =
+    workflowMode === "cleanup"
+      ? sources.filter(
+          (s) => s.enabled && (s.kind === "local_folder" || s.kind === "device_picker")
+        )
+      : sources.filter((s) => s.enabled);
 
   const sourcesReady =
     enabledSources.length > 0 &&
@@ -232,9 +248,12 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
 }
 
 export function savePipelineConfig(next: PipelineConfig): PipelineConfig {
-  const hasEnabledSource = next.sources.some((s) => s.enabled);
   const mode: AppWorkflowMode = next.workflowMode === "cleanup" ? "cleanup" : "pipeline";
   const isCleanup = mode === "cleanup";
+  const normalizedSources = isCleanup
+    ? next.sources.filter((s) => s.kind === "local_folder" || s.kind === "device_picker")
+    : next.sources;
+  const hasEnabledSource = normalizedSources.some((s) => s.enabled);
   const rejectedAction: RejectedSourceAction = isCleanup
     ? "delete"
     : next.rejectedSourceAction === "skip"
@@ -245,6 +264,7 @@ export function savePipelineConfig(next: PipelineConfig): PipelineConfig {
     schemaVersion: 1,
     workflowMode: mode,
     rejectedSourceAction: rejectedAction,
+    sources: normalizedSources,
     destination: isCleanup ? null : next.destination,
     autoEnhanceOnIngest: isCleanup ? false : next.autoEnhanceOnIngest,
     setupCompleted: Boolean(

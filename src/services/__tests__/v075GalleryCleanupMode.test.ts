@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildSwitchedWorkflowModeConfig,
   createDefaultPipelineConfig,
   enterSampleSandbox,
   exitSampleSandbox,
@@ -87,6 +88,27 @@ describe("v0.75.0 Dual-Mode Setup & Gallery Cleanup Safety", () => {
     expect(saved.autoEnhanceOnIngest).toBe(false);
     expect(isPipelineReady(saved)).toBe(true);
     expect(getWorkflowMode(loadPipelineConfig(true))).toBe("cleanup");
+
+    // Cleanup mode strips Google Drive sources and strictly uses local/device gallery
+    const switchedToCleanup = buildSwitchedWorkflowModeConfig(
+      {
+        ...def,
+        sources: [
+          {
+            id: "src-drive",
+            kind: "google_drive",
+            enabled: true,
+            label: "Google Drive",
+            preferCr3: true,
+            driveFolderName: "image.canon",
+          },
+        ],
+      },
+      "cleanup",
+      false
+    );
+    expect(switchedToCleanup.sources).toHaveLength(1);
+    expect(switchedToCleanup.sources[0].kind).toBe("device_picker");
 
     // Sample sandbox respects chosen mode cleanly
     enterSampleSandbox("pipeline");

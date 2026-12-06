@@ -4,7 +4,6 @@ import {
   Check,
   CheckCircle2,
   ClipboardCopy,
-  Cloud,
   FolderPlus,
   Loader2,
   RotateCcw,
@@ -136,8 +135,6 @@ export const TrashQueueView: React.FC = () => {
   );
   const {
     demoCount,
-    driveCount,
-    diskCount,
     browserLocalCount,
     deletablePhotos,
     browserLocalPhotos,
@@ -225,13 +222,6 @@ export const TrashQueueView: React.FC = () => {
         refreshCatalog: () => bridgeRef.current.refreshCatalog(),
       });
       if (!outcome.ok) {
-        if (outcome.reason === "missing_google_client_id") {
-          showToast(
-            "Google App ID needed",
-            "Configure Google Sign-In in Setup to move Google Drive files to Drive Trash.",
-            "error"
-          );
-        }
         return;
       }
       const { result } = outcome;
@@ -321,13 +311,7 @@ export const TrashQueueView: React.FC = () => {
               disabled={busy}
               onClick={() => setConfirmOpen(true)}
             >
-              {busy ? (
-                <Loader2 size={14} className="spin" />
-              ) : driveCount > 0 && diskCount === 0 ? (
-                <Cloud size={14} />
-              ) : (
-                <Trash2 size={14} />
-              )}
+              {busy ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
               <span>
                 {demoCount === deletablePhotos.length
                   ? `Move ${deletablePhotos.length} Sample Photos to Trash`
@@ -355,9 +339,9 @@ export const TrashQueueView: React.FC = () => {
         <div className="trash-browser-callout" data-testid="trash-browser-callout">
           <AlertTriangle size={15} />
           <span>
-            Web browsers cannot delete photos directly from your phone or computer gallery. Copy
-            your Trash List to delete them in Photos — or connect <strong>Google Drive</strong> or
-            use <strong>DarkKnight Desktop</strong> for 1-click Trash.
+            Web browsers cannot delete photos directly from your device&apos;s Camera Roll. Copy
+            your Trash List to delete them in Photos — or use <strong>DarkKnight Desktop</strong>{" "}
+            for 1-click Recycle Bin deletion.
           </span>
         </div>
       )}

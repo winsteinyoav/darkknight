@@ -10,16 +10,21 @@ test.describe("v0.75.0 Dual-Mode Initial Setup & Gallery Cleanup Flow", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
 
-    // 1. Both role cards are visible on initial setup gate
+    // 1. Step 1 Role Welcome Gate shows both role cards + Install Web App prompt (no cluttered stages yet)
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
+    await expect(page.getByTestId("role-welcome-gate")).toBeVisible();
+    await expect(page.getByTestId("setup-install-app-card")).toBeVisible();
     await expect(page.getByTestId("mode-card-pipeline")).toBeVisible();
     await expect(page.getByTestId("mode-card-cleanup")).toBeVisible();
+    await expect(page.getByTestId("pipeline-stage-polish")).toHaveCount(0);
 
-    // 2. Select "Clean Up Gallery" -> hides photographer 3-stage rail & shows honest browser notice
+    // 2. Select "Clean Up My Photos" -> toned-down setup with ZERO Google Drive + honest notice + Back button
     await page.getByTestId("mode-card-cleanup").click();
     await expect(page.getByTestId("cleanup-setup-panel")).toBeVisible();
+    await expect(page.getByTestId("pipeline-source-google_drive")).toHaveCount(0);
     await expect(page.getByTestId("pipeline-stage-polish")).toHaveCount(0);
     await expect(page.getByTestId("cleanup-browser-notice")).toBeVisible();
+    await expect(page.getByTestId("btn-gate-change-role")).toBeVisible();
     await expect(page.getByTestId("btn-gate-start-cleanup")).toBeVisible();
 
     // 3. Enter Sample Cleanup mode -> Clean / Trash / Setup tabs, NO Look or Edit buttons!
@@ -118,6 +123,7 @@ test.describe("v0.75.0 Dual-Mode Initial Setup & Gallery Cleanup Flow", () => {
     // Switch Pipeline Stage 2 Left Swipe Action to "Skip Only" -> wording updates to Skip / Skipped
     await page.getByTestId("nav-pipeline").click();
     await page.getByTestId("btn-exit-sandbox").click();
+    await page.getByTestId("mode-card-pipeline").click();
     await page.getByTestId("pipeline-stage-polish").click();
     await page.getByTestId("pipeline-reject-action-skip").click();
     await page.getByTestId("pipeline-stage-destination").click();
