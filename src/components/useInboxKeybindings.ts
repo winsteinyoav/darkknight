@@ -4,6 +4,7 @@ export interface UseInboxKeybindingsOptions {
   hasActivePhoto: boolean;
   isBurstItem: boolean;
   isCleanupMode?: boolean;
+  isDeleteAction?: boolean;
   canUndo: boolean;
   onKeep: () => void;
   onDiscard: () => void;
@@ -61,7 +62,8 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
       } else if (
         (key === "x" ||
           key === "n" ||
-          (cur.isCleanupMode && (e.key === "Delete" || e.key === "Backspace"))) &&
+          ((cur.isCleanupMode || cur.isDeleteAction) &&
+            (e.key === "Delete" || e.key === "Backspace"))) &&
         cur.hasActivePhoto
       ) {
         if (e.repeat) return;

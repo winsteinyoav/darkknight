@@ -198,6 +198,7 @@ export interface InboxActionDockProps {
   isBurstItem: boolean;
   isBestPick: boolean;
   isCleanupMode?: boolean;
+  isDeleteAction?: boolean;
   compareMode: boolean;
   isAutoEnhanced: boolean;
   lookOpen: boolean;
@@ -214,6 +215,7 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
   isBurstItem,
   isBestPick: _isBestPick,
   isCleanupMode = false,
+  isDeleteAction = isCleanupMode,
   compareMode,
   isAutoEnhanced,
   lookOpen,
@@ -239,13 +241,15 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       disabled={busy}
       onClick={onDiscard}
       title={
-        isCleanupMode
-          ? "Stage for Trash — review & confirm in Trash tab (X / Delete)"
+        isDeleteAction
+          ? isCleanupMode
+            ? "Delete — stage for Recycle Bin / Drive Trash (X / Delete)"
+            : "Delete source — stage RAW/source for Recycle Bin / Drive Trash; kept photos keep RAW + final (X / Delete)"
           : "Skip — remembered forever, never deletes original (X / N)"
       }
     >
-      {isCleanupMode ? <Trash2 size={17} /> : <X size={18} />}
-      <span>{isCleanupMode ? "Trash" : "Skip"}</span>
+      {isDeleteAction ? <Trash2 size={17} /> : <X size={18} />}
+      <span>{isDeleteAction ? "Delete" : "Skip"}</span>
     </button>
 
     {isBurstItem && (
@@ -359,6 +363,7 @@ export const InboxEmptyDeck: React.FC<{
 
 export const InboxAllCaughtUp: React.FC<{
   isCleanupMode?: boolean;
+  isDeleteAction?: boolean;
   keptPhotos: number;
   discardedPhotos: number;
   stagedTrashCount?: number;
@@ -370,6 +375,7 @@ export const InboxAllCaughtUp: React.FC<{
   onBrowseReviewed: () => void;
 }> = ({
   isCleanupMode = false,
+  isDeleteAction = isCleanupMode,
   keptPhotos,
   discardedPhotos,
   stagedTrashCount = 0,
@@ -385,8 +391,10 @@ export const InboxAllCaughtUp: React.FC<{
     <h3>All caught up!</h3>
     <p className="empty-subtitle">
       {isCleanupMode
-        ? `${keptPhotos} kept · ${stagedTrashCount} in Trash (${stagedTrashSizeLabel} ready to free).`
-        : `${keptPhotos} approved · ${discardedPhotos} skipped (originals stay untouched).`}
+        ? `${keptPhotos} kept · ${stagedTrashCount} to delete (${stagedTrashSizeLabel} ready to free).`
+        : isDeleteAction
+          ? `${keptPhotos} kept (RAW + final) · ${stagedTrashCount} to delete (${stagedTrashSizeLabel} ready to free).`
+          : `${keptPhotos} approved · ${discardedPhotos} skipped (originals stay untouched).`}
     </p>
     <div className="inbox-empty-actions">
       <button type="button" data-testid="btn-inbox-go-picks" className="dk-btn dk-btn-primary" onClick={onOpenOutbox}>

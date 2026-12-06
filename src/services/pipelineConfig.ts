@@ -4,6 +4,7 @@ import type {
   PipelineConfig,
   PipelineDestinationConfig,
   PipelineSourceConfig,
+  RejectedSourceAction,
 } from "../types/pipeline";
 
 const PIPELINE_CONFIG_KEY = "dk_pipeline_config_v1";
@@ -14,10 +15,22 @@ export function getWorkflowMode(config: Pick<PipelineConfig, "workflowMode">): A
   return config.workflowMode === "cleanup" ? "cleanup" : "pipeline";
 }
 
+/**
+ * Returns whether left-swiping stages source/RAW files for safe Trash (`"delete"`, default)
+ * or only hides them in DarkKnight (`"skip"`). Cleanup Mode always uses `"delete"`.
+ */
+export function getRejectedSourceAction(
+  config: Pick<PipelineConfig, "workflowMode" | "rejectedSourceAction">
+): RejectedSourceAction {
+  if (getWorkflowMode(config) === "cleanup") return "delete";
+  return config.rejectedSourceAction === "skip" ? "skip" : "delete";
+}
+
 export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig {
   return {
     schemaVersion: 1,
     workflowMode: "pipeline",
+    rejectedSourceAction: "delete",
     setupCompleted: false,
     sources: [],
     destination: isDesktop
@@ -195,10 +208,16 @@ export function savePipelineConfig(next: PipelineConfig): PipelineConfig {
   const hasEnabledSource = next.sources.some((s) => s.enabled);
   const mode: AppWorkflowMode = next.workflowMode === "cleanup" ? "cleanup" : "pipeline";
   const isCleanup = mode === "cleanup";
+  const rejectedAction: RejectedSourceAction = isCleanup
+    ? "delete"
+    : next.rejectedSourceAction === "skip"
+      ? "skip"
+      : "delete";
   const normalized: PipelineConfig = {
     ...next,
     schemaVersion: 1,
     workflowMode: mode,
+    rejectedSourceAction: rejectedAction,
     destination: isCleanup ? null : next.destination,
     autoEnhanceOnIngest: isCleanup ? false : next.autoEnhanceOnIngest,
     setupCompleted: Boolean(

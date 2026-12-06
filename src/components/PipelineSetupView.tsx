@@ -7,6 +7,7 @@ import type {
   PipelineDestinationKind,
   PipelineSourceConfig,
   PipelineSourceKind,
+  RejectedSourceAction,
 } from "../types/pipeline";
 import { BrandLogo } from "./BrandLogo";
 import { CleanupSetupBody, RoleModeSwitcher } from "./CleanupSetupPanel";
@@ -27,6 +28,7 @@ import {
   clearAllPipelineSourceSyncCursors,
   enterSampleSandbox,
   exitSampleSandbox,
+  getRejectedSourceAction,
   getWorkflowMode,
   savePipelineConfig,
   usePipelineConfig,
@@ -81,14 +83,18 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
 
   const persistedMode = getWorkflowMode(config);
   const [draftMode, setDraftMode] = useState<AppWorkflowMode>(() => persistedMode);
+  const [rejectedSourceAction, setRejectedSourceAction] = useState<RejectedSourceAction>(() =>
+    getRejectedSourceAction(config)
+  );
   const [activeStage, setActiveStage] = useState<PipelineStageId>("sources");
 
   // Keep draftMode synced if switched externally (e.g. via Command Palette while already on Setup tab)
   useEffect(() => {
     if (!isGate) {
       setDraftMode(persistedMode);
+      setRejectedSourceAction(getRejectedSourceAction(config));
     }
-  }, [isGate, persistedMode]);
+  }, [isGate, persistedMode, config.rejectedSourceAction]);
   const [draftSources, setDraftSources] = useState<PipelineSourceConfig[]>(() =>
     config.sources.length > 0
       ? config.sources
@@ -173,18 +179,21 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       d: PipelineDestinationConfig,
       a: boolean,
       f: string,
-      modeOverride?: AppWorkflowMode
+      modeOverride?: AppWorkflowMode,
+      rejectActionOverride?: RejectedSourceAction
     ): PipelineConfig => {
       const m = modeOverride ?? draftMode;
       const base = buildPipelineConfigFromDraft(isDesktop, s, d, a, f);
       return {
         ...base,
         workflowMode: m,
+        rejectedSourceAction:
+          m === "cleanup" ? "delete" : (rejectActionOverride ?? rejectedSourceAction),
         destination: m === "cleanup" ? null : base.destination,
         autoEnhanceOnIngest: m === "cleanup" ? false : base.autoEnhanceOnIngest,
       };
     },
-    [draftMode, isDesktop]
+    [draftMode, isDesktop, rejectedSourceAction]
   );
 
   // Instant auto-save on live Pipeline tab (never locks user back onto Gate if 0 sources momentarily unchecked)
@@ -194,11 +203,14 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       dest: PipelineDestinationConfig,
       autoEnhance: boolean,
       folder: string,
-      modeOverride?: AppWorkflowMode
+      modeOverride?: AppWorkflowMode,
+      rejectActionOverride?: RejectedSourceAction
     ) => {
       if (isGate || isSandbox) return;
       if (!sources.some((s) => s.enabled)) return;
-      savePipelineConfig(buildConfig(sources, dest, autoEnhance, folder, modeOverride));
+      savePipelineConfig(
+        buildConfig(sources, dest, autoEnhance, folder, modeOverride, rejectActionOverride)
+      );
       flashSaved();
     },
     [isGate, isSandbox, buildConfig, flashSaved]
@@ -291,6 +303,21 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const handleToggleAutoEnhance = (enabled: boolean) => {
     setAutoEnhanceOnIngest(enabled);
     autoSaveLive(draftSources, draftDest, enabled, driveFolderName);
+  };
+
+  const handleChangeRejectedSourceAction = (nextAction: RejectedSourceAction) => {
+    setRejectedSourceAction(nextAction);
+    if (nextAction === "skip") {
+      clearCleanupTrashQueue();
+    }
+    autoSaveLive(
+      draftSources,
+      draftDest,
+      autoEnhanceOnIngest,
+      driveFolderName,
+      draftMode,
+      nextAction
+    );
   };
 
   const handleGoogleSignIn = async () => {
@@ -546,8 +573,8 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       ? "None"
       : enabledSources.map((s) => shortSourceLabel(s.kind)).join(" · ");
   const polishSummary = !autoEnhanceOnIngest
-    ? "Manual"
-    : `${defaultLook[0].toUpperCase()}${defaultLook.slice(1)}${preferCr3 ? " · .CR3" : ""}`;
+    ? `Manual · ${rejectedSourceAction === "delete" ? "Delete" : "Skip"}`
+    : `${defaultLook[0].toUpperCase()}${defaultLook.slice(1)} · ${rejectedSourceAction === "delete" ? "Delete" : "Skip"}`;
   const destSummary =
     draftDest.kind === "google_photos"
       ? "Google Photos"
@@ -697,9 +724,11 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
               <PipelineAutoPolishStage
                 defaultLook={defaultLook}
                 burstSensitivity={burstSensitivity}
+                rejectedSourceAction={rejectedSourceAction}
                 autoEnhanceOnIngest={autoEnhanceOnIngest}
                 preferCr3={preferCr3}
                 pendingCount={isGate ? 0 : queueCounts.pending}
+                onChangeRejectedSourceAction={handleChangeRejectedSourceAction}
                 onChangeDefaultLook={(look) => {
                   setPreferredAutoLook(look);
                   flashSaved();

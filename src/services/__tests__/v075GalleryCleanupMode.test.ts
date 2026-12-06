@@ -3,6 +3,7 @@ import {
   createDefaultPipelineConfig,
   enterSampleSandbox,
   exitSampleSandbox,
+  getRejectedSourceAction,
   getWorkflowMode,
   isPipelineReady,
   loadPipelineConfig,
@@ -41,7 +42,26 @@ describe("v0.75.0 Dual-Mode Setup & Gallery Cleanup Safety", () => {
   it("defaults legacy/new configs to photographer pipeline and allows cleanup without destination", () => {
     const def = createDefaultPipelineConfig(false);
     expect(getWorkflowMode(def)).toBe("pipeline");
+    expect(getRejectedSourceAction(def)).toBe("delete");
     expect(isPipelineReady(def)).toBe(false);
+
+    // Photographer mode can explicitly switch left-swipe action between Delete Source and Skip Only
+    const skipPipeline = savePipelineConfig({
+      ...def,
+      setupCompleted: true,
+      rejectedSourceAction: "skip",
+      sources: [
+        {
+          id: "src-local",
+          kind: "local_folder",
+          enabled: true,
+          label: "Local Folder",
+          preferCr3: true,
+          localPath: "/Photos",
+        },
+      ],
+    });
+    expect(getRejectedSourceAction(skipPipeline)).toBe("skip");
 
     // Cleanup mode is ready with a source and NO destination, and forces autoEnhanceOnIngest = false
     const saved = savePipelineConfig({

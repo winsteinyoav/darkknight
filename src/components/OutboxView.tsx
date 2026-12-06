@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardCopy,
   Clock,
   CloudUpload,
   ExternalLink,
@@ -10,25 +11,40 @@ import {
   Share2,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Undo2,
 } from "lucide-react";
-import type { EditSettings, PhotoRecord } from "../types/darkknight";
+import { formatFileSize, type EditSettings, type PhotoRecord } from "../types/darkknight";
 import type { OutboxItem } from "../types/pipeline";
 import { useCatalog, useMediaCache, useUi } from "../store/useDarkKnightStore";
+import { useStoreInternals } from "../store/UiContext";
 import { usePhotoThumbnail } from "../services/mediaCache";
 import { forgetDiscardedPhoto } from "../services/discardMemory";
-import { preloadGisScript, signInWithGoogleWeb, useGoogleWebAuth } from "../services/googleWebAuth";
+import {
+  unstageFromCleanupTrash,
+  useCleanupTrashIds,
+} from "../services/cleanupTrashStore";
+import { extractGoogleDriveFileId } from "../services/googleDriveWebImport";
+import {
+  getGoogleWebClientId,
+  hasGoogleDriveTrashScope,
+  preloadGisScript,
+  signInForGoogleDriveTrash,
+  signInWithGoogleWeb,
+  useGoogleWebAuth,
+} from "../services/googleWebAuth";
 import {
   computeOutboxEditHash,
   deliverReadyToShareOutboxItems,
   enqueueApprovedPhoto,
   flushAllOutboxItems,
+  getOutboxSnapshot,
   prewarmReadyOutboxBlobs,
   removeOutboxItem,
   retryOutboxItem,
   useOutbox,
 } from "../services/outboxStore";
-import { usePipelineConfig } from "../services/pipelineConfig";
+import { getRejectedSourceAction, usePipelineConfig } from "../services/pipelineConfig";
 import { SafeImage } from "./SafeImage";
 
 type OutboxFilter = "ready" | "delivered" | "skipped";
@@ -37,6 +53,7 @@ interface OutboxPhotoCardProps {
   photo: PhotoRecord;
   outboxItem?: OutboxItem;
   isSkipped?: boolean;
+  isStagedDelete?: boolean;
   onEdit: (photoId: string) => void;
   onUndo: (photo: PhotoRecord) => void;
   onRetry: (photo: PhotoRecord) => void;
@@ -62,6 +79,7 @@ const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
   photo,
   outboxItem,
   isSkipped,
+  isStagedDelete,
   onEdit,
   onUndo,
   onRetry,
@@ -80,7 +98,11 @@ const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
     outboxItem?.status === "delivered" && outboxItem.editHash !== currentHash;
 
   const badge = useMemo(() => {
-    if (isSkipped) return { label: "Skipped", tone: "muted", icon: null };
+    if (isSkipped) {
+      return isStagedDelete
+        ? { label: "To Delete", tone: "error", icon: <Trash2 size={11} /> }
+        : { label: "Skipped", tone: "muted", icon: null };
+    }
     if (!outboxItem) return { label: "Queued", tone: "info", icon: <Clock size={11} /> };
     if (editedAfterDelivery) {
       return { label: "Edited · Re-send", tone: "amber", icon: <Sparkles size={11} /> };
@@ -107,7 +129,7 @@ const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
       case "failed":
         return { label: "Failed", tone: "error", icon: <AlertCircle size={11} /> };
     }
-  }, [isSkipped, outboxItem, editedAfterDelivery]);
+  }, [isSkipped, isStagedDelete, outboxItem, editedAfterDelivery]);
 
   return (
     <article
@@ -205,13 +227,28 @@ const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
 export const OutboxView: React.FC = () => {
   const { isDesktop, setActiveModule, showToast } = useUi();
   const { allPhotos, selectPhoto, setFlag } = useCatalog();
+  const { backend, bridgeRef } = useStoreInternals();
   const outbox = useOutbox();
   const { config } = usePipelineConfig(isDesktop);
+  const isDeleteAction = getRejectedSourceAction(config) === "delete";
+  const stagedTrashIds = useCleanupTrashIds();
   const webAuth = useGoogleWebAuth();
-  const [filter, setFilter] = useState<OutboxFilter>("ready");
+  const [filter, setFilter] = useState<OutboxFilter>(() => {
+    try {
+      if (sessionStorage.getItem("dk_outbox_open_tab") === "skipped") {
+        sessionStorage.removeItem("dk_outbox_open_tab");
+        return "skipped";
+      }
+    } catch {
+      // ignore
+    }
+    return "ready";
+  });
   const [userPickedTab, setUserPickedTab] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [trashing, setTrashing] = useState(false);
+  const [trashConfirmOpen, setTrashConfirmOpen] = useState(false);
   const sharingRef = useRef(false);
   const reconnectingRef = useRef(false);
   const pendingPhotoActionsRef = useRef<Set<string>>(new Set());
@@ -254,6 +291,57 @@ export const OutboxView: React.FC = () => {
     () => allPhotos.filter((p) => p.flag === "reject"),
     [allPhotos]
   );
+
+  // Only photos explicitly staged for deletion (never legacy photographer skips!) are eligible for OS/Drive Trash
+  const stagedDeletePhotos = useMemo(
+    () => (isDeleteAction ? skippedPhotos.filter((p) => stagedTrashIds.has(p.id)) : []),
+    [isDeleteAction, skippedPhotos, stagedTrashIds]
+  );
+  const deletableSourcePhotos = useMemo(
+    () =>
+      stagedDeletePhotos.filter(
+        (p) =>
+          p.filePath.startsWith("demo://") ||
+          Boolean(extractGoogleDriveFileId(p)) ||
+          (isDesktop && !p.filePath.startsWith("browser://"))
+      ),
+    [isDesktop, stagedDeletePhotos]
+  );
+  const browserLocalDeletePhotos = useMemo(
+    () =>
+      stagedDeletePhotos.filter(
+        (p) =>
+          !p.filePath.startsWith("demo://") &&
+          !extractGoogleDriveFileId(p) &&
+          (!isDesktop || p.filePath.startsWith("browser://"))
+      ),
+    [isDesktop, stagedDeletePhotos]
+  );
+  const deletableBytes = useMemo(
+    () => deletableSourcePhotos.reduce((acc, p) => acc + Math.max(0, p.fileSize || 0), 0),
+    [deletableSourcePhotos]
+  );
+  const osTrashName = useMemo(() => {
+    if (typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent)) {
+      return "Recycle Bin";
+    }
+    return "Trash";
+  }, []);
+  const trashDestinationLabel = useMemo(() => {
+    if (
+      deletableSourcePhotos.length > 0 &&
+      deletableSourcePhotos.every((p) => p.filePath.startsWith("demo://"))
+    ) {
+      return "Sample Trash (Demo)";
+    }
+    const hasDrive = deletableSourcePhotos.some((p) => Boolean(extractGoogleDriveFileId(p)));
+    const hasDisk = deletableSourcePhotos.some(
+      (p) => isDesktop && !p.filePath.startsWith("demo://") && !p.filePath.startsWith("browser://") && !extractGoogleDriveFileId(p)
+    );
+    if (hasDisk && hasDrive) return `${osTrashName} & Drive Trash`;
+    if (hasDrive) return "Google Drive Trash";
+    return osTrashName;
+  }, [deletableSourcePhotos, isDesktop, osTrashName]);
 
   // Pre-warm ready_to_share blobs & GIS script so 1-tap Save / Reconnect runs synchronously on iOS Safari
   useEffect(() => {
@@ -370,6 +458,7 @@ export const OutboxView: React.FC = () => {
     if (pendingPhotoActionsRef.current.has(photo.id)) return;
     pendingPhotoActionsRef.current.add(photo.id);
     try {
+      unstageFromCleanupTrash([photo.id]);
       forgetDiscardedPhoto(photo);
       await setFlag("pick", photo.id);
       enqueueApprovedPhoto(photo, config.destination);
@@ -378,6 +467,70 @@ export const OutboxView: React.FC = () => {
       showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       pendingPhotoActionsRef.current.delete(photo.id);
+    }
+  };
+
+  const handleCopyDeleteChecklist = async () => {
+    if (browserLocalDeletePhotos.length === 0) return;
+    const bytes = browserLocalDeletePhotos.reduce((s, p) => s + Math.max(0, p.fileSize || 0), 0);
+    const text = `DarkKnight Delete List (${browserLocalDeletePhotos.length} photos · ${formatFileSize(bytes)}):\n${browserLocalDeletePhotos.map((p) => p.fileName).join("\n")}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Delete list copied", `${browserLocalDeletePhotos.length} filenames copied`, "success");
+    } catch {
+      showToast("Copy unavailable", `${browserLocalDeletePhotos.length} files listed`, "info");
+    }
+  };
+
+  const handleExecuteSourceDelete = async () => {
+    if (trashing || deletableSourcePhotos.length === 0 || !backend.trashPhotos) return;
+    setTrashConfirmOpen(false);
+    setTrashing(true);
+    try {
+      const hasDrive = deletableSourcePhotos.some((p) => Boolean(extractGoogleDriveFileId(p)));
+      if (hasDrive && !hasGoogleDriveTrashScope()) {
+        const cid = getGoogleWebClientId();
+        if (!cid) {
+          showToast(
+            "Google App ID needed",
+            "Configure Google Sign-In in Pipeline to move Drive RAW/source files to Drive Trash.",
+            "error"
+          );
+          return;
+        }
+        await signInForGoogleDriveTrash(cid);
+      }
+
+      const outboxByPhoto = getOutboxSnapshot().byPhotoId;
+      const targetIds = deletableSourcePhotos.map((p) => p.id);
+      for (const id of targetIds) {
+        if (outboxByPhoto.has(id)) removeOutboxItem(id);
+      }
+
+      const res = await backend.trashPhotos(targetIds);
+      if (res.trashedIds.length > 0) {
+        unstageFromCleanupTrash(res.trashedIds);
+        await bridgeRef.current.refreshCatalog();
+      }
+      if (res.failed.length > 0) {
+        showToast(
+          res.trashedIds.length > 0
+            ? `Moved ${res.trashedIds.length} to ${trashDestinationLabel} · ${res.failed.length} skipped`
+            : "Could not delete source files",
+          res.failed[0]?.error,
+          res.trashedIds.length > 0 ? "info" : "error"
+        );
+      } else if (res.trashedIds.length > 0) {
+        showToast(
+          `Moved ${res.trashedIds.length} source files to ${trashDestinationLabel}`,
+          `Freed ${formatFileSize(res.freedBytes)} · Kept RAWs untouched`,
+          "success"
+        );
+      }
+    } catch (err) {
+      showToast("Delete failed", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setTrashing(false);
     }
   };
 
@@ -422,11 +575,39 @@ export const OutboxView: React.FC = () => {
               setFilter("skipped");
             }}
           >
-            Skipped <span className="tabular-nums">{skippedPhotos.length}</span>
+            {isDeleteAction ? "To Delete" : "Skipped"}{" "}
+            <span className="tabular-nums">{skippedPhotos.length}</span>
           </button>
         </div>
 
         <div className="outbox-header-actions">
+          {filter === "skipped" && isDeleteAction && deletableSourcePhotos.length > 0 && (
+            <button
+              type="button"
+              className="dk-btn dk-btn-danger"
+              data-testid="btn-outbox-delete-sources"
+              disabled={trashing}
+              onClick={() => setTrashConfirmOpen(true)}
+            >
+              {trashing ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
+              <span>
+                Delete {deletableSourcePhotos.length} Source{" "}
+                {deletableSourcePhotos.length === 1 ? "File" : "Files"} (
+                {formatFileSize(deletableBytes)})
+              </span>
+            </button>
+          )}
+          {filter === "skipped" && isDeleteAction && browserLocalDeletePhotos.length > 0 && (
+            <button
+              type="button"
+              className="dk-btn dk-btn-secondary"
+              data-testid="btn-outbox-copy-delete-list"
+              onClick={() => void handleCopyDeleteChecklist()}
+            >
+              <ClipboardCopy size={14} />
+              <span>Copy Delete List ({browserLocalDeletePhotos.length})</span>
+            </button>
+          )}
           <span className="outbox-dest-pill" data-testid="outbox-dest-label">
             → {destLabel}
           </span>
@@ -512,8 +693,12 @@ export const OutboxView: React.FC = () => {
 
         {filter === "skipped" && skippedPhotos.length === 0 && (
           <div className="outbox-empty">
-            <h3>No skipped photos</h3>
-            <p>Swiped-left photos stay non-destructively remembered here and are never deleted.</p>
+            <h3>{isDeleteAction ? "No source files queued to delete" : "No skipped photos"}</h3>
+            <p>
+              {isDeleteAction
+                ? "Left-swiped RAW/source photos appear here for safe Recycle Bin / Drive Trash review. Kept photos always keep both their RAW original and delivered final."
+                : "Swiped-left photos stay non-destructively remembered here and are never deleted."}
+            </p>
           </div>
         )}
 
@@ -548,6 +733,7 @@ export const OutboxView: React.FC = () => {
                 key={photo.id}
                 photo={photo}
                 isSkipped
+                isStagedDelete={isDeleteAction && stagedTrashIds.has(photo.id)}
                 onEdit={handleEdit}
                 onUndo={handleUndo}
                 onRetry={handleRetry}
@@ -556,6 +742,66 @@ export const OutboxView: React.FC = () => {
             ))}
         </div>
       </div>
+
+      {trashConfirmOpen && (
+        <div
+          className="cmd-palette-backdrop"
+          data-testid="outbox-trash-confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Move Source Files to Trash"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTrashConfirmOpen(false);
+          }}
+        >
+          <div className="trash-confirm-card">
+            <div className="trash-confirm-head">
+              <Trash2 size={20} className="trash-confirm-icon" />
+              <h3>
+                Move {deletableSourcePhotos.length} rejected source{" "}
+                {deletableSourcePhotos.length === 1 ? "file" : "files"} to {trashDestinationLabel}?
+              </h3>
+            </div>
+            <p className="trash-confirm-body">
+              This moves <strong>{deletableSourcePhotos.length} rejected RAW/source files</strong> (
+              <strong>{formatFileSize(deletableBytes)}</strong>) to{" "}
+              <strong>{trashDestinationLabel}</strong> (recoverable). All kept photos preserve both
+              their original RAW files and delivered finals.
+            </p>
+            <ul className="trash-confirm-preview">
+              {deletableSourcePhotos.slice(0, 5).map((p) => (
+                <li key={p.id}>
+                  <span>{p.fileName}</span>
+                  <span className="tabular-nums">{formatFileSize(p.fileSize)}</span>
+                </li>
+              ))}
+              {deletableSourcePhotos.length > 5 && (
+                <li className="is-more">+ {deletableSourcePhotos.length - 5} more files…</li>
+              )}
+            </ul>
+            <div className="trash-confirm-actions">
+              <button
+                type="button"
+                className="dk-btn dk-btn-secondary"
+                data-testid="btn-outbox-trash-cancel"
+                onClick={() => setTrashConfirmOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="dk-btn dk-btn-danger"
+                data-testid="btn-outbox-trash-confirm"
+                disabled={trashing}
+                onClick={() => void handleExecuteSourceDelete()}
+              >
+                <Trash2 size={14} />
+                <span>Move to {trashDestinationLabel}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

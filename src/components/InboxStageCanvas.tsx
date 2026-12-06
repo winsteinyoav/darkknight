@@ -119,6 +119,7 @@ export interface InboxStageCanvasProps {
   nextKeepPhoto?: PhotoRecord | null;
   nextDiscardPhoto?: PhotoRecord | null;
   isCleanupMode?: boolean;
+  isDeleteAction?: boolean;
   comparePartnerPhoto: PhotoRecord | null;
   compareMode: boolean;
   showBeforeExternal: boolean;
@@ -152,6 +153,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   nextKeepPhoto = null,
   nextDiscardPhoto = null,
   isCleanupMode = false,
+  isDeleteAction = isCleanupMode,
   comparePartnerPhoto,
   compareMode,
   showBeforeExternal,
@@ -678,7 +680,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
             style={{ opacity: discardOpacity }}
             aria-hidden="true"
           >
-            {isCleanupMode ? "TRASH" : "SKIP"}
+            {isDeleteAction ? "DELETE" : "SKIP"}
           </div>
         )}
         <div className={showTwoUp ? "inbox-two-up-pane is-active-pane" : "inbox-single-pane"}>
@@ -696,7 +698,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
                   className="inbox-hud-pill is-discarded"
                   data-testid="inbox-discarded-pill"
                 >
-                  {isCleanupMode ? "Trashed" : "Skipped"}
+                  {isDeleteAction ? "To Delete" : "Skipped"}
                 </span>
               )}
               {activeAssessment?.tags.slice(0, 2).map((tag) => (
