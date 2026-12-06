@@ -1,5 +1,6 @@
 import { deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
+import { emulateInstalledPwa } from "./helpers/darkroomFixture";
 
 function makePngBuffer(width: number, height: number, pixelFn: (x: number, y: number) => [number, number, number]): Buffer {
   const crcTable = new Uint32Array(256);
@@ -60,13 +61,14 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
   test("Desktop 1280x800: Mandatory 2-step Gate -> Sample Sandbox -> Swipe Approve/Undo -> Outbox -> Edit Done -> Real Pipeline", async ({
     page,
   }) => {
+    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // 1. Fresh user MUST see Step 1 Role Welcome Gate first, then choose Photographer Workflow
+    // 1. Installed PWA user sees Step 1 Role Welcome Gate first, then chooses Photographer Workflow
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
     await expect(page.getByTestId("role-welcome-gate")).toBeVisible();
-    await expect(page.getByTestId("setup-install-app-card")).toBeVisible();
+    await expect(page.getByTestId("pwa-install-gate")).toHaveCount(0);
     await page.getByTestId("mode-card-pipeline").click();
     await expect(page.getByTestId("pipeline-stage-sources")).toBeVisible();
     await expect(page.getByTestId("pipeline-stage-polish")).toBeVisible();
@@ -147,6 +149,7 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
   test("iPhone SE 375x667: Complete 2-step Gate -> Pull Photos -> High Photo Viewport Share -> Swipe Right/Left -> Outbox & Zero Overflow", async ({
     page,
   }) => {
+    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
 
@@ -218,6 +221,7 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
   test("Burst Left/Right navigation steps through every similar shot inside a burst without skipping", async ({
     page,
   }) => {
+    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
 

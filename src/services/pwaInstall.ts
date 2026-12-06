@@ -13,6 +13,8 @@ export interface BeforeInstallPromptEvent extends Event {
 export interface PwaInstallSnapshot {
   installMode: PwaInstallMode;
   isStandalone: boolean;
+  /** True when launched as an installed PWA/Home Screen app OR right after native install completes. */
+  isInstalled: boolean;
   isIos: boolean;
   swRegistered: boolean;
 }
@@ -33,7 +35,9 @@ export function isStandalonePwa(): boolean {
   const standaloneMq =
     typeof window.matchMedia === "function" &&
     (window.matchMedia("(display-mode: standalone)").matches ||
-      window.matchMedia("(display-mode: fullscreen)").matches);
+      window.matchMedia("(display-mode: fullscreen)").matches ||
+      window.matchMedia("(display-mode: window-controls-overlay)").matches ||
+      window.matchMedia("(display-mode: minimal-ui)").matches);
   const iosStandalone =
     typeof navigator !== "undefined" &&
     (navigator as Navigator & { standalone?: boolean }).standalone === true;
@@ -42,9 +46,10 @@ export function isStandalonePwa(): boolean {
 
 function computeSnapshot(): PwaInstallSnapshot {
   const standalone = isStandalonePwa();
+  const isInstalled = standalone || installed;
   const ios = isIosDevice();
   let installMode: PwaInstallMode = "hidden";
-  if (!isDesktopRuntime() && !standalone && !installed) {
+  if (!isDesktopRuntime() && !isInstalled) {
     if (deferredPrompt !== null) {
       installMode = "native";
     } else if (ios) {
@@ -54,6 +59,7 @@ function computeSnapshot(): PwaInstallSnapshot {
   return {
     installMode,
     isStandalone: standalone,
+    isInstalled,
     isIos: ios,
     swRegistered,
   };

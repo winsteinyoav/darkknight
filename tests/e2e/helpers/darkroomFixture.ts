@@ -115,11 +115,48 @@ export function attachPageHealthGuards(page: Page): PageHealthGuard {
 }
 
 /**
+ * Emulates an installed standalone PWA (`display-mode: standalone`) so Playwright tests
+ * can exercise the post-install app workflow without bypassing the production install gate.
+ */
+export async function emulateInstalledPwa(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const orig = window.matchMedia?.bind(window);
+    window.matchMedia = (query: string) => {
+      if (query === "(display-mode: standalone)") {
+        return {
+          matches: true,
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        } as MediaQueryList;
+      }
+      return orig
+        ? orig(query)
+        : ({
+            matches: false,
+            media: query,
+            onchange: null,
+            addListener: () => {},
+            removeListener: () => {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => false,
+          } as MediaQueryList);
+    };
+  });
+}
+
+/**
  * Boot DarkKnight in a fresh Playwright context with a single navigation
  * (avoids redundant double-boot reloads since each Playwright test gets an
  * isolated browser context with empty localStorage and IndexedDB).
  */
 export async function bootFreshDarkroom(page: Page): Promise<void> {
+  await emulateInstalledPwa(page);
   await page.goto("/");
   await expect(page.getByTestId("nav-library")).toBeVisible();
   await page.getByTestId("nav-library").click();

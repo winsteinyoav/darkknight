@@ -47,11 +47,37 @@ describe("v0.64.0 PWA Installability & Service Worker Guards", () => {
 
     expect(evt.defaultPrevented).toBe(true);
     expect(getPwaInstallSnapshot().installMode).toBe("native");
+    expect(getPwaInstallSnapshot().isInstalled).toBe(false);
 
     const outcome = await triggerPwaInstall();
     expect(promptMock).toHaveBeenCalledTimes(1);
     expect(outcome).toBe("accepted");
     expect(getPwaInstallSnapshot().installMode).toBe("hidden");
+    expect(getPwaInstallSnapshot().isInstalled).toBe(true);
+  });
+
+  it("marks isInstalled=true when launched in standalone display mode or on appinstalled event", () => {
+    initPwaInstallListeners();
+    expect(getPwaInstallSnapshot().isInstalled).toBe(false);
+
+    window.dispatchEvent(new Event("appinstalled"));
+    expect(getPwaInstallSnapshot().isInstalled).toBe(true);
+
+    resetPwaInstallStateForTests();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((q: string) => ({
+      matches: q === "(display-mode: standalone)",
+      media: q,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      initPwaInstallListeners();
+      expect(getPwaInstallSnapshot().isStandalone).toBe(true);
+      expect(getPwaInstallSnapshot().isInstalled).toBe(true);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
   });
 
   it("detects iPhone Safari and requests iOS Add-to-Home-Screen guide instead of native prompt", async () => {

@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { emulateInstalledPwa } from "./helpers/darkroomFixture";
 
 test.describe("v0.75.0 Dual-Mode Initial Setup & Gallery Cleanup Flow", () => {
-  test("First-run Role Picker -> Gallery Cleanup Sample Flow -> Trash Queue -> Switch back to Photo Pipeline", async ({
+  test("Uninstalled browser tab is gated strictly on Add to Home Screen until installed", async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -10,18 +11,43 @@ test.describe("v0.75.0 Dual-Mode Initial Setup & Gallery Cleanup Flow", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
 
-    // 1. Step 1 Role Welcome Gate shows both role cards + Install Web App prompt (no cluttered stages yet)
+    // Only the Install Gate is visible — NO role cards, NO sample link, NO way to bypass!
+    await expect(page.getByTestId("pwa-install-gate")).toBeVisible();
+    await expect(page.getByTestId("role-welcome-gate")).toHaveCount(0);
+    await expect(page.getByTestId("mode-card-cleanup")).toHaveCount(0);
+    await expect(page.getByTestId("mode-card-pipeline")).toHaveCount(0);
+    await expect(page.getByTestId("btn-gate-try-sample")).toHaveCount(0);
+
+    // Once the browser fires appinstalled, the app unlocks Step 1 Role Welcome Gate cleanly
+    await page.evaluate(() => window.dispatchEvent(new Event("appinstalled")));
+    await expect(page.getByTestId("pwa-install-gate")).toHaveCount(0);
+    await expect(page.getByTestId("role-welcome-gate")).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("First-run Role Picker -> Gallery Cleanup Sample Flow -> Trash Queue -> Switch back to Photo Pipeline", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(e.message));
+
+    await emulateInstalledPwa(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+
+    // 1. Step 1 Role Welcome Gate shows both role cards (no cluttered stages yet)
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
     await expect(page.getByTestId("role-welcome-gate")).toBeVisible();
-    await expect(page.getByTestId("setup-install-app-card")).toBeVisible();
+    await expect(page.getByTestId("pwa-install-gate")).toHaveCount(0);
     await expect(page.getByTestId("mode-card-pipeline")).toBeVisible();
     await expect(page.getByTestId("mode-card-cleanup")).toBeVisible();
     await expect(page.getByTestId("pipeline-stage-polish")).toHaveCount(0);
 
-    // 2. Select "Clean Up My Photos" -> toned-down setup with ZERO Google Drive + honest notice + Back button
+    // 2. Select "Clean Up My Photos" -> toned-down setup with ZERO Google Drive, ZERO redundant checkbox
     await page.getByTestId("mode-card-cleanup").click();
     await expect(page.getByTestId("cleanup-setup-panel")).toBeVisible();
     await expect(page.getByTestId("pipeline-source-google_drive")).toHaveCount(0);
+    await expect(page.locator('[data-testid="cleanup-setup-panel"] .pipeline-check')).toHaveCount(0);
     await expect(page.getByTestId("pipeline-stage-polish")).toHaveCount(0);
     await expect(page.getByTestId("cleanup-browser-notice")).toBeVisible();
     await expect(page.getByTestId("btn-gate-change-role")).toBeVisible();
@@ -104,6 +130,7 @@ test.describe("v0.75.0 Dual-Mode Initial Setup & Gallery Cleanup Flow", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
+    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 

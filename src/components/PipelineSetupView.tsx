@@ -12,11 +12,10 @@ import type {
 import { BrandLogo } from "./BrandLogo";
 import {
   CleanupSetupBody,
+  PwaInstallGate,
   RoleModeSwitcher,
   RoleWelcomeGate,
-  SetupInstallAppCard,
 } from "./CleanupSetupPanel";
-import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
 import { clearCleanupTrashQueue, unstageFromCleanupTrash } from "../services/cleanupTrashStore";
 import { useCatalog, useMediaCache, useUi } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
@@ -92,14 +91,13 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const { authStatus, cloudSettings, openPublishModal } = useCloudPublish();
   const { config, isSandbox } = usePipelineConfig(isDesktop);
   const webAuth = useGoogleWebAuth();
-  const { installMode, isStandalone, isIos } = usePwaInstall();
+  const { installMode, isInstalled, isIos } = usePwaInstall();
 
   const persistedMode = getWorkflowMode(config);
   const [draftMode, setDraftMode] = useState<AppWorkflowMode>(() => persistedMode);
   const [gateStep, setGateStep] = useState<"role" | "configure">(() =>
     isGate ? "role" : "configure"
   );
-  const [iosInstallOpen, setIosInstallOpen] = useState(false);
   const [rejectedSourceAction, setRejectedSourceAction] = useState<RejectedSourceAction>(() =>
     getRejectedSourceAction(config)
   );
@@ -231,7 +229,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const handleInstallWebApp = useCallback(() => {
     void triggerPwaInstall().then((outcome) => {
       if (outcome === "show-ios-guide") {
-        setIosInstallOpen(true);
+        window.dispatchEvent(new Event("dk-open-ios-install-guide"));
       }
     });
   }, []);
@@ -627,26 +625,27 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
 
   const localCleanupPath =
     draftSources.find((s) => s.kind === "local_folder")?.localPath ?? null;
+  const requiresPwaInstall = isGate && !isDesktop && !isInstalled;
 
   return (
-    <>
-      <section
-        className={`pipeline-view ${isGate ? "is-gate" : "is-live"}`}
-        data-testid={isGate ? "pipeline-setup-gate" : "pipeline-view"}
-      >
-        <div className="pipeline-container">
-          {isGate && gateStep === "role" ? (
-            <RoleWelcomeGate
-              isDesktop={isDesktop}
-              isStandalone={isStandalone}
-              installMode={installMode}
-              isIos={isIos}
-              gateBusy={gateBusy}
-              onChooseRole={handleChooseGateRole}
-              onInstallApp={handleInstallWebApp}
-              onTrySample={() => void handlePreviewSample()}
-            />
-          ) : (
+    <section
+      className={`pipeline-view ${isGate ? "is-gate" : "is-live"}`}
+      data-testid={isGate ? "pipeline-setup-gate" : "pipeline-view"}
+    >
+      <div className="pipeline-container">
+        {requiresPwaInstall ? (
+          <PwaInstallGate
+            installMode={installMode}
+            isIos={isIos}
+            onInstallApp={handleInstallWebApp}
+          />
+        ) : isGate && gateStep === "role" ? (
+          <RoleWelcomeGate
+            gateBusy={gateBusy}
+            onChooseRole={handleChooseGateRole}
+            onTrySample={() => void handlePreviewSample()}
+          />
+        ) : (
             <>
               {isGate && (
                 <div className="gate-step-backbar">
@@ -739,10 +738,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
 
                   <CleanupSetupBody
                     isDesktop={isDesktop}
-                    isGate={isGate}
-                    isStandalone={isStandalone}
-                    installMode={installMode}
-                    isIos={isIos}
                     localFolderPath={localCleanupPath}
                     burstSensitivity={burstSensitivity}
                     onPickLocalFolder={() => void handlePickDesktopFolder("source_local")}
@@ -750,7 +745,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                       setBurstSensitivity(sens);
                       flashSaved();
                     }}
-                    onInstallApp={handleInstallWebApp}
                   />
                 </>
               ) : (
@@ -775,14 +769,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                     onExitSandbox={() => exitSampleSandbox()}
                     onSyncNow={() => void handleSyncNow()}
                   />
-
-                  {isGate && !isDesktop && !isStandalone && activeStage === "sources" && (
-                    <SetupInstallAppCard
-                      installMode={installMode}
-                      isIos={isIos}
-                      onInstallApp={handleInstallWebApp}
-                    />
-                  )}
 
                   {activeStage === "sources" && (
                     <PipelineSourcesStage
@@ -1010,8 +996,5 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
           )}
         </div>
       </section>
-
-      <PwaInstallGuideModal open={iosInstallOpen} onClose={() => setIosInstallOpen(false)} />
-    </>
   );
 };

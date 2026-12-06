@@ -2,12 +2,12 @@ import React from "react";
 import {
   AlertTriangle,
   ArrowRight,
-  BookmarkPlus,
   Camera,
-  Check,
   Download,
   FolderOpen,
   HardDrive,
+  PlusSquare,
+  Share,
   Smartphone,
   Sparkles,
   Trash2,
@@ -20,79 +20,117 @@ import {
 } from "../services/triageAutoEnhance";
 import { BrandLogo } from "./BrandLogo";
 
-export interface SetupInstallAppCardProps {
+export interface PwaInstallGateProps {
   installMode: PwaInstallMode;
   isIos: boolean;
   onInstallApp: () => void;
 }
 
 /**
- * Prompts browser users during initial setup to install DarkKnight as a local
- * web app / Home Screen shortcut for standalone full-screen speed, offline caching,
- * and persistent storage (while remaining transparent about browser sandbox rules).
+ * Mandatory first-screen Install Gate shown when running in an uninstalled browser tab.
+ * Blocks all progress until DarkKnight is installed as a Home Screen / local web app
+ * so the user gets the full standalone experience.
  */
-export const SetupInstallAppCard: React.FC<SetupInstallAppCardProps> = ({
+export const PwaInstallGate: React.FC<PwaInstallGateProps> = ({
   installMode,
   isIos,
   onInstallApp,
-}) => {
-  const canPrompt = installMode === "native" || installMode === "ios";
-  return (
-    <div className="setup-install-card" data-testid="setup-install-app-card">
-      <div className="setup-install-icon">
-        {isIos ? <BookmarkPlus size={17} /> : <Download size={17} />}
-      </div>
-      <div className="setup-install-copy">
-        <strong>
-          {installMode === "ios"
-            ? "Add DarkKnight to your Home Screen"
-            : "Install DarkKnight as a Local Web App"}
-        </strong>
-        <span>
-          {installMode === "native"
-            ? "Install for full-screen launch, offline speed, and persistent storage. Direct Recycle Bin deletion is available in DarkKnight Desktop."
-            : installMode === "ios"
-              ? "Add as a Home Screen app for full-screen swipe culling and offline caching. (iOS Safari still keeps Camera Roll delete in the Photos app via your Trash checklist.)"
-              : "Install or bookmark from your browser address bar for instant app-like launch and persistent local storage."}
-        </span>
-      </div>
-      {canPrompt && (
+}) => (
+  <div className="pwa-install-gate" data-testid="pwa-install-gate">
+    <div className="role-welcome-head">
+      <BrandLogo size={52} framed className="role-welcome-logo" />
+      <h1>Add DarkKnight to your Home Screen</h1>
+      <p>
+        Install DarkKnight as a local web app to continue and unlock the full-screen
+        standalone experience, offline speed, and persistent storage.
+      </p>
+    </div>
+
+    {installMode === "native" ? (
+      <div className="pwa-install-card">
         <button
           type="button"
-          className="dk-btn dk-btn-secondary setup-install-btn"
-          data-testid="btn-setup-install-app"
+          className="dk-btn dk-btn-primary pwa-install-cta"
+          data-testid="btn-install-gate-primary"
           onClick={onInstallApp}
         >
-          {installMode === "ios" ? "How to Add" : "Install App"}
+          <Download size={16} />
+          <span>Install DarkKnight App</span>
         </button>
-      )}
-    </div>
-  );
-};
+        <p className="pwa-install-hint">
+          Installs directly to your device with zero app store download. Once installed, DarkKnight
+          will open automatically.
+        </p>
+      </div>
+    ) : isIos ? (
+      <ol className="pwa-install-steps" data-testid="pwa-install-ios-steps">
+        <li className="pwa-install-step">
+          <span className="pwa-install-step-num">1</span>
+          <div className="pwa-install-step-copy">
+            <strong>
+              Tap Share <Share size={13} className="pwa-inline-icon" /> in Safari
+            </strong>
+            <span>Tap the Share icon at the bottom (or top) bar of Safari.</span>
+          </div>
+        </li>
+        <li className="pwa-install-step">
+          <span className="pwa-install-step-num">2</span>
+          <div className="pwa-install-step-copy">
+            <strong>
+              Choose &ldquo;Add to Home Screen&rdquo;{" "}
+              <PlusSquare size={13} className="pwa-inline-icon" />
+            </strong>
+            <span>Scroll down the Share sheet and tap Add to Home Screen, then tap Add.</span>
+          </div>
+        </li>
+        <li className="pwa-install-step">
+          <span className="pwa-install-step-num">3</span>
+          <div className="pwa-install-step-copy">
+            <strong>Open DarkKnight from your Home Screen</strong>
+            <span>Launch the DarkKnight icon on your Home Screen to start.</span>
+          </div>
+        </li>
+      </ol>
+    ) : (
+      <ol className="pwa-install-steps" data-testid="pwa-install-browser-steps">
+        <li className="pwa-install-step">
+          <span className="pwa-install-step-num">1</span>
+          <div className="pwa-install-step-copy">
+            <strong>
+              Install DarkKnight from your browser{" "}
+              <Download size={13} className="pwa-inline-icon" />
+            </strong>
+            <span>
+              Click the Install icon in your browser&apos;s address bar, or open the browser menu
+              and choose <strong>Install DarkKnight</strong> / <strong>Add to Home Screen</strong>.
+            </span>
+          </div>
+        </li>
+        <li className="pwa-install-step">
+          <span className="pwa-install-step-num">2</span>
+          <div className="pwa-install-step-copy">
+            <strong>Open the installed DarkKnight app</strong>
+            <span>Launch DarkKnight from your Home Screen or Apps launcher to continue.</span>
+          </div>
+        </li>
+      </ol>
+    )}
+  </div>
+);
 
 export interface RoleWelcomeGateProps {
-  isDesktop: boolean;
-  isStandalone: boolean;
-  installMode: PwaInstallMode;
-  isIos: boolean;
   gateBusy: boolean;
   onChooseRole: (mode: AppWorkflowMode) => void;
-  onInstallApp: () => void;
   onTrySample: () => void;
 }
 
 /**
- * Step 1 of first-run onboarding: quick, distraction-free role picker
- * ("Clean Up My Photos" vs. "Photographer Workflow") + optional local web app install card.
+ * Step 1 of first-run onboarding (after app installation): quick, distraction-free role picker
+ * ("Clean Up My Photos" vs. "Photographer Workflow").
  */
 export const RoleWelcomeGate: React.FC<RoleWelcomeGateProps> = ({
-  isDesktop,
-  isStandalone,
-  installMode,
-  isIos,
   gateBusy,
   onChooseRole,
-  onInstallApp,
   onTrySample,
 }) => (
   <div className="role-welcome-gate" data-testid="role-welcome-gate">
@@ -139,14 +177,6 @@ export const RoleWelcomeGate: React.FC<RoleWelcomeGateProps> = ({
         </span>
       </button>
     </div>
-
-    {!isDesktop && !isStandalone && (
-      <SetupInstallAppCard
-        installMode={installMode}
-        isIos={isIos}
-        onInstallApp={onInstallApp}
-      />
-    )}
 
     <div className="role-welcome-footer">
       <button
@@ -220,32 +250,22 @@ export const RoleModeSwitcher: React.FC<RoleModeSwitcherProps> = ({
 
 export interface CleanupSetupBodyProps {
   isDesktop: boolean;
-  isGate?: boolean;
-  isStandalone: boolean;
-  installMode: PwaInstallMode;
-  isIos: boolean;
   localFolderPath: string | null;
   burstSensitivity: BurstSensitivity;
   onPickLocalFolder: () => void;
   onChangeBurstSensitivity: (s: BurstSensitivity) => void;
-  onInstallApp: () => void;
 }
 
 /**
- * Toned-down Photo Deleter setup: strictly local/device gallery (no Google Drive clutter),
- * optional local web app install prompt, and similar-shot grouping preference.
+ * Toned-down Photo Deleter setup: strictly local/device gallery (no Google Drive,
+ * no redundant checkbox on the single gallery source) and similar-shot grouping preference.
  */
 export const CleanupSetupBody: React.FC<CleanupSetupBodyProps> = ({
   isDesktop,
-  isGate = false,
-  isStandalone,
-  installMode,
-  isIos,
   localFolderPath,
   burstSensitivity,
   onPickLocalFolder,
   onChangeBurstSensitivity,
-  onInstallApp,
 }) => (
   <div className="pipeline-stage-panel" data-testid="cleanup-setup-panel">
     <div className="pipeline-panel-head">
@@ -276,9 +296,6 @@ export const CleanupSetupBody: React.FC<CleanupSetupBodyProps> = ({
             : "Load photos from your gallery to swipe through duplicates, blurry shots & clutter fast."}
         </span>
       </div>
-      <span className="pipeline-check is-multi is-on" aria-hidden="true">
-        <Check size={12} />
-      </span>
     </div>
 
     {isDesktop && (
@@ -317,14 +334,6 @@ export const CleanupSetupBody: React.FC<CleanupSetupBodyProps> = ({
           checklist — or use <strong>DarkKnight Desktop</strong> for direct Recycle Bin deletion.
         </span>
       </div>
-    )}
-
-    {isGate && !isDesktop && !isStandalone && (
-      <SetupInstallAppCard
-        installMode={installMode}
-        isIos={isIos}
-        onInstallApp={onInstallApp}
-      />
     )}
 
     <div className="pipeline-subpanel">

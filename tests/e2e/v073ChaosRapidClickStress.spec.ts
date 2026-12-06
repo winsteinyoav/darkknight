@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import zlib from "zlib";
+import { emulateInstalledPwa } from "./helpers/darkroomFixture";
 
 function buildPng(
   width: number,
@@ -66,6 +67,7 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
+    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
     await expect(page.getByTestId("pipeline-setup-gate")).toBeVisible();
@@ -107,6 +109,7 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
+    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto("/");
     await page.getByTestId("mode-card-pipeline").click();
@@ -201,6 +204,7 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
+    await emulateInstalledPwa(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
     await page.getByTestId("mode-card-pipeline").click();
