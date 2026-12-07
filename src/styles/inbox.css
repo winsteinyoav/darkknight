@@ -348,7 +348,8 @@
 
 .inbox-before-pill {
   position: absolute;
-  bottom: 12px;
+  top: 46px;
+  bottom: auto;
   left: 50%;
   transform: translateX(-50%);
   z-index: 12;
@@ -378,6 +379,23 @@
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+  pointer-events: none;
+  transition: opacity 140ms ease, bottom 140ms ease;
+}
+
+.inbox-hud-pills.is-hidden-for-look,
+.is-clean-stage .inbox-hud-pills.is-hidden-for-look {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.deck-hud-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
   pointer-events: none;
 }
 
@@ -478,6 +496,7 @@
 }
 
 .inbox-dock-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -492,6 +511,18 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.dock-applied-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #60a5fa;
+  box-shadow: 0 0 6px rgba(96, 165, 250, 0.75);
+  pointer-events: none;
 }
 
 .inbox-dock-btn:disabled { opacity: 0.45; }
@@ -555,6 +586,38 @@
   color: #a6cbff;
   font-size: 10px;
   font-weight: 700;
+}
+
+/* Desktop breathing padding so floating HUD & bottom quality pills sit cleanly in obsidian margin */
+@media (min-width: 769px) {
+  .inbox-stage-viewport {
+    padding: 44px 18px 38px;
+  }
+
+  .is-clean-stage .inbox-hud-pills.is-zoomed {
+    max-width: calc(100% - 300px);
+  }
+}
+
+/* Mobile & coarse touch controls: prevent zoomed HUD collisions & ensure comfortable touch spacing */
+@media (pointer: coarse), (max-width: 768px) {
+  .inbox-look-popover .inbox-look-popover-row,
+  .inbox-look-popover .inbox-look-popover-footer {
+    gap: 8px;
+  }
+
+  .inbox-zoom-controls .inbox-zoom-pill {
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+@media (max-width: 768px) {
+  .is-clean-stage .inbox-hud-pills.is-zoomed {
+    bottom: 48px;
+    max-width: calc(100% - 20px);
+  }
 }
 
 /* --- Mobile Compact Triage Ergonomics (<= 768px & Coarse Landscape) --- */

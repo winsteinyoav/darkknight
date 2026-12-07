@@ -229,6 +229,7 @@ export interface InboxStageCanvasProps {
   nextDiscardPhoto?: PhotoRecord | null;
   comparePartnerPhoto: PhotoRecord | null;
   compareMode: boolean;
+  lookOpen?: boolean;
   showBeforeExternal: boolean;
   highlightBlinkies?: boolean;
   activeAssessment: DuplicatePhotoAssessment | null;
@@ -250,6 +251,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   nextDiscardPhoto = null,
   comparePartnerPhoto,
   compareMode,
+  lookOpen = false,
   showBeforeExternal,
   highlightBlinkies = false,
   activeAssessment,
@@ -342,9 +344,10 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
 
   const computeFittedBoxForViewport = (vp: ViewportBox | null): ViewportBox | null => {
     if (showTwoUp || !vp) return null;
-    const pad = isMobile ? 12 : 24;
-    const availW = Math.max(40, vp.width - pad);
-    const availH = Math.max(40, vp.height - pad);
+    const padX = isMobile ? 12 : 36;
+    const padY = isMobile ? 12 : 82;
+    const availW = Math.max(40, vp.width - padX);
+    const availH = Math.max(40, vp.height - padY);
     const pw = Math.max(1, activePhoto.width || activePreview?.width || 3);
     const ph = Math.max(1, activePhoto.height || activePreview?.height || 2);
     const rotSwapped =
@@ -659,7 +662,11 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
         const hasFlagPill = activePhoto.flag === "pick" || activePhoto.flag === "reject";
         if (!hasFlagPill && visibleTags.length === 0) return null;
         return (
-          <div className="inbox-hud-pills" data-testid="inbox-hud-pills">
+          <div
+            className={`inbox-hud-pills${lookOpen ? " is-hidden-for-look" : ""}${zoom !== "fit" ? " is-zoomed" : ""}`}
+            data-testid="inbox-hud-pills"
+            aria-hidden={lookOpen || undefined}
+          >
             {activePhoto.flag === "pick" && (
               <span className="inbox-hud-pill is-kept">Kept</span>
             )}

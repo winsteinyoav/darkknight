@@ -183,7 +183,7 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
         </button>
         <button
           type="button"
-          className="inbox-level-btn"
+          className="inbox-level-btn is-done"
           onClick={onClose}
           aria-label="Close Look menu"
         >
@@ -257,7 +257,7 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
 
     <button
       type="button"
-      className={`inbox-dock-btn ${lookOpen || isAutoEnhanced ? "is-active" : ""}`}
+      className={`inbox-dock-btn ${lookOpen ? "is-active" : ""}`}
       data-testid="btn-inbox-look-toggle"
       disabled={busy}
       aria-expanded={lookOpen}
@@ -266,6 +266,9 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
     >
       <Sparkles size={16} />
       <span>Look</span>
+      {isAutoEnhanced && !lookOpen && (
+        <span className="dock-applied-dot" aria-hidden="true" />
+      )}
     </button>
 
     <button

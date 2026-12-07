@@ -1,10 +1,10 @@
 import React from "react";
 import {
-  AlertTriangle, CircleDot, Columns2, Crop, Download, Eraser, Eye,
-  PanelLeft, Pipette, Printer, RotateCcw, Sparkles, SplitSquareHorizontal,
+  AlertTriangle, CircleDot, Columns2, Crop, Eraser, Eye,
+  PanelLeft, Pipette, Printer, Sparkles, SplitSquareHorizontal,
   SplitSquareVertical, ZoomIn, ZoomOut,
 } from "lucide-react";
-import { ZoomLevel, hasCropEdits, hasEdits } from "../types/darkknight";
+import { ZoomLevel, hasCropEdits } from "../types/darkknight";
 import { useDevelop, useUi, useViewport } from "../store/useDarkKnightStore";
 
 export interface DevelopToolbarProps {
@@ -22,8 +22,8 @@ const toolBtnClass = (active: boolean, modified = false) =>
 
 export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
   ({ rendererMode }) => {
-    const { selectedPhoto, previewEdits, resetAllEdits } = useDevelop();
-    const { openExportModal, openEnhanceModal } = useUi();
+    const { selectedPhoto, previewEdits } = useDevelop();
+    const { openEnhanceModal } = useUi();
     const vp = useViewport();
 
     const effectiveEdits = previewEdits ?? selectedPhoto?.edits;
@@ -45,7 +45,6 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
     const zoomAttr =
       vp.zoomLevel === "fit" ? "fit" : String(Math.round(vp.zoomLevel * 100));
 
-    const edited = selectedPhoto ? hasEdits(selectedPhoto.edits) : false;
     const cropActive = selectedPhoto ? hasCropEdits(selectedPhoto.edits) : false;
     const hasMasks = maskList.length > 0;
     const hasSpots = spotList.length > 0;
@@ -95,7 +94,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         ariaPressed: vp.wbPickerMode,
         ariaLabel: "White Balance Eyedropper (W)",
         title: "White Balance Eyedropper (W)",
-        icon: <Pipette size={13} />,
+        icon: <Pipette size={15} />,
         label: "WB (W)",
       },
       {
@@ -106,7 +105,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         onClick: vp.toggleCropMode,
         ariaLabel: "Crop & Straighten Overlay (R)",
         title: "Crop & Straighten Overlay (R)",
-        icon: <Crop size={13} />,
+        icon: <Crop size={15} />,
         label: "Crop (R)",
       },
       {
@@ -119,7 +118,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
           ? `Retouch — Remove / Heal / Clone / Red-Eye (${spotList.length} spots)`
           : "Retouch — Remove / Heal / Clone / Red-Eye (Q)",
         title: "Retouch — Remove / Heal / Clone / Red-Eye (Q)",
-        icon: <Eraser size={13} />,
+        icon: <Eraser size={15} />,
         label: hasSpots ? `Retouch (${spotList.length})` : "Retouch (Q)",
       },
       {
@@ -132,7 +131,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
           ? `Toggle Masking Mode (${maskList.length} masks)`
           : "Toggle Masking Mode (M)",
         title: "Toggle Masking Mode (M) • Shift+M adds Radial Gradient",
-        icon: <CircleDot size={13} />,
+        icon: <CircleDot size={15} />,
         label: hasMasks ? `Masks (${maskList.length})` : "Masks (M)",
       },
       {
@@ -144,7 +143,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         ariaPressed: effectiveMaskOverlay,
         ariaLabel: "Toggle Ruby-Red Mask Overlay (O)",
         title: "Toggle Ruby-Red Mask Overlay (O)",
-        icon: <Eye size={13} />,
+        icon: <Eye size={15} />,
         label: "Overlay (O)",
       },
       {
@@ -155,7 +154,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         onClick: vp.toggleShowBefore,
         ariaLabel: "Toggle Before / After (\\)",
         title: "Toggle Before / After (\\)",
-        icon: <Columns2 size={13} />,
+        icon: <Columns2 size={15} />,
         label: "Before / After (\\)",
       },
       {
@@ -166,7 +165,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         onClick: vp.toggleSplitView,
         ariaLabel: "Toggle Split-Screen Before / After (Y)",
         title: "Toggle Split-Screen Before / After (Y)",
-        icon: <SplitSquareHorizontal size={13} />,
+        icon: <SplitSquareHorizontal size={15} />,
         label: "Split (Y)",
       },
       ...(isSplit
@@ -191,9 +190,9 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
                   : "Split: Horizontal (Top/Bottom) — Click for Vertical (Left/Right)",
               icon:
                 vp.splitOrientation === "vertical" ? (
-                  <SplitSquareHorizontal size={13} />
+                  <SplitSquareHorizontal size={15} />
                 ) : (
-                  <SplitSquareVertical size={13} />
+                  <SplitSquareVertical size={15} />
                 ),
               label: vp.splitOrientation === "vertical" ? "L/R" : "T/B",
             },
@@ -209,7 +208,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         ariaLabel: "Toggle Highlight & Shadow Clipping Warning (J)",
         title:
           "Toggle Highlight & Shadow Clipping Warning (J) • Hold Alt + drag Tone sliders for threshold mask",
-        icon: <AlertTriangle size={13} />,
+        icon: <AlertTriangle size={15} />,
         label: "Clipping (J)",
       },
       {
@@ -222,7 +221,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         ariaPressed: vp.softProofMode,
         ariaLabel: "Toggle Soft-Proofing Print-CMYK Gamut Warning (Shift+S)",
         title: "Toggle Soft-Proofing Print-CMYK Gamut Warning (Shift+S)",
-        icon: <Printer size={13} />,
+        icon: <Printer size={15} />,
         label: "Proof (Shift+S)",
       },
       {
@@ -234,7 +233,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
         ariaPressed: showReferenceSplit,
         ariaLabel: "Toggle Side-by-Side Reference View (Shift+R)",
         title: "Toggle Side-by-Side Reference View (Shift+R)",
-        icon: <PanelLeft size={13} />,
+        icon: <PanelLeft size={15} />,
         label: "Ref (Shift+R)",
       },
     ];
@@ -251,7 +250,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
           onClick: openEnhanceModal,
           ariaLabel: "Enhance & Super Resolution 2× / 4× (Ctrl/Cmd+Shift+I)",
           title: "Enhance & Super Resolution 2× / 4× (Ctrl/Cmd+Shift+I)",
-          icon: <Sparkles size={13} />,
+          icon: <Sparkles size={15} />,
           label: "Enhance",
         })}
 
@@ -264,7 +263,7 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
             onClick: vp.toggleZoomFit100,
             ariaLabel: isZoomed ? "Zoom to Fit (Z)" : "Zoom to 100% (Z)",
             title: "Toggle Zoom Fit / 100% (Z)",
-            icon: isZoomed ? <ZoomOut size={13} /> : <ZoomIn size={13} />,
+            icon: isZoomed ? <ZoomOut size={15} /> : <ZoomIn size={15} />,
             label: isZoomed ? "Fit" : "1:1",
           })}
 
@@ -297,27 +296,6 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
               )}
           </select>
         </div>
-
-        {renderTool({
-          key: "reset",
-          className: "dk-btn dk-btn-sm dk-btn-ghost",
-          disabled: !selectedPhoto || !edited,
-          onClick: () => void resetAllEdits(),
-          ariaLabel: "Reset all adjustments",
-          title: "Reset all adjustments",
-          icon: <RotateCcw size={13} />,
-          label: "Reset",
-        })}
-        {renderTool({
-          key: "export",
-          className: "dk-btn dk-btn-sm dk-btn-ghost",
-          disabled: !selectedPhoto,
-          onClick: openExportModal,
-          ariaLabel: "Export edited photo (Ctrl/Cmd+Shift+E)",
-          title: "Export edited photo (Ctrl/Cmd+Shift+E)",
-          icon: <Download size={13} />,
-          label: "Export...",
-        })}
 
         <div className="toolbar-spacer" />
 

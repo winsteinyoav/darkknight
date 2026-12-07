@@ -14,6 +14,7 @@ import { useCloudflareProxyUrl } from "../services/cloudflareBridge";
 import { useGoogleWebAuth } from "../services/googleWebAuth";
 import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
 import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
+import { useCleanupTrashIds } from "../services/cleanupTrashStore";
 import {
   evaluatePipelineHealth,
   hasAutoSyncPipelineSource,
@@ -72,6 +73,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
     ]
   );
   const outbox = useOutbox();
+  const stagedTrashIds = useCleanupTrashIds();
   const { installMode } = usePwaInstall();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -89,14 +91,24 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
       if (p.flag === "pick" && !outbox.byPhotoId.has(p.id)) unenqueued += 1;
     }
     let livePending = 0;
+    const pendingOutboxIds = new Set<string>();
     for (const it of outbox.items) {
-      if (it.status !== "delivered" && liveIds.has(it.photoId)) livePending += 1;
+      if (it.status !== "delivered" && liveIds.has(it.photoId)) {
+        livePending += 1;
+        pendingOutboxIds.add(it.photoId);
+      }
+    }
+    let stagedTrash = 0;
+    for (const p of allPhotos) {
+      if (p.flag === "reject" && stagedTrashIds.has(p.id) && !pendingOutboxIds.has(p.id)) {
+        stagedTrash += 1;
+      }
     }
     return {
       pendingReviewCount: pending,
-      outboxCount: livePending + unenqueued,
+      outboxCount: livePending + unenqueued + stagedTrash,
     };
-  }, [allPhotos, outbox.items, outbox.byPhotoId]);
+  }, [allPhotos, outbox.items, outbox.byPhotoId, stagedTrashIds]);
 
   const canInstallApp = !isDesktop && installMode !== "hidden";
   const hasAutoSyncSource = isReady && hasAutoSyncPipelineSource(config.sources, isDesktop);

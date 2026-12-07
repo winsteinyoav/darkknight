@@ -621,35 +621,39 @@ export const InboxView: React.FC = () => {
             <AutoPolishIndicator />
           </span>
         )}
-        {stagedTrashCount > 0 && !lastUndo && (
-          <button
-            type="button"
-            className="deck-trash-pill tabular-nums"
-            data-testid="cleanup-trash-pill"
-            onClick={() => {
-              setPendingOutboxTab("skipped");
-              setActiveModule("library");
-            }}
-            title="Review staged source deletions & free space"
-          >
-            <Trash2 size={12} />
-            <span>
-              {stagedTrashSizeLabel} · {stagedTrashCount}
-            </span>
-          </button>
-        )}
-        {lastUndo && (
-          <button
-            type="button"
-            className="deck-undo-pill"
-            data-testid="btn-inbox-undo"
-            onClick={() => void handleUndoLast()}
-          >
-            <span className="deck-undo-label">{lastUndo.label}</span>
-            <span className="deck-undo-cta">
-              <Undo2 size={12} /> Undo
-            </span>
-          </button>
+        {(stagedTrashCount > 0 || lastUndo) && (
+          <div className="deck-hud-right">
+            {stagedTrashCount > 0 && (
+              <button
+                type="button"
+                className="deck-trash-pill tabular-nums"
+                data-testid="cleanup-trash-pill"
+                onClick={() => {
+                  setPendingOutboxTab("skipped");
+                  setActiveModule("library");
+                }}
+                title="Review staged source deletions & free space"
+              >
+                <Trash2 size={12} />
+                <span>
+                  {stagedTrashSizeLabel} · {stagedTrashCount}
+                </span>
+              </button>
+            )}
+            {lastUndo && (
+              <button
+                type="button"
+                className="deck-undo-pill"
+                data-testid="btn-inbox-undo"
+                onClick={() => void handleUndoLast()}
+              >
+                <span className="deck-undo-label">{lastUndo.label}</span>
+                <span className="deck-undo-cta">
+                  <Undo2 size={12} /> Undo
+                </span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -662,6 +666,7 @@ export const InboxView: React.FC = () => {
               nextDiscardPhoto={nextDiscardPhoto}
               comparePartnerPhoto={comparePartnerPhoto}
               compareMode={compareMode}
+              lookOpen={lookOpen}
               showBeforeExternal={showBeforeKey}
               highlightBlinkies={highlightBlinkies}
               activeAssessment={activeQualityAssessment}

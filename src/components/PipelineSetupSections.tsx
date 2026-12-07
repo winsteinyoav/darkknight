@@ -322,7 +322,7 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
 
       {!isDesktop && enabledKinds.has("google_photos") && !hasValidWebProxy && (
         <p className="pipeline-inline-warn">
-          Upload Proxy URL is required (in Destination) to import from Google Photos on web.
+          Upload Proxy URL is required (in Output) to import from Google Photos on web.
         </p>
       )}
 
@@ -404,7 +404,7 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
       <div className="pipeline-subhead">
         <span>Burst &amp; Duplicate Grouping</span>
       </div>
-      <div className="pipeline-look-segmented" role="radiogroup" aria-label="Burst and Duplicate Grouping">
+      <div className="pipeline-look-segmented is-three-col" role="radiogroup" aria-label="Burst and Duplicate Grouping">
         {BURST_SENSITIVITY_OPTIONS.map((opt) => (
           <button
             key={opt.key}
@@ -560,7 +560,7 @@ export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
   return (
     <div className="pipeline-stage-panel" data-testid="pipeline-panel-destination">
       <div className="pipeline-panel-head">
-        <h2>Approved Destination</h2>
+        <h2>Output</h2>
         <p>Where shots flow the moment you swipe right to approve.</p>
       </div>
 

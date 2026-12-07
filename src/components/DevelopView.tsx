@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import {
   computeFullResUploadMaxDim,
@@ -494,7 +495,7 @@ const DevelopStageInner: React.FC = () => {
       const target = e.target as HTMLElement;
       if (
         target.closest(
-          ".split-divider, .crop-overlay, .mask-canvas-overlay, .spot-canvas-overlay, .mobile-stage-nav-btn, button"
+          ".split-divider, .crop-overlay, .mask-canvas-overlay, .spot-canvas-overlay, .mobile-stage-nav-btn, .develop-stage-nav-btn, button"
         )
       ) {
         return;
@@ -534,6 +535,12 @@ const DevelopStageInner: React.FC = () => {
     setRetryCounter((c) => c + 1);
     void ensurePreview(selectedPhoto.id);
   }, [cache, ensurePreview, selectedPhoto]);
+
+  const currentPhotoIndex = selectedPhoto
+    ? photos.findIndex((p) => p.id === selectedPhoto.id)
+    : -1;
+  const hasPrevPhoto = currentPhotoIndex > 0;
+  const hasNextPhoto = currentPhotoIndex >= 0 && currentPhotoIndex < photos.length - 1;
 
   const { dims, frameStyle, viewportCursorClass } = computeDevelopFrameLayout({
     hasSelectedPhoto: Boolean(selectedPhoto), effectiveEdits, sourceDims, dpr,
@@ -582,6 +589,40 @@ const DevelopStageInner: React.FC = () => {
               onPrev={() => selectRelativePhoto(-1)}
               onNext={() => selectRelativePhoto(1)}
             />
+            {!isMobile && photos.length > 1 && !vp.cropMode && (
+              <>
+                <button
+                  type="button"
+                  className="develop-stage-nav-btn is-prev"
+                  data-testid="btn-develop-prev"
+                  disabled={!hasPrevPhoto}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectRelativePhoto(-1);
+                  }}
+                  aria-label="Previous Photo"
+                  title="Previous Photo (←)"
+                >
+                  <ChevronLeft size={20} />
+                </button>
+                <button
+                  type="button"
+                  className="develop-stage-nav-btn is-next"
+                  data-testid="btn-develop-next"
+                  disabled={!hasNextPhoto}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectRelativePhoto(1);
+                  }}
+                  aria-label="Next Photo"
+                  title="Next Photo (→)"
+                >
+                  <ChevronRight size={20} />
+                </button>
+              </>
+            )}
             <div className={`develop-canvas-frame ${isZoomed ? "is-zoomed" : ""}`} style={frameStyle}>
               <canvas
                 ref={canvasRef}

@@ -85,6 +85,18 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const { installMode } = usePwaInstall();
 
   const [activeStage, setActiveStage] = useState<PipelineStageId>("sources");
+  const [visitedStages, setVisitedStages] = useState<ReadonlySet<PipelineStageId>>(
+    () => new Set<PipelineStageId>(["sources"])
+  );
+  const selectStage = useCallback((stage: PipelineStageId) => {
+    setActiveStage(stage);
+    setVisitedStages((prev) => {
+      if (prev.has(stage)) return prev;
+      const next = new Set(prev);
+      next.add(stage);
+      return next;
+    });
+  }, []);
   const [draftSources, setDraftSources] = useState<PipelineSourceConfig[]>(() =>
     config.sources.length > 0
       ? config.sources
@@ -409,7 +421,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     if (locksRef.current.sync || isSyncInFlight()) return;
     if (!persistWebCredentialsIfNeeded()) return;
     if (enabledSources.length === 0) {
-      setActiveStage("sources");
+      selectStage("sources");
       showToast("Select at least one source", "Enable a photo source before syncing.", "error");
       return;
     }
@@ -499,6 +511,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
           isGate={isGate}
           isSandbox={isSandbox}
           activeStage={activeStage}
+          visitedStages={visitedStages}
           sourcesSummary={sourcesSummary}
           polishSummary={polishSummary}
           destSummary={destSummary}
@@ -508,7 +521,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
           justSaved={justSaved}
                     syncing={syncing}
                     syncStatus={syncStatus}
-                    onSelectStage={setActiveStage}
+                    onSelectStage={selectStage}
                     onExitSandbox={() => exitSampleSandbox()}
                     onSyncNow={() => void handleSyncNow()}
                   />
@@ -666,9 +679,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                     {activeStage !== "sources" && (
                       <button
                         type="button"
-                        className="dk-btn dk-btn-secondary"
+                        className="dk-btn dk-btn-secondary pipeline-back-cta"
                         onClick={() =>
-                          setActiveStage(activeStage === "destination" ? "polish" : "sources")
+                          selectStage(activeStage === "destination" ? "polish" : "sources")
                         }
                       >
                         ← Back
@@ -680,7 +693,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                         className="dk-btn dk-btn-primary pipeline-hero-cta"
                         data-testid="btn-gate-next-polish"
                         disabled={enabledSources.length === 0}
-                        onClick={() => setActiveStage("polish")}
+                        onClick={() => selectStage("polish")}
                       >
                         <span>Next: Auto-Polish</span>
                         <ArrowRight size={15} />
@@ -690,7 +703,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                         type="button"
                         className="dk-btn dk-btn-primary pipeline-hero-cta"
                         data-testid="btn-gate-next-dest"
-                        onClick={() => setActiveStage("destination")}
+                        onClick={() => selectStage("destination")}
                       >
                         <span>Next: Output</span>
                         <ArrowRight size={15} />

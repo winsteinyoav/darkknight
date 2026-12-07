@@ -14,25 +14,32 @@ export const Toast: React.FC = () => {
         : Info;
 
   return (
-    <div
-      className={`dk-toast dk-toast-${toast.type}`}
-      data-testid={toast.isExport ? "export-toast" : "status-toast"}
-      role="status"
-      aria-live="polite"
-    >
-      <Icon size={16} className="dk-toast-icon" />
-      <div className="dk-toast-body">
-        <div className="dk-toast-title">{toast.message}</div>
-        {toast.detail && <div className="dk-toast-detail">{toast.detail}</div>}
-      </div>
-      <button
-        type="button"
-        className="dk-toast-close"
+    <div className="dk-toast-container">
+      <div
+        className={`dk-toast dk-toast-${toast.type}`}
+        data-testid={toast.isExport ? "export-toast" : "status-toast"}
+        role="status"
+        aria-live="polite"
         onClick={dismissToast}
-        aria-label="Dismiss notification"
+        title="Click to dismiss"
       >
-        <X size={13} />
-      </button>
+        <Icon size={16} className="dk-toast-icon" />
+        <div className="dk-toast-body">
+          <div className="dk-toast-title">{toast.message}</div>
+          {toast.detail && <div className="dk-toast-detail">{toast.detail}</div>}
+        </div>
+        <button
+          type="button"
+          className="dk-toast-close"
+          onClick={(e) => {
+            e.stopPropagation();
+            dismissToast();
+          }}
+          aria-label="Dismiss notification"
+        >
+          <X size={14} />
+        </button>
+      </div>
     </div>
   );
 };

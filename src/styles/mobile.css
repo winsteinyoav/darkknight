@@ -306,6 +306,7 @@
 
 .mobile-sheet-content .develop-sliders-scroll {
   overflow: visible;
+  padding-bottom: 16px;
 }
 
 /* Floating compact prev/next arrows in Mobile Develop */
@@ -314,7 +315,9 @@
   top: 50%;
   transform: translateY(-50%);
   z-index: 25;
-  width: 34px;
+  min-width: 40px;
+  min-height: 44px;
+  width: 40px;
   height: 44px;
   border-radius: 8px;
   border: none;
@@ -386,6 +389,56 @@
     min-width: 38px;
     height: 36px;
     padding: 0 9px;
+  }
+
+  .top-bar .edit-back-btn,
+  .top-bar [data-testid="btn-edit-done"] {
+    min-height: 40px;
+    height: 40px;
+    padding: 0 12px;
+  }
+
+  .top-bar-actions [data-testid="btn-open-export"] {
+    min-width: 40px;
+    min-height: 40px;
+    height: 40px;
+    padding: 0 10px;
+  }
+
+  .mobile-sheet-tabs .mobile-sheet-tab {
+    min-height: 42px;
+    height: auto;
+  }
+
+  .mobile-sheet-tabs .mobile-sheet-collapse-btn {
+    min-width: 40px;
+    min-height: 42px;
+  }
+
+  .mobile-stage-nav-btn {
+    min-width: 40px;
+    min-height: 44px;
+  }
+
+  .develop-stage-nav-btn {
+    display: none;
+  }
+
+  .histogram-scope-switcher .histogram-scope-btn {
+    min-height: 28px;
+    height: auto;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
+  .histogram-canvas-stage .histogram-clip-btn {
+    min-width: 28px;
+    min-height: 28px;
+    width: 28px;
+    height: 28px;
   }
 
   .module-tab {
@@ -465,8 +518,7 @@
     display: none;
   }
 
-  /* Reposition floating Toast & Cache pill above mobile dock */
-  .dk-toast,
+  /* Reposition floating Cache pill above mobile dock (toast positioning owned by controls.css) */
   .dk-cache-status-pill {
     bottom: calc(64px + var(--sab, 0px));
     right: 10px;
@@ -549,9 +601,11 @@
     border-bottom: none;
   }
 
-  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-peek .mobile-sheet-tab {
+  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-peek .mobile-sheet-tabs .mobile-sheet-tab {
     flex: 0 0 36px;
     width: 36px;
+    min-height: 36px;
+    height: 36px;
   }
 
   .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-peek .mobile-sheet-tab span {
@@ -596,6 +650,52 @@
   .modal-close-btn {
     min-width: 38px;
     min-height: 38px;
+  }
+
+  .top-bar .edit-back-btn,
+  .top-bar [data-testid="btn-edit-done"] {
+    min-height: 40px;
+    height: 40px;
+    padding: 0 12px;
+  }
+
+  .top-bar-actions [data-testid="btn-open-export"] {
+    min-width: 40px;
+    min-height: 40px;
+    height: 40px;
+    padding: 0 10px;
+  }
+
+  .mobile-sheet-tabs .mobile-sheet-tab {
+    min-height: 42px;
+    height: auto;
+  }
+
+  .mobile-sheet-tabs .mobile-sheet-collapse-btn {
+    min-width: 40px;
+    min-height: 42px;
+  }
+
+  .mobile-stage-nav-btn {
+    min-width: 40px;
+    min-height: 44px;
+  }
+
+  .histogram-scope-switcher .histogram-scope-btn {
+    min-height: 28px;
+    height: auto;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
+  .histogram-canvas-stage .histogram-clip-btn {
+    min-width: 28px;
+    min-height: 28px;
+    width: 28px;
+    height: 28px;
   }
 
   .crop-handle {

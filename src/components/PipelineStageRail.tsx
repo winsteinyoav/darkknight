@@ -96,6 +96,7 @@ export interface PipelineHeaderProps {
   isGate: boolean;
   isSandbox: boolean;
   activeStage: PipelineStageId;
+  visitedStages?: ReadonlySet<PipelineStageId>;
   sourcesSummary: string;
   polishSummary: string;
   destSummary: string;
@@ -114,6 +115,7 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
   isGate,
   isSandbox,
   activeStage,
+  visitedStages,
   sourcesSummary,
   polishSummary,
   destSummary,
@@ -127,6 +129,10 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
   onExitSandbox,
   onSyncNow,
 }) => {
+  const showSourcesStatus = !isGate || !visitedStages || visitedStages.has("sources");
+  const showPolishStatus = !isGate || !visitedStages || visitedStages.has("polish");
+  const showDestStatus = !isGate || !visitedStages || visitedStages.has("destination");
+
   const stageRail = (
     <div
       className="pipeline-stage-rail is-three-stage"
@@ -143,17 +149,18 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
       >
         <span className="stage-tab-top">
           <span className="stage-num">1</span>
-          {sourcesReady ? (
-            <Check
-              size={13}
-              strokeWidth={2.75}
-              className="stage-check is-ok"
-              data-testid="stage-sources-ok"
-              aria-hidden="true"
-            />
-          ) : (
-            <span className="stage-dot is-warn" data-testid="stage-sources-warn" aria-hidden="true" />
-          )}
+          {showSourcesStatus &&
+            (sourcesReady ? (
+              <Check
+                size={13}
+                strokeWidth={2.75}
+                className="stage-check is-ok"
+                data-testid="stage-sources-ok"
+                aria-hidden="true"
+              />
+            ) : (
+              <span className="stage-dot is-warn" data-testid="stage-sources-warn" aria-hidden="true" />
+            ))}
         </span>
         <strong className="stage-title">Sources</strong>
         <span className="stage-summary">{sourcesSummary}</span>
@@ -170,7 +177,15 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
       >
         <span className="stage-tab-top">
           <span className="stage-num">2</span>
-          <Check size={13} strokeWidth={2.75} className="stage-check is-ok" aria-hidden="true" />
+          {showPolishStatus && (
+            <Check
+              size={13}
+              strokeWidth={2.75}
+              className="stage-check is-ok"
+              data-testid="stage-polish-ok"
+              aria-hidden="true"
+            />
+          )}
         </span>
         <strong className="stage-title">Auto-Polish</strong>
         <span className="stage-summary">{polishSummary}</span>
@@ -187,19 +202,20 @@ export const PipelineStageHeader: React.FC<PipelineHeaderProps> = ({
       >
         <span className="stage-tab-top">
           <span className="stage-num">3</span>
-          {destReady ? (
-            <Check
-              size={13}
-              strokeWidth={2.75}
-              className="stage-check is-ok"
-              data-testid="stage-dest-ok"
-              aria-hidden="true"
-            />
-          ) : (
-            <span className="stage-dot is-warn" data-testid="stage-dest-warn" aria-hidden="true" />
-          )}
+          {showDestStatus &&
+            (destReady ? (
+              <Check
+                size={13}
+                strokeWidth={2.75}
+                className="stage-check is-ok"
+                data-testid="stage-dest-ok"
+                aria-hidden="true"
+              />
+            ) : (
+              <span className="stage-dot is-warn" data-testid="stage-dest-warn" aria-hidden="true" />
+            ))}
         </span>
-        <strong className="stage-title">Destination</strong>
+        <strong className="stage-title">Output</strong>
         <span className="stage-summary">{destSummary}</span>
       </button>
     </div>

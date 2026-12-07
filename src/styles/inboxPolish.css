@@ -66,21 +66,28 @@
   cursor: default;
 }
 
-@media (max-width: 768px) {
+@media (pointer: coarse), (max-width: 768px) {
   .inbox-look-pill,
-  .inbox-level-btn {
-    height: 34px;
-    padding: 0 9px;
-    font-size: 11px;
+  .inbox-level-btn,
+  .inbox-level-btn.is-done {
+    min-height: 40px;
+    height: auto;
+    padding: 6px 12px;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 }
 
 @media (max-height: 500px) and (pointer: coarse) {
   .inbox-look-pill,
-  .inbox-level-btn {
-    height: 28px;
-    padding: 0 8px;
-    font-size: 10.5px;
+  .inbox-level-btn,
+  .inbox-level-btn.is-done {
+    min-height: 36px;
+    height: auto;
+    padding: 4px 10px;
+    font-size: 11px;
   }
 }
 
@@ -139,6 +146,11 @@
   to {
     opacity: 1;
     transform: scale(1);
+  }
+}
+@media (min-width: 769px) {
+  .inbox-underlay-card {
+    inset: 44px 18px 38px;
   }
 }
 @media (max-width: 767px) {

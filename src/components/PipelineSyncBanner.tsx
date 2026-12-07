@@ -113,7 +113,7 @@ export const PipelineSyncBanner: React.FC = () => {
           : "Output";
     return (
       <div
-        className="pipeline-sync-banner is-downloading"
+        className="pipeline-sync-banner is-downloading is-outbox-float"
         data-testid="pipeline-sync-banner"
         role="status"
         aria-live="polite"

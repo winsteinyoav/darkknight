@@ -52,9 +52,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
   }, [isOpen]);
 
+  const hasInstallAction = !isDesktop && canInstallApp && Boolean(onInstallApp);
+  const searchPlaceholder = hasInstallAction
+    ? "Search actions… (Add Photos, Shortcuts, Install)"
+    : "Search actions… (Add Photos, Shortcuts)";
+
   const actions = useMemo<CommandPaletteAction[]>(
     () => [
-      ...(!isDesktop && canInstallApp && onInstallApp
+      ...(hasInstallAction && onInstallApp
         ? [
             {
               id: "install-pwa",
@@ -91,7 +96,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: onOpenShortcuts,
       },
     ],
-    [isDesktop, canInstallApp, installMode, onInstallApp, onImport, onOpenShortcuts]
+    [hasInstallAction, isDesktop, installMode, onInstallApp, onImport, onOpenShortcuts]
   );
 
   const filtered = useMemo(() => {
@@ -171,7 +176,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="text"
             data-testid="command-palette-input"
             className="cmd-palette-input"
-            placeholder="Search actions… (Add Photos, Shortcuts, Install)"
+            placeholder={searchPlaceholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
