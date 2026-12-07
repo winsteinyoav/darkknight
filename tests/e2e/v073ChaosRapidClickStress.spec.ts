@@ -76,7 +76,7 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
     await expect(page.getByTestId("inbox-view")).toBeVisible();
 
     // Must have exact demo count (6) — NEVER 12 or 18 duplicated IDs!
-    await expect(page.getByTestId("inbox-progress-text")).toContainText("6 left");
+    await expect(page.getByTestId("inbox-progress-text")).toContainText("1 / 6");
 
     // Rapidly hammer Pipeline stage tabs and Look pills
     await page.getByTestId("nav-pipeline").click();
@@ -122,10 +122,10 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
 
     // Import batch twice back-to-back -> dedupe MUST keep exactly 4 cards!
     await page.getByTestId("browser-file-input").setInputFiles(files);
-    await expect(page.getByTestId("inbox-progress-text")).toContainText("4 left");
+    await expect(page.getByTestId("inbox-progress-text")).toContainText("1 / 4");
     await page.getByTestId("browser-file-input").setInputFiles(files);
     await page.waitForTimeout(200);
-    await expect(page.getByTestId("inbox-progress-text")).toContainText("4 left");
+    await expect(page.getByTestId("inbox-progress-text")).toContainText("1 / 4");
 
     const canvas = page.getByTestId("inbox-canvas");
     const firstId = await canvas.getAttribute("data-photo-id");
@@ -210,7 +210,7 @@ test.describe("v0.73.0 Chaos Rapid-Click & DDoS Stress Suite", () => {
       { name: "OFF_1.png", mimeType: "image/png", buffer: IMG_1 },
       { name: "OFF_2.png", mimeType: "image/png", buffer: IMG_2 },
     ]);
-    await expect(page.getByTestId("inbox-progress-text")).toContainText("2 left");
+    await expect(page.getByTestId("inbox-progress-text")).toContainText("1 / 2");
 
     // Go offline, approve 1 & skip 1 -> Outbox MUST show calm "Waiting for Wi-Fi" (0 red Failed badges!)
     await context.setOffline(true);

@@ -281,7 +281,7 @@ async function syncDriveSource(opts: {
       accessToken: token,
       folderName,
       preferRaw: src.preferCr3,
-      pageSize: 100,
+      pageSize: 1000,
       modifiedAfterIso: src.lastSyncedAt ?? null,
     });
   } catch (err) {
@@ -320,8 +320,8 @@ async function syncDriveSource(opts: {
 
   // Strictly oldest-to-newest chronological pull so earlier photos arrive first while viewing!
   const orderedFresh = sortDriveFilesChronologically(fresh);
-  // Continuously drain up to 150 new files in background (pausing cleanly if Wi-Fi drops)
-  const batch = orderedFresh.slice(0, 150);
+  // Continuously pull all new files in chronological order (pausing cleanly if Wi-Fi drops)
+  const batch = orderedFresh;
   let completed = 0;
   let imported = 0;
   let failedCount = 0;

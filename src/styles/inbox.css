@@ -385,17 +385,21 @@
   font-weight: 600;
   backdrop-filter: blur(8px);
 }
-.inbox-hud-pill.is-best, .inbox-hud-pill.is-kept {
-  border-color: rgba(76, 175, 110, 0.45);
+.inbox-hud-pill.is-best, .inbox-hud-pill.is-kept, .inbox-hud-pill.is-positive {
+  border-color: rgba(76, 175, 110, 0.55);
   color: #7fe0a0;
 }
 .inbox-hud-pill.is-discarded, .inbox-hud-pill.is-danger {
-  border-color: rgba(217, 74, 74, 0.5);
-  color: #f58f8f;
+  border-color: rgba(239, 68, 68, 0.6);
+  color: #fca5a5;
 }
-.inbox-hud-pill.is-warning {
-  border-color: rgba(240, 185, 60, 0.45);
-  color: #f5c962;
+.inbox-hud-pill.is-warn, .inbox-hud-pill.is-warning {
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fcd34d;
+}
+.inbox-hud-pill.is-neutral {
+  border-color: rgba(148, 163, 184, 0.4);
+  color: #cbd5e1;
 }
 
 /* --- Multi-Frame Burst Sibling Strip --- */

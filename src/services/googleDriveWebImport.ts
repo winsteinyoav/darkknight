@@ -262,7 +262,7 @@ export async function listDriveImageFiles(options: {
   const token = options.accessToken.trim();
   if (!token) throw new Error("Google Drive access token is required");
   const fetchImpl = options.fetchImpl ?? fetch;
-  const pageSize = Math.max(1, Math.min(200, options.pageSize ?? 100));
+  const pageSize = Math.max(1, Math.min(1000, options.pageSize ?? 500));
 
   let folderId: string | null = null;
   if (options.folderName?.trim()) {
@@ -280,7 +280,8 @@ export async function listDriveImageFiles(options: {
   const parsed: DriveMediaFile[] = [];
   let pageToken: string | undefined;
   let truncated = false;
-  for (let page = 0; page < 10; page += 1) {
+  const maxPages = 100;
+  for (let page = 0; page < maxPages; page += 1) {
     let url =
       `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}` +
       `&orderBy=modifiedTime%20asc&pageSize=${pageSize}` +
@@ -320,8 +321,8 @@ export async function listDriveImageFiles(options: {
         isCr3: isCr3FileName(raw.name),
       });
     }
-    if (!json.nextPageToken) break;
-    if (page === 9 || parsed.length >= 1000) {
+    if (!json.nextPageToken || json.nextPageToken === pageToken) break;
+    if (page === maxPages - 1) {
       truncated = true;
       break;
     }

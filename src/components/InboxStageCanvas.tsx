@@ -433,6 +433,38 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
         </div>
       )}
 
+      {(() => {
+        const visibleTags = activeAssessment?.tags.slice(0, 3) ?? [];
+        const hasFlagPill = activePhoto.flag === "pick" || activePhoto.flag === "reject";
+        if (!hasFlagPill && visibleTags.length === 0) return null;
+        return (
+          <div className="inbox-hud-pills" data-testid="inbox-hud-pills">
+            {activePhoto.flag === "pick" && (
+              <span className="inbox-hud-pill is-kept">Kept</span>
+            )}
+            {activePhoto.flag === "reject" && (
+              <span
+                className="inbox-hud-pill is-discarded"
+                data-testid="inbox-discarded-pill"
+              >
+                To Delete
+              </span>
+            )}
+            {visibleTags.map((tag) => (
+              <span
+                key={tag.id}
+                className={`inbox-hud-pill is-${tag.severity}`}
+                data-testid="inbox-quality-tag"
+                data-tag-id={tag.id}
+                title={tag.detail ?? tag.label}
+              >
+                {tag.label}
+              </span>
+            ))}
+          </div>
+        );
+      })()}
+
       {zoom !== "fit" && !showTwoUp && fullResUrl && (
         <ZoomRetinaTileOverlay
           photo={activePhoto}
@@ -505,28 +537,9 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           </div>
         )}
         <div className={showTwoUp ? "inbox-two-up-pane is-active-pane" : "inbox-single-pane"}>
-          {showTwoUp ? (
+          {showTwoUp && (
             <div className={`inbox-pane-badge ${isBestPick ? "is-best" : ""}`}>
               {isBestPick ? "Sharpest · Selected" : "Selected"}
-            </div>
-          ) : (
-            <div className="inbox-hud-pills">
-              {activePhoto.flag === "pick" && (
-                <span className="inbox-hud-pill is-kept">Kept</span>
-              )}
-              {activePhoto.flag === "reject" && (
-                <span
-                  className="inbox-hud-pill is-discarded"
-                  data-testid="inbox-discarded-pill"
-                >
-                  To Delete
-                </span>
-              )}
-              {activeAssessment?.tags.slice(0, 2).map((tag) => (
-                <span key={tag.id} className={`inbox-hud-pill is-${tag.severity}`}>
-                  {tag.label}
-                </span>
-              ))}
             </div>
           )}
           <LivePhotoCanvas

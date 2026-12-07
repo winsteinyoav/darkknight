@@ -255,7 +255,8 @@ export function assessPhotoQualityTs(
       "warn",
       `Visible grain (luma ${Math.round(noiseEst)}, chroma ${Math.round(chromaNoiseEst)})`
     );
-  } else if (iso !== null && iso >= 6400) {
+  }
+  if (iso !== null && iso >= 3200) {
     pushTag("high_iso", `High ISO ${iso}`, "warn", `Captured at ISO ${iso}`);
   }
   if (shutterSecs !== null && shutterSecs >= 1 / 30 - 1e-4 && motionScore >= 40) {

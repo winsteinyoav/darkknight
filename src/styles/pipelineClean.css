@@ -85,7 +85,13 @@
 .deck-undo-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .deck-undo-cta { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; color: #8ab4ff; flex-shrink: 0; }
 .inbox-stage-column.is-clean-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; padding: 0; }
-.is-clean-stage .inbox-hud-pills { top: auto; bottom: 10px; left: 10px; }
+.is-clean-stage .inbox-hud-pills {
+  top: auto;
+  bottom: 10px;
+  left: 10px;
+  z-index: 16;
+  max-width: calc(100% - 145px);
+}
 .inbox-zoom-controls {
   position: absolute; bottom: 10px; right: 10px; z-index: 16;
   display: inline-flex; align-items: center; gap: 6px;

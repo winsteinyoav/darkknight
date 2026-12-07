@@ -46,6 +46,7 @@ import {
   useInboxBackgroundCache,
 } from "./useInboxBackgroundCache";
 import { useInboxKeybindings } from "./useInboxKeybindings";
+import { useActivePhotoQualityAssessment } from "./useActivePhotoQualityAssessment";
 
 interface LastSwipeUndo {
   kind: "approve" | "skip";
@@ -195,6 +196,13 @@ export const InboxView: React.FC = () => {
   }, [activeItem, activeItemId, activePhotoIdx]);
   const activePhotoId = activeItem?.photoIds[clampedPhotoIdx] ?? null;
   const activePhoto = activePhotoId ? photoById.get(activePhotoId) ?? null : null;
+  const pixelScannedPhotoIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const g of scanReport?.groups ?? []) {
+      for (const a of g.assessments ?? []) ids.add(a.photoId);
+    }
+    return ids;
+  }, [scanReport]);
 
   useEffect(() => {
     if (activeItem && activeItem.id === activeItemId && activePhotoId) {
@@ -225,6 +233,15 @@ export const InboxView: React.FC = () => {
     }
     return { nextKeepPhoto: neighborPhoto, nextDiscardPhoto: discardTarget };
   }, [activeItem, activeItemIdx, clampedPhotoIdx, photoById, visibleItems]);
+
+  const activeQualityAssessment = useActivePhotoQualityAssessment({
+    activePhoto,
+    baseAssessment: activeItem && activePhoto ? activeItem.assessments[activePhoto.id] ?? null : null,
+    hasPixelScanAssessment: Boolean(activePhoto && pixelScannedPhotoIds.has(activePhoto.id)),
+    nextPhoto: nextKeepPhoto,
+    backend,
+    cache,
+  });
 
   useEffect(() => {
     if (activePhotoId) selectPhoto(activePhotoId);
@@ -550,6 +567,9 @@ export const InboxView: React.FC = () => {
       (isActiveAutoEnhanced ? lookByPhotoId[activePhoto.id] ?? null : null)
     : null;
   const progressPct = stats.totalItems > 0 ? Math.round((stats.reviewedItems / stats.totalItems) * 100) : 0;
+  const activeAllItemIdx = activeItem ? allItems.findIndex((i) => i.id === activeItem.id) : -1;
+  const displayDeckPos = activeAllItemIdx >= 0 ? activeAllItemIdx + 1 : Math.max(1, activeItemIdx + 1);
+  const displayDeckTotal = Math.max(allItems.length, visibleItems.length);
 
   return (
     <div className="inbox-workspace is-clean-deck" data-testid="inbox-view">
@@ -559,7 +579,7 @@ export const InboxView: React.FC = () => {
 
       <div className="deck-floating-hud">
         <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
-          {showAllReviewed ? `${Math.max(1, activeItemIdx + 1)} / ${visibleItems.length}` : `${stats.pendingItems} left`}
+          {`${displayDeckPos} / ${displayDeckTotal}`}
           {isBurstItem && activeItem && (
             <span className="deck-burst-counter" data-testid="inbox-burst-badge">
               · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
@@ -613,7 +633,7 @@ export const InboxView: React.FC = () => {
               comparePartnerPhoto={comparePartnerPhoto}
               compareMode={compareMode}
               showBeforeExternal={showBeforeKey}
-              activeAssessment={activeItem.assessments[activePhoto.id] ?? null}
+              activeAssessment={activeQualityAssessment}
               isBestPick={isActiveBestPick}
               partnerIsBestPick={Boolean(comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId)}
               hasPrev={clampedPhotoIdx > 0 || activeItemIdx > 0}
