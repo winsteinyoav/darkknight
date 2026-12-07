@@ -8,7 +8,9 @@ import {
   downloadDriveFileRangeById,
   downloadDriveRawBytesById,
   extractGoogleDriveFileId,
+  listDriveImageFiles,
 } from "../googleDriveWebImport";
+import { loadPipelineConfig } from "../pipelineConfig";
 import {
   getValidGoogleAccessToken,
   invalidateGoogleAccessTokenInRam,
@@ -44,6 +46,8 @@ interface CachedFullResEntry {
 
 const fullResLru = new Map<string, CachedFullResEntry>();
 const inFlightFullRes = new Map<string, Promise<ImageDataResponse | null>>();
+let inFlightRelink: Promise<void> | null = null;
+let lastRelinkAtMs = 0;
 
 function revokeEntry(entry: CachedFullResEntry | undefined): void {
   if (!entry?.isObjectUrl) return;
@@ -84,6 +88,8 @@ export function clearFullResZoomCache(): void {
   for (const entry of fullResLru.values()) revokeEntry(entry);
   fullResLru.clear();
   inFlightFullRes.clear();
+  inFlightRelink = null;
+  lastRelinkAtMs = 0;
 }
 
 function getExtLower(fileName: string): string {
@@ -265,6 +271,71 @@ async function tryExtractCr3FullJpegFromBlob(
   }
 }
 
+/**
+ * Self-heals `sourceUid` (`gdrive:<id>`) for existing Google Drive catalog photos whose
+ * `sourceUid` was previously stripped on reload by an older storage sanitizer.
+ * Lists the configured Drive folder once (`pageSize: 1000`), matches all unlinked Drive
+ * photos by `fileName|fileSize` (or `fileName`), and persists the repaired `sourceUid`s.
+ */
+async function relinkMissingDriveSourceUids(
+  state: BrowserBackendState,
+  token: string
+): Promise<void> {
+  if (inFlightRelink) {
+    await inFlightRelink;
+    return;
+  }
+  const now = Date.now();
+  if (now - lastRelinkAtMs < 10_000) return;
+  lastRelinkAtMs = now;
+
+  const job = (async () => {
+    const cfg = loadPipelineConfig(false);
+    const driveSrc = cfg.sources.find((s) => s.kind === "google_drive");
+    const folderName = driveSrc?.driveFolderName?.trim() || "image.canon";
+    const listed = await listDriveImageFiles({
+      accessToken: token,
+      folderName,
+      preferRaw: false,
+      pageSize: 1000,
+    });
+    if (listed.files.length === 0) return;
+
+    const byNameSize = new Map<string, string>();
+    const byName = new Map<string, string>();
+    for (const f of listed.files) {
+      const lower = f.name.trim().toLowerCase();
+      if (!lower || !f.id) continue;
+      if (f.size > 0) byNameSize.set(`${lower}|${Math.round(f.size)}`, f.id);
+      if (!byName.has(lower)) byName.set(lower, f.id);
+    }
+
+    let repaired = 0;
+    for (const p of state.catalog) {
+      if (p.folderPath !== "Google Drive" || extractGoogleDriveFileId(p)) continue;
+      const lower = (p.fileName || "").trim().toLowerCase();
+      if (!lower) continue;
+      const matchedId =
+        (p.fileSize > 0 ? byNameSize.get(`${lower}|${Math.round(p.fileSize)}`) : undefined) ??
+        byName.get(lower);
+      if (matchedId) {
+        p.sourceUid = `gdrive:${matchedId}`;
+        repaired += 1;
+      }
+    }
+    if (repaired > 0) {
+      state.persist();
+    }
+  })();
+
+  inFlightRelink = job;
+  try {
+    await job;
+  } finally {
+    if (inFlightRelink === job) inFlightRelink = null;
+  }
+}
+
 async function ensureOriginalBlob(
   state: BrowserBackendState,
   photo: PhotoRecord,
@@ -282,10 +353,27 @@ async function ensureOriginalBlob(
   }
 
   // Hydrate full original bytes on demand from Google Drive
-  const driveId = extractGoogleDriveFileId(photo);
-  if (!driveId) return { entry: null, needsGoogleAuth: false };
+  let driveId = extractGoogleDriveFileId(photo);
+  const isGoogleDrivePhoto = Boolean(driveId) || photo.folderPath === "Google Drive";
+  if (!isGoogleDrivePhoto) return { entry: null, needsGoogleAuth: false };
+
   const token = getValidGoogleAccessToken();
   if (!token) return { entry: null, needsGoogleAuth: true };
+
+  // Self-heal missing sourceUid for existing Google Drive photos in one Drive listing call
+  if (!driveId) {
+    try {
+      await relinkMissingDriveSourceUids(state, token);
+      const liveRec = state.catalog.find((p) => p.id === sourcePhotoId) ?? photo;
+      driveId = extractGoogleDriveFileId(liveRec);
+    } catch (err) {
+      if (isAuthExpiredError(err)) {
+        invalidateGoogleAccessTokenInRam("Google session expired — tap Sign in for HD", token);
+        return { entry: null, needsGoogleAuth: true };
+      }
+    }
+    if (!driveId) return { entry: null, needsGoogleAuth: false };
+  }
 
   // Canon .CR3 ultra-fast path: Range-fetch ONLY the 2–5 MB full-resolution 6000×4000 / 8192×5464
   // embedded JPEG track instead of downloading a 35 MB RAW + waiting 6s for WASM demosaic!

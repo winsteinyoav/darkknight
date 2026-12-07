@@ -330,6 +330,12 @@ export function sanitizePhotoRecord(raw: PhotoRecord): PhotoRecord {
           : null,
     },
     edits: normalizeEditSettings(editsObj),
+    ...(typeof r.sourceUid === "string" && r.sourceUid.trim().length > 0
+      ? { sourceUid: r.sourceUid.trim() }
+      : r.sourceUid === null
+        ? { sourceUid: null }
+        : {}),
+    ...(r.remoteRawPending === true ? { remoteRawPending: true } : {}),
   };
 }
 

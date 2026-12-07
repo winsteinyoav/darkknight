@@ -431,7 +431,9 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
                   : " · HD"
                 : needsGoogleAuth
                   ? " · Preview"
-                  : ""}{" "}
+                  : activePreview && Math.max(activePreview.width || 0, activePreview.height || 0) > 0
+                    ? ` · ${Math.max(activePreview.width || 0, activePreview.height || 0)}px`
+                    : ""}{" "}
             · Fit
           </button>
         </div>

@@ -19,6 +19,7 @@ import {
   resetGoogleWebAuthForTests,
   setGoogleAccessTokenInRam,
 } from "../googleWebAuth";
+import { sanitizePhotoRecord } from "../../store/storageGuard";
 
 function box(type: string, payload: Uint8Array): Uint8Array {
   const out = new Uint8Array(8 + payload.length);
@@ -256,6 +257,143 @@ describe("v0.77.10: Retina tile look/crop support, truncated CR3 moov, portrait 
       const outBytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) outBytes[i] = bin.charCodeAt(i);
       expect(readJpegExifOrientation(outBytes)).toBe(6);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("preserves sourceUid and remoteRawPending in sanitizePhotoRecord across reloads", () => {
+    const rawPhoto: PhotoRecord = {
+      id: "reload-drive-1",
+      fileName: "IMG_5555.CR3",
+      filePath: "browser://reload-drive-1/IMG_5555.CR3",
+      folderPath: "Google Drive",
+      sourceUid: "gdrive:driveFileId987654321",
+      remoteRawPending: true,
+      width: 6000,
+      height: 4000,
+      fileSize: 28_000_000,
+      format: "cr3",
+      capturedAt: "2026-10-01T10:00:00Z",
+      importedAt: "2026-10-01T10:01:00Z",
+      rating: 0,
+      flag: "none",
+      colorLabel: "none",
+      keywords: [],
+      isVirtualCopy: false,
+      parentPhotoId: null,
+      copyName: null,
+      stackId: null,
+      edits: { ...DEFAULT_EDIT_SETTINGS },
+      exif: { cameraMake: "Canon", cameraModel: "EOS R6", lens: null, iso: 400, shutterSpeed: "1/500s", aperture: 2.8, focalLength: 50 },
+    };
+    const sanitized = sanitizePhotoRecord(rawPhoto);
+    expect(sanitized.sourceUid).toBe("gdrive:driveFileId987654321");
+    expect(sanitized.remoteRawPending).toBe(true);
+  });
+
+  it("self-heals missing sourceUid for existing Google Drive photos on zoom (Sign in for HD when signed out, auto-relink + 6000px HD when signed in)", async () => {
+    const bareJpeg = buildMinimalJpeg(6000, 4000);
+    const paddedJpeg = concatBytes(
+      bareJpeg.subarray(0, bareJpeg.length - 2),
+      new Uint8Array(60_000),
+      bareJpeg.subarray(bareJpeg.length - 2)
+    );
+    const fullCr3 = buildCr3WithFullJpegTrack({
+      jpegBytes: paddedJpeg,
+      width: 6000,
+      height: 4000,
+    });
+
+    const unlinkedPhoto1: PhotoRecord = {
+      id: "legacy-drv-1",
+      fileName: "IMG_7001.CR3",
+      filePath: "browser://legacy-drv-1/IMG_7001.CR3",
+      folderPath: "Google Drive",
+      width: 6000,
+      height: 4000,
+      fileSize: fullCr3.length,
+      format: "cr3",
+      capturedAt: "2026-10-01T10:00:00Z",
+      importedAt: "2026-10-01T10:01:00Z",
+      rating: 0,
+      flag: "none",
+      colorLabel: "none",
+      keywords: [],
+      isVirtualCopy: false,
+      parentPhotoId: null,
+      copyName: null,
+      stackId: null,
+      edits: { ...DEFAULT_EDIT_SETTINGS },
+      exif: { cameraMake: "Canon", cameraModel: "EOS R6", lens: null, iso: 400, shutterSpeed: "1/500s", aperture: 2.8, focalLength: 50 },
+    };
+    const unlinkedPhoto2: PhotoRecord = {
+      ...unlinkedPhoto1,
+      id: "legacy-drv-2",
+      fileName: "IMG_7002.CR3",
+      filePath: "browser://legacy-drv-2/IMG_7002.CR3",
+    };
+
+    const persistMock = vi.fn();
+    const fakeState = {
+      catalog: [unlinkedPhoto1, unlinkedPhoto2],
+      getImportedMediaAsync: vi.fn(async () => ({
+        thumbnailDataUrl: "data:image/jpeg;base64,AA==",
+        previewDataUrl: "data:image/jpeg;base64,AA==",
+        width: 1620,
+        height: 1080,
+        mimeType: "image/jpeg",
+        orientation: 1,
+      })),
+      persist: persistMock,
+    } as unknown as BrowserBackendState;
+
+    // 1. When signed out, an unlinked Google Drive photo MUST prompt Sign in for HD (never silent null!)
+    const signedOutRes = await resolveBrowserFullResZoomPreview(fakeState, unlinkedPhoto1);
+    expect(signedOutRes?.fullResStatus).toBe("needs_google_auth");
+
+    // 2. Once signed in, it relinks ALL Drive photos in 1 listing call and immediately hydrates 6000x4000 HD!
+    setGoogleAccessTokenInRam("ya29.relink-token", 3600);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const decodedUrl = decodeURIComponent(url);
+      if (decodedUrl.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return new Response(JSON.stringify({ files: [{ id: "folder-canon" }] }), { status: 200 });
+      }
+      if (url.includes("/files?q=")) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              { id: "driveIdFor7001xxxx", name: "IMG_7001.CR3", mimeType: "image/x-canon-cr3", size: String(fullCr3.length) },
+              { id: "driveIdFor7002xxxx", name: "IMG_7002.CR3", mimeType: "image/x-canon-cr3", size: String(fullCr3.length) },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      const range = (init?.headers as Record<string, string> | undefined)?.Range ?? "";
+      const m = range.match(/bytes=(\d+)-(\d+)/);
+      if (m) {
+        const start = Number(m[1]);
+        const end = Math.min(fullCr3.length - 1, Number(m[2]));
+        const copy = new Uint8Array(end - start + 1);
+        copy.set(fullCr3.subarray(start, end + 1));
+        return new Response(copy.buffer, { status: 206 });
+      }
+      const copyAll = new Uint8Array(fullCr3.length);
+      copyAll.set(fullCr3);
+      return new Response(copyAll.buffer, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    try {
+      const res = await resolveBrowserFullResZoomPreview(fakeState, unlinkedPhoto1);
+      expect(res?.fullResStatus).toBe("ready");
+      expect(res?.width).toBe(6000);
+      expect(res?.height).toBe(4000);
+      expect(unlinkedPhoto1.sourceUid).toBe("gdrive:driveIdFor7001xxxx");
+      expect(unlinkedPhoto2.sourceUid).toBe("gdrive:driveIdFor7002xxxx");
+      expect(persistMock).toHaveBeenCalledTimes(1);
     } finally {
       globalThis.fetch = origFetch;
     }
