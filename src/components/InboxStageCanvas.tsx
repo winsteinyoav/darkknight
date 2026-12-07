@@ -14,6 +14,7 @@ import { signInWithGoogleWeb } from "../services/googleWebAuth";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useFullResZoomUrl } from "./useFullResZoomUrl";
+import { ZoomRetinaTileOverlay } from "./ZoomRetinaTileOverlay";
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
@@ -183,11 +184,12 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, resetView, createHandlers } =
     useZoomPanViewport("fit", viewportRef);
   const zoomHandlers = createHandlers();
-  const { fullResUrl, isLoadingFullRes, needsGoogleAuth, retryFullRes } = useFullResZoomUrl({
-    photoId: activePhoto.id,
-    isZoomed: zoom !== "fit",
-    backend,
-  });
+  const { fullResUrl, fullResMaxDim, isLoadingFullRes, needsGoogleAuth, retryFullRes } =
+    useFullResZoomUrl({
+      photoId: activePhoto.id,
+      isZoomed: zoom !== "fit",
+      backend,
+    });
 
   const showTwoUp = Boolean(
     compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
@@ -268,13 +270,12 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   resetGesturesRef.current = touchGestures.resetGestures;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
+  const currentViewportBox = zoom !== "fit" ? getViewportBox() : null;
   const fittedCanvasBox = (() => {
-    if (showTwoUp || zoom === "fit") return null;
-    const box = getViewportBox();
-    if (!box) return null;
+    if (showTwoUp || zoom === "fit" || !currentViewportBox) return null;
     const pad = isMobile ? 12 : 24;
-    const availW = Math.max(40, box.width - pad);
-    const availH = Math.max(40, box.height - pad);
+    const availW = Math.max(40, currentViewportBox.width - pad);
+    const availH = Math.max(40, currentViewportBox.height - pad);
     const pw = Math.max(1, activePhoto.width || 3);
     const ph = Math.max(1, activePhoto.height || 2);
     const rotSwapped =
@@ -286,10 +287,11 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       ? { width: availH * ar, height: availH }
       : { width: availW, height: availW / ar };
   })();
+  const isInteracting = isDragging || isTouchInteracting;
   const transformStyle = computeZoomTransformStyle(
     zoom,
     pan,
-    isDragging || isTouchInteracting,
+    isInteracting,
     fittedCanvasBox
   );
 
@@ -419,9 +421,29 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
             title="Reset zoom to Fit"
           >
             {stageZoomToCssScale(zoom).toFixed(1)}×
-            {isLoadingFullRes ? " · HD…" : fullResUrl ? " · HD" : ""} · Fit
+            {isLoadingFullRes
+              ? " · HD…"
+              : fullResUrl
+                ? fullResMaxDim >= 2000
+                  ? ` · ${fullResMaxDim}px`
+                  : " · HD"
+                : ""}{" "}
+            · Fit
           </button>
         </div>
+      )}
+
+      {zoom !== "fit" && !showTwoUp && fullResUrl && (
+        <ZoomRetinaTileOverlay
+          photo={activePhoto}
+          fullResUrl={fullResUrl}
+          showBefore={effectiveShowBefore}
+          zoom={zoom}
+          pan={pan}
+          isInteracting={isInteracting}
+          viewportBox={currentViewportBox}
+          fittedBox={fittedCanvasBox}
+        />
       )}
 
       {!isMobile && hasPrev && (

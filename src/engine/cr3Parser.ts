@@ -511,3 +511,118 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
   }
   return result;
 }
+
+export interface Cr3FullJpegTrackLocation {
+  offset: number;
+  size: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Reads `moov -> trak -> mdia -> minf -> stbl` (`stsz` + `co64`/`stco`) from a Canon `.CR3`
+ * header (even a 512 KB HTTP Range prefix!) to locate the full-resolution embedded JPEG
+ * (typically 6000×4000 / 8192×5464, 2–5 MB) inside `mdat` without downloading or WASM-demosaicing
+ * the entire 30–50 MB RAW sensor payload.
+ */
+export function extractCr3FullJpegTrackLocation(
+  buffer: ArrayBuffer | Uint8Array
+): Cr3FullJpegTrackLocation | null {
+  const bytes = toUint8Array(buffer);
+  if (!isCr3Buffer(bytes)) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  let found: Cr3FullJpegTrackLocation | null = null;
+
+  const inspectStbl = (start: number, end: number) => {
+    let offset = 0;
+    let size = 0;
+    let trackW = 0;
+    let trackH = 0;
+    let looksLikeJpegTrack = false;
+
+    walkBoxes(bytes, view, start, end, (box) => {
+      const p = box.payloadStart;
+      if (box.type === "stsz" && p + 12 <= box.end) {
+        const sampleSize = view.getUint32(p + 4, false);
+        const sampleCount = view.getUint32(p + 8, false);
+        if (sampleSize > 0) {
+          size = sampleSize;
+        } else if (sampleCount >= 1 && p + 16 <= box.end) {
+          size = view.getUint32(p + 12, false);
+        }
+      } else if (box.type === "co64" && p + 16 <= box.end) {
+        const count = view.getUint32(p + 4, false);
+        if (count >= 1) {
+          const hi = view.getUint32(p + 8, false);
+          const lo = view.getUint32(p + 12, false);
+          offset = hi * 0x100000000 + lo;
+        }
+      } else if (box.type === "stco" && p + 12 <= box.end) {
+        const count = view.getUint32(p + 4, false);
+        if (count >= 1) {
+          offset = view.getUint32(p + 8, false);
+        }
+      } else if (box.type === "stsd" && p + 16 <= box.end) {
+        // First sample entry starts at p + 8 (after 4B version/flags + 4B entry_count)
+        const entry = readBox(bytes, view, p + 8, box.end);
+        if (entry) {
+          const entryType = entry.type.toLowerCase();
+          if (entryType === "jpeg" || entryType === "craw") {
+            // VisualSampleEntry / Canon CRAW stores width/height at +24/+26 inside payload (entry.start + 32/+34)
+            if (entry.start + 36 <= entry.end) {
+              trackW = view.getUint16(entry.start + 32, false);
+              trackH = view.getUint16(entry.start + 34, false);
+            }
+            // Canon CRAW JPEG track has no CMP1/RAW codec box; RAW track has CMP1 inside CRAW
+            let hasCmp1 = false;
+            for (let scan = entry.start + 36; scan + 4 <= entry.end; scan++) {
+              if (
+                bytes[scan] === 0x43 &&
+                bytes[scan + 1] === 0x4d &&
+                bytes[scan + 2] === 0x50 &&
+                bytes[scan + 3] === 0x31
+              ) {
+                hasCmp1 = true;
+                break;
+              }
+            }
+            if (entryType === "jpeg" || !hasCmp1) {
+              looksLikeJpegTrack = true;
+            }
+          }
+        }
+      }
+    });
+
+    if (
+      looksLikeJpegTrack &&
+      offset > 0 &&
+      size >= 50_000 &&
+      size <= 25_000_000 &&
+      (!found || size > found.size)
+    ) {
+      found = { offset, size, width: trackW, height: trackH };
+    }
+  };
+
+  walkBoxes(bytes, view, 0, bytes.byteLength, (top) => {
+    if (top.type !== "moov") return;
+    walkBoxes(bytes, view, top.payloadStart, top.end, (mBox) => {
+      if (mBox.type !== "trak") return;
+      walkBoxes(bytes, view, mBox.payloadStart, mBox.end, (tBox) => {
+        if (tBox.type !== "mdia") return;
+        walkBoxes(bytes, view, tBox.payloadStart, tBox.end, (dBox) => {
+          if (dBox.type !== "minf") return;
+          walkBoxes(bytes, view, dBox.payloadStart, dBox.end, (iBox) => {
+            if (iBox.type === "stbl") {
+              inspectStbl(iBox.payloadStart, iBox.end);
+            }
+          });
+        });
+      });
+    });
+  });
+
+  return found;
+}

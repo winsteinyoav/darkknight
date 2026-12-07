@@ -435,4 +435,33 @@ describe("v0.65.0 Touch Press-and-Hold Before/After, Slider Reset & Sheet UX", (
     clearFullResZoomCache();
     clearRawOriginalFallbackCache();
   });
+
+  it("computes exact full-sensor Retina viewport tile sub-rect for 16x zoom on a 6000x4000 photo", async () => {
+    const { computeRetinaTileGeometry, canUseRetinaTileForEdits } = await import(
+      "../../components/ZoomRetinaTileOverlay"
+    );
+    const { createDefaultEditSettings } = await import("../../types/darkknight");
+
+    const defaultEdits = createDefaultEditSettings();
+    expect(canUseRetinaTileForEdits({ ...defaultEdits, exposure: 0.4, vibrance: 18 }, false)).toBe(true);
+    expect(canUseRetinaTileForEdits({ ...defaultEdits, rotation: 90 }, false)).toBe(false);
+    expect(canUseRetinaTileForEdits({ ...defaultEdits, rotation: 90 }, true)).toBe(true);
+
+    const geom = computeRetinaTileGeometry({
+      viewport: { width: 390, height: 700 },
+      fitted: { width: 378, height: 252 },
+      scale: 16,
+      pan: { x: 0, y: 0 },
+      natW: 6000,
+      natH: 4000,
+    });
+    expect(geom).toBeTruthy();
+    expect(geom!.dstLeft).toBeCloseTo(0, 2);
+    expect(geom!.dstTop).toBeCloseTo(0, 2);
+    expect(geom!.dstW).toBeCloseTo(390, 2);
+    expect(geom!.dstH).toBeCloseTo(700, 2);
+    // Samples exact center slice (~387 x 694 real sensor pixels) from 6000x4000!
+    expect(geom!.sw).toBeCloseTo((390 / (378 * 16)) * 6000, 1);
+    expect(geom!.sh).toBeCloseTo((700 / (252 * 16)) * 4000, 1);
+  });
 });

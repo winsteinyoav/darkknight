@@ -422,6 +422,36 @@ export async function downloadDriveRawBytesById(
   return fetchDriveBinaryBytes(url, token, null, fetchImpl);
 }
 
+/** Downloads an exact byte range `[startByte, endByte]` from a Google Drive file ID. */
+export async function downloadDriveFileRangeById(
+  driveFileId: string,
+  accessToken: string,
+  startByte: number,
+  endByte: number,
+  fetchImpl?: typeof fetch
+): Promise<ArrayBuffer> {
+  const token = accessToken.trim();
+  if (!token) throw new Error("Google Drive access token is required");
+  const start = Math.max(0, Math.floor(startByte));
+  const end = Math.max(start, Math.floor(endByte));
+  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(driveFileId)}?alt=media`;
+  const resp = await fetchWithTimeout(
+    fetchImpl ?? fetch,
+    url,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Range: `bytes=${start}-${end}`,
+      },
+    },
+    30_000
+  );
+  if (!resp.ok && resp.status !== 206) {
+    throw new Error(`Google Drive range fetch failed (HTTP ${resp.status})`);
+  }
+  return resp.arrayBuffer();
+}
+
 /** Extracts a validated Google Drive file ID from `photo.sourceUid` (`"gdrive:<fileId>"`). */
 export function extractGoogleDriveFileId(photo: { sourceUid?: string | null }): string | null {
   const uid = photo.sourceUid?.trim() ?? "";

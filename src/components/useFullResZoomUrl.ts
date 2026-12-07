@@ -10,6 +10,7 @@ export interface UseFullResZoomUrlOptions {
 
 export interface FullResZoomState {
   fullResUrl: string | null;
+  fullResMaxDim: number;
   isLoadingFullRes: boolean;
   needsGoogleAuth: boolean;
   retryFullRes: () => void;
@@ -17,7 +18,7 @@ export interface FullResZoomState {
 
 /**
  * Loads the full-resolution image URL on demand whenever the user zooms into a photo
- * (e.g. full original JPEG/PNG/HEIC from IDB or full-res WASM/Drive-hydrated RAW).
+ * (e.g. full original JPEG/PNG/HEIC from IDB or full-res CR3/WASM/Drive-hydrated RAW).
  * Reports `needsGoogleAuth` when a Google Drive photo needs a fresh sign-in to hydrate.
  */
 export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomState {
@@ -26,9 +27,10 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
   const [state, setState] = useState<{
     photoId: string | null;
     url: string | null;
+    maxDim: number;
     loading: boolean;
     needsGoogleAuth: boolean;
-  }>({ photoId: null, url: null, loading: false, needsGoogleAuth: false });
+  }>({ photoId: null, url: null, maxDim: 0, loading: false, needsGoogleAuth: false });
 
   const retryFullRes = useCallback(() => {
     setRetryTick((t) => t + 1);
@@ -38,7 +40,7 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
     if (!isZoomed || !photoId || !backend || typeof backend.getPhotoFullResPreview !== "function") {
       setState((prev) =>
         prev.loading || prev.url !== null || prev.needsGoogleAuth
-          ? { photoId: photoId ?? null, url: null, loading: false, needsGoogleAuth: false }
+          ? { photoId: photoId ?? null, url: null, maxDim: 0, loading: false, needsGoogleAuth: false }
           : prev
       );
       return;
@@ -48,7 +50,7 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
     setState((prev) =>
       prev.photoId === photoId && prev.url
         ? prev
-        : { photoId, url: null, loading: true, needsGoogleAuth: false }
+        : { photoId, url: null, maxDim: 0, loading: true, needsGoogleAuth: false }
     );
 
     const timer = window.setTimeout(() => {
@@ -57,15 +59,16 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
         .then((res) => {
           if (cancelled) return;
           if (res?.fullResStatus === "needs_google_auth") {
-            setState({ photoId, url: null, loading: false, needsGoogleAuth: true });
+            setState({ photoId, url: null, maxDim: 0, loading: false, needsGoogleAuth: true });
             return;
           }
           const url = res?.dataUrl?.trim() || null;
-          setState({ photoId, url, loading: false, needsGoogleAuth: false });
+          const maxDim = Math.max(res?.width || 0, res?.height || 0);
+          setState({ photoId, url, maxDim, loading: false, needsGoogleAuth: false });
         })
         .catch(() => {
           if (cancelled) return;
-          setState({ photoId, url: null, loading: false, needsGoogleAuth: false });
+          setState({ photoId, url: null, maxDim: 0, loading: false, needsGoogleAuth: false });
         });
     }, debounceMs);
 
@@ -78,6 +81,7 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
   if (!isZoomed || !photoId || state.photoId !== photoId) {
     return {
       fullResUrl: null,
+      fullResMaxDim: 0,
       isLoadingFullRes: false,
       needsGoogleAuth: false,
       retryFullRes,
@@ -85,6 +89,7 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
   }
   return {
     fullResUrl: state.url,
+    fullResMaxDim: state.maxDim,
     isLoadingFullRes: state.loading,
     needsGoogleAuth: state.needsGoogleAuth,
     retryFullRes,
