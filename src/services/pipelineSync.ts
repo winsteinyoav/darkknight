@@ -5,6 +5,7 @@ import { applyDiscardMemoryToImportedPhotos } from "./discardMemory";
 import { isSlowOrMeteredConnection } from "./driveFileMeta";
 import {
   downloadDriveFileFast,
+  formatDriveMd5ContentHash,
   listDriveImageFiles,
   sortDriveFilesChronologically,
   type DriveMediaFile,
@@ -16,6 +17,7 @@ import {
 } from "./googleWebAuth";
 import { updatePipelineSourceSyncCursor } from "./pipelineConfig";
 import { filterUnprocessedCloudItems, lookupProcessedPhoto } from "./processedLedger";
+import { getMediaFormatRank, normalizeMediaStem } from "./rawPairDedupe";
 import {
   beginSyncRun,
   finishSyncRun,
@@ -109,7 +111,7 @@ async function runPipelineSyncInternal(options: {
       .filter(
         (p) =>
           p.flag === "none" &&
-          lookupProcessedPhoto(p, p.sourceUid ?? null)?.disposition === "delivered"
+          lookupProcessedPhoto(p, p.sourceUid ?? null, p.contentHash ?? null)?.disposition === "delivered"
       )
       .map((p) => p.id);
     if (deliveredIds.length > 0) {
@@ -297,21 +299,51 @@ async function syncDriveSource(opts: {
   }
 
   // Pre-download dedupe 1: skip already-processed (skipped/delivered) items BEFORE downloading
+  // (uses EXIF capturedTime + Drive md5Checksum so renamed copies & cross-day twins never re-download)
   const { fresh: unprocessed, skippedCount: ledgerSkipped } = filterUnprocessedCloudItems(
     listed.files,
     "gdrive"
   );
 
-  // Pre-download dedupe 2: skip files already present in live catalog by sourceUid OR fileName|fileSize
+  // Pre-download dedupe 2: skip files already present in live catalog by sourceUid, contentHash (md5),
+  // fileName|fileSize, or same-day RAW sibling when preferCr3 is active (zero wasted bandwidth!)
   const catalogUids = new Set(liveCatalog.map((p) => p.sourceUid).filter(Boolean));
+  const catalogContentHashes = new Set(
+    liveCatalog
+      .map((p) => p.contentHash?.trim().toLowerCase())
+      .filter((h): h is string => Boolean(h))
+  );
   const catalogNameSizes = new Set(
     liveCatalog.map((p) => `${p.fileName.trim().toLowerCase()}|${Math.round(p.fileSize || 0)}`)
   );
-  const fresh = unprocessed.filter(
-    (f) =>
-      !catalogUids.has(`gdrive:${f.id}`) &&
-      !catalogNameSizes.has(`${f.name.trim().toLowerCase()}|${Math.round(f.size || 0)}`)
-  );
+  const catalogRawStemDays = new Set<string>();
+  if (src.preferCr3) {
+    for (const p of liveCatalog) {
+      if (p.isVirtualCopy) continue;
+      if (getMediaFormatRank(p.fileName) < 2) continue;
+      const stem = normalizeMediaStem(p.fileName);
+      const day = (p.capturedAt ?? "").trim().slice(0, 10);
+      if (stem && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        catalogRawStemDays.add(`${stem}|${day}`);
+      }
+    }
+  }
+  const fresh = unprocessed.filter((f) => {
+    if (catalogUids.has(`gdrive:${f.id}`)) return false;
+    const md5Hash = formatDriveMd5ContentHash(f.md5Checksum);
+    if (md5Hash && catalogContentHashes.has(md5Hash)) return false;
+    if (catalogNameSizes.has(`${f.name.trim().toLowerCase()}|${Math.round(f.size || 0)}`)) {
+      return false;
+    }
+    if (src.preferCr3 && !f.isRaw && catalogRawStemDays.size > 0) {
+      const stem = normalizeMediaStem(f.name);
+      const day = (f.capturedTime ?? f.modifiedTime ?? f.createdTime ?? "").trim().slice(0, 10);
+      if (stem && /^\d{4}-\d{2}-\d{2}$/.test(day) && catalogRawStemDays.has(`${stem}|${day}`)) {
+        return false;
+      }
+    }
+    return true;
+  });
   const totalSkipped = ledgerSkipped + (unprocessed.length - fresh.length);
 
   if (fresh.length === 0) {

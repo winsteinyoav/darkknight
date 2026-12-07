@@ -185,13 +185,13 @@ describe("v0.77.9: Uncapped Drive pulls, quality tags & HUD pills", () => {
     }
   });
 
-  it("emits High ISO (3200+), Blurry, and Blown Highlights tags on solo photos and renders HUD pills", () => {
+  it("emits High ISO (6400+), Blurry, and Blown Highlights tags on solo photos and renders HUD pills", () => {
     const highIsoPhoto = makePhoto({
       id: "p-iso",
-      exif: { ...makePhoto().exif, iso: 3200 },
+      exif: { ...makePhoto().exif, iso: 6400 },
     });
     const isoAssessment = assessPhotoQualityTs(highIsoPhoto, null);
-    expect(isoAssessment.tags.some((t) => t.id === "high_iso" && t.label === "High ISO 3200")).toBe(true);
+    expect(isoAssessment.tags.some((t) => t.id === "high_iso" && t.label === "High ISO 6400")).toBe(true);
 
     const w = 32;
     const h = 32;

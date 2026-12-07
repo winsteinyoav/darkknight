@@ -431,13 +431,17 @@ export function createBrowserStudioHelperMethods(
         if (!fp || fp.startsWith("missing://") || fp.startsWith("offline://")) {
           offlinePhotoIds.push(photo.id);
         }
+        const normalizedContentHash =
+          typeof photo.contentHash === "string" ? photo.contentHash.trim().toLowerCase() : "";
         const sourceKey = photo.parentPhotoId
           ? `master:${photo.parentPhotoId}`
-          : fp.startsWith("demo://")
-            ? `demo:${resolveDemoSpecId(photo)}`
-            : fp.length > 0
-              ? `file:${fp}`
-              : `name:${photo.fileName.toLowerCase()}`;
+          : normalizedContentHash.length > 0
+            ? `content:${normalizedContentHash}`
+            : fp.startsWith("demo://")
+              ? `demo:${resolveDemoSpecId(photo)}`
+              : fp.length > 0
+                ? `file:${fp}`
+                : `name:${photo.fileName.toLowerCase()}`;
 
         let hash: bigint;
         let fingerprint: RotationPerceptualFingerprint | null = null;
@@ -487,6 +491,8 @@ export function createBrowserStudioHelperMethods(
           hash,
           fingerprint,
           capturedAtMs: parseExifCaptureMs(photo.capturedAt),
+          capturedAtSource: photo.capturedAtSource,
+          contentHash: normalizedContentHash || null,
           rating: photo.rating,
           flag: photo.flag,
           width: photo.width,

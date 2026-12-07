@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { GooglePhotosPickerSession } from "../types/ipc";
+import { attachDriveFileMeta } from "./driveFileMeta";
 
 const CLOUDFLARE_PROXY_URL_KEY = "dk_cloudflare_proxy_url_v1";
 const proxyListeners = new Set<() => void>();
@@ -295,9 +296,14 @@ export async function downloadWebPickerItemAsFile(
   }
   const bytes = await resp.arrayBuffer();
   const lastModified = item.createTime ? Date.parse(item.createTime) : Date.now();
-  return new File([bytes], item.filename, {
+  const out = new File([bytes], item.filename, {
     type: item.mimeType || "image/jpeg",
     lastModified: Number.isFinite(lastModified) ? lastModified : Date.now(),
+  });
+  return attachDriveFileMeta(out, {
+    sourceUid: `gphotos:${item.id}`,
+    realFileSize: bytes.byteLength,
+    isSmartPreview: false,
   });
 }
 

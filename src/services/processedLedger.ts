@@ -59,12 +59,27 @@ export function buildLedgerNameSizeKey(
   return `${name}|${size}`;
 }
 
+function normalizeLedgerTimestamp(raw?: string | null): string | null {
+  const s = (raw ?? "").trim();
+  if (!s) return null;
+  if (/^\d{4}:\d{2}:\d{2}\s/.test(s)) {
+    return `${s.slice(0, 4)}-${s.slice(5, 7)}-${s.slice(8, 10)}T${s.slice(11)}`;
+  }
+  return s;
+}
+
+export function normalizeLedgerContentHash(raw?: string | null): string | null {
+  const clean = (raw ?? "").trim().toLowerCase();
+  return clean.length > 0 ? clean : null;
+}
+
 export function buildLedgerStemDayKey(
   fileName: string,
   capturedAt?: string | null
 ): string | null {
   const stem = normalizeMediaStem(fileName);
-  const day = (capturedAt || "").trim().slice(0, 10);
+  const normTs = normalizeLedgerTimestamp(capturedAt);
+  const day = (normTs || "").slice(0, 10);
   if (!stem || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
   return `${stem}|${day}`;
 }
@@ -175,14 +190,15 @@ export function subscribeProcessedLedger(cb: () => void): () => void {
 /**
  * Records a photo decision (`skipped` or `delivered`) in the persistent Processed Ledger
  * across id, exact fingerprint, name|size, same-day stem (prevents `.CR3`/`.JPG` ghosts!),
- * and optional cloud `sourceUid` (e.g. `gdrive:<fileId>`).
+ * optional cloud `sourceUid` (e.g. `gdrive:<fileId>`), and optional `contentHash` (`sha256:...` / `md5:...`).
  */
 export function recordProcessedPhoto(
-  photo: Partial<Pick<PhotoRecord, "id">> &
+  photo: Partial<Pick<PhotoRecord, "id" | "contentHash">> &
     Pick<PhotoRecord, "fileName" | "capturedAt" | "fileSize">,
   disposition: ProcessedDisposition,
   extra?: {
     sourceUid?: string | null;
+    contentHash?: string | null;
     destinationKind?: PipelineDestinationKind | null;
     editHash?: string | null;
   }
@@ -192,6 +208,7 @@ export function recordProcessedPhoto(
   const fp = buildLedgerFingerprint(photo);
   const ns = buildLedgerNameSizeKey(photo);
   const sd = buildLedgerStemDayKey(photo.fileName, photo.capturedAt);
+  const hash = normalizeLedgerContentHash(extra?.contentHash ?? photo.contentHash);
   const baseFields = {
     nameSizeKey: ns,
     stemDayKey: sd,
@@ -205,14 +222,16 @@ export function recordProcessedPhoto(
   if (photo.id) indexEntry({ key: `id:${photo.id}`, ...baseFields });
   if (fp) indexEntry({ key: `fp:${fp}`, ...baseFields });
   if (extra?.sourceUid) indexEntry({ key: `src:${extra.sourceUid}`, ...baseFields });
+  if (hash) indexEntry({ key: `hash:${hash}`, ...baseFields });
   scheduleSave();
 }
 
 /** Removes any ledger entries matching this photo (e.g. on Undo or promoting Skipped -> Approve). */
 export function forgetProcessedPhoto(
-  photo: Partial<Pick<PhotoRecord, "id">> &
+  photo: Partial<Pick<PhotoRecord, "id" | "contentHash">> &
     Pick<PhotoRecord, "fileName" | "capturedAt" | "fileSize">,
-  sourceUid?: string | null
+  sourceUid?: string | null,
+  contentHash?: string | null
 ): void {
   ensureLoaded();
   let changed = false;
@@ -220,6 +239,8 @@ export function forgetProcessedPhoto(
   const fp = buildLedgerFingerprint(photo);
   if (fp && removeEntryFromIndexes(`fp:${fp}`)) changed = true;
   if (sourceUid && removeEntryFromIndexes(`src:${sourceUid}`)) changed = true;
+  const hash = normalizeLedgerContentHash(contentHash ?? photo.contentHash);
+  if (hash && removeEntryFromIndexes(`hash:${hash}`)) changed = true;
 
   const ns = buildLedgerNameSizeKey(photo);
   if (ns) {
@@ -238,18 +259,25 @@ export function forgetProcessedPhoto(
 
 /**
  * Looks up whether a photo has already been processed (`skipped` or `delivered`).
- * Enforces calendar-day guarding on `name|size` fallback so two distinct shoots
- * reusing `IMG_0001.CR3` on different dates never collide.
+ * Checks immutable `sourceUid` and cryptographic/MD5 `contentHash` first, then enforces
+ * calendar-day guarding on `name|size` fallback so two distinct shoots reusing `IMG_0001.CR3`
+ * on different dates never collide.
  */
 export function lookupProcessedPhoto(
-  photo: Partial<Pick<PhotoRecord, "id">> &
+  photo: Partial<Pick<PhotoRecord, "id" | "contentHash">> &
     Pick<PhotoRecord, "fileName" | "capturedAt" | "fileSize">,
-  sourceUid?: string | null
+  sourceUid?: string | null,
+  contentHash?: string | null
 ): ProcessedPhotoEntry | null {
   ensureLoaded();
   if (sourceUid) {
     const bySrc = entriesByKey.get(`src:${sourceUid}`);
     if (bySrc) return bySrc;
+  }
+  const hash = normalizeLedgerContentHash(contentHash ?? photo.contentHash);
+  if (hash) {
+    const byHash = entriesByKey.get(`hash:${hash}`);
+    if (byHash) return byHash;
   }
   if (photo.id) {
     const byId = entriesByKey.get(`id:${photo.id}`);
@@ -265,7 +293,7 @@ export function lookupProcessedPhoto(
   if (ns) {
     const list = entriesByNameSize.get(ns);
     if (list && list.length > 0) {
-      const candDay = (photo.capturedAt || "").trim().slice(0, 10);
+      const candDay = (normalizeLedgerTimestamp(photo.capturedAt) || "").slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(candDay)) {
         for (const e of list) {
           const eDay = e.stemDayKey?.split("|")[1] ?? "";
@@ -292,22 +320,44 @@ export function lookupProcessedPhoto(
 
 /**
  * Pre-download filter for cloud sources (e.g. Google Drive `image.canon`) so
- * already-skipped or already-delivered 30 MB `.CR3`s are never re-downloaded.
+ * already-skipped or already-delivered 30 MB `.CR3`s, cross-day upload RAW+JPEG twins,
+ * and renamed MD5 copies are never re-downloaded.
  */
 export function filterUnprocessedCloudItems<
-  T extends { id: string; name: string; size: number; createdTime?: string | null; modifiedTime?: string | null }
+  T extends {
+    id: string;
+    name: string;
+    size: number;
+    capturedTime?: string | null;
+    createdTime?: string | null;
+    modifiedTime?: string | null;
+    md5Checksum?: string | null;
+  }
 >(items: readonly T[], providerPrefix = "gdrive"): { fresh: T[]; skippedCount: number } {
   ensureLoaded();
   const fresh: T[] = [];
   let skippedCount = 0;
   for (const item of items) {
+    const capturedAt =
+      normalizeLedgerTimestamp(item.capturedTime) ??
+      item.createdTime ??
+      item.modifiedTime ??
+      null;
+    const rawMd5 = (item.md5Checksum ?? "").trim().toLowerCase();
+    const contentHash = rawMd5
+      ? rawMd5.startsWith("md5:")
+        ? rawMd5
+        : `md5:${rawMd5}`
+      : null;
     const hit = lookupProcessedPhoto(
       {
         fileName: item.name,
-        capturedAt: item.createdTime ?? item.modifiedTime ?? null,
+        capturedAt,
         fileSize: item.size,
+        contentHash,
       },
-      `${providerPrefix}:${item.id}`
+      `${providerPrefix}:${item.id}`,
+      contentHash
     );
     if (hit) skippedCount += 1;
     else fresh.push(item);

@@ -239,6 +239,7 @@ describe("v0.71.0 Fast CR3 Range Sync, Zero-Duplicate Ingest & Single-Flight Loc
         name: "IMG_0003.png",
         mimeType: "image/png",
         size: TINY_PNG.byteLength,
+        md5Checksum: "33333333333333333333333333333333",
         createdTime: "2026-08-20T12:00:01Z", // uploaded FIRST, captured THIRD
         modifiedTime: "2026-08-20T09:00:30Z",
         imageMediaMetadata: { time: "2026:08:20 09:00:30" },
@@ -248,6 +249,7 @@ describe("v0.71.0 Fast CR3 Range Sync, Zero-Duplicate Ingest & Single-Flight Loc
         name: "IMG_0001.png",
         mimeType: "image/png",
         size: TINY_PNG.byteLength,
+        md5Checksum: "11111111111111111111111111111111",
         createdTime: "2026-08-20T12:00:05Z", // uploaded LAST, captured FIRST (oldest!)
         modifiedTime: "2026-08-20T09:00:10Z",
         imageMediaMetadata: { time: "2026:08:20 09:00:10" },
@@ -257,6 +259,7 @@ describe("v0.71.0 Fast CR3 Range Sync, Zero-Duplicate Ingest & Single-Flight Loc
         name: "IMG_0002.png",
         mimeType: "image/png",
         size: TINY_PNG.byteLength,
+        md5Checksum: "22222222222222222222222222222222",
         createdTime: "2026-08-20T12:00:03Z", // uploaded SECOND, captured SECOND
         modifiedTime: "2026-08-20T09:00:20Z",
         imageMediaMetadata: { time: "2026:08:20 09:00:20" },

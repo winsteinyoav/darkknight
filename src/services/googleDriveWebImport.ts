@@ -32,8 +32,49 @@ export interface DriveMediaFile {
   capturedTime?: string | null;
   modifiedTime: string | null;
   createdTime: string | null;
+  /** Google Drive lowercase hex MD5 checksum for exact byte-level deduplication. */
+  md5Checksum?: string | null;
   isRaw: boolean;
   isCr3: boolean;
+}
+
+export type DrivePhotoFile = DriveMediaFile;
+
+const fileContentHashMap = new WeakMap<File, string>();
+
+/** Normalizes a Drive MD5 checksum into `md5:<lowercase_hex>` contentHash format. */
+export function formatDriveMd5ContentHash(md5Checksum?: string | null): string | null {
+  const clean = (md5Checksum ?? "").trim().toLowerCase();
+  if (!clean) return null;
+  return clean.startsWith("md5:") ? clean : `md5:${clean}`;
+}
+
+/** Attaches a trusted contentHash (e.g. `md5:<hex>`) onto a `File` via WeakMap + non-enumerable property. */
+export function attachFileContentHash(file: File, contentHash?: string | null): File {
+  const clean = (contentHash ?? "").trim().toLowerCase();
+  if (!clean) return file;
+  fileContentHashMap.set(file, clean);
+  try {
+    Object.defineProperty(file, "dkContentHash", {
+      value: clean,
+      enumerable: false,
+      configurable: true,
+    });
+  } catch {
+    // ignore non-extensible File objects
+  }
+  return file;
+}
+
+/** Reads an attached trusted contentHash (e.g. Drive `md5:<hex>`) from a `File`, if present. */
+export function getFileContentHash(file: File): string | null {
+  const fromMap = fileContentHashMap.get(file);
+  if (fromMap) return fromMap;
+  const prop = (file as unknown as { dkContentHash?: unknown }).dkContentHash;
+  if (typeof prop === "string" && prop.trim().length > 0) {
+    return prop.trim().toLowerCase();
+  }
+  return null;
 }
 
 let driveWorker: Worker | null = null;
@@ -191,39 +232,174 @@ export function sortDriveFilesChronologically(
   });
 }
 
-export function dedupePreferRawDriveFiles(
+const COPY_FILENAME_RE = /^(copy of\s+|duplicate of\s+)|\s*\(\d+\)\.[^.]+$|_copy\.[^.]+$/i;
+const RAW_PAIR_FALLBACK_WINDOW_MS = 48 * 60 * 60 * 1000;
+const RAW_PAIR_TZ_BOUNDARY_MS = 24 * 60 * 60 * 1000;
+
+function getDriveFileRank(f: DriveMediaFile): number {
+  return f.isCr3 ? 3 : f.isRaw ? 2 : 1;
+}
+
+function getDriveCaptureDay(file: DriveMediaFile): string | null {
+  const candidates = [
+    normalizeDriveExifTime(file.capturedTime),
+    file.modifiedTime,
+    file.createdTime,
+  ];
+  for (const raw of candidates) {
+    const day = (raw ?? "").trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day)) return day;
+  }
+  return null;
+}
+
+function scoreDriveCopyCandidate(file: DriveMediaFile): number {
+  let score = getDriveFileRank(file) * 10;
+  if (!COPY_FILENAME_RE.test(file.name.trim())) score += 5;
+  if (file.capturedTime) score += 2;
+  return score;
+}
+
+/**
+ * Collapses exact byte-identical Drive files (matching lowercase `md5Checksum`, regardless
+ * of filename such as `IMG_1234.JPG` vs `IMG_1234 (1).JPG` or `Copy of IMG_1234.CR3`)
+ * and duplicate pagination `id`s BEFORE stem grouping or downloading.
+ */
+export function dedupeDriveFilesByMd5(
   files: readonly DriveMediaFile[]
-): { selected: DriveMediaFile[]; upgradedCount: number } {
-  const byStem = new Map<string, DriveMediaFile>();
-  let upgradedCount = 0;
-  const rank = (f: DriveMediaFile): number => (f.isCr3 ? 3 : f.isRaw ? 2 : 1);
+): { unique: DriveMediaFile[]; collapsedMd5Count: number } {
+  const unique: DriveMediaFile[] = [];
+  const seenIds = new Set<string>();
+  const indexByMd5 = new Map<string, number>();
+  let collapsedMd5Count = 0;
 
   for (const file of files) {
-    const stem = getNormalizedMediaStem(file.name);
-    if (!stem) continue;
-    const prev = byStem.get(stem);
-    if (!prev) {
-      byStem.set(stem, file);
+    if (seenIds.has(file.id)) continue;
+    seenIds.add(file.id);
+
+    const md5 = (file.md5Checksum ?? "").trim().toLowerCase();
+    if (!md5) {
+      unique.push(file);
       continue;
     }
-    const prevRank = rank(prev);
-    const nextRank = rank(file);
-    if (nextRank > prevRank) {
-      if (prevRank === 1 && nextRank >= 2) upgradedCount += 1;
-      // Preserve EXIF captureTime from the JPEG twin if Drive did not index EXIF on the RAW yet
-      byStem.set(stem, {
+
+    const prevIdx = indexByMd5.get(md5);
+    if (prevIdx === undefined) {
+      indexByMd5.set(md5, unique.length);
+      unique.push({ ...file, md5Checksum: md5 });
+      continue;
+    }
+
+    collapsedMd5Count += 1;
+    const prev = unique[prevIdx];
+    const prevScore = scoreDriveCopyCandidate(prev);
+    const nextScore = scoreDriveCopyCandidate(file);
+    const preferNext =
+      nextScore > prevScore ||
+      (nextScore === prevScore && file.name.length < prev.name.length);
+    if (preferNext) {
+      unique[prevIdx] = {
         ...file,
+        md5Checksum: md5,
         capturedTime: file.capturedTime ?? prev.capturedTime ?? null,
-      });
-    } else if (prevRank >= 2 && nextRank === 1) {
-      upgradedCount += 1;
-      if (!prev.capturedTime && file.capturedTime) {
-        byStem.set(stem, { ...prev, capturedTime: file.capturedTime });
-      }
+      };
+    } else if (!prev.capturedTime && file.capturedTime) {
+      unique[prevIdx] = { ...prev, capturedTime: file.capturedTime };
     }
   }
 
-  const selected = sortDriveFilesChronologically(Array.from(byStem.values()));
+  return { unique, collapsedMd5Count };
+}
+
+function isDriveRawPairMatch(raw: DriveMediaFile, raster: DriveMediaFile): boolean {
+  const rawDay = getDriveCaptureDay(raw);
+  const rasterDay = getDriveCaptureDay(raster);
+  if (rawDay && rasterDay && rawDay === rasterDay) return true;
+  if (!rawDay && !rasterDay) return true;
+
+  const rawMs = parseDriveChronoMs(raw);
+  const rasterMs = parseDriveChronoMs(raster);
+  if (rawMs > 0 && rasterMs > 0) {
+    const diff = Math.abs(rawMs - rasterMs);
+    if (diff <= RAW_PAIR_TZ_BOUNDARY_MS) return true;
+    // Allow 48h tolerance when Drive hasn't indexed EXIF captureTime on one half of the pair
+    if ((!raw.capturedTime || !raster.capturedTime) && diff <= RAW_PAIR_FALLBACK_WINDOW_MS) {
+      return true;
+    }
+    return false;
+  }
+  // If one side has no date metadata at all while both are RAW+JPEG in the same batch, pair them
+  return !raw.capturedTime || !raster.capturedTime;
+}
+
+export function dedupePreferRawDriveFiles(
+  files: readonly DriveMediaFile[]
+): { selected: DriveMediaFile[]; upgradedCount: number } {
+  // Pass 1: Collapse byte-identical duplicates via md5Checksum regardless of filename
+  const { unique } = dedupeDriveFilesByMd5(files);
+
+  // Pass 2: Group by normalized stem, keeping genuinely distinct same-named files
+  // (e.g. camera counter rollover IMG_0001.CR3 on different days or different md5Checksum)
+  // while collapsing RAW+JPEG pairs on the same capture day (or close in time).
+  const byStem = new Map<string, DriveMediaFile[]>();
+  const kept: DriveMediaFile[] = [];
+  let upgradedCount = 0;
+
+  for (const file of unique) {
+    const stem = getNormalizedMediaStem(file.name);
+    if (!stem) continue;
+    const list = byStem.get(stem) ?? [];
+    list.push(file);
+    byStem.set(stem, list);
+  }
+
+  for (const group of byStem.values()) {
+    if (group.length === 1) {
+      kept.push(group[0]);
+      continue;
+    }
+
+    const raws: DriveMediaFile[] = [];
+    const rasters: DriveMediaFile[] = [];
+    for (const f of group) {
+      if (getDriveFileRank(f) >= 2) raws.push(f);
+      else rasters.push(f);
+    }
+
+    // Keep all distinct RAWs; only collapse a lower-rank RAW (e.g. DNG) under a same-day CR3
+    const cr3s = raws.filter((f) => f.isCr3).map((f) => ({ ...f }));
+    const otherRaws = raws.filter((f) => !f.isCr3).map((f) => ({ ...f }));
+    const keptRaws: DriveMediaFile[] = [...cr3s];
+    for (const other of otherRaws) {
+      const matchedCr3 = cr3s.find((cr3) => isDriveRawPairMatch(cr3, other));
+      if (matchedCr3) {
+        if (!matchedCr3.capturedTime && other.capturedTime) {
+          matchedCr3.capturedTime = other.capturedTime;
+        }
+        continue;
+      }
+      keptRaws.push(other);
+    }
+
+    // Match rasters against kept RAWs by stem + captureDay (with close-in-time fallback)
+    const keptRasters: DriveMediaFile[] = [];
+    for (const raster of rasters) {
+      const matchedRaw = keptRaws.find((raw) => isDriveRawPairMatch(raw, raster));
+      if (matchedRaw) {
+        upgradedCount += 1;
+        // Preserve EXIF captureTime from the JPEG twin if Drive did not index EXIF on the RAW yet
+        if (!matchedRaw.capturedTime && raster.capturedTime) {
+          matchedRaw.capturedTime = raster.capturedTime;
+        }
+        continue;
+      }
+      keptRasters.push(raster);
+    }
+
+    kept.push(...keptRaws, ...keptRasters);
+  }
+
+  const selected = sortDriveFilesChronologically(kept);
   return { selected, upgradedCount };
 }
 
@@ -285,7 +461,7 @@ export async function listDriveImageFiles(options: {
     let url =
       `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}` +
       `&orderBy=modifiedTime%20asc&pageSize=${pageSize}` +
-      `&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,imageMediaMetadata(time))`;
+      `&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,md5Checksum,imageMediaMetadata(time))`;
     if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
     const resp = await fetchWithTimeout(
       fetchImpl,
@@ -303,12 +479,17 @@ export async function listDriveImageFiles(options: {
         size?: string | number;
         modifiedTime?: string;
         createdTime?: string;
+        md5Checksum?: string;
         imageMediaMetadata?: { time?: string };
       }>;
     };
     for (const raw of json.files ?? []) {
       if (!raw.id || !raw.name || !isSupportedDriveImageName(raw.name)) continue;
       const sizeNum = typeof raw.size === "number" ? raw.size : Number(raw.size ?? 0);
+      const md5 =
+        typeof raw.md5Checksum === "string" && raw.md5Checksum.trim().length > 0
+          ? raw.md5Checksum.trim().toLowerCase()
+          : null;
       parsed.push({
         id: raw.id,
         name: raw.name,
@@ -317,6 +498,7 @@ export async function listDriveImageFiles(options: {
         capturedTime: normalizeDriveExifTime(raw.imageMediaMetadata?.time),
         modifiedTime: raw.modifiedTime ?? null,
         createdTime: raw.createdTime ?? null,
+        md5Checksum: md5,
         isRaw: isRawFileName(raw.name),
         isCr3: isCr3FileName(raw.name),
       });
@@ -333,8 +515,9 @@ export async function listDriveImageFiles(options: {
     const { selected, upgradedCount } = dedupePreferRawDriveFiles(parsed);
     return { files: selected, upgradedCount, folderMatched: Boolean(folderId), truncated };
   }
+  const { unique } = dedupeDriveFilesByMd5(parsed);
   return {
-    files: sortDriveFilesChronologically(parsed),
+    files: sortDriveFilesChronologically(unique),
     upgradedCount: 0,
     folderMatched: Boolean(folderId),
     truncated,
@@ -351,17 +534,20 @@ export async function downloadDriveFileAsFile(
   if (!token) throw new Error("Google Drive access token is required");
   const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(file.id)}?alt=media`;
   const buf = await fetchDriveBinaryBytes(url, token, null, fetchImpl);
-  const tsRaw = normalizeDriveExifTime(file.capturedTime) ?? file.modifiedTime ?? file.createdTime;
+  const tsRaw = normalizeDriveExifTime(file.capturedTime) ?? file.createdTime ?? file.modifiedTime;
   const lastModified = tsRaw ? Date.parse(tsRaw) : Date.now();
   const out = new File([buf], file.name, {
     type: file.mimeType || "application/octet-stream",
     lastModified: Number.isFinite(lastModified) ? lastModified : Date.now(),
   });
-  return attachDriveFileMeta(out, {
+  attachDriveFileMeta(out, {
     sourceUid: `gdrive:${file.id}`,
     realFileSize: file.size > 0 ? file.size : buf.byteLength,
     isSmartPreview: false,
   });
+  const contentHash = formatDriveMd5ContentHash(file.md5Checksum);
+  if (contentHash) attachFileContentHash(out, contentHash);
+  return out;
 }
 
 /**
@@ -389,7 +575,8 @@ export async function downloadDriveFileFast(
       );
       const parsed = parseCr3Buffer(buf);
       if (parsed.isCr3 && parsed.previewJpeg && parsed.previewJpeg.length > 4096) {
-        const tsRaw = file.createdTime ?? file.modifiedTime;
+        const tsRaw =
+          normalizeDriveExifTime(file.capturedTime) ?? file.createdTime ?? file.modifiedTime;
         const lastModified = tsRaw ? Date.parse(tsRaw) : Date.now();
         const smartFile = new File([buf], file.name, {
           type: file.mimeType || "application/octet-stream",
@@ -400,6 +587,8 @@ export async function downloadDriveFileFast(
           realFileSize: file.size,
           isSmartPreview: true,
         });
+        const contentHash = formatDriveMd5ContentHash(file.md5Checksum);
+        if (contentHash) attachFileContentHash(smartFile, contentHash);
         return { file: smartFile, usedFastPreview: true };
       }
     } catch {

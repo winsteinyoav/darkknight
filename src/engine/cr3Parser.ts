@@ -123,16 +123,39 @@ function formatShutterSpeed(num: number, den: number): string | null {
   return inv >= 1 ? `1/${inv}` : `${Number(seconds.toFixed(2))}s`;
 }
 
-function formatExifDate(raw: string, tzOffset?: string | null): string | null {
+function normalizeExifTzOffset(raw: string): string | null {
+  const tz = raw.trim();
+  if (!tz) return null;
+  if (tz === "Z" || tz === "z") return "Z";
+  if (/^[+-]\d{2}:\d{2}$/.test(tz)) return tz;
+  const compact = tz.match(/^([+-]\d{2})(\d{2})$/);
+  if (compact) return `${compact[1]}:${compact[2]}`;
+  return null;
+}
+
+function normalizeExifSubSec(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^\./, "");
+  return /^\d+$/.test(cleaned) ? cleaned.slice(0, 6) : null;
+}
+
+function formatExifDate(
+  raw: string,
+  tzOffset?: string | null,
+  subSec?: string | null
+): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const match = trimmed.match(
     /^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/
   );
   if (match) {
-    const base = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}`;
-    const tz = tzOffset?.trim();
-    if (tz && (tz === "Z" || /^[+-]\d{2}:\d{2}$/.test(tz))) {
+    let base = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}`;
+    const frac = subSec ? normalizeExifSubSec(subSec) : null;
+    if (frac) {
+      base = `${base}.${frac}`;
+    }
+    const tz = tzOffset ? normalizeExifTzOffset(tzOffset) : null;
+    if (tz) {
       return `${base}${tz}`;
     }
     return base;
@@ -344,7 +367,12 @@ export function parseTiffExifBlock(
   let rawDateOriginal: string | null = null;
   let rawDateDigitized: string | null = null;
   let rawDateTime: string | null = null;
+  let tzOffsetOriginal: string | null = null;
+  let tzOffsetDigitized: string | null = null;
   let tzOffset: string | null = null;
+  let subSecOriginal: string | null = null;
+  let subSecDigitized: string | null = null;
+  let subSec: string | null = null;
   let fallbackIso: number | null = null;
 
   if (limit - start >= 10) {
@@ -379,11 +407,21 @@ export function parseTiffExifBlock(
         rawDateOriginal = str() || rawDateOriginal;
       } else if (tag === 0x9004) {
         rawDateDigitized = str() || rawDateDigitized;
+      } else if (tag === 0x9010) {
+        tzOffset = normalizeExifTzOffset(str()) ?? tzOffset;
       } else if (tag === 0x9011) {
-        tzOffset = str() || tzOffset;
+        tzOffsetOriginal = normalizeExifTzOffset(str()) ?? tzOffsetOriginal;
+      } else if (tag === 0x9012) {
+        tzOffsetDigitized = normalizeExifTzOffset(str()) ?? tzOffsetDigitized;
       } else if (tag === 0x920a) {
         const r = rat();
         if (r && r[1] > 0) exif.focalLength = Number((r[0] / r[1]).toFixed(1));
+      } else if (tag === 0x9290) {
+        subSec = normalizeExifSubSec(str()) ?? subSec;
+      } else if (tag === 0x9291) {
+        subSecOriginal = normalizeExifSubSec(str()) ?? subSecOriginal;
+      } else if (tag === 0x9292) {
+        subSecDigitized = normalizeExifSubSec(str()) ?? subSecDigitized;
       } else if (tag === 0xa434) {
         exif.lens = str() || exif.lens;
       } else if (tag === 0xa002) {
@@ -411,7 +449,13 @@ export function parseTiffExifBlock(
 
   if (exif.iso === null && fallbackIso !== null) exif.iso = fallbackIso;
   const rawDate = rawDateOriginal ?? rawDateDigitized ?? rawDateTime;
-  const capturedAt = rawDate ? formatExifDate(rawDate, tzOffset) : null;
+  const effectiveTz = tzOffsetOriginal ?? tzOffsetDigitized ?? tzOffset;
+  const effectiveSubSec = rawDateOriginal
+    ? (subSecOriginal ?? subSec)
+    : rawDateDigitized
+      ? (subSecDigitized ?? subSecOriginal ?? subSec)
+      : (subSec ?? subSecOriginal);
+  const capturedAt = rawDate ? formatExifDate(rawDate, effectiveTz, effectiveSubSec) : null;
   return { exif, capturedAt, orientation, width, height };
 }
 
@@ -432,7 +476,15 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
 
   result.isCr3 = true;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let fallbackDate: string | null = null;
+  let rawDateOriginal: string | null = null;
+  let rawDateDigitized: string | null = null;
+  let rawDateTime: string | null = null;
+  let tzOffsetOriginal: string | null = null;
+  let tzOffsetDigitized: string | null = null;
+  let tzOffset: string | null = null;
+  let subSecOriginal: string | null = null;
+  let subSecDigitized: string | null = null;
+  let subSec: string | null = null;
 
   const parseMetaChildren = (start: number, end: number) => {
     walkBoxes(bytes, view, start, end, (child) => {
@@ -443,8 +495,9 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
           else if (tag === 0x0112) {
             const o = int();
             if (o !== null && o >= 1 && o <= 8) result.orientation = o;
-          } else if (tag === 0x0132) fallbackDate = formatExifDate(str());
-          else if (tag === 0x829a) {
+          } else if (tag === 0x0132) {
+            rawDateTime = str() || rawDateTime;
+          } else if (tag === 0x829a) {
             const r = rat();
             if (r) result.exif.shutterSpeed = formatShutterSpeed(r[0], r[1]);
           } else if (tag === 0x829d) {
@@ -453,10 +506,24 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
           } else if (tag === 0x8827) {
             result.exif.iso = int();
           } else if (tag === 0x9003) {
-            result.capturedAt = formatExifDate(str());
+            rawDateOriginal = str() || rawDateOriginal;
+          } else if (tag === 0x9004) {
+            rawDateDigitized = str() || rawDateDigitized;
+          } else if (tag === 0x9010) {
+            tzOffset = normalizeExifTzOffset(str()) ?? tzOffset;
+          } else if (tag === 0x9011) {
+            tzOffsetOriginal = normalizeExifTzOffset(str()) ?? tzOffsetOriginal;
+          } else if (tag === 0x9012) {
+            tzOffsetDigitized = normalizeExifTzOffset(str()) ?? tzOffsetDigitized;
           } else if (tag === 0x920a) {
             const r = rat();
             if (r && r[1] > 0) result.exif.focalLength = Number((r[0] / r[1]).toFixed(1));
+          } else if (tag === 0x9290) {
+            subSec = normalizeExifSubSec(str()) ?? subSec;
+          } else if (tag === 0x9291) {
+            subSecOriginal = normalizeExifSubSec(str()) ?? subSecOriginal;
+          } else if (tag === 0x9292) {
+            subSecDigitized = normalizeExifSubSec(str()) ?? subSecDigitized;
           } else if (tag === 0xa434) {
             result.exif.lens = str() || null;
           } else if (tag === 0xa002) {
@@ -499,7 +566,16 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
     }
   });
 
-  if (!result.capturedAt && fallbackDate) result.capturedAt = fallbackDate;
+  const rawDate = rawDateOriginal ?? rawDateDigitized ?? rawDateTime;
+  const effectiveTz = tzOffsetOriginal ?? tzOffsetDigitized ?? tzOffset;
+  const effectiveSubSec = rawDateOriginal
+    ? (subSecOriginal ?? subSec)
+    : rawDateDigitized
+      ? (subSecDigitized ?? subSecOriginal ?? subSec)
+      : (subSec ?? subSecOriginal);
+  if (rawDate) {
+    result.capturedAt = formatExifDate(rawDate, effectiveTz, effectiveSubSec);
+  }
   if (result.width === 0 || result.height === 0) {
     const dims =
       (result.previewJpeg && parseJpegDimensions(result.previewJpeg)) ||

@@ -335,6 +335,14 @@ export function sanitizePhotoRecord(raw: PhotoRecord): PhotoRecord {
       : r.sourceUid === null
         ? { sourceUid: null }
         : {}),
+    ...(typeof r.contentHash === "string" && r.contentHash.trim().length > 0
+      ? { contentHash: r.contentHash.trim() }
+      : r.contentHash === null
+        ? { contentHash: null }
+        : {}),
+    ...(r.capturedAtSource === "exif" || r.capturedAtSource === "file_mtime"
+      ? { capturedAtSource: r.capturedAtSource }
+      : {}),
     ...(r.remoteRawPending === true ? { remoteRawPending: true } : {}),
   };
 }

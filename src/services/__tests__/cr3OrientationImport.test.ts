@@ -427,7 +427,8 @@ describe("Track C — Fallback CR3 Parser Orientation Extraction & Upright Brows
 
     // Fallback parser path (registered parser cleared) preserves upright portrait dimensions
     registerCr3Parser(null);
-    const fallbackRes = await backend.importBrowserFiles([
+    const fallbackBackend = createBrowserBackend({ storage: new MemoryStorage(), autoSeed: false });
+    const fallbackRes = await fallbackBackend.importBrowserFiles([
       new File([cr3Ori6], "R50_Fallback_Ori6.CR3", { type: "image/x-canon-cr3" }),
     ]);
     expect(fallbackRes.photos[0].width).toBe(4000);

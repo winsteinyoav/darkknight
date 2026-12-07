@@ -403,13 +403,16 @@ describe("Sprint 9 — Browser Real .CR3 File Import & Reload Persistence", () =
     expect(preview.width).toBe(1620);
     expect(preview.height).toBe(1080);
 
-    // Pluggable hook registration works cleanly and resets cleanly
+    // Pluggable hook registration works cleanly and resets cleanly (distinct bytes so exact-byte dedupe doesn't skip)
     let hookCalled = false;
     registerCr3Parser((buf) => {
       hookCalled = true;
       return fallbackParseCr3Buffer(buf);
     });
-    const hookFile = new File([cr3Bytes.buffer as ArrayBuffer], "IMG_R50_HookTest.CR3", {
+    const hookBytes = new Uint8Array(cr3Bytes.byteLength + 1);
+    hookBytes.set(cr3Bytes, 0);
+    hookBytes[cr3Bytes.byteLength] = 0x00;
+    const hookFile = new File([hookBytes.buffer as ArrayBuffer], "IMG_R50_HookTest.CR3", {
       type: "image/x-canon-cr3",
     });
     await reloaded.importBrowserFiles([hookFile]);

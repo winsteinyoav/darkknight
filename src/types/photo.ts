@@ -99,8 +99,12 @@ export interface PhotoRecord {
   iptc?: IptcMetadata | null;
   stackId?: string | null;
   stackOrder?: number;
-  /** Immutable upstream cloud identity (e.g. `gdrive:<fileId>`) for exact zero-duplicate sync. */
+  /** Immutable upstream cloud identity (e.g. `gdrive:<fileId>`, `gphotos:<id>`) for exact zero-duplicate sync. */
   sourceUid?: string | null;
+  /** Cryptographic or cloud content fingerprint (e.g. `sha256:<hex>` or `md5:<hex>`) for byte-exact source deduplication across renames and sources. */
+  contentHash?: string | null;
+  /** Whether `capturedAt` came from true EXIF capture metadata or fell back to file mtime (used to guard burst grouping on EXIF-less batch downloads). */
+  capturedAtSource?: "exif" | "file_mtime";
   /** True when a `.CR3` was fast-imported via 3 MB HTTP Range smart preview and full 14-bit RAW can be hydrated on demand. */
   remoteRawPending?: boolean;
 }

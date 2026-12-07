@@ -23,6 +23,7 @@ export interface DecodedBrowserFileResult {
   width: number;
   height: number;
   capturedAt: string | null;
+  capturedAtSource: "exif" | "file_mtime";
   exif: PhotoRecord["exif"];
   previewDataUrl: string;
   thumbnailDataUrl: string;
@@ -49,6 +50,7 @@ export async function decodeSingleBrowserFile(
     typeof file.lastModified === "number" && file.lastModified > 0
       ? new Date(file.lastModified).toISOString()
       : null;
+  let capturedAtSource: "exif" | "file_mtime" = "file_mtime";
   let exif: PhotoRecord["exif"] = {
     cameraMake: null,
     cameraModel: null,
@@ -66,7 +68,10 @@ export async function decodeSingleBrowserFile(
   if (effectiveExt === "cr3") {
     const parsed = parseCr3BytesForBrowser(bytes);
     exif = { ...parsed.exif };
-    if (parsed.capturedAt) capturedAt = parsed.capturedAt;
+    if (parsed.capturedAt) {
+      capturedAt = parsed.capturedAt;
+      capturedAtSource = "exif";
+    }
     const prevBytes = parsed.previewJpeg ?? parsed.thumbnailJpeg;
     const thumbBytes = parsed.thumbnailJpeg ?? parsed.previewJpeg;
     const cr3Orientation = parsed.orientation ?? 1;
@@ -125,6 +130,7 @@ export async function decodeSingleBrowserFile(
       width,
       height,
       capturedAt,
+      capturedAtSource,
       exif,
       previewDataUrl,
       thumbnailDataUrl,
@@ -151,7 +157,10 @@ export async function decodeSingleBrowserFile(
 
     const meta = extractBrowserFileMetadata(bytes, isHeic ? "heic" : effectiveExt);
     exif = { ...meta.exif };
-    if (meta.capturedAt) capturedAt = meta.capturedAt;
+    if (meta.capturedAt) {
+      capturedAt = meta.capturedAt;
+      capturedAtSource = "exif";
+    }
     fallbackOrientation = meta.orientation;
 
     const dims = sniffImageDimensions(bytes);
@@ -225,6 +234,7 @@ export async function decodeSingleBrowserFile(
       width,
       height,
       capturedAt,
+      capturedAtSource,
       exif,
       previewDataUrl,
       thumbnailDataUrl,
@@ -236,7 +246,10 @@ export async function decodeSingleBrowserFile(
   // Non-CR3 camera RAWs (DNG / ProRAW / CR2 / NEF / ARW / RAF / ORF / RW2 / PEF / SRW)
   const rawMeta = extractBrowserFileMetadata(bytes, effectiveExt);
   exif = { ...rawMeta.exif };
-  if (rawMeta.capturedAt) capturedAt = rawMeta.capturedAt;
+  if (rawMeta.capturedAt) {
+    capturedAt = rawMeta.capturedAt;
+    capturedAtSource = "exif";
+  }
 
   const worldwide = extractWorldwideRawPreviewFromBytes(bytes, file.name, effectiveExt);
   const embedded = worldwide?.jpegBytes ?? extractEmbeddedJpeg(bytes);
@@ -295,6 +308,7 @@ export async function decodeSingleBrowserFile(
     width,
     height,
     capturedAt,
+    capturedAtSource,
     exif,
     previewDataUrl,
     thumbnailDataUrl,

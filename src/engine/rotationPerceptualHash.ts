@@ -31,14 +31,22 @@ const CANONICAL_ANGLE_PAIRS: ReadonlyArray<readonly [number, number, number]> = 
 
 const RADIAL_CHROMA_BURST_VETO = 0.14;
 const RADIAL_CHROMA_MISSING_TS_VETO = 0.12;
+const RADIAL_CHROMA_BRACKET_VETO = 0.22;
 const RADIAL_CHROMA_DUPLICATE_MAX = 0.06;
 const RADIAL_CHROMA_BURST_BOOST_MAX = 0.08;
 const SPATIAL_CHROMA_BURST_VETO = 0.13;
+const SPATIAL_CHROMA_BRACKET_VETO = 0.20;
 const SPATIAL_CHROMA_BAND_VETO = 0.18;
+const SPATIAL_CHROMA_BAND_BRACKET_VETO = 0.28;
 const SPATIAL_CHROMA_DUPLICATE_MAX = 0.07;
 const SPATIAL_CHROMA_BURST_BOOST_MAX = 0.09;
 const TOP_BOT_CHROMA_PREFILTER_VETO = 0.22;
+const TOP_BOT_CHROMA_BRACKET_VETO = 0.30;
 const MAX_ASPECT_RATIO_DIFF = 1.25;
+const ACTION_BURST_WINDOW_MS = 3_000;
+const EXPOSURE_BRACKET_WINDOW_MS = 5_000;
+const EXPOSURE_BRACKET_MIN_LUMA_SHIFT = 18;
+const EXPOSURE_BRACKET_MAX_EGRAD = 0.14;
 const CONSECUTIVE_BURST_WINDOW_MS = 20_000;
 const WORKING_MAX_EDGE = 64;
 
@@ -66,6 +74,8 @@ export interface RotationMatchResult {
   chromaDist: number;
   /** True only for near-exact zero-transform duplicates with tight chroma match. */
   isDuplicate: boolean;
+  /** True when matched via byte-exact cryptographic/cloud `contentHash` short-circuit. */
+  exactByteDuplicate?: boolean;
 }
 
 export interface AlignmentLimits {
@@ -83,6 +93,7 @@ export interface PreparedRotationBank {
   y4Norm: Float32Array;
   chroma6F: Float32Array;
   topBotChroma: Float32Array;
+  meanY: number;
   fp: RotationPerceptualFingerprint;
 }
 
@@ -115,8 +126,8 @@ export function getAlignmentLimitsForThreshold(threshold: number): AlignmentLimi
       maxTiltDeg: 12,
       allowZoom: true,
       zoomDelta: 0.07,
-      maxBurstGapMs: 300_000,
-      maxBurstSpanMs: 300_000,
+      maxBurstGapMs: 120_000,
+      maxBurstSpanMs: 180_000,
       colorSensitive: true,
     };
   }
@@ -125,8 +136,8 @@ export function getAlignmentLimitsForThreshold(threshold: number): AlignmentLimi
     maxTiltDeg: 12,
     allowZoom: true,
     zoomDelta: 0.09,
-    maxBurstGapMs: 900_000,
-    maxBurstSpanMs: 900_000,
+    maxBurstGapMs: 600_000,
+    maxBurstSpanMs: 600_000,
     colorSensitive: true,
   };
 }
@@ -428,7 +439,12 @@ export function computeRotationFingerprint(
 
 export function prepareRotationBank(fp: RotationPerceptualFingerprint): PreparedRotationBank {
   const baseY = new Float32Array(256);
-  for (let i = 0; i < 256; i++) baseY[i] = fp.y16[i];
+  let sumY = 0;
+  for (let i = 0; i < 256; i++) {
+    baseY[i] = fp.y16[i];
+    sumY += fp.y16[i];
+  }
+  const meanY = sumY / 256;
 
   const ar = fp.aspectRatio > 0 ? fp.aspectRatio : 1;
   const invAr = 1 / ar;
@@ -491,7 +507,7 @@ export function prepareRotationBank(fp: RotationPerceptualFingerprint): Prepared
   }
   const topBotChroma = new Float32Array([tCb / 12, tCr / 12, bCb / 12, bCr / 12]);
 
-  return { y16Bank, y4Norm, chroma6F, topBotChroma, fp };
+  return { y16Bank, y4Norm, chroma6F, topBotChroma, meanY, fp };
 }
 
 export function radialChromaDistance(
@@ -732,7 +748,14 @@ function directionalGradDissimilarity(
 interface FullEval {
   visualDist: number;
   chromaSpatial: number;
+  isTightBracket: boolean;
   vetoed: boolean;
+}
+
+interface AlignmentEvalContext {
+  isRapidBurst?: boolean;
+  isBracketCandidate?: boolean;
+  corr4?: number;
 }
 
 function evaluateFullAlignment(
@@ -744,14 +767,21 @@ function evaluateFullAlignment(
   ib: number,
   deltaDeg: number,
   scale: number,
-  colorSensitive: boolean
+  colorSensitive: boolean,
+  ctx?: AlignmentEvalContext
 ): FullEval {
   let chromaSpatial = 0;
   let maxBand = 0;
   if (colorSensitive) {
     [chromaSpatial, maxBand] = alignedSpatialChroma(a, b, dx, dy, ia, ib, scale);
-    if (chromaSpatial > SPATIAL_CHROMA_BURST_VETO || maxBand > SPATIAL_CHROMA_BAND_VETO) {
-      return { visualDist: 64, chromaSpatial, vetoed: true };
+    const spatialLimit = ctx?.isBracketCandidate
+      ? SPATIAL_CHROMA_BRACKET_VETO
+      : SPATIAL_CHROMA_BURST_VETO;
+    const bandLimit = ctx?.isBracketCandidate
+      ? SPATIAL_CHROMA_BAND_BRACKET_VETO
+      : SPATIAL_CHROMA_BAND_VETO;
+    if (chromaSpatial > spatialLimit || maxBand > bandLimit) {
+      return { visualDist: 64, chromaSpatial, isTightBracket: false, vetoed: true };
     }
   }
 
@@ -794,7 +824,6 @@ function evaluateFullAlignment(
   }
   const eLuma = l1 / 144;
   const maxQuad = Math.max(q0, q1, q2, q3) / 36;
-  const quadSpike = Math.max(0, maxQuad - 0.72) * 14;
 
   for (let gy = 0; gy < 6; gy++) {
     const r0 = gy * 2 * 12;
@@ -818,11 +847,53 @@ function evaluateFullAlignment(
     eGrad += 0.15;
   }
 
-  const chromaTerm = colorSensitive ? 36 * Math.max(0, chromaSpatial - 0.015) : 0;
+  // Exposure-bracket rescue (dt <= 5s): only admit luminance-induced chroma shift when edge structure is tight
+  const isTightBracket =
+    Boolean(ctx?.isBracketCandidate) &&
+    eGrad <= EXPOSURE_BRACKET_MAX_EGRAD &&
+    eLuma <= 0.35;
+  if (
+    colorSensitive &&
+    !isTightBracket &&
+    (chromaSpatial > SPATIAL_CHROMA_BURST_VETO || maxBand > SPATIAL_CHROMA_BAND_VETO)
+  ) {
+    return { visualDist: 64, chromaSpatial, isTightBracket: false, vetoed: true };
+  }
+
+  // Action-burst moving-subject rescue (dt <= 3s): soften localized quadrant spike & moving-edge
+  // gradient inflation when trusted rapid-burst EXIF + static background quadrants confirm same framing
+  const qA = q0 / 36, qB = q1 / 36, qC = q2 / 36, qD = q3 / 36;
+  const min1 = Math.min(qA, qB);
+  const max1 = Math.max(qA, qB);
+  const min2 = Math.min(qC, qD);
+  const max2 = Math.max(qC, qD);
+  const bgQuadAvg =
+    (Math.min(min1, min2) + Math.min(Math.max(min1, min2), Math.min(max1, max2))) * 0.5;
+  const isStaticBgActionBurst =
+    Boolean(ctx?.isRapidBurst) &&
+    (ctx?.corr4 ?? 0) >= 0.60 &&
+    bgQuadAvg <= 0.20 &&
+    eLuma <= 0.35;
+  const canSoftenActionQuad =
+    isStaticBgActionBurst ||
+    (Boolean(ctx?.isRapidBurst) &&
+      (ctx?.corr4 ?? 0) >= 0.35 &&
+      eLuma <= 0.48 &&
+      (eGrad <= 0.28 || (bgQuadAvg <= 0.32 && eGrad <= 0.36)));
+  const quadSpike = canSoftenActionQuad
+    ? Math.max(0, maxQuad - 0.82) * 7
+    : Math.max(0, maxQuad - 0.72) * 14;
+  const gradWeight = isStaticBgActionBurst ? 14 : 32;
+
+  const chromaTerm = !colorSensitive
+    ? 0
+    : isTightBracket
+      ? 18 * Math.max(0, chromaSpatial - 0.03)
+      : 36 * Math.max(0, chromaSpatial - 0.015);
   const pGeom = geomPrior(dx, dy, deltaDeg, scale);
-  const rawScore = 18 * eLuma + 32 * eGrad + chromaTerm + pGeom + quadSpike;
+  const rawScore = 18 * eLuma + gradWeight * eGrad + chromaTerm + pGeom + quadSpike;
   const visualDist = Math.max(0, Math.min(64, roundAway(rawScore)));
-  return { visualDist, chromaSpatial, vetoed: false };
+  return { visualDist, chromaSpatial, isTightBracket, vetoed: false };
 }
 
 export function matchPreparedRotationBanks(
@@ -831,10 +902,28 @@ export function matchPreparedRotationBanks(
   opts: {
     capturedAtMsA?: number | null;
     capturedAtMsB?: number | null;
+    capturedAtSourceA?: "exif" | "file_mtime";
+    capturedAtSourceB?: "exif" | "file_mtime";
+    contentHashA?: string | null;
+    contentHashB?: string | null;
     allowTemporalBoost?: boolean;
     limits: AlignmentLimits;
   }
 ): RotationMatchResult {
+  // Byte-exact duplicate short-circuit BEFORE aspect/chroma/low-entropy guards
+  const hashA = typeof opts.contentHashA === "string" ? opts.contentHashA.trim().toLowerCase() : "";
+  const hashB = typeof opts.contentHashB === "string" ? opts.contentHashB.trim().toLowerCase() : "";
+  if (hashA.length > 0 && hashA === hashB) {
+    return {
+      dist: 0,
+      visualDist: 0,
+      bestDeltaDeg: 0,
+      chromaDist: 0,
+      isDuplicate: true,
+      exactByteDuplicate: true,
+    };
+  }
+
   const { limits } = opts;
   const arA = a.fp.aspectRatio > 0 ? a.fp.aspectRatio : 1;
   const arB = b.fp.aspectRatio > 0 ? b.fp.aspectRatio : 1;
@@ -843,16 +932,30 @@ export function matchPreparedRotationBanks(
 
   if (arRatio > MAX_ASPECT_RATIO_DIFF) return noMatch(chromaRadial);
 
+  // EXIF-less batch download guard: never trust file_mtime fallback for burst proximity boosts
   const hasValidTs =
+    opts.capturedAtSourceA !== "file_mtime" &&
+    opts.capturedAtSourceB !== "file_mtime" &&
     typeof opts.capturedAtMsA === "number" &&
     typeof opts.capturedAtMsB === "number" &&
     opts.capturedAtMsA > 0 &&
     opts.capturedAtMsB > 0;
   const dtMs = hasValidTs ? Math.abs(opts.capturedAtMsA! - opts.capturedAtMsB!) : null;
+  const isRapidBurst = dtMs !== null && dtMs <= ACTION_BURST_WINDOW_MS;
+  const isBracketCandidate =
+    dtMs !== null &&
+    dtMs <= EXPOSURE_BRACKET_WINDOW_MS &&
+    Math.abs(a.meanY - b.meanY) >= EXPOSURE_BRACKET_MIN_LUMA_SHIFT;
 
+  let exceededNormalChromaPrefilter = false;
   if (limits.colorSensitive) {
-    const radialLimit = dtMs === null ? RADIAL_CHROMA_MISSING_TS_VETO : RADIAL_CHROMA_BURST_VETO;
-    if (chromaRadial > radialLimit) return noMatch(chromaRadial);
+    const normalRadialLimit =
+      dtMs === null ? RADIAL_CHROMA_MISSING_TS_VETO : RADIAL_CHROMA_BURST_VETO;
+    const effectiveRadialLimit = isBracketCandidate
+      ? RADIAL_CHROMA_BRACKET_VETO
+      : normalRadialLimit;
+    if (chromaRadial > effectiveRadialLimit) return noMatch(chromaRadial);
+    if (chromaRadial > normalRadialLimit) exceededNormalChromaPrefilter = true;
   }
 
   if (a.fp.isLowEntropy || b.fp.isLowEntropy) return noMatch(chromaRadial);
@@ -891,15 +994,22 @@ export function matchPreparedRotationBanks(
       a.topBotChroma[2] - b.topBotChroma[2],
       a.topBotChroma[3] - b.topBotChroma[3]
     );
-    if (Math.max(dTop, dBot) > TOP_BOT_CHROMA_PREFILTER_VETO) return noMatch(chromaRadial);
+    const maxTopBot = Math.max(dTop, dBot);
+    const effectiveTopBotLimit = isBracketCandidate
+      ? TOP_BOT_CHROMA_BRACKET_VETO
+      : TOP_BOT_CHROMA_PREFILTER_VETO;
+    if (maxTopBot > effectiveTopBotLimit) return noMatch(chromaRadial);
+    if (maxTopBot > TOP_BOT_CHROMA_PREFILTER_VETO) exceededNormalChromaPrefilter = true;
   }
 
   let corr4 = 0;
   for (let i = 0; i < 16; i++) corr4 += a.y4Norm[i] * b.y4Norm[i];
   corr4 /= 16;
 
-  const zeroEval = evaluateFullAlignment(a, b, 0, 0, 2, 2, 0, 1, limits.colorSensitive);
+  const evalCtx: AlignmentEvalContext = { isRapidBurst, isBracketCandidate, corr4 };
+  const zeroEval = evaluateFullAlignment(a, b, 0, 0, 2, 2, 0, 1, limits.colorSensitive, evalCtx);
   if (
+    !isBracketCandidate &&
     !zeroEval.vetoed &&
     zeroEval.visualDist <= 3 &&
     (!limits.colorSensitive ||
@@ -1005,7 +1115,7 @@ export function matchPreparedRotationBanks(
   let winDx = 0, winDy = 0, winDeg = 0, winScale = 1;
 
   const cand1 = evaluateFullAlignment(
-    a, b, bestDx, bestDy, bestIa, bestIb, bestDeg, bestScale, limits.colorSensitive
+    a, b, bestDx, bestDy, bestIa, bestIb, bestDeg, bestScale, limits.colorSensitive, evalCtx
   );
   if (!cand1.vetoed && (bestEval.vetoed || cand1.visualDist < bestEval.visualDist)) {
     bestEval = cand1;
@@ -1014,7 +1124,7 @@ export function matchPreparedRotationBanks(
 
   if (Number.isFinite(secObj) && secObj - bestObj < 0.08) {
     const cand2 = evaluateFullAlignment(
-      a, b, secDx, secDy, secIa, secIb, secDeg, 1, limits.colorSensitive
+      a, b, secDx, secDy, secIa, secIb, secDeg, 1, limits.colorSensitive, evalCtx
     );
     if (!cand2.vetoed && (bestEval.vetoed || cand2.visualDist < bestEval.visualDist)) {
       bestEval = cand2;
@@ -1023,8 +1133,10 @@ export function matchPreparedRotationBanks(
   }
 
   if (bestEval.vetoed) return noMatch(chromaRadial);
+  if (exceededNormalChromaPrefilter && !bestEval.isTightBracket) return noMatch(chromaRadial);
 
   const isDuplicate =
+    !isBracketCandidate &&
     !zeroEval.vetoed &&
     zeroEval.visualDist <= 3 &&
     winDeg <= 3 &&
@@ -1039,14 +1151,21 @@ export function matchPreparedRotationBanks(
     visualDist = 4;
   }
 
+  const boostRadialLimit = bestEval.isTightBracket
+    ? RADIAL_CHROMA_BRACKET_VETO
+    : RADIAL_CHROMA_BURST_BOOST_MAX;
+  const boostSpatialLimit = bestEval.isTightBracket
+    ? SPATIAL_CHROMA_BRACKET_VETO
+    : SPATIAL_CHROMA_BURST_BOOST_MAX;
+
   let effDist = visualDist;
   if (
     opts.allowTemporalBoost !== false &&
     dtMs !== null &&
     dtMs <= CONSECUTIVE_BURST_WINDOW_MS &&
     (!limits.colorSensitive ||
-      (chromaRadial <= RADIAL_CHROMA_BURST_BOOST_MAX &&
-        bestEval.chromaSpatial <= SPATIAL_CHROMA_BURST_BOOST_MAX)) &&
+      (chromaRadial <= boostRadialLimit &&
+        bestEval.chromaSpatial <= boostSpatialLimit)) &&
     visualDist > 5 &&
     visualDist < 64
   ) {
@@ -1069,13 +1188,25 @@ export function matchPreparedRotationBanks(
 export function rotationFingerprintDistance(
   a: RotationPerceptualFingerprint,
   b: RotationPerceptualFingerprint,
-  opts?: { capturedAtMsA?: number | null; capturedAtMsB?: number | null; allowTemporalBoost?: boolean }
+  opts?: {
+    capturedAtMsA?: number | null;
+    capturedAtMsB?: number | null;
+    capturedAtSourceA?: "exif" | "file_mtime";
+    capturedAtSourceB?: "exif" | "file_mtime";
+    contentHashA?: string | null;
+    contentHashB?: string | null;
+    allowTemporalBoost?: boolean;
+  }
 ): RotationMatchResult {
   const pa = prepareRotationBank(a);
   const pb = prepareRotationBank(b);
   return matchPreparedRotationBanks(pa, pb, {
     capturedAtMsA: opts?.capturedAtMsA,
     capturedAtMsB: opts?.capturedAtMsB,
+    capturedAtSourceA: opts?.capturedAtSourceA,
+    capturedAtSourceB: opts?.capturedAtSourceB,
+    contentHashA: opts?.contentHashA,
+    contentHashB: opts?.contentHashB,
     allowTemporalBoost: opts?.allowTemporalBoost,
     limits: getAlignmentLimitsForThreshold(10),
   });

@@ -25,6 +25,10 @@ export interface PerceptualHashEntry {
   fingerprint?: RotationPerceptualFingerprint | null;
   /** Optional EXIF capture timestamp (ms since epoch; omit if unavailable) for burst proximity boost. */
   capturedAtMs?: number | null;
+  /** Source of `capturedAtMs`: `"file_mtime"` disables burst temporal proximity boosts (EXIF-less guard). */
+  capturedAtSource?: "exif" | "file_mtime";
+  /** Optional cryptographic/cloud content hash for exact byte-duplicate detection (bypasses low-entropy guard). */
+  contentHash?: string | null;
   rating?: number;
   flag?: Flag;
   width?: number;
@@ -37,6 +41,26 @@ export interface PerceptualHashEntry {
 
 const MASK_32 = 0xffffffffn;
 const DUPLICATE_HAMMING_THRESHOLD = 4;
+const LONG_GAP_TIGHTEN_MS = 30_000;
+const VERY_LONG_GAP_TIGHTEN_MS = 120_000;
+
+function getTrustedTimestampMs(entry: PerceptualHashEntry): number | null {
+  if (entry.capturedAtSource === "file_mtime") return null;
+  const ts = entry.capturedAtMs;
+  return typeof ts === "number" && Number.isFinite(ts) && ts > 0 ? ts : null;
+}
+
+function getEffectiveBurstThreshold(
+  threshold: number,
+  dtMs: number | null,
+  isDuplicate: boolean
+): number {
+  if (isDuplicate || dtMs === null || threshold <= 6 || dtMs <= LONG_GAP_TIGHTEN_MS) {
+    return threshold;
+  }
+  const tighten = dtMs > VERY_LONG_GAP_TIGHTEN_MS ? 3 : 2;
+  return Math.max(DUPLICATE_HAMMING_THRESHOLD + 1, threshold - tighten);
+}
 
 export function computeDHash64(
   rgba: Uint8Array | Uint8ClampedArray,
@@ -109,7 +133,12 @@ function pairMetrics(
   bankB: PreparedRotationBank | null,
   allowTemporalBoost: boolean,
   limits: AlignmentLimits
-): { dist: number; isDuplicate: boolean } {
+): { dist: number; isDuplicate: boolean; exactByteDuplicate?: boolean } {
+  const hashA = typeof a.contentHash === "string" ? a.contentHash.trim().toLowerCase() : "";
+  const hashB = typeof b.contentHash === "string" ? b.contentHash.trim().toLowerCase() : "";
+  if (hashA.length > 0 && hashA === hashB) {
+    return { dist: 0, isDuplicate: true, exactByteDuplicate: true };
+  }
   if ((a.parentPhotoId || a.photoId) === (b.parentPhotoId || b.photoId)) {
     return { dist: 0, isDuplicate: true };
   }
@@ -120,13 +149,147 @@ function pairMetrics(
     const m = matchPreparedRotationBanks(bankA, bankB, {
       capturedAtMsA: a.capturedAtMs,
       capturedAtMsB: b.capturedAtMs,
+      capturedAtSourceA: a.capturedAtSource,
+      capturedAtSourceB: b.capturedAtSource,
+      contentHashA: a.contentHash,
+      contentHashB: b.contentHash,
       allowTemporalBoost,
       limits,
     });
-    return { dist: m.dist, isDuplicate: m.isDuplicate };
+    return {
+      dist: m.dist,
+      isDuplicate: m.isDuplicate,
+      exactByteDuplicate: m.exactByteDuplicate,
+    };
   }
   const d = hammingDistance64(a.hash, b.hash);
   return { dist: d, isDuplicate: d <= DUPLICATE_HAMMING_THRESHOLD };
+}
+
+function mergeRotationClusters(
+  entries: readonly PerceptualHashEntry[],
+  edges: Array<{ i: number; j: number; d: number }>,
+  distMatrix: Uint8Array,
+  dupMatrix: Uint8Array,
+  threshold: number,
+  limits: AlignmentLimits
+): DuplicateGroup[] {
+  const n = entries.length;
+  const dHardTs =
+    threshold <= DUPLICATE_HAMMING_THRESHOLD
+      ? threshold
+      : Math.min(64, threshold + Math.max(4, Math.round(threshold * 0.6)));
+  const dHardNoTs = Math.min(64, threshold + 2);
+  const anchorLimit = Math.min(64, threshold + 1);
+
+  edges.sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j);
+  const memberCluster = Int32Array.from({ length: n }, (_, i) => i);
+  const clusterMembers: number[][] = Array.from({ length: n }, (_, i) => [i]);
+
+  for (const edge of edges) {
+    const ca = memberCluster[edge.i];
+    const cb = memberCluster[edge.j];
+    if (ca === cb) continue;
+    const listA = clusterMembers[ca];
+    const listB = clusterMembers[cb];
+
+    let allHaveTs = true;
+    let minTs = Number.POSITIVE_INFINITY;
+    let maxTs = Number.NEGATIVE_INFINITY;
+    for (const idx of listA) {
+      const ts = getTrustedTimestampMs(entries[idx]);
+      if (ts !== null) {
+        if (ts < minTs) minTs = ts;
+        if (ts > maxTs) maxTs = ts;
+      } else {
+        allHaveTs = false;
+      }
+    }
+    for (const idx of listB) {
+      const ts = getTrustedTimestampMs(entries[idx]);
+      if (ts !== null) {
+        if (ts < minTs) minTs = ts;
+        if (ts > maxTs) maxTs = ts;
+      } else {
+        allHaveTs = false;
+      }
+    }
+
+    const spanMs = allHaveTs ? maxTs - minTs : null;
+    let crossSum = 0;
+    let crossCnt = 0;
+    let allCrossDups = true;
+    let maxCrossDist = 0;
+    for (let a = 0; a < listA.length; a++) {
+      const rowOff = listA[a] * n;
+      for (let b = 0; b < listB.length; b++) {
+        const d = distMatrix[rowOff + listB[b]];
+        if (d > maxCrossDist) maxCrossDist = d;
+        crossSum += d;
+        crossCnt += 1;
+        if (!dupMatrix[rowOff + listB[b]]) allCrossDups = false;
+      }
+    }
+
+    const effThreshold = getEffectiveBurstThreshold(threshold, spanMs, allCrossDups);
+    const dHard = allCrossDups
+      ? dHardTs
+      : allHaveTs && spanMs !== null && spanMs > LONG_GAP_TIGHTEN_MS && threshold > 6
+        ? Math.min(dHardTs, effThreshold + 2)
+        : allHaveTs
+          ? dHardTs
+          : dHardNoTs;
+    if (maxCrossDist > dHard) continue;
+    if (allHaveTs && !allCrossDups && spanMs !== null && spanMs > limits.maxBurstSpanMs) continue;
+    if (crossCnt > 0 && crossSum > effThreshold * crossCnt) continue;
+
+    // Medoid Anchor gate
+    const effAnchorLimit = allCrossDups ? anchorLimit : Math.min(anchorLimit, effThreshold + 1);
+    const unionLen = listA.length + listB.length;
+    if (unionLen > 2) {
+      const union = [...listA, ...listB];
+      let hasAnchor = false;
+      for (let u = 0; u < union.length; u++) {
+        const rowOff = union[u] * n;
+        let ok = true;
+        for (let v = 0; v < union.length; v++) {
+          if (u === v) continue;
+          if (distMatrix[rowOff + union[v]] > effAnchorLimit) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          hasAnchor = true;
+          break;
+        }
+      }
+      if (!hasAnchor) continue;
+    }
+
+    for (const idx of listB) {
+      listA.push(idx);
+      memberCluster[idx] = ca;
+    }
+    clusterMembers[cb] = [];
+  }
+
+  const groups: DuplicateGroup[] = [];
+  for (const indices of clusterMembers) {
+    if (indices.length < 2) continue;
+    let maxDist = 0;
+    let allDup = true;
+    for (let a = 0; a < indices.length; a++) {
+      for (let b = a + 1; b < indices.length; b++) {
+        const d = distMatrix[indices[a] * n + indices[b]];
+        if (d > maxDist) maxDist = d;
+        if (!dupMatrix[indices[a] * n + indices[b]]) allDup = false;
+      }
+    }
+    groups.push(buildDuplicateGroup(entries, indices, maxDist, allDup));
+  }
+
+  return finalizeDuplicateGroups(groups);
 }
 
 function buildDuplicateGroup(
@@ -175,13 +338,6 @@ export function clusterPhotoDuplicates(
     // Medoid-Anchored Bounded-Linkage: keeps real 6–14 shot handheld bursts unified while
     // blocking transitive panning chains & cross-day burst false positives (exact Rust parity).
     const limits = getAlignmentLimitsForThreshold(threshold);
-    const dHardTs =
-      threshold <= DUPLICATE_HAMMING_THRESHOLD
-        ? threshold
-        : Math.min(64, threshold + Math.max(4, Math.round(threshold * 0.6)));
-    const dHardNoTs = Math.min(64, threshold + 2);
-    const anchorLimit = Math.min(64, threshold + 1);
-
     const prepared: Array<PreparedRotationBank | null> = entries.map((e) =>
       e.fingerprint ? prepareRotationBank(e.fingerprint) : null
     );
@@ -190,6 +346,7 @@ export function clusterPhotoDuplicates(
     const edges: Array<{ i: number; j: number; d: number }> = [];
 
     for (let i = 0; i < n; i++) {
+      const tsI = getTrustedTimestampMs(entries[i]);
       for (let j = i + 1; j < n; j++) {
         const m = pairMetrics(
           entries[i],
@@ -203,111 +360,14 @@ export function clusterPhotoDuplicates(
         distMatrix[j * n + i] = m.dist;
         dupMatrix[i * n + j] = m.isDuplicate ? 1 : 0;
         dupMatrix[j * n + i] = m.isDuplicate ? 1 : 0;
-        if (m.dist <= threshold) edges.push({ i, j, d: m.dist });
+        const tsJ = getTrustedTimestampMs(entries[j]);
+        const dtMs = tsI !== null && tsJ !== null ? Math.abs(tsI - tsJ) : null;
+        const edgeLimit = getEffectiveBurstThreshold(threshold, dtMs, m.isDuplicate);
+        if (m.dist <= edgeLimit) edges.push({ i, j, d: m.dist });
       }
     }
 
-    edges.sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j);
-    const memberCluster = Int32Array.from({ length: n }, (_, i) => i);
-    const clusterMembers: number[][] = Array.from({ length: n }, (_, i) => [i]);
-
-    for (const edge of edges) {
-      const ca = memberCluster[edge.i];
-      const cb = memberCluster[edge.j];
-      if (ca === cb) continue;
-      const listA = clusterMembers[ca];
-      const listB = clusterMembers[cb];
-
-      let allHaveTs = true;
-      let minTs = Number.POSITIVE_INFINITY;
-      let maxTs = Number.NEGATIVE_INFINITY;
-      for (const idx of listA) {
-        const ts = entries[idx].capturedAtMs;
-        if (typeof ts === "number" && ts > 0) {
-          if (ts < minTs) minTs = ts;
-          if (ts > maxTs) maxTs = ts;
-        } else {
-          allHaveTs = false;
-        }
-      }
-      for (const idx of listB) {
-        const ts = entries[idx].capturedAtMs;
-        if (typeof ts === "number" && ts > 0) {
-          if (ts < minTs) minTs = ts;
-          if (ts > maxTs) maxTs = ts;
-        } else {
-          allHaveTs = false;
-        }
-      }
-
-      const dHard = allHaveTs ? dHardTs : dHardNoTs;
-      let crossSum = 0;
-      let crossCnt = 0;
-      let allCrossDups = true;
-      let canMerge = true;
-      for (let a = 0; a < listA.length && canMerge; a++) {
-        const rowOff = listA[a] * n;
-        for (let b = 0; b < listB.length; b++) {
-          const d = distMatrix[rowOff + listB[b]];
-          if (d > dHard) {
-            canMerge = false;
-            break;
-          }
-          crossSum += d;
-          crossCnt += 1;
-          if (!dupMatrix[rowOff + listB[b]]) allCrossDups = false;
-        }
-      }
-      if (!canMerge) continue;
-      if (allHaveTs && !allCrossDups && maxTs - minTs > limits.maxBurstSpanMs) continue;
-      if (crossCnt > 0 && crossSum > threshold * crossCnt) continue;
-
-      // Medoid Anchor gate
-      const unionLen = listA.length + listB.length;
-      if (unionLen > 2) {
-        const union = [...listA, ...listB];
-        let hasAnchor = false;
-        for (let u = 0; u < union.length; u++) {
-          const rowOff = union[u] * n;
-          let ok = true;
-          for (let v = 0; v < union.length; v++) {
-            if (u === v) continue;
-            if (distMatrix[rowOff + union[v]] > anchorLimit) {
-              ok = false;
-              break;
-            }
-          }
-          if (ok) {
-            hasAnchor = true;
-            break;
-          }
-        }
-        if (!hasAnchor) continue;
-      }
-
-      for (const idx of listB) {
-        listA.push(idx);
-        memberCluster[idx] = ca;
-      }
-      clusterMembers[cb] = [];
-    }
-
-    const groups: DuplicateGroup[] = [];
-    for (const indices of clusterMembers) {
-      if (indices.length < 2) continue;
-      let maxDist = 0;
-      let allDup = true;
-      for (let a = 0; a < indices.length; a++) {
-        for (let b = a + 1; b < indices.length; b++) {
-          const d = distMatrix[indices[a] * n + indices[b]];
-          if (d > maxDist) maxDist = d;
-          if (!dupMatrix[indices[a] * n + indices[b]]) allDup = false;
-        }
-      }
-      groups.push(buildDuplicateGroup(entries, indices, maxDist, allDup));
-    }
-
-    return finalizeDuplicateGroups(groups);
+    return mergeRotationClusters(entries, edges, distMatrix, dupMatrix, threshold, limits);
   }
 
   return clusterSimpleDHashFallback(entries, threshold);
@@ -333,13 +393,6 @@ export async function clusterPhotoDuplicatesAsync(
 
   const allowTemporalBoost = threshold > 0;
   const limits = getAlignmentLimitsForThreshold(threshold);
-  const dHardTs =
-    threshold <= DUPLICATE_HAMMING_THRESHOLD
-      ? threshold
-      : Math.min(64, threshold + Math.max(4, Math.round(threshold * 0.6)));
-  const dHardNoTs = Math.min(64, threshold + 2);
-  const anchorLimit = Math.min(64, threshold + 1);
-
   const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
   const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -359,6 +412,7 @@ export async function clusterPhotoDuplicatesAsync(
 
   for (let i = 0; i < n; i++) {
     const rowI = i * n;
+    const tsI = getTrustedTimestampMs(entries[i]);
     for (let j = i + 1; j < n; j++) {
       const m = pairMetrics(
         entries[i],
@@ -372,7 +426,10 @@ export async function clusterPhotoDuplicatesAsync(
       distMatrix[j * n + i] = m.dist;
       dupMatrix[rowI + j] = m.isDuplicate ? 1 : 0;
       dupMatrix[j * n + i] = m.isDuplicate ? 1 : 0;
-      if (m.dist <= threshold) edges.push({ i, j, d: m.dist });
+      const tsJ = getTrustedTimestampMs(entries[j]);
+      const dtMs = tsI !== null && tsJ !== null ? Math.abs(tsI - tsJ) : null;
+      const edgeLimit = getEffectiveBurstThreshold(threshold, dtMs, m.isDuplicate);
+      if (m.dist <= edgeLimit) edges.push({ i, j, d: m.dist });
     }
     if (now() - sliceStart >= sliceBudgetMs) {
       await yieldFrame();
@@ -380,106 +437,7 @@ export async function clusterPhotoDuplicatesAsync(
     }
   }
 
-  edges.sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j);
-  const memberCluster = Int32Array.from({ length: n }, (_, i) => i);
-  const clusterMembers: number[][] = Array.from({ length: n }, (_, i) => [i]);
-
-  for (const edge of edges) {
-    const ca = memberCluster[edge.i];
-    const cb = memberCluster[edge.j];
-    if (ca === cb) continue;
-    const listA = clusterMembers[ca];
-    const listB = clusterMembers[cb];
-
-    let allHaveTs = true;
-    let minTs = Number.POSITIVE_INFINITY;
-    let maxTs = Number.NEGATIVE_INFINITY;
-    for (const idx of listA) {
-      const ts = entries[idx].capturedAtMs;
-      if (typeof ts === "number" && ts > 0) {
-        if (ts < minTs) minTs = ts;
-        if (ts > maxTs) maxTs = ts;
-      } else {
-        allHaveTs = false;
-      }
-    }
-    for (const idx of listB) {
-      const ts = entries[idx].capturedAtMs;
-      if (typeof ts === "number" && ts > 0) {
-        if (ts < minTs) minTs = ts;
-        if (ts > maxTs) maxTs = ts;
-      } else {
-        allHaveTs = false;
-      }
-    }
-
-    const dHard = allHaveTs ? dHardTs : dHardNoTs;
-    let crossSum = 0;
-    let crossCnt = 0;
-    let allCrossDups = true;
-    let canMerge = true;
-    for (let a = 0; a < listA.length && canMerge; a++) {
-      const rowOff = listA[a] * n;
-      for (let b = 0; b < listB.length; b++) {
-        const d = distMatrix[rowOff + listB[b]];
-        if (d > dHard) {
-          canMerge = false;
-          break;
-        }
-        crossSum += d;
-        crossCnt += 1;
-        if (!dupMatrix[rowOff + listB[b]]) allCrossDups = false;
-      }
-    }
-    if (!canMerge) continue;
-    if (allHaveTs && !allCrossDups && maxTs - minTs > limits.maxBurstSpanMs) continue;
-    if (crossCnt > 0 && crossSum > threshold * crossCnt) continue;
-
-    const unionLen = listA.length + listB.length;
-    if (unionLen > 2) {
-      const union = [...listA, ...listB];
-      let hasAnchor = false;
-      for (let u = 0; u < union.length; u++) {
-        const rowOff = union[u] * n;
-        let ok = true;
-        for (let v = 0; v < union.length; v++) {
-          if (u === v) continue;
-          if (distMatrix[rowOff + union[v]] > anchorLimit) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok) {
-          hasAnchor = true;
-          break;
-        }
-      }
-      if (!hasAnchor) continue;
-    }
-
-    for (const idx of listB) {
-      listA.push(idx);
-      memberCluster[idx] = ca;
-    }
-    clusterMembers[cb] = [];
-  }
-
-  const groups: DuplicateGroup[] = [];
-  for (const indices of clusterMembers) {
-    if (indices.length < 2) continue;
-    let maxDist = 0;
-    let allDup = true;
-    for (let a = 0; a < indices.length; a++) {
-      for (let b = a + 1; b < indices.length; b++) {
-        const d = distMatrix[indices[a] * n + indices[b]];
-        if (d > maxDist) maxDist = d;
-        if (!dupMatrix[indices[a] * n + indices[b]]) allDup = false;
-      }
-    }
-    groups.push(buildDuplicateGroup(entries, indices, maxDist, allDup));
-  }
-
-  return finalizeDuplicateGroups(groups);
+  return mergeRotationClusters(entries, edges, distMatrix, dupMatrix, threshold, limits);
 }
 
 function clusterSimpleDHashFallback(
