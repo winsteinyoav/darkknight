@@ -5,6 +5,7 @@ import {
   buildChronologicalTriageQueue,
   filterTriageItems,
   parsePhotoTimestampMs,
+  resolveStableActiveSelection,
 } from "../triageQueue";
 
 function makePhoto(overrides: Partial<PhotoRecord> & { id: string; fileName: string }): PhotoRecord {
@@ -122,5 +123,46 @@ describe("v0.66.0 Chronological Triage Queue Engine", () => {
     expect(filterTriageItems(items, "discarded").map((i) => i.id)).toEqual([
       "solo_p-early",
     ]);
+  });
+
+  it("keeps the viewer locked on the exact active photo across sync insertions, group ID renumbering, solo->burst merges, and burst re-ranking", () => {
+    const p1 = makePhoto({ id: "p1", fileName: "IMG_001.CR3", capturedAt: "2026-05-10T10:00:00Z" });
+    const p2 = makePhoto({ id: "p2", fileName: "IMG_002.CR3", capturedAt: "2026-05-10T10:00:01Z" });
+    const p3 = makePhoto({ id: "p3", fileName: "IMG_003.CR3", capturedAt: "2026-05-10T10:05:00Z" });
+    const p4 = makePhoto({ id: "p4", fileName: "IMG_004.CR3", capturedAt: "2026-05-10T10:05:01Z" });
+    const p5 = makePhoto({ id: "p5", fileName: "IMG_005.CR3", capturedAt: "2026-05-10T10:05:02Z" });
+
+    // 1. Before reclustering: user is viewing p4 inside burst_1 = [p3, p4]
+    const before = buildChronologicalTriageQueue([p1, p3, p4], {
+      scannedCount: 3,
+      duplicateGroupCount: 0,
+      burstGroupCount: 1,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 5,
+      groups: [
+        { id: "burst_1", kind: "burst", photoIds: ["p3", "p4"], bestPhotoId: "p3", maxHammingDistance: 4, similarityPct: 95 },
+      ],
+    });
+    const selBefore = resolveStableActiveSelection(before.items, "p4", 0);
+    expect(selBefore).toEqual({ itemIdx: 1, photoIdx: 1, photoId: "p4" });
+
+    // 2. Live sync imports p2 (forms earlier burst_1 = [p1, p2], renumbering old burst_1 -> burst_2!)
+    //    AND imports p5 (joins burst_2 and ranks sharper, re-sorting members to [p5, p3, p4]!)
+    const after = buildChronologicalTriageQueue([p1, p2, p3, p4, p5], {
+      scannedCount: 5,
+      duplicateGroupCount: 0,
+      burstGroupCount: 2,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 7,
+      groups: [
+        { id: "burst_1", kind: "burst", photoIds: ["p1", "p2"], bestPhotoId: "p1", maxHammingDistance: 3, similarityPct: 96 },
+        { id: "burst_2", kind: "burst", photoIds: ["p5", "p3", "p4"], bestPhotoId: "p5", maxHammingDistance: 4, similarityPct: 94 },
+      ],
+    });
+    const selAfter = resolveStableActiveSelection(after.items, "p4", selBefore.itemIdx);
+    // MUST stay glued to p4 (now itemIdx 1, photoIdx 2) — NEVER jump to p1/p2 (wrong burst_1) or p3 (old photoIdx 1)!
+    expect(selAfter).toEqual({ itemIdx: 1, photoIdx: 2, photoId: "p4" });
   });
 });

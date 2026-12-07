@@ -260,3 +260,34 @@ export function filterTriageItems(
   if (mode === "discarded") return items.filter((i) => i.discardedCount > 0);
   return [...items];
 }
+
+/**
+ * Resolves the exact `(itemIdx, photoIdx, photoId)` for a pinned photo ID across live catalog
+ * streaming, earlier-timestamp insertions, solo->burst merges, burst member re-ranking, and
+ * sequential group-ID renumbering — guaranteeing the viewer NEVER teleports to a different photo.
+ */
+export function resolveStableActiveSelection(
+  visibleItems: readonly TriageItem[],
+  pinnedPhotoId: string | null,
+  fallbackItemIdx = 0
+): { itemIdx: number; photoIdx: number; photoId: string | null } {
+  if (visibleItems.length === 0) {
+    return { itemIdx: -1, photoIdx: 0, photoId: null };
+  }
+  if (pinnedPhotoId) {
+    for (let i = 0; i < visibleItems.length; i++) {
+      const pIdx = visibleItems[i].photoIds.indexOf(pinnedPhotoId);
+      if (pIdx >= 0) {
+        return { itemIdx: i, photoIdx: pIdx, photoId: pinnedPhotoId };
+      }
+    }
+  }
+  const safeIdx = Number.isFinite(fallbackItemIdx)
+    ? Math.max(0, Math.min(Math.floor(fallbackItemIdx), visibleItems.length - 1))
+    : 0;
+  return {
+    itemIdx: safeIdx,
+    photoIdx: 0,
+    photoId: visibleItems[safeIdx].photoIds[0] ?? null,
+  };
+}
