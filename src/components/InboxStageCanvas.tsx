@@ -181,6 +181,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const lastTouchTsRef = useRef(0);
   const resetGesturesRef = useRef<() => void>(() => {});
 
+  const activePreview = usePhotoPreview(activePhoto.id, cache);
   const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, resetView, createHandlers } =
     useZoomPanViewport("fit", viewportRef);
   const zoomHandlers = createHandlers();
@@ -190,6 +191,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       isZoomed: zoom !== "fit",
       backend,
     });
+  const tileSourceUrl = fullResUrl?.trim() || activePreview?.dataUrl?.trim() || "";
 
   const showTwoUp = Boolean(
     compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
@@ -427,7 +429,9 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
                 ? fullResMaxDim >= 2000
                   ? ` · ${fullResMaxDim}px`
                   : " · HD"
-                : ""}{" "}
+                : needsGoogleAuth
+                  ? " · Preview"
+                  : ""}{" "}
             · Fit
           </button>
         </div>
@@ -465,10 +469,10 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
         );
       })()}
 
-      {zoom !== "fit" && !showTwoUp && fullResUrl && (
+      {!showTwoUp && (
         <ZoomRetinaTileOverlay
           photo={activePhoto}
-          fullResUrl={fullResUrl}
+          fullResUrl={tileSourceUrl}
           showBefore={effectiveShowBefore}
           zoom={zoom}
           pan={pan}

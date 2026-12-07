@@ -9,14 +9,21 @@ import {
   downloadDriveRawBytesById,
   extractGoogleDriveFileId,
 } from "../googleDriveWebImport";
-import { getValidGoogleAccessToken } from "../googleWebAuth";
+import {
+  getValidGoogleAccessToken,
+  invalidateGoogleAccessTokenInRam,
+} from "../googleWebAuth";
 import { decodeHeicBytesViaWasm } from "./browserHeicDecode";
 import {
   loadRawOriginalFromIdb,
   saveRawOriginalToIdb,
   type StoredRawOriginalEntry,
 } from "./browserIdbCache";
-import { sniffImageDimensions, uint8ArrayToDataUrl } from "./browserCr3Import";
+import {
+  shouldApplyManualOrientation,
+  sniffImageDimensions,
+  uint8ArrayToDataUrl,
+} from "./browserCr3Import";
 import type { BrowserBackendState } from "./browserState";
 
 const RAW_EXTS = new Set([
@@ -144,18 +151,62 @@ function isValidJpegPrefix(bytes: Uint8Array): boolean {
   );
 }
 
+function isAuthExpiredError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\b401\b|unauthorized|invalid_token|expired/i.test(msg);
+}
+
+/**
+ * Losslessly injects a minimal 36-byte EXIF APP1 Orientation segment right after JPEG `SOI`
+ * (`FF D8`) for bare Canon `.CR3` `trak[0]` JPEGs that omit an APP1 orientation header, so
+ * portrait Canon shots decode upright at full 6000×4000 / 8192×5464 resolution with 0 re-encoding.
+ */
+function ensureJpegBlobOrientation(
+  jpegBlob: Blob,
+  headBytes: Uint8Array,
+  orientation: number
+): Blob {
+  if (
+    !Number.isInteger(orientation) ||
+    orientation < 2 ||
+    orientation > 8 ||
+    !shouldApplyManualOrientation(headBytes, orientation)
+  ) {
+    return jpegBlob;
+  }
+  const app1 = new Uint8Array([
+    0xff, 0xe1, 0x00, 0x22, // APP1 marker + length (34 bytes)
+    0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
+    0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, // Big-endian TIFF header
+    0x00, 0x01, // 1 IFD0 entry
+    0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, // Tag 0x0112 Orientation, SHORT, count=1
+    0x00, orientation & 0xff, 0x00, 0x00, // Orientation value
+    0x00, 0x00, 0x00, 0x00, // Next IFD = 0
+  ]);
+  const soi = new Uint8Array([0xff, 0xd8]);
+  return new Blob([soi, app1, jpegBlob.slice(2)], { type: "image/jpeg" });
+}
+
+function orientDims(width: number, height: number, orientation: number): { width: number; height: number } {
+  if (orientation >= 5 && orientation <= 8) {
+    return { width: height, height: width };
+  }
+  return { width, height };
+}
+
 /**
  * Fast-path full-sensor JPEG extractor for Canon `.CR3` on Google Drive:
- * Fetches ONLY the 512 KB `moov` header + the exact 2–5 MB full-resolution `trak[0]` JPEG
+ * Fetches ONLY the 1 MB `moov` header + the exact 2–5 MB full-resolution `trak[0]` JPEG
  * (6000×4000 / 8192×5464) via HTTP Range (~10× faster than downloading a 35 MB `.CR3`
  * and 0 WASM demosaic wait / 0 4096px downsampling!).
  */
 async function tryRangeFetchCr3FullJpegFromDrive(
   driveId: string,
-  token: string
+  token: string,
+  orientation: number
 ): Promise<{ blob: Blob; width: number; height: number } | null> {
   try {
-    const headerBuf = await downloadDriveFileRangeById(driveId, token, 0, 524_287);
+    const headerBuf = await downloadDriveFileRangeById(driveId, token, 0, 1_048_575);
     const loc = extractCr3FullJpegTrackLocation(headerBuf);
     if (!loc || loc.offset <= 0 || loc.size < 50_000) return null;
     const jpegBuf = await downloadDriveFileRangeById(
@@ -167,15 +218,18 @@ async function tryRangeFetchCr3FullJpegFromDrive(
     const jpegBytes = new Uint8Array(jpegBuf);
     if (!isValidJpegPrefix(jpegBytes)) return null;
     const dims = sniffImageDimensions(jpegBytes);
-    const width = dims?.width || loc.width || 0;
-    const height = dims?.height || loc.height || 0;
-    if (Math.max(width, height) < 2000) return null;
+    const rawW = dims?.width || loc.width || 0;
+    const rawH = dims?.height || loc.height || 0;
+    if (Math.max(rawW, rawH) < 2000) return null;
+    const oriented = orientDims(rawW, rawH, orientation);
+    const rawBlob = new Blob([jpegBytes], { type: "image/jpeg" });
     return {
-      blob: new Blob([jpegBytes], { type: "image/jpeg" }),
-      width,
-      height,
+      blob: ensureJpegBlobOrientation(rawBlob, jpegBytes.subarray(0, 65_536), orientation),
+      width: oriented.width,
+      height: oriented.height,
     };
-  } catch {
+  } catch (err) {
+    if (isAuthExpiredError(err)) throw err;
     return null;
   }
 }
@@ -184,10 +238,11 @@ async function tryRangeFetchCr3FullJpegFromDrive(
  * Instant (2ms) full-sensor JPEG slicer for a Canon `.CR3` already stored in IndexedDB.
  */
 async function tryExtractCr3FullJpegFromBlob(
-  rawBlob: Blob
+  rawBlob: Blob,
+  orientation: number
 ): Promise<{ blob: Blob; width: number; height: number } | null> {
   try {
-    const headerLen = Math.min(rawBlob.size, 524_288);
+    const headerLen = Math.min(rawBlob.size, 1_048_576);
     if (headerLen < 64) return null;
     const headerBuf = await rawBlob.slice(0, headerLen).arrayBuffer();
     const loc = extractCr3FullJpegTrackLocation(headerBuf);
@@ -196,10 +251,15 @@ async function tryExtractCr3FullJpegFromBlob(
     const headBytes = new Uint8Array(await jpegBlob.slice(0, Math.min(jpegBlob.size, 65_536)).arrayBuffer());
     if (!isValidJpegPrefix(headBytes)) return null;
     const dims = sniffImageDimensions(headBytes);
-    const width = dims?.width || loc.width || 0;
-    const height = dims?.height || loc.height || 0;
-    if (Math.max(width, height) < 2000) return null;
-    return { blob: jpegBlob, width, height };
+    const rawW = dims?.width || loc.width || 0;
+    const rawH = dims?.height || loc.height || 0;
+    if (Math.max(rawW, rawH) < 2000) return null;
+    const oriented = orientDims(rawW, rawH, orientation);
+    return {
+      blob: ensureJpegBlobOrientation(jpegBlob, headBytes, orientation),
+      width: oriented.width,
+      height: oriented.height,
+    };
   } catch {
     return null;
   }
@@ -209,7 +269,8 @@ async function ensureOriginalBlob(
   state: BrowserBackendState,
   photo: PhotoRecord,
   sourcePhotoId: string,
-  ext: string
+  ext: string,
+  orientation: number
 ): Promise<{
   entry: StoredRawOriginalEntry | null;
   cr3FullJpeg?: { blob: Blob; width: number; height: number } | null;
@@ -229,13 +290,29 @@ async function ensureOriginalBlob(
   // Canon .CR3 ultra-fast path: Range-fetch ONLY the 2–5 MB full-resolution 6000×4000 / 8192×5464
   // embedded JPEG track instead of downloading a 35 MB RAW + waiting 6s for WASM demosaic!
   if (ext === "cr3") {
-    const fastJpeg = await tryRangeFetchCr3FullJpegFromDrive(driveId, token);
-    if (fastJpeg) {
-      return { entry: null, cr3FullJpeg: fastJpeg, needsGoogleAuth: false };
+    try {
+      const fastJpeg = await tryRangeFetchCr3FullJpegFromDrive(driveId, token, orientation);
+      if (fastJpeg) {
+        return { entry: null, cr3FullJpeg: fastJpeg, needsGoogleAuth: false };
+      }
+    } catch (err) {
+      if (isAuthExpiredError(err)) {
+        invalidateGoogleAccessTokenInRam("Google session expired — tap Sign in for HD", token);
+        return { entry: null, needsGoogleAuth: true };
+      }
     }
   }
 
-  const buf = await downloadDriveRawBytesById(driveId, token);
+  let buf: ArrayBuffer;
+  try {
+    buf = await downloadDriveRawBytesById(driveId, token);
+  } catch (err) {
+    if (isAuthExpiredError(err)) {
+      invalidateGoogleAccessTokenInRam("Google session expired — tap Sign in for HD", token);
+      return { entry: null, needsGoogleAuth: true };
+    }
+    throw err;
+  }
   if (!buf || buf.byteLength === 0) return { entry: null, needsGoogleAuth: false };
   const blob = new Blob([buf], {
     type: RAW_EXTS.has(ext) ? "application/octet-stream" : mimeFromExt(ext, "image/jpeg"),
@@ -306,7 +383,8 @@ export async function resolveBrowserFullResZoomPreview(
       state,
       photo,
       sourcePhotoId,
-      ext
+      ext,
+      imported.orientation ?? 1
     );
     if (cr3FullJpeg) {
       const display = await createBlobDisplayUrl(cr3FullJpeg.blob, "image/jpeg");
@@ -348,7 +426,10 @@ export async function resolveBrowserFullResZoomPreview(
     if (isOriginalRaw) {
       // Instant 2ms full-sensor 6000×4000 / 8192×5464 JPEG extraction for local Canon .CR3!
       if (effectiveExt === "cr3") {
-        const extracted = await tryExtractCr3FullJpegFromBlob(original.blob);
+        const extracted = await tryExtractCr3FullJpegFromBlob(
+          original.blob,
+          imported.orientation ?? 1
+        );
         if (extracted) {
           const display = await createBlobDisplayUrl(extracted.blob, "image/jpeg");
           const width = extracted.width || photo.width || imported.width;

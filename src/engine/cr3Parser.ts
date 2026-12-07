@@ -606,23 +606,47 @@ export function extractCr3FullJpegTrackLocation(
     }
   };
 
-  walkBoxes(bytes, view, 0, bytes.byteLength, (top) => {
-    if (top.type !== "moov") return;
-    walkBoxes(bytes, view, top.payloadStart, top.end, (mBox) => {
-      if (mBox.type !== "trak") return;
-      walkBoxes(bytes, view, mBox.payloadStart, mBox.end, (tBox) => {
-        if (tBox.type !== "mdia") return;
-        walkBoxes(bytes, view, tBox.payloadStart, tBox.end, (dBox) => {
-          if (dBox.type !== "minf") return;
-          walkBoxes(bytes, view, dBox.payloadStart, dBox.end, (iBox) => {
-            if (iBox.type === "stbl") {
-              inspectStbl(iBox.payloadStart, iBox.end);
-            }
+  // Walk top-level boxes tolerantly so even if `moov` is slightly truncated at the tail
+  // of a Range prefix, `trak[0]` (full-res JPEG, always first inside `moov`) is still extracted!
+  let pos = 0;
+  while (pos + 8 <= bytes.byteLength) {
+    const size32 = view.getUint32(pos, false);
+    const type = readAscii(bytes, pos + 4, 4);
+    if (type.length < 4) break;
+    let headerSize = 8;
+    let boxSize: number;
+    if (size32 === 1) {
+      if (pos + 16 > bytes.byteLength) break;
+      boxSize = view.getUint32(pos + 8, false) * 0x100000000 + view.getUint32(pos + 12, false);
+      headerSize = 16;
+    } else if (size32 === 0) {
+      boxSize = bytes.byteLength - pos;
+    } else {
+      boxSize = size32;
+    }
+    if (!Number.isFinite(boxSize) || boxSize < headerSize) break;
+    const rawEnd = pos + boxSize;
+    const clampedEnd = Math.min(bytes.byteLength, rawEnd);
+    if (type === "moov") {
+      walkBoxes(bytes, view, pos + headerSize, clampedEnd, (mBox) => {
+        if (mBox.type !== "trak") return;
+        walkBoxes(bytes, view, mBox.payloadStart, mBox.end, (tBox) => {
+          if (tBox.type !== "mdia") return;
+          walkBoxes(bytes, view, tBox.payloadStart, tBox.end, (dBox) => {
+            if (dBox.type !== "minf") return;
+            walkBoxes(bytes, view, dBox.payloadStart, dBox.end, (iBox) => {
+              if (iBox.type === "stbl") {
+                inspectStbl(iBox.payloadStart, iBox.end);
+              }
+            });
           });
         });
       });
-    });
-  });
+      break;
+    }
+    if (rawEnd <= pos || rawEnd > bytes.byteLength) break;
+    pos = rawEnd;
+  }
 
   return found;
 }
