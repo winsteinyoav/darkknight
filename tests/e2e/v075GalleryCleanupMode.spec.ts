@@ -35,4 +35,106 @@ test.describe("Always-Delete Left-Swipe Source Deletion", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("Zoomed image touch pinch & drag has zero jump, disables transition during pan, and zooms past 1:1", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(e.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await page.getByTestId("btn-gate-try-sample").click();
+    await expect(page.getByTestId("inbox-view")).toBeVisible();
+    await expect(page.getByTestId("inbox-canvas")).toBeVisible();
+
+    const samples = await page.evaluate(async () => {
+      const vp = document.querySelector('[data-testid="inbox-stage-viewport"]') as HTMLElement;
+      const canvas = document.querySelector('[data-testid="inbox-canvas"]') as HTMLElement;
+      const rect = vp.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+
+      const sendTouch = (type: string, id: number, x: number, y: number, isPrimary: boolean) => {
+        const ev = new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: id,
+          pointerType: "touch",
+          clientX: x,
+          clientY: y,
+          isPrimary,
+        });
+        vp.dispatchEvent(ev);
+      };
+      const tick = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const readState = () => {
+        const m = canvas.style.transform.match(
+          /translate3d\(([-\d.]+)px,\s*([-\d.]+)px,\s*0px\)\s*scale\(([-\d.]+)\)/
+        );
+        return {
+          x: m ? Number(m[1]) : 0,
+          y: m ? Number(m[2]) : 0,
+          scale: m ? Number(m[3]) : 1,
+          transition: canvas.style.transition,
+        };
+      };
+
+      // 1. Two-finger pinch off-center from Fit -> scale ~4x
+      sendTouch("pointerdown", 1, cx + 20, cy, true);
+      sendTouch("pointerdown", 2, cx + 60, cy, false);
+      sendTouch("pointermove", 2, cx + 180, cy, false);
+      await tick();
+      const afterPinch = readState();
+
+      // 2. Lift finger 1 and pan with finger 2 (+30px X, +20px Y) -> must move smoothly by ~(+30, +20) with transition: none
+      sendTouch("pointerup", 1, cx + 20, cy, true);
+      sendTouch("pointermove", 2, cx + 210, cy + 20, false);
+      await tick();
+      const duringHandoffPan = readState();
+      sendTouch("pointerup", 2, cx + 210, cy + 20, false);
+      await tick();
+
+      // 3. Fresh 1-finger drag (+4px threshold crossing, then +25px X, -15px Y) -> transition must be none and delta must match +25, -15
+      sendTouch("pointerdown", 3, cx, cy, true);
+      await tick();
+      const onPanStart = readState();
+      sendTouch("pointermove", 3, cx + 5, cy, true);
+      await tick();
+      const afterAnchor = readState();
+      sendTouch("pointermove", 3, cx + 30, cy - 15, true);
+      await tick();
+      const afterPan = readState();
+      sendTouch("pointerup", 3, cx + 30, cy - 15, true);
+      await tick();
+
+      return { afterPinch, duringHandoffPan, onPanStart, afterAnchor, afterPan };
+    });
+
+    // Zoomed well past old 2.6x cap
+    expect(samples.afterPinch.scale).toBeGreaterThan(3.5);
+    expect(samples.afterPinch.transition).toBe("none");
+    // Off-center pinch kept focal point (non-zero pan, never wiped to 0 by stale Fit)
+    expect(samples.afterPinch.x).not.toBe(0);
+
+    // Pinch -> 1-finger handoff moved by exactly (+30, +20) with zero jump & transition: none
+    expect(samples.duringHandoffPan.transition).toBe("none");
+    expect(samples.duringHandoffPan.x).toBe(samples.afterPinch.x + 30);
+    expect(samples.duringHandoffPan.y).toBe(samples.afterPinch.y + 20);
+
+    // Fresh 1-finger drag disables transition immediately, 0px deadzone teleport, exact (+25, -15) travel
+    expect(samples.onPanStart.transition).toBe("none");
+    expect(samples.afterAnchor.x).toBe(samples.duringHandoffPan.x);
+    expect(samples.afterAnchor.y).toBe(samples.duringHandoffPan.y);
+    expect(samples.afterPan.transition).toBe("none");
+    expect(samples.afterPan.x).toBe(samples.duringHandoffPan.x + 25);
+    expect(samples.afterPan.y).toBe(samples.duringHandoffPan.y - 15);
+
+    // Zoom pill visible and clicking it resets cleanly to Fit
+    await expect(page.getByTestId("inbox-zoom-pill")).toBeVisible();
+    await page.getByTestId("inbox-zoom-pill").click();
+    await expect(page.getByTestId("inbox-zoom-pill")).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
 });

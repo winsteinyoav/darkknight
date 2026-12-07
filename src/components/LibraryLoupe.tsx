@@ -28,7 +28,6 @@ import {
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
-  clampPanOffset,
   computeStageMaxPan,
   computeZoomTransformStyle,
   useZoomPanViewport,
@@ -61,8 +60,9 @@ export const LibraryLoupe: React.FC = () => {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [retryCounter, setRetryCounter] = useState(0);
   const [loupeReady, setLoupeReady] = useState(false);
+  const [isTouchInteracting, setIsTouchInteracting] = useState(false);
   const lastTouchTsRef = useRef<number>(0);
-  const { zoom, pan, isDragging, setZoom, setPan, toggleFit100, createHandlers } =
+  const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, createHandlers } =
     useZoomPanViewport("fit");
   const zoomHandlers = createHandlers();
   const maxPan = computeStageMaxPan(zoom);
@@ -77,11 +77,11 @@ export const LibraryLoupe: React.FC = () => {
     minZoom: MIN_STAGE_ZOOM,
     maxZoom: MAX_STAGE_ZOOM,
     fitBaseZoom: 0.5,
-    setZoomLevel: (lvl) => {
-      if (lvl !== zoom) setZoom(lvl);
-    },
-    setPanOffset: (next) => setPan(clampPanOffset(next, zoom)),
+    setZoomLevel: setZoom,
+    setPanOffset: setPan,
+    setZoomAndPan,
     toggleZoomFit100: toggleFit100,
+    onInteractingChange: setIsTouchInteracting,
     onSwipeNavigate: photos.length > 1 ? selectRelativePhoto : undefined,
   });
 
@@ -326,7 +326,7 @@ export const LibraryLoupe: React.FC = () => {
           ref={canvasRef}
           className="stage-canvas"
           data-dpr={String(dpr)}
-          style={computeZoomTransformStyle(zoom, pan, isDragging)}
+          style={computeZoomTransformStyle(zoom, pan, isDragging || isTouchInteracting)}
           aria-label={selectedPhoto.fileName}
         />
 

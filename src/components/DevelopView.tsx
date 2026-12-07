@@ -449,7 +449,12 @@ const DevelopStageInner: React.FC = () => {
     fitBaseZoom: 0.5,
     setZoomLevel: vp.setZoomLevel,
     setPanOffset,
+    setZoomAndPan: (lvl, nextPan) => {
+      vp.setZoomLevel(lvl);
+      if (lvl !== "fit") setPanOffset(nextPan);
+    },
     toggleZoomFit100,
+    onInteractingChange: setIsPanning,
     onSwipeNavigate: photos.length > 1 ? selectRelativePhoto : undefined,
     onHoldPreviewChange: setHoldBeforePreview,
   });

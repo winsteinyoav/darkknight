@@ -10,7 +10,6 @@ import { useViewportMode } from "../hooks/useViewportMode";
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
-  clampPanOffset,
   computeStageMaxPan,
   computeZoomTransformStyle,
   stageZoomToCssScale,
@@ -159,13 +158,13 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const { isMobile } = useViewportMode();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [holdBefore, setHoldBefore] = useState(false);
-  const [isPinching, setIsPinching] = useState(false);
+  const [isTouchInteracting, setIsTouchInteracting] = useState(false);
   const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
   const edgeFlashTimerRef = useRef<number | null>(null);
   const lastTouchTsRef = useRef(0);
   const resetGesturesRef = useRef<() => void>(() => {});
 
-  const { zoom, pan, isDragging, setZoom, setPan, toggleFit100, resetView, createHandlers } =
+  const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, resetView, createHandlers } =
     useZoomPanViewport("fit", viewportRef);
   const zoomHandlers = createHandlers();
 
@@ -226,12 +225,11 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     minZoom: MIN_STAGE_ZOOM,
     maxZoom: MAX_STAGE_ZOOM,
     fitBaseZoom: 0.5,
-    setZoomLevel: (lvl) => {
-      if (lvl !== zoom) setZoom(lvl);
-    },
-    setPanOffset: (next) => setPan(clampPanOffset(next, zoom, getViewportBox())),
+    setZoomLevel: setZoom,
+    setPanOffset: setPan,
+    setZoomAndPan,
     toggleZoomFit100: toggleFit100,
-    onPinchStateChange: setIsPinching,
+    onInteractingChange: setIsTouchInteracting,
     onSwipeDrag: swipe.handleSwipeDragUpdate,
     onSwipeCommit: swipe.triggerSwipeExit,
     onEdgeTap: (side) => {
@@ -249,7 +247,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   resetGesturesRef.current = touchGestures.resetGestures;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
-  const transformStyle = computeZoomTransformStyle(zoom, pan, isDragging || isPinching);
+  const transformStyle = computeZoomTransformStyle(zoom, pan, isDragging || isTouchInteracting);
 
   return (
     <div

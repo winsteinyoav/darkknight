@@ -100,6 +100,7 @@ export function computeZoomTransformStyle(
   return {
     transform: `translate3d(${pan.x}px, ${pan.y}px, 0px) scale(${scale})`,
     transformOrigin: "center center",
+    willChange: "transform",
     cursor: isInteracting ? "grabbing" : "grab",
     transition: isInteracting ? "none" : "transform 110ms ease-out",
   };
@@ -110,8 +111,12 @@ export function useZoomPanViewport(
   viewportRef?: React.RefObject<HTMLElement | null>
 ) {
   const [zoom, setZoomState] = useState<StageZoomLevel>(() => clampStageZoom(initialZoom));
-  const [pan, setPan] = useState<PanOffset>({ x: 0, y: 0 });
+  const [pan, setPanState] = useState<PanOffset>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
+  const zoomRef = useRef<StageZoomLevel>(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef<PanOffset>(pan);
+  panRef.current = pan;
 
   const getViewportBox = useCallback((): ViewportBox | null => {
     const el = viewportRef?.current;
@@ -131,42 +136,76 @@ export function useZoomPanViewport(
     moved: boolean;
   } | null>(null);
 
+  const setPan = useCallback(
+    (next: PanOffset | ((prev: PanOffset) => PanOffset)) => {
+      const box = getViewportBox();
+      const curZoom = zoomRef.current;
+      const resolved = typeof next === "function" ? next(panRef.current) : next;
+      const clamped = clampPanOffset(resolved, curZoom, box);
+      panRef.current = clamped;
+      setPanState(clamped);
+    },
+    [getViewportBox]
+  );
+
   const setZoom = useCallback(
     (next: StageZoomLevel) => {
       const normalized = clampStageZoom(next);
+      const clampedPan = clampPanOffset(panRef.current, normalized, getViewportBox());
+      zoomRef.current = normalized;
+      panRef.current = clampedPan;
       setZoomState(normalized);
-      setPan((prev) => clampPanOffset(prev, normalized, getViewportBox()));
+      setPanState(clampedPan);
+    },
+    [getViewportBox]
+  );
+
+  const setZoomAndPan = useCallback(
+    (nextZoom: StageZoomLevel, nextPan: PanOffset) => {
+      const normalized = clampStageZoom(nextZoom);
+      const clampedPan = clampPanOffset(nextPan, normalized, getViewportBox());
+      zoomRef.current = normalized;
+      panRef.current = clampedPan;
+      setZoomState(normalized);
+      setPanState(clampedPan);
     },
     [getViewportBox]
   );
 
   const toggleFit100 = useCallback(() => {
-    setZoomState((prev) => {
-      const next: StageZoomLevel = prev === "fit" ? 1 : "fit";
-      setPan((p) => clampPanOffset(p, next, getViewportBox()));
-      return next;
-    });
+    const next: StageZoomLevel = zoomRef.current === "fit" ? 1 : "fit";
+    const clampedPan = clampPanOffset(
+      next === "fit" ? { x: 0, y: 0 } : panRef.current,
+      next,
+      getViewportBox()
+    );
+    zoomRef.current = next;
+    panRef.current = clampedPan;
+    setZoomState(next);
+    setPanState(clampedPan);
   }, [getViewportBox]);
 
   const resetView = useCallback(() => {
     dragRef.current = null;
     setIsDragging(false);
+    zoomRef.current = "fit";
+    panRef.current = { x: 0, y: 0 };
     setZoomState("fit");
-    setPan({ x: 0, y: 0 });
+    setPanState({ x: 0, y: 0 });
   }, []);
 
   const createHandlers = useCallback(
     (onPanDelta?: (dx: number, dy: number) => void): ZoomPanHandlers => ({
       onPointerDown: (e) => {
-        if (zoom === "fit" || e.button !== 0) return;
+        if (zoomRef.current === "fit" || e.button !== 0) return;
         if ((e.target as HTMLElement)?.closest("button")) return;
         e.currentTarget.setPointerCapture?.(e.pointerId);
         dragRef.current = {
           pointerId: e.pointerId,
           startX: e.clientX,
           startY: e.clientY,
-          basePanX: pan.x,
-          basePanY: pan.y,
+          basePanX: panRef.current.x,
+          basePanY: panRef.current.y,
           moved: false,
         };
         setIsDragging(true);
@@ -180,7 +219,7 @@ export function useZoomPanViewport(
         if (onPanDelta) {
           onPanDelta(dx, dy);
         } else {
-          setPan(clampPanOffset({ x: d.basePanX + dx, y: d.basePanY + dy }, zoom, getViewportBox()));
+          setPan({ x: d.basePanX + dx, y: d.basePanY + dy });
         }
       },
       onPointerUp: (e) => {
@@ -224,12 +263,12 @@ export function useZoomPanViewport(
         toggleFit100();
       },
       onWheel: (e) => {
-        if (!e.ctrlKey && !e.metaKey && zoom === "fit") return;
+        if (!e.ctrlKey && !e.metaKey && zoomRef.current === "fit") return;
         e.preventDefault();
-        setZoom(stepStageZoom(zoom, e.deltaY < 0 ? 1 : -1));
+        setZoom(stepStageZoom(zoomRef.current, e.deltaY < 0 ? 1 : -1));
       },
     }),
-    [zoom, pan.x, pan.y, toggleFit100, setZoom, getViewportBox]
+    [setPan, toggleFit100, setZoom]
   );
 
   return {
@@ -238,6 +277,7 @@ export function useZoomPanViewport(
     isDragging,
     setZoom,
     setPan,
+    setZoomAndPan,
     toggleFit100,
     resetView,
     createHandlers,

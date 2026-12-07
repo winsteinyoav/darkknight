@@ -292,4 +292,103 @@ describe("v0.65.0 Touch Press-and-Hold Before/After, Slider Reset & Sheet UX", (
     expect(Number(stage.getAttribute("data-zoom"))).toBe(8);
     expect(zoomUpdates.some((z) => typeof z === "number" && z > 2)).toBe(true);
   });
+
+  it("pans zoomed image smoothly with zero deadzone jump, zero pinch-to-pan handoff jump, and disables transitions during drag", () => {
+    const interactingEvents: boolean[] = [];
+    const panHistory: Array<{ x: number; y: number }> = [];
+    const Harness: React.FC = () => {
+      const [zoom, setZoom] = useState<"fit" | number>("fit");
+      const [pan, setPan] = useState({ x: 0, y: 0 });
+      const g = useTouchPinchPan({
+        enabled: true,
+        isZoomed: zoom !== "fit",
+        zoomLevel: zoom,
+        panOffset: pan,
+        minZoom: 0.54,
+        maxZoom: 8,
+        fitBaseZoom: 0.5,
+        getMaxPanForZoom: () => ({ x: 1200, y: 1200 }),
+        setZoomLevel: setZoom,
+        setPanOffset: (next) => {
+          panHistory.push(next);
+          setPan(next);
+        },
+        setZoomAndPan: (z, p) => {
+          panHistory.push(p);
+          setZoom(z);
+          setPan(p);
+        },
+        toggleZoomFit100: vi.fn(),
+        onInteractingChange: (active) => interactingEvents.push(active),
+      });
+      return (
+        <div
+          data-testid="smooth-pan-stage"
+          data-zoom={String(zoom)}
+          data-pan={`${pan.x},${pan.y}`}
+          onPointerDown={g.onTouchPointerDown}
+          onPointerMove={g.onTouchPointerMove}
+          onPointerUp={g.onTouchPointerUpOrCancel}
+        />
+      );
+    };
+
+    render(<Harness />);
+    const stage = screen.getByTestId("smooth-pan-stage");
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 600,
+      right: 400,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const fireTouch = (type: string, id: number, x: number, y: number, isPrimary = id === 1) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(ev, { pointerId: id, pointerType: "touch", clientX: x, clientY: y, isPrimary });
+      fireEvent(stage, ev);
+    };
+
+    // 1. Pinch off-center from Fit -> focal point pan must be preserved (never reset to 0,0)
+    fireTouch("pointerdown", 1, 260, 300, true);
+    fireTouch("pointerdown", 2, 340, 300, false);
+    fireTouch("pointermove", 2, 420, 300, false); // dist 80 -> 160 (2x scale -> zoom=1)
+    expect(Number(stage.getAttribute("data-zoom"))).toBeCloseTo(1, 2);
+    const afterPinch = panHistory[panHistory.length - 1];
+    expect(afterPinch.x).not.toBe(0);
+    expect(interactingEvents[interactingEvents.length - 1]).toBe(true);
+
+    // 2. Lift finger #1 while keeping finger #2 down -> seamless handoff to 1-finger pan with ZERO jump
+    fireTouch("pointerup", 1, 260, 300, true);
+    fireTouch("pointermove", 2, 430, 315, false); // +10x, +15y from remaining finger's position (420,300)
+    const afterHandoff = panHistory[panHistory.length - 1];
+    expect(afterHandoff.x).toBe(afterPinch.x + 10);
+    expect(afterHandoff.y).toBe(afterPinch.y + 15);
+
+    // 3. Place finger #1 back down with isPrimary=true while finger #2 is still active -> MUST re-enter pinch, NOT wipe finger #2!
+    fireTouch("pointerdown", 3, 270, 315, true);
+    fireTouch("pointermove", 3, 110, 315, true); // dist 160 -> 320 (zoom 1 -> 2)
+    expect(Number(stage.getAttribute("data-zoom"))).toBeCloseTo(2, 1);
+
+    // Lift both fingers -> interacting resets to false
+    fireTouch("pointerup", 2, 430, 315, false);
+    fireTouch("pointerup", 3, 110, 315, true);
+    expect(interactingEvents[interactingEvents.length - 1]).toBe(false);
+
+    // 4. Fresh 1-finger zoomed pan -> disables transition immediately and starts with ZERO deadzone teleport
+    const basePan = panHistory[panHistory.length - 1];
+    fireTouch("pointerdown", 4, 200, 300, true);
+    expect(interactingEvents[interactingEvents.length - 1]).toBe(true);
+    fireTouch("pointermove", 4, 205, 300, true); // crosses 3px threshold -> re-anchors at (205,300), 0px jump!
+    fireTouch("pointermove", 4, 215, 310, true); // +10x, +10y past anchor
+    const afterDrag = panHistory[panHistory.length - 1];
+    expect(afterDrag.x).toBe(basePan.x + 10);
+    expect(afterDrag.y).toBe(basePan.y + 10);
+    fireTouch("pointerup", 4, 215, 310, true);
+    expect(interactingEvents[interactingEvents.length - 1]).toBe(false);
+  });
 });
