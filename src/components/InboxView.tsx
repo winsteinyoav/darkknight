@@ -6,6 +6,7 @@ import {
   buildChronologicalTriageQueue,
   filterTriageItems,
   resolveStableActiveSelection,
+  stepCyclicTriagePhoto,
 } from "../engine/triageQueue";
 import { useSyncStatus } from "../services/syncStatusStore";
 import {
@@ -164,6 +165,10 @@ export const InboxView: React.FC = () => {
     () => filterTriageItems(allItems, showAllReviewed ? "all" : "pending"),
     [allItems, showAllReviewed]
   );
+  const visiblePhotoCount = useMemo(
+    () => visibleItems.reduce((sum, item) => sum + item.photoIds.length, 0),
+    [visibleItems]
+  );
 
   const resolvedSelection = useMemo(
     () => resolveStableActiveSelection(visibleItems, pinnedPhotoId, lastValidItemIdxRef.current),
@@ -263,31 +268,15 @@ export const InboxView: React.FC = () => {
 
   const advanceToNext = useCallback(
     (delta: -1 | 1) => {
-      if (visibleItems.length === 0 || activeItemIdx < 0) return;
-      const curItem = visibleItems[activeItemIdx];
-      // Step photo-by-photo through similar/burst siblings FIRST so Left/Right never skips over them!
-      if (curItem && curItem.photoIds.length > 1) {
-        const nextSibIdx = clampedPhotoIdx + delta;
-        if (nextSibIdx >= 0 && nextSibIdx < curItem.photoIds.length) {
-          const sibId = curItem.photoIds[nextSibIdx] ?? null;
-          if (sibId) pinPhoto(sibId);
-          setLookOpen(false);
-          return;
-        }
-      }
-      const nextItemIdx = activeItemIdx + delta;
-      if (nextItemIdx < 0 || nextItemIdx >= visibleItems.length) return;
-      const next = visibleItems[nextItemIdx];
-      if (next) {
-        // Going backward into a multi-photo burst lands on its last sibling for seamless linear browsing
-        const targetIdx = delta < 0 && next.photoIds.length > 1 ? next.photoIds.length - 1 : 0;
-        const targetId = next.photoIds[targetIdx] ?? null;
-        if (targetId) pinPhoto(targetId);
+      const target = stepCyclicTriagePhoto(visibleItems, activePhotoId, delta);
+      if (!target) return;
+      pinPhoto(target.photoId);
+      if (activeItem && target.itemId !== activeItem.id) {
         setCompareMode(false);
-        setLookOpen(false);
       }
+      setLookOpen(false);
     },
-    [activeItemIdx, clampedPhotoIdx, pinPhoto, visibleItems]
+    [activeItem, activePhotoId, pinPhoto, visibleItems]
   );
 
   const destShortLabel =
@@ -615,11 +604,8 @@ export const InboxView: React.FC = () => {
               activeAssessment={activeQualityAssessment}
               isBestPick={isActiveBestPick}
               partnerIsBestPick={Boolean(comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId)}
-              hasPrev={clampedPhotoIdx > 0 || activeItemIdx > 0}
-              hasNext={
-                clampedPhotoIdx < activeItem.photoIds.length - 1 ||
-                activeItemIdx < visibleItems.length - 1
-              }
+              hasPrev={visiblePhotoCount > 1}
+              hasNext={visiblePhotoCount > 1}
               ensurePreview={ensurePreview}
               backend={backend}
               onNavigate={advanceToNext}

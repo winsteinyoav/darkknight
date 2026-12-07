@@ -291,3 +291,26 @@ export function resolveStableActiveSelection(
     photoId: visibleItems[safeIdx].photoIds[0] ?? null,
   };
 }
+
+/**
+ * Steps linearly and cyclically (`delta = -1 | +1`) across every photo in `visibleItems`,
+ * stepping through burst/duplicate siblings first and wrapping seamlessly between the first
+ * and last photos (first + Left -> last; last + Right -> first).
+ */
+export function stepCyclicTriagePhoto(
+  visibleItems: readonly TriageItem[],
+  currentPhotoId: string | null,
+  delta: -1 | 1
+): { photoId: string; itemId: string } | null {
+  const flat: Array<{ photoId: string; itemId: string }> = [];
+  for (const item of visibleItems) {
+    for (const pid of item.photoIds) {
+      flat.push({ photoId: pid, itemId: item.id });
+    }
+  }
+  if (flat.length < 2) return null;
+  const curIdx = currentPhotoId ? flat.findIndex((e) => e.photoId === currentPhotoId) : -1;
+  const baseIdx = curIdx >= 0 ? curIdx : 0;
+  const nextIdx = (baseIdx + delta + flat.length) % flat.length;
+  return flat[nextIdx] ?? null;
+}

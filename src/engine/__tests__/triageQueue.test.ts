@@ -6,6 +6,7 @@ import {
   filterTriageItems,
   parsePhotoTimestampMs,
   resolveStableActiveSelection,
+  stepCyclicTriagePhoto,
 } from "../triageQueue";
 
 function makePhoto(overrides: Partial<PhotoRecord> & { id: string; fileName: string }): PhotoRecord {
@@ -164,5 +165,36 @@ describe("v0.66.0 Chronological Triage Queue Engine", () => {
     const selAfter = resolveStableActiveSelection(after.items, "p4", selBefore.itemIdx);
     // MUST stay glued to p4 (now itemIdx 1, photoIdx 2) — NEVER jump to p1/p2 (wrong burst_1) or p3 (old photoIdx 1)!
     expect(selAfter).toEqual({ itemIdx: 1, photoIdx: 2, photoId: "p4" });
+  });
+
+  it("cycles smoothly from last -> first on Right (+1) and first -> last on Left (-1) across solo & burst items", () => {
+    const p1 = makePhoto({ id: "p1", fileName: "IMG_001.CR3", capturedAt: "2026-05-10T10:00:00Z" });
+    const p2 = makePhoto({ id: "p2", fileName: "IMG_002.CR3", capturedAt: "2026-05-10T10:01:00Z" });
+    const p3 = makePhoto({ id: "p3", fileName: "IMG_003.CR3", capturedAt: "2026-05-10T10:01:01Z" });
+    const p4 = makePhoto({ id: "p4", fileName: "IMG_004.CR3", capturedAt: "2026-05-10T10:02:00Z" });
+
+    const { items } = buildChronologicalTriageQueue([p1, p2, p3, p4], {
+      scannedCount: 4,
+      duplicateGroupCount: 0,
+      burstGroupCount: 1,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 3,
+      groups: [
+        { id: "burst_1", kind: "burst", photoIds: ["p2", "p3"], bestPhotoId: "p2", maxHammingDistance: 3, similarityPct: 96 },
+      ],
+    });
+
+    // Wrap backward from first photo (p1) -> latest photo (p4)
+    expect(stepCyclicTriagePhoto(items, "p1", -1)).toEqual({ photoId: "p4", itemId: "solo_p4" });
+    // Wrap forward from latest photo (p4) -> first photo (p1)
+    expect(stepCyclicTriagePhoto(items, "p4", 1)).toEqual({ photoId: "p1", itemId: "solo_p1" });
+    // Step through burst siblings cleanly
+    expect(stepCyclicTriagePhoto(items, "p1", 1)).toEqual({ photoId: "p2", itemId: "burst_1" });
+    expect(stepCyclicTriagePhoto(items, "p2", 1)).toEqual({ photoId: "p3", itemId: "burst_1" });
+    expect(stepCyclicTriagePhoto(items, "p3", 1)).toEqual({ photoId: "p4", itemId: "solo_p4" });
+    expect(stepCyclicTriagePhoto(items, "p4", -1)).toEqual({ photoId: "p3", itemId: "burst_1" });
+    // Single photo deck -> null (no-op)
+    expect(stepCyclicTriagePhoto([items[0]], "p1", 1)).toBeNull();
   });
 });
