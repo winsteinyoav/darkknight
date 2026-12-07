@@ -100,7 +100,8 @@ function pickPrimaryHeifImage(images: LibHeifImageHandle[]): LibHeifImageHandle 
  * `heif_context` in WASM linear memory.
  */
 export async function decodeHeicBytesViaWasm(
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  maxEdgeOverride?: number
 ): Promise<DownscaledImportMedia | null> {
   if (
     !bytes ||
@@ -151,7 +152,10 @@ export async function decodeHeicBytesViaWasm(
     });
     if (!decoded) return null;
 
-    const cap = getPreviewCap();
+    const cap =
+      typeof maxEdgeOverride === "number" && Number.isFinite(maxEdgeOverride) && maxEdgeOverride > 0
+        ? Math.round(maxEdgeOverride)
+        : getPreviewCap();
     let previewDataUrl: string | null = null;
     let thumbnailDataUrl: string | null = null;
 

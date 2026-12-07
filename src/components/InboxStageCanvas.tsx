@@ -3,10 +3,16 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
 import type { DuplicatePhotoAssessment } from "../types/ipc";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
-import { computeHiDpiUploadMaxDim, getEffectiveDpr } from "../engine/hidpi";
+import {
+  computeFullResUploadMaxDim,
+  computeHiDpiUploadMaxDim,
+  getEffectiveDpr,
+} from "../engine/hidpi";
 import { usePhotoPreview } from "../services/mediaCache";
+import type { BackendService } from "../services/backend";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { useViewportMode } from "../hooks/useViewportMode";
+import { useFullResZoomUrl } from "./useFullResZoomUrl";
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
@@ -22,6 +28,8 @@ import { SafeImage } from "./SafeImage";
 interface LivePhotoCanvasProps {
   photo: PhotoRecord;
   showBefore: boolean;
+  isZoomed?: boolean;
+  fullResUrl?: string | null;
   maxDimCap?: number;
   ensurePreview: (photoId: string) => void;
   style?: React.CSSProperties;
@@ -31,6 +39,8 @@ interface LivePhotoCanvasProps {
 const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
   photo,
   showBefore,
+  isZoomed = false,
+  fullResUrl = null,
   maxDimCap,
   ensurePreview,
   style,
@@ -69,7 +79,7 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
   useEffect(() => {
     const renderer = rendererRef.current;
     const canvas = canvasRef.current;
-    const url = preview?.dataUrl?.trim() || "";
+    const url = (isZoomed && fullResUrl?.trim()) || preview?.dataUrl?.trim() || "";
     if (lastPhotoIdRef.current !== photo.id) {
       lastPhotoIdRef.current = photo.id;
       loadedKeyRef.current = "";
@@ -80,10 +90,12 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
     }
     if (!renderer || !url) return;
     let cancelled = false;
-    const key = `${photo.id}|${url}`;
-    const uploadMaxDim = maxDimCap
-      ? Math.min(maxDimCap, computeHiDpiUploadMaxDim(dpr))
-      : computeHiDpiUploadMaxDim(dpr);
+    const uploadMaxDim = isZoomed
+      ? computeFullResUploadMaxDim()
+      : maxDimCap
+        ? Math.min(maxDimCap, computeHiDpiUploadMaxDim(dpr))
+        : computeHiDpiUploadMaxDim(dpr);
+    const key = `${photo.id}|${url}|${uploadMaxDim}`;
 
     const draw = async () => {
       try {
@@ -102,7 +114,7 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [dpr, maxDimCap, photo.edits, photo.id, preview?.dataUrl, showBefore]);
+  }, [dpr, fullResUrl, isZoomed, maxDimCap, photo.edits, photo.id, preview?.dataUrl, showBefore]);
 
   return (
     <canvas
@@ -130,6 +142,7 @@ export interface InboxStageCanvasProps {
   hasPrev: boolean;
   hasNext: boolean;
   ensurePreview: (photoId: string) => void;
+  backend?: BackendService | null;
   onNavigate: (delta: -1 | 1) => void;
   onSelectComparePartner?: (photoId: string) => void;
   onSwipeKeep: () => void;
@@ -149,6 +162,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   hasPrev,
   hasNext,
   ensurePreview,
+  backend = null,
   onNavigate,
   onSelectComparePartner,
   onSwipeKeep,
@@ -167,6 +181,11 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, resetView, createHandlers } =
     useZoomPanViewport("fit", viewportRef);
   const zoomHandlers = createHandlers();
+  const { fullResUrl, isLoadingFullRes } = useFullResZoomUrl({
+    photoId: activePhoto.id,
+    isZoomed: zoom !== "fit",
+    backend,
+  });
 
   const showTwoUp = Boolean(
     compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
@@ -341,10 +360,12 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           type="button"
           className="inbox-zoom-pill tabular-nums"
           data-testid="inbox-zoom-pill"
+          data-full-res={fullResUrl ? "ready" : isLoadingFullRes ? "loading" : "preview"}
           onClick={resetView}
           title="Reset zoom to Fit"
         >
-          {stageZoomToCssScale(zoom).toFixed(1)}× · Fit
+          {stageZoomToCssScale(zoom).toFixed(1)}×
+          {isLoadingFullRes ? " · HD…" : fullResUrl ? " · HD" : ""} · Fit
         </button>
       )}
 
@@ -434,6 +455,8 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           <LivePhotoCanvas
             photo={activePhoto}
             showBefore={effectiveShowBefore}
+            isZoomed={zoom !== "fit"}
+            fullResUrl={fullResUrl}
             maxDimCap={twoUpCap}
             ensurePreview={ensurePreview}
             style={transformStyle}

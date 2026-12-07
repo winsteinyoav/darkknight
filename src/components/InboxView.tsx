@@ -613,6 +613,7 @@ export const InboxView: React.FC = () => {
                 activeItemIdx < visibleItems.length - 1
               }
               ensurePreview={ensurePreview}
+              backend={backend}
               onNavigate={advanceToNext}
               onSelectComparePartner={(pid) => {
                 const idx = activeItem.photoIds.indexOf(pid);

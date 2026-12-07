@@ -15,6 +15,7 @@ import {
   loadCachedPreviewImage,
 } from "../engine/webglRenderer";
 import {
+  computeFullResUploadMaxDim,
   computeHiDpiUploadMaxDim,
   getEffectiveDpr,
   scheduleCancellableIdle,
@@ -25,6 +26,8 @@ import {
   useMediaCache,
   useUi,
 } from "../store/useDarkKnightStore";
+import { useStoreInternals } from "../store/UiContext";
+import { useFullResZoomUrl } from "./useFullResZoomUrl";
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
@@ -46,6 +49,7 @@ export const LibraryLoupe: React.FC = () => {
     setColorLabel,
   } = useCatalog();
   const { setActiveModule, setLibraryView } = useUi();
+  const { backend } = useStoreInternals();
   const { isMobile } = useViewportMode();
   const cache = useMediaCache();
   const preview = usePhotoPreview(selectedPhoto?.id, cache);
@@ -56,6 +60,7 @@ export const LibraryLoupe: React.FC = () => {
   const rendererRef = useRef<DevelopRenderer | null>(null);
   const loadedPhotoIdRef = useRef<string | null>(null);
   const loadedDataUrlRef = useRef<string | null>(null);
+  const loadedUploadMaxDimRef = useRef<number>(0);
 
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [retryCounter, setRetryCounter] = useState(0);
@@ -64,6 +69,11 @@ export const LibraryLoupe: React.FC = () => {
   const lastTouchTsRef = useRef<number>(0);
   const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, createHandlers } =
     useZoomPanViewport("fit");
+  const { fullResUrl } = useFullResZoomUrl({
+    photoId: selectedPhoto?.id ?? null,
+    isZoomed: zoom !== "fit",
+    backend,
+  });
   const zoomHandlers = createHandlers();
   const maxPan = computeStageMaxPan(zoom);
   const touchGestures = useTouchPinchPan({
@@ -112,18 +122,21 @@ export const LibraryLoupe: React.FC = () => {
     };
   }, [hasSelectedPhoto]);
 
-  // Upload preview via LRU-cached decode with full error boundary handling
+  // Upload preview via LRU-cached decode with full error boundary handling (auto-upgrades on zoom)
   useEffect(() => {
     if (!selectedPhoto || !preview || !rendererRef.current) return;
-    const previewUrl = preview.dataUrl?.trim() || "";
+    const isZoomed = zoom !== "fit";
+    const previewUrl = (isZoomed && fullResUrl?.trim()) || preview.dataUrl?.trim() || "";
     if (!previewUrl) {
       loadedPhotoIdRef.current = null;
       loadedDataUrlRef.current = null;
+      loadedUploadMaxDimRef.current = 0;
       setLoupeReady(false);
       setPreviewError("Source File Offline / Missing");
       return;
     }
     let cancelled = false;
+    const uploadMaxDim = isZoomed ? computeFullResUploadMaxDim() : computeHiDpiUploadMaxDim(dpr);
 
     const renderPhoto = async () => {
       const renderer = rendererRef.current;
@@ -132,6 +145,7 @@ export const LibraryLoupe: React.FC = () => {
         const needsUpload =
           loadedPhotoIdRef.current !== selectedPhoto.id ||
           loadedDataUrlRef.current !== previewUrl ||
+          loadedUploadMaxDimRef.current !== uploadMaxDim ||
           retryCounter > 0;
         if (needsUpload) {
           setPreviewError(null);
@@ -139,9 +153,10 @@ export const LibraryLoupe: React.FC = () => {
             previewUrl
           );
           if (cancelled || !rendererRef.current) return;
-          renderer.setImage(img, computeHiDpiUploadMaxDim(dpr), sourceHistogram);
+          renderer.setImage(img, uploadMaxDim, sourceHistogram);
           loadedPhotoIdRef.current = selectedPhoto.id;
           loadedDataUrlRef.current = previewUrl;
+          loadedUploadMaxDimRef.current = uploadMaxDim;
         }
         renderer.render(selectedPhoto.edits, false);
         setLoupeReady(true);
@@ -150,6 +165,7 @@ export const LibraryLoupe: React.FC = () => {
         console.error("Failed to decode loupe preview:", err);
         loadedPhotoIdRef.current = null;
         loadedDataUrlRef.current = null;
+        loadedUploadMaxDimRef.current = 0;
         setLoupeReady(false);
         setPreviewError("Source File Offline / Missing");
       }
@@ -159,7 +175,7 @@ export const LibraryLoupe: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedPhoto, preview, retryCounter, dpr]);
+  }, [selectedPhoto, preview, fullResUrl, zoom, retryCounter, dpr]);
 
   // Keep HiDPI backing store crisp on layout resize (guarded for jsdom)
   useEffect(() => {

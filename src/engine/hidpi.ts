@@ -9,6 +9,8 @@ export const MAX_EFFECTIVE_DPR = 2;
 export const BASE_UPLOAD_MAX_DIM = 1600;
 export const MAX_HIDPI_UPLOAD_DIM = 3200;
 export const MOBILE_MAX_UPLOAD_DIM = 2048;
+export const FULL_RES_MOBILE_UPLOAD_DIM = 4096;
+export const FULL_RES_DESKTOP_UPLOAD_DIM = 8192;
 
 export interface PhysicalCanvasSize { width: number; height: number; }
 export interface True1to1CssSize { cssWidth: number; cssHeight: number; }
@@ -50,6 +52,17 @@ export function computeHiDpiUploadMaxDim(
   return Math.min(cap, Math.round(BASE_UPLOAD_MAX_DIM * safeDpr));
 }
 
+/**
+ * Full-quality WebGL upload ceiling used when the user zooms in to inspect fine patterns.
+ * Uses 4096px on mobile (~11–16 MP, safe inside Safari WebKit VRAM) and 8192px on desktop
+ * (clamped automatically against `gl.MAX_TEXTURE_SIZE` inside `DevelopRenderer`).
+ */
+export function computeFullResUploadMaxDim(
+  isMobile = isMobileMemoryConstrained()
+): number {
+  return isMobile ? FULL_RES_MOBILE_UPLOAD_DIM : FULL_RES_DESKTOP_UPLOAD_DIM;
+}
+
 export function computeTrue1to1CssSize(
   imgW: number,
   imgH: number,
@@ -66,14 +79,18 @@ export function computeHiDpiBackingSize(
   outH: number,
   cssW: number,
   cssH: number,
-  dpr: number
+  dpr: number,
+  maxDimOverride?: number
 ): PhysicalCanvasSize {
   const safeOutW = Math.max(1, Math.round(Number.isFinite(outW) && outW > 0 ? outW : 1));
   const safeOutH = Math.max(1, Math.round(Number.isFinite(outH) && outH > 0 ? outH : 1));
   const safeDpr = sanitizeDpr(dpr);
   if (safeDpr <= 1) return { width: safeOutW, height: safeOutH };
 
-  const maxDim = computeHiDpiUploadMaxDim(safeDpr);
+  const maxDim =
+    typeof maxDimOverride === "number" && Number.isFinite(maxDimOverride) && maxDimOverride > 0
+      ? Math.round(maxDimOverride)
+      : computeHiDpiUploadMaxDim(safeDpr);
   let targetW = safeOutW;
   let targetH = safeOutH;
 

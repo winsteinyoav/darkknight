@@ -22,6 +22,7 @@ import {
   readFileAsUint8Array,
 } from "./browserCr3Import";
 import { decodeSingleBrowserFile } from "./browserFileDecode";
+import { resolveBrowserFullResZoomPreview } from "./browserFullResZoom";
 import { detectEffectiveExtensionFromBytes } from "./browserMediaResize";
 import {
   loadRawOriginalFromIdb,
@@ -234,6 +235,7 @@ export type BrowserCatalogMethods = BrowserPhotoMutationMethods &
     | "listPhotos"
     | "getPhotoThumbnail"
     | "getPhotoPreview"
+    | "getPhotoFullResPreview"
     | "exportPhoto"
     | "pickImportFolder"
     | "pickExportPath"
@@ -419,20 +421,23 @@ export function createBrowserCatalogMethods(
         if (capturedAt) existingByNameCapture.add(`${lowerName}|${capturedAt}`);
 
         if (
-          isRawFile &&
           !isSmartPreviewOnly &&
+          !isJsdomEnv() &&
+          typeof Worker !== "undefined" &&
           bytes.byteLength > 0 &&
-          typeof Blob !== "undefined" &&
-          isRawWasmSupported()
+          typeof Blob !== "undefined"
         ) {
-          // Persist the disk-backed File/Blob directly without copying 30 MB into an extra Uint8Array
+          // Persist the disk-backed full-resolution File/Blob for BOTH RAW and standard
+          // photos so zooming in can display true native quality (0 extra RAM in Fit mode).
           const rawBlob: Blob = file instanceof Blob ? file : new Blob([bytes.slice()]);
           await saveRawOriginalToIdb(id, rawBlob, {
             fileName: file.name,
             ext: effectiveExt,
             byteLength: bytes.byteLength,
           });
-          scheduleWasmRawUpgrade(state, id, fallbackOrientation, "normal");
+          if (isRawFile && isRawWasmSupported()) {
+            scheduleWasmRawUpgrade(state, id, fallbackOrientation, "normal");
+          }
         }
         if (fileList.length > 1 && !isJsdomEnv()) {
           await new Promise<void>((r) => setTimeout(r, 16));
@@ -512,6 +517,13 @@ export function createBrowserCatalogMethods(
       }
       const { renderDemoImage } = await loadDemoGalleryModule();
       return { ...renderDemoImage(resolveDemoSpecId(photo), "preview"), photoId: photo.id };
+    },
+
+    async getPhotoFullResPreview(photoId: string): Promise<ImageDataResponse | null> {
+      await state.ensureInitialized();
+      const photo = state.catalog.find((p) => p.id === photoId);
+      if (!photo) return null;
+      return resolveBrowserFullResZoomPreview(state, photo);
     },
 
     async pickImportFolder(): Promise<string | null> {

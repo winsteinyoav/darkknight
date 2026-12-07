@@ -1,13 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
-import { computeHiDpiUploadMaxDim, computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
+import {
+  computeFullResUploadMaxDim,
+  computeHiDpiUploadMaxDim,
+  computeTrue1to1CssSize,
+  getEffectiveDpr,
+} from "../engine/hidpi";
 import { ClippingThresholdMode, CropAspectPreset, HdrFboMode } from "../types/darkknight";
 import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
 import { clearSourceAnalysisProvider, registerSourceAnalysisProvider } from "../services/sourceAnalysisChannel";
 import { publishCursorRgb } from "../store/histogramChannel";
 import { useCatalog, useDevelop, useMediaCache, useUi, useViewport } from "../store/useDarkKnightStore";
+import { useStoreInternals } from "../store/UiContext";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useTouchPinchPan } from "./useTouchPinchPan";
+import { useFullResZoomUrl } from "./useFullResZoomUrl";
 import { MobileDevelopStageControls } from "./MobileDevelopStageControls";
 import { CropToolbar } from "./CropOverlay";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -87,7 +94,14 @@ const DevelopStageInner: React.FC = () => {
   );
   const isAutoMaskOverlay = Boolean(vp.isMaskDragging && !vp.showMaskOverlay && effectiveMaskOverlay);
   const showClipping = vp.showShadowClipping || vp.showHighlightClipping;
+  const { backend } = useStoreInternals();
   const isZoomed = vp.zoomLevel !== "fit" && !vp.cropMode;
+  const { fullResUrl } = useFullResZoomUrl({
+    photoId: selectedPhoto?.id ?? null,
+    isZoomed,
+    backend,
+  });
+  const loadedUploadMaxDimRef = useRef<number>(0);
   const zoomAttr = vp.zoomLevel === "fit" ? "fit" : String(Math.round(vp.zoomLevel * 100));
   const effectiveThresholdMode: ClippingThresholdMode =
     !vp.cropMode && !effectiveShowBefore ? vp.clippingThresholdMode : "off";
@@ -194,32 +208,47 @@ const DevelopStageInner: React.FC = () => {
   // Upload source preview texture when selected photo or preview changes (LRU cached)
   useEffect(() => {
     if (!selectedPhoto || !preview || !rendererRef.current) return;
-    const previewUrl = preview.dataUrl?.trim() || "";
-    if (!previewUrl) {
+    const basePreviewUrl = preview.dataUrl?.trim() || "";
+    const effectiveUrl = (isZoomed && fullResUrl?.trim()) || basePreviewUrl;
+    if (!effectiveUrl) {
       cancelPendingRenderWork();
       loadedPhotoIdRef.current = null;
       loadedDataUrlRef.current = null;
+      loadedUploadMaxDimRef.current = 0;
       setImageReady(false);
       setPreviewError("Source File Offline / Missing");
       return;
     }
-    if (loadedPhotoIdRef.current === selectedPhoto.id && loadedDataUrlRef.current === previewUrl && retryCounter === 0) {
+    const uploadMaxDim = isZoomed ? computeFullResUploadMaxDim() : computeHiDpiUploadMaxDim(dpr);
+    if (
+      loadedPhotoIdRef.current === selectedPhoto.id &&
+      loadedDataUrlRef.current === effectiveUrl &&
+      loadedUploadMaxDimRef.current === uploadMaxDim &&
+      retryCounter === 0
+    ) {
       return;
     }
+    const isSamePhotoUpgrade = loadedPhotoIdRef.current === selectedPhoto.id && retryCounter === 0;
     let cancelled = false;
-    setImageReady(false);
-    setPreviewError(null);
-    cancelPendingRenderWork();
+    if (!isSamePhotoUpgrade) {
+      setImageReady(false);
+      setPreviewError(null);
+      cancelPendingRenderWork();
+    }
 
-    loadCachedPreviewImage(previewUrl)
+    loadCachedPreviewImage(effectiveUrl)
       .then(({ img, sourceHistogram }) => {
         if (cancelled || !rendererRef.current) return;
         const renderer = rendererRef.current;
-        renderer.setImage(img, computeHiDpiUploadMaxDim(dpr), sourceHistogram);
+        renderer.setImage(img, uploadMaxDim, sourceHistogram);
         registerSourceAnalysisProvider(selectedPhoto.id, () => renderer.getSourceAnalysisBuffer(160, 120));
-        setSourceDims({ width: renderer.imageWidth, height: renderer.imageHeight });
+        // Keep zoomed CSS frame dimensions stable when sharpening in-place so pan never jumps
+        if (!isSamePhotoUpgrade) {
+          setSourceDims({ width: renderer.imageWidth, height: renderer.imageHeight });
+        }
         loadedPhotoIdRef.current = selectedPhoto.id;
-        loadedDataUrlRef.current = previewUrl;
+        loadedDataUrlRef.current = effectiveUrl;
+        loadedUploadMaxDimRef.current = uploadMaxDim;
         setSourceHistogram(renderer.getSourceHistogram());
         const latest = latestRenderParamsRef.current;
         schedulerRef.current?.renderImmediate(
@@ -230,13 +259,14 @@ const DevelopStageInner: React.FC = () => {
       })
       .catch((err) => {
         if (cancelled) return;
+        if (isSamePhotoUpgrade) return;
         console.error("Failed to upload preview texture:", err);
         setPreviewError("Source File Offline / Missing");
         setImageReady(false);
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPhoto?.id, preview?.dataUrl, retryCounter]);
+  }, [selectedPhoto?.id, preview?.dataUrl, fullResUrl, isZoomed, retryCounter]);
 
   // Keep HiDPI backing store & cached canvas rect crisp when stage/zoom layout changes
   useEffect(() => {

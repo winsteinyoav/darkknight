@@ -350,7 +350,15 @@ export class DevelopRenderer {
       this.cachedCssHeight = rect.height;
       this.hasMeasuredCssSize = true;
     }
-    const size = computeHiDpiBackingSize(outW, outH, this.cachedCssWidth, this.cachedCssHeight, dpr);
+    const backingMaxDim = Math.max(this.lastMaxDimension, outW, outH);
+    const size = computeHiDpiBackingSize(
+      outW,
+      outH,
+      this.cachedCssWidth,
+      this.cachedCssHeight,
+      dpr,
+      backingMaxDim
+    );
     const maxTex = this.getMaxTextureSize();
     if (maxTex && Math.max(size.width, size.height) > maxTex) {
       const s = maxTex / Math.max(size.width, size.height);

@@ -55,6 +55,8 @@ export interface BackendService {
   listPhotos(filter?: ListPhotosFilter): Promise<PhotoRecord[]>;
   getPhotoThumbnail(photoId: string): Promise<ImageDataResponse>;
   getPhotoPreview(photoId: string): Promise<ImageDataResponse>;
+  /** Loads full-resolution media on demand when the user zooms in (hydrates remote Drive RAW if needed). */
+  getPhotoFullResPreview?(photoId: string): Promise<ImageDataResponse | null>;
   updatePhotoMetadata(photoId: string, patch: PhotoMetadataPatch): Promise<PhotoRecord>;
   updatePhotoEdits(photoId: string, edits: EditSettings): Promise<PhotoRecord>;
   resetPhotoEdits(photoId: string): Promise<PhotoRecord>;

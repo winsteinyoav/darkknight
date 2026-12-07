@@ -391,4 +391,48 @@ describe("v0.65.0 Touch Press-and-Hold Before/After, Slider Reset & Sheet UX", (
     fireTouch("pointerup", 4, 215, 310, true);
     expect(interactingEvents[interactingEvents.length - 1]).toBe(false);
   });
+
+  it("preserves full-resolution backing dimensions when zoomed and resolves original Blob on getPhotoFullResPreview", async () => {
+    const {
+      computeFullResUploadMaxDim,
+      computeHiDpiBackingSize,
+      FULL_RES_DESKTOP_UPLOAD_DIM,
+      FULL_RES_MOBILE_UPLOAD_DIM,
+    } = await import("../../engine/hidpi");
+    expect(computeFullResUploadMaxDim(true)).toBe(FULL_RES_MOBILE_UPLOAD_DIM);
+    expect(computeFullResUploadMaxDim(false)).toBe(FULL_RES_DESKTOP_UPLOAD_DIM);
+
+    // Without override, backing is capped at Fit ceiling; with full-res override, 4096x2731 stays full 4096x2731!
+    const fullMobile = computeHiDpiBackingSize(4096, 2731, 390, 260, 2, 4096);
+    expect(fullMobile).toEqual({ width: 4096, height: 2731 });
+
+    const { createBrowserBackend } = await import("../backend");
+    const { clearFullResZoomCache } = await import("../backend/browserFullResZoom");
+    const { saveRawOriginalToIdb, clearRawOriginalFallbackCache } = await import(
+      "../backend/browserIdbCache"
+    );
+    clearFullResZoomCache();
+    clearRawOriginalFallbackCache();
+    const backend = createBrowserBackend({ autoSeed: false });
+    const jpegBytes = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9,
+    ]);
+    const fakeJpeg = new File([jpegBytes], "pattern_test.jpg", {
+      type: "image/jpeg",
+    });
+    const imported = await backend.importBrowserFiles([fakeJpeg]);
+    expect(imported.photos.length).toBe(1);
+    const photoId = imported.photos[0].id;
+    await saveRawOriginalToIdb(photoId, new Blob([jpegBytes], { type: "image/jpeg" }), {
+      fileName: "pattern_test.jpg",
+      ext: "jpg",
+      byteLength: jpegBytes.byteLength,
+    });
+    const fullRes = await backend.getPhotoFullResPreview?.(photoId);
+    expect(fullRes).toBeTruthy();
+    expect(fullRes!.photoId).toBe(photoId);
+    expect(fullRes!.dataUrl.startsWith("data:image/jpeg")).toBe(true);
+    clearFullResZoomCache();
+    clearRawOriginalFallbackCache();
+  });
 });
