@@ -185,7 +185,7 @@
 .develop-readout-filename {
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 150px;
+  max-width: 220px;
 }
 
 .toolbar-group {

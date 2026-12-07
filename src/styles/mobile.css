@@ -425,9 +425,9 @@
   }
 
   .histogram-scope-switcher .histogram-scope-btn {
-    min-height: 28px;
+    min-height: 34px;
     height: auto;
-    padding: 4px 8px;
+    padding: 5px 10px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -435,10 +435,10 @@
   }
 
   .histogram-canvas-stage .histogram-clip-btn {
-    min-width: 28px;
-    min-height: 28px;
-    width: 28px;
-    height: 28px;
+    min-width: 34px;
+    min-height: 34px;
+    width: 34px;
+    height: 34px;
   }
 
   .module-tab {
@@ -682,9 +682,9 @@
   }
 
   .histogram-scope-switcher .histogram-scope-btn {
-    min-height: 28px;
+    min-height: 34px;
     height: auto;
-    padding: 4px 8px;
+    padding: 5px 10px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -692,10 +692,10 @@
   }
 
   .histogram-canvas-stage .histogram-clip-btn {
-    min-width: 28px;
-    min-height: 28px;
-    width: 28px;
-    height: 28px;
+    min-width: 34px;
+    min-height: 34px;
+    width: 34px;
+    height: 34px;
   }
 
   .crop-handle {

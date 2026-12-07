@@ -290,9 +290,18 @@ export const InboxView: React.FC = () => {
     }, 5000);
   }, []);
 
+  const rejectedBurstPhotoIds = useMemo(() => {
+    if (showAllReviewed) return undefined;
+    const set = new Set<string>();
+    for (const p of allPhotos) {
+      if (p.flag === "reject") set.add(p.id);
+    }
+    return set.size > 0 ? set : undefined;
+  }, [allPhotos, showAllReviewed]);
+
   const advanceToNext = useCallback(
     (delta: -1 | 1) => {
-      const target = stepCyclicTriagePhoto(visibleItems, activePhotoId, delta);
+      const target = stepCyclicTriagePhoto(visibleItems, activePhotoId, delta, rejectedBurstPhotoIds);
       if (!target) return;
       pinPhoto(target.photoId);
       if (activeItem && target.itemId !== activeItem.id) {
@@ -300,7 +309,7 @@ export const InboxView: React.FC = () => {
       }
       setLookOpen(false);
     },
-    [activeItem, activePhotoId, pinPhoto, visibleItems]
+    [activeItem, activePhotoId, pinPhoto, rejectedBurstPhotoIds, visibleItems]
   );
 
   const destShortLabel =

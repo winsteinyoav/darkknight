@@ -376,7 +376,8 @@ async function syncDriveSource(opts: {
 
   const maybeRefreshCatalog = async (forceNow = false) => {
     const now = Date.now();
-    if (forceNow || imported === 1 || now - lastRefreshAt >= 350) {
+    const refreshIntervalMs = imported <= 3 ? 350 : 900;
+    if (forceNow || imported === 1 || now - lastRefreshAt >= refreshIntervalMs) {
       lastRefreshAt = now;
       needsFinalRefresh = false;
       await refreshCatalog();

@@ -300,11 +300,13 @@ export function resolveStableActiveSelection(
 export function stepCyclicTriagePhoto(
   visibleItems: readonly TriageItem[],
   currentPhotoId: string | null,
-  delta: -1 | 1
+  delta: -1 | 1,
+  skipPhotoIds?: ReadonlySet<string>
 ): { photoId: string; itemId: string } | null {
   const flat: Array<{ photoId: string; itemId: string }> = [];
   for (const item of visibleItems) {
     for (const pid of item.photoIds) {
+      if (skipPhotoIds && pid !== currentPhotoId && skipPhotoIds.has(pid)) continue;
       flat.push({ photoId: pid, itemId: item.id });
     }
   }

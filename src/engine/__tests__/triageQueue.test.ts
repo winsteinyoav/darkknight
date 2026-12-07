@@ -196,5 +196,10 @@ describe("v0.66.0 Chronological Triage Queue Engine", () => {
     expect(stepCyclicTriagePhoto(items, "p4", -1)).toEqual({ photoId: "p3", itemId: "burst_1" });
     // Single photo deck -> null (no-op)
     expect(stepCyclicTriagePhoto([items[0]], "p1", 1)).toBeNull();
+    // Skipping a rejected burst sibling (p2) steps directly p1 -> p3 -> p4 and back p3 -> p1
+    const skipped = new Set(["p2"]);
+    expect(stepCyclicTriagePhoto(items, "p1", 1, skipped)).toEqual({ photoId: "p3", itemId: "burst_1" });
+    expect(stepCyclicTriagePhoto(items, "p3", -1, skipped)).toEqual({ photoId: "p1", itemId: "solo_p1" });
+    expect(stepCyclicTriagePhoto(items, "p4", 1, skipped)).toEqual({ photoId: "p1", itemId: "solo_p1" });
   });
 });
