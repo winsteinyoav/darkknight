@@ -9,6 +9,7 @@ export interface UseInboxKeybindingsOptions {
   onUndo: () => void;
   onNavigate: (delta: -1 | 1) => void;
   onToggleCompare: () => void;
+  onToggleBlinkies?: () => void;
   onToggleAuto: () => void;
   onAutoLevel: () => void;
   onOpenEdit: () => void;
@@ -78,6 +79,10 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         if (e.repeat) return;
         e.preventDefault();
         cur.onToggleCompare();
+      } else if (key === "j" && cur.hasActivePhoto && cur.onToggleBlinkies) {
+        if (e.repeat) return;
+        e.preventDefault();
+        cur.onToggleBlinkies();
       } else if ((e.key === "\\" || e.code === "Backslash") && cur.hasActivePhoto) {
         e.preventDefault();
         cur.onShowBeforeChange(true);

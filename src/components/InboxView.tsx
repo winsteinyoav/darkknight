@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles, Trash2, Undo2 } from "lucide-react";
+import { Sparkles, Sun, Trash2, Undo2 } from "lucide-react";
 import type { CatalogScanReport } from "../types/ipc";
 import { formatFileSize, type PhotoRecord } from "../types/darkknight";
 import {
@@ -54,6 +54,19 @@ import {
 import { useInboxKeybindings } from "./useInboxKeybindings";
 import { useActivePhotoQualityAssessment } from "./useActivePhotoQualityAssessment";
 
+const REVIEW_BLINKIES_STORAGE_KEY = "dk_review_highlight_blinkies_v1";
+
+function readReviewBlinkiesEnabled(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    const raw = localStorage.getItem(REVIEW_BLINKIES_STORAGE_KEY);
+    if (raw === "0" || raw === "false") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 interface LastSwipeUndo {
   kind: "approve" | "skip";
   photo: PhotoRecord;
@@ -86,6 +99,7 @@ export const InboxView: React.FC = () => {
   const [pinnedPhotoId, setPinnedPhotoId] = useState<string | null>(() => readInboxResumePhotoId());
   const lastValidItemIdxRef = useRef<number>(0);
   const [compareMode, setCompareMode] = useState(false);
+  const [highlightBlinkies, setHighlightBlinkies] = useState<boolean>(() => readReviewBlinkiesEnabled());
   const [lookOpen, setLookOpen] = useState(false);
   const [showBeforeKey, setShowBeforeKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -100,6 +114,20 @@ export const InboxView: React.FC = () => {
   const mountedRef = useRef<boolean>(true);
   const allPhotosRef = useRef(allPhotos);
   allPhotosRef.current = allPhotos;
+
+  const toggleHighlightBlinkies = useCallback(() => {
+    setHighlightBlinkies((prev) => {
+      const next = !prev;
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(REVIEW_BLINKIES_STORAGE_KEY, next ? "1" : "0");
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const pinPhoto = useCallback((photoId: string | null) => {
     setPinnedPhotoId(photoId);
@@ -483,6 +511,7 @@ export const InboxView: React.FC = () => {
     onUndo: () => void handleUndoLast(),
     onNavigate: advanceToNext,
     onToggleCompare: () => setCompareMode((prev) => !prev),
+    onToggleBlinkies: toggleHighlightBlinkies,
     onToggleAuto: () => void handleToggleAuto(),
     onAutoLevel: () => void handleAutoLevel(),
     onOpenEdit: handleOpenEdit,
@@ -559,36 +588,54 @@ export const InboxView: React.FC = () => {
             </span>
           )}
         </span>
-        {stagedTrashCount > 0 && !lastUndo && (
+        <div className="deck-hud-right-group">
           <button
             type="button"
-            className="deck-trash-pill tabular-nums"
-            data-testid="cleanup-trash-pill"
-            onClick={() => {
-              setPendingOutboxTab("skipped");
-              setActiveModule("library");
-            }}
-            title="Review staged source deletions & free space"
+            className={`deck-blinkies-pill ${highlightBlinkies ? "is-active" : ""}`}
+            data-testid="btn-inbox-blinkies"
+            aria-pressed={highlightBlinkies}
+            onClick={toggleHighlightBlinkies}
+            title={
+              highlightBlinkies
+                ? "Blown highlights blink ON (J to toggle)"
+                : "Blown highlights blink OFF (J to toggle)"
+            }
           >
-            <Trash2 size={12} />
-            <span>
-              {stagedTrashSizeLabel} · {stagedTrashCount}
-            </span>
+            <Sun size={12} />
+            <span>HL</span>
+            {highlightBlinkies && <span className="deck-blinkies-dot" aria-hidden="true" />}
           </button>
-        )}
-        {lastUndo && (
-          <button
-            type="button"
-            className="deck-undo-pill"
-            data-testid="btn-inbox-undo"
-            onClick={() => void handleUndoLast()}
-          >
-            <span className="deck-undo-label">{lastUndo.label}</span>
-            <span className="deck-undo-cta">
-              <Undo2 size={12} /> Undo
-            </span>
-          </button>
-        )}
+          {stagedTrashCount > 0 && !lastUndo && (
+            <button
+              type="button"
+              className="deck-trash-pill tabular-nums"
+              data-testid="cleanup-trash-pill"
+              onClick={() => {
+                setPendingOutboxTab("skipped");
+                setActiveModule("library");
+              }}
+              title="Review staged source deletions & free space"
+            >
+              <Trash2 size={12} />
+              <span>
+                {stagedTrashSizeLabel} · {stagedTrashCount}
+              </span>
+            </button>
+          )}
+          {lastUndo && (
+            <button
+              type="button"
+              className="deck-undo-pill"
+              data-testid="btn-inbox-undo"
+              onClick={() => void handleUndoLast()}
+            >
+              <span className="deck-undo-label">{lastUndo.label}</span>
+              <span className="deck-undo-cta">
+                <Undo2 size={12} /> Undo
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="inbox-stage-column is-clean-stage">
@@ -601,6 +648,7 @@ export const InboxView: React.FC = () => {
               comparePartnerPhoto={comparePartnerPhoto}
               compareMode={compareMode}
               showBeforeExternal={showBeforeKey}
+              highlightBlinkies={highlightBlinkies}
               activeAssessment={activeQualityAssessment}
               isBestPick={isActiveBestPick}
               partnerIsBestPick={Boolean(comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId)}

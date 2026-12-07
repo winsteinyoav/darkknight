@@ -8,6 +8,7 @@ export interface ZoomRetinaTileOverlayProps {
   photo: PhotoRecord;
   fullResUrl: string;
   showBefore: boolean;
+  showHighlightClipping?: boolean;
   zoom: StageZoomLevel;
   pan: PanOffset;
   isInteracting: boolean;
@@ -119,6 +120,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
   photo,
   fullResUrl,
   showBefore,
+  showHighlightClipping = false,
   zoom,
   pan,
   isInteracting,
@@ -128,6 +130,8 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<DevelopRenderer | null>(null);
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const showHighlightClipRef = useRef(showHighlightClipping);
+  showHighlightClipRef.current = showHighlightClipping;
   const lastBoxRef = useRef<{ left: number; top: number; width: number; height: number }>({
     left: 0,
     top: 0,
@@ -291,7 +295,10 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
 
         const renderer = rendererRef.current;
         renderer.setImage(stage, Math.max(tilePxW, tilePxH), null);
-        renderer.render(tileEdits, showBefore, -1, { applyCrop: false });
+        renderer.render(tileEdits, showBefore, -1, {
+          applyCrop: false,
+          showHighlightClipping: showHighlightClipRef.current,
+        });
 
         // Reveal immediately on the same frame the GPU draw completes!
         canvas.style.opacity = "1";
@@ -338,6 +345,15 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
   const visible = eligible && tileState.ready && !isInteracting;
   const box = visible ? tileState : lastBoxRef.current;
 
+  // Lightweight Pass-2-only blink redraw (0ms drawImage / 0ms texture upload!)
+  useEffect(() => {
+    if (!visible || !rendererRef.current) return;
+    rendererRef.current.render(tileEdits, showBefore, -1, {
+      applyCrop: false,
+      showHighlightClipping,
+    });
+  }, [showBefore, showHighlightClipping, tileEdits, visible]);
+
   return (
     <canvas
       ref={canvasRef}
@@ -345,6 +361,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
       data-testid="inbox-retina-tile-canvas"
       data-tile-eligible={eligible ? "true" : "false"}
       data-tile-ready={visible ? "true" : "false"}
+      data-highlight-blink-phase={showHighlightClipping ? "on" : "off"}
       data-source-dim={tileState.sourceDim}
       data-tile-px={tileState.tilePx}
       aria-hidden="true"

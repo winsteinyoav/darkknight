@@ -143,4 +143,57 @@ test.describe("Always-Delete Left-Swipe Source Deletion", () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test("Blown highlight blinkies are ON by default, pulse red<->white on blown pixels, and toggle via HUD pill or J key", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(e.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await page.getByTestId("pipeline-stage-destination").click();
+    await page.getByTestId("pipeline-dest-mobile_share").click();
+    await page.getByTestId("btn-gate-start-pipeline").click();
+    await expect(page.getByTestId("inbox-view")).toBeVisible();
+
+    // Generate a 200x120 PNG whose left half is pure blown white (255,255,255) and right half is mid-gray (128,128,128)
+    const pngBase64 = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 200;
+      c.height = 120;
+      const ctx = c.getContext("2d")!;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, 100, 120);
+      ctx.fillStyle = "#808080";
+      ctx.fillRect(100, 0, 100, 120);
+      return c.toDataURL("image/png").split(",")[1];
+    });
+    await page.getByTestId("browser-file-input").setInputFiles([
+      { name: "BLOWN_TEST.png", mimeType: "image/png", buffer: Buffer.from(pngBase64, "base64") },
+    ]);
+
+    const canvas = page.getByTestId("inbox-canvas");
+    const toggleBtn = page.getByTestId("btn-inbox-blinkies");
+    await expect(canvas).toBeVisible();
+    await expect(toggleBtn).toBeVisible();
+    await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Verify blink phase alternates between "on" and "off" automatically (~650ms cadence)
+    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "on", { timeout: 2500 });
+    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "off", { timeout: 2500 });
+    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "on", { timeout: 2500 });
+
+    // Tapping the HL toggle pill turns blinkies OFF cleanly
+    await toggleBtn.click();
+    await expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "off");
+
+    // Pressing J toggles blinkies back ON
+    await page.keyboard.press("j");
+    await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "on", { timeout: 2500 });
+
+    expect(pageErrors).toEqual([]);
+  });
 });

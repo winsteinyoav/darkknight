@@ -30,6 +30,7 @@ import { SafeImage } from "./SafeImage";
 interface LivePhotoCanvasProps {
   photo: PhotoRecord;
   showBefore: boolean;
+  showHighlightClipping?: boolean;
   isZoomed?: boolean;
   fullResUrl?: string | null;
   maxDimCap?: number;
@@ -41,6 +42,7 @@ interface LivePhotoCanvasProps {
 const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
   photo,
   showBefore,
+  showHighlightClipping = false,
   isZoomed = false,
   fullResUrl = null,
   maxDimCap,
@@ -107,7 +109,9 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
           renderer.setImage(img, uploadMaxDim, sourceHistogram);
           loadedKeyRef.current = key;
         }
-        renderer.render(photo.edits, showBefore);
+        renderer.render(photo.edits, showBefore, -1, {
+          showHighlightClipping,
+        });
       } catch {
         // Ignore transient decode errors
       }
@@ -116,7 +120,7 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [dpr, fullResUrl, isZoomed, maxDimCap, photo.edits, photo.id, preview?.dataUrl, showBefore]);
+  }, [dpr, fullResUrl, isZoomed, maxDimCap, photo.edits, photo.id, preview?.dataUrl, showBefore, showHighlightClipping]);
 
   return (
     <canvas
@@ -125,6 +129,7 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
       data-testid={testId}
       data-photo-id={photo.id}
       data-show-before={showBefore ? "true" : "false"}
+      data-highlight-blink-phase={showHighlightClipping ? "on" : "off"}
       style={style}
       aria-label={photo.fileName}
     />
@@ -138,6 +143,7 @@ export interface InboxStageCanvasProps {
   comparePartnerPhoto: PhotoRecord | null;
   compareMode: boolean;
   showBeforeExternal: boolean;
+  highlightBlinkies?: boolean;
   activeAssessment: DuplicatePhotoAssessment | null;
   isBestPick: boolean;
   partnerIsBestPick: boolean;
@@ -158,6 +164,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   comparePartnerPhoto,
   compareMode,
   showBeforeExternal,
+  highlightBlinkies = false,
   activeAssessment,
   isBestPick,
   partnerIsBestPick,
@@ -177,6 +184,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const [isTouchInteracting, setIsTouchInteracting] = useState(false);
   const [reconnectingHd, setReconnectingHd] = useState(false);
   const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
+  const [blinkPhaseOn, setBlinkPhaseOn] = useState<boolean>(highlightBlinkies);
   const edgeFlashTimerRef = useRef<number | null>(null);
   const lastTouchTsRef = useRef(0);
   const resetGesturesRef = useRef<() => void>(() => {});
@@ -290,6 +298,25 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       : { width: availW, height: availW / ar };
   })();
   const isInteracting = isDragging || isTouchInteracting;
+  const blinkActiveNow =
+    highlightBlinkies && !effectiveShowBefore && !isInteracting && swipe.swipeState === "idle";
+
+  // Camera-style highlight warning ("blinkies"): pulses clipped highlights (~650ms on / 650ms off)
+  // via cached WebGL2 Pass-2 redraws and pauses automatically while dragging, swiping, or backgrounded.
+  useEffect(() => {
+    if (!blinkActiveNow) {
+      setBlinkPhaseOn(false);
+      return;
+    }
+    setBlinkPhaseOn(true);
+    const interval = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setBlinkPhaseOn((prev) => !prev);
+    }, 650);
+    return () => window.clearInterval(interval);
+  }, [blinkActiveNow, activePhoto.id]);
+
+  const effectiveHighlightBlink = blinkActiveNow && blinkPhaseOn;
   const transformStyle = computeZoomTransformStyle(
     zoom,
     pan,
@@ -303,6 +330,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       className={`inbox-stage-viewport ${showTwoUp ? "is-two-up" : ""}`}
       data-testid="inbox-stage-viewport"
       data-hold-before={effectiveShowBefore ? "true" : "false"}
+      data-highlight-blinkies={highlightBlinkies ? "on" : "off"}
       data-compare-mode={showTwoUp ? "true" : "false"}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement)?.closest("button")) return;
@@ -476,6 +504,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           photo={activePhoto}
           fullResUrl={tileSourceUrl}
           showBefore={effectiveShowBefore}
+          showHighlightClipping={effectiveHighlightBlink}
           zoom={zoom}
           pan={pan}
           isInteracting={isInteracting}
@@ -551,6 +580,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           <LivePhotoCanvas
             photo={activePhoto}
             showBefore={effectiveShowBefore}
+            showHighlightClipping={effectiveHighlightBlink}
             isZoomed={zoom !== "fit"}
             fullResUrl={fullResUrl}
             maxDimCap={twoUpCap}
@@ -580,6 +610,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
             <LivePhotoCanvas
               photo={comparePartnerPhoto}
               showBefore={effectiveShowBefore}
+              showHighlightClipping={effectiveHighlightBlink}
               maxDimCap={twoUpCap}
               ensurePreview={ensurePreview}
               style={transformStyle}
