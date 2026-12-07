@@ -137,6 +137,10 @@ export const InboxView: React.FC = () => {
     () => buildChronologicalTriageQueue(allPhotos, scanReport),
     [allPhotos, scanReport]
   );
+  const allOrderedPhotoIds = useMemo(
+    () => allItems.flatMap((i) => i.photoIds),
+    [allItems]
+  );
   const visibleItems = useMemo(
     () => filterTriageItems(allItems, showAllReviewed ? "all" : "pending"),
     [allItems, showAllReviewed]
@@ -566,10 +570,14 @@ export const InboxView: React.FC = () => {
     ? getAppliedAutoLook(activePhoto) ??
       (isActiveAutoEnhanced ? lookByPhotoId[activePhoto.id] ?? null : null)
     : null;
-  const progressPct = stats.totalItems > 0 ? Math.round((stats.reviewedItems / stats.totalItems) * 100) : 0;
-  const activeAllItemIdx = activeItem ? allItems.findIndex((i) => i.id === activeItem.id) : -1;
-  const displayDeckPos = activeAllItemIdx >= 0 ? activeAllItemIdx + 1 : Math.max(1, activeItemIdx + 1);
-  const displayDeckTotal = Math.max(allItems.length, visibleItems.length);
+  const totalPhotosCount = Math.max(stats.totalPhotos, allOrderedPhotoIds.length);
+  const remainingPhotosCount = stats.pendingPhotos;
+  const activeOrderedPhotoIdx = activePhotoId ? allOrderedPhotoIds.indexOf(activePhotoId) : -1;
+  const displayPhotoPos = activeOrderedPhotoIdx >= 0 ? activeOrderedPhotoIdx + 1 : 1;
+  const progressPct =
+    totalPhotosCount > 0
+      ? Math.round(((totalPhotosCount - remainingPhotosCount) / totalPhotosCount) * 100)
+      : 0;
 
   return (
     <div className="inbox-workspace is-clean-deck" data-testid="inbox-view">
@@ -579,7 +587,12 @@ export const InboxView: React.FC = () => {
 
       <div className="deck-floating-hud">
         <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
-          {`${displayDeckPos} / ${displayDeckTotal}`}
+          {`${displayPhotoPos} / ${totalPhotosCount}`}
+          {!showAllReviewed && remainingPhotosCount > 0 && (
+            <span className="deck-remaining-counter" data-testid="inbox-remaining-photos">
+              · {remainingPhotosCount} left
+            </span>
+          )}
           {isBurstItem && activeItem && (
             <span className="deck-burst-counter" data-testid="inbox-burst-badge">
               · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})

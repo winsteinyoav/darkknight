@@ -49,6 +49,7 @@
   color: rgba(238, 242, 250, 0.92); font-size: 11.5px; font-weight: 600; flex-shrink: 0;
 }
 .deck-auto-dot { display: inline-flex; color: #7da8ff; }
+.deck-remaining-counter { color: rgba(226, 232, 240, 0.78); font-weight: 500; }
 .deck-burst-counter { color: #93c5fd; font-weight: 700; }
 
 /* Live Global Pipeline Sync Progress Banner */

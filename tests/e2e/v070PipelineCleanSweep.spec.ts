@@ -242,9 +242,11 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     const firstBurstPhotoId = await canvas.getAttribute("data-photo-id");
     expect(firstBurstPhotoId).toBeTruthy();
 
-    // Step across burst siblings using far-edge taps (handles starting at 1/2 or pinned 2/2)
+    // Counter must show individual photo counts (e.g. "1 / 2 · 2 left"), NOT burst stack count ("1 / 1")!
     const counterText = (await page.getByTestId("inbox-progress-text").textContent()) ?? "";
-    const startAtSecond = counterText.includes("2/2");
+    expect(counterText).toContain("/ 2");
+    expect(counterText).toContain("2 left");
+    const startAtSecond = counterText.includes("(2/2)");
     const firstTapX = startAtSecond ? 24 : 350;
     const secondTapX = startAtSecond ? 350 : 24;
 
