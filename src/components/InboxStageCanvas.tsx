@@ -18,6 +18,7 @@ import { ZoomRetinaTileOverlay } from "./ZoomRetinaTileOverlay";
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
+  type ViewportBox,
   computeStageMaxPan,
   computeZoomTransformStyle,
   stageZoomToCssScale,
@@ -190,9 +191,59 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const resetGesturesRef = useRef<() => void>(() => {});
 
   const activePreview = usePhotoPreview(activePhoto.id, cache);
-  const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, resetView, createHandlers } =
-    useZoomPanViewport("fit", viewportRef);
+  const showTwoUp = Boolean(
+    compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
+  );
+  const twoUpCap = showTwoUp && isMobile ? 1280 : undefined;
+
+  const computeFittedBoxForViewport = (vp: ViewportBox | null): ViewportBox | null => {
+    if (showTwoUp || !vp) return null;
+    const pad = isMobile ? 12 : 24;
+    const availW = Math.max(40, vp.width - pad);
+    const availH = Math.max(40, vp.height - pad);
+    const pw = Math.max(1, activePhoto.width || activePreview?.width || 3);
+    const ph = Math.max(1, activePhoto.height || activePreview?.height || 2);
+    const rotSwapped =
+      activePhoto.edits.rotation === 90 || activePhoto.edits.rotation === 270;
+    const cropW = Math.max(0.05, activePhoto.edits.cropW || 1);
+    const cropH = Math.max(0.05, activePhoto.edits.cropH || 1);
+    const ar = ((rotSwapped ? ph : pw) * cropW) / Math.max(1e-4, (rotSwapped ? pw : ph) * cropH);
+    return availW / availH > ar
+      ? { width: availH * ar, height: availH }
+      : { width: availW, height: availW / ar };
+  };
+
+  const {
+    zoom,
+    pan,
+    isDragging,
+    isPhotoSwitching,
+    setZoom,
+    setPan,
+    setZoomAndPan,
+    toggleFit100,
+    resetView,
+    createHandlers,
+  } = useZoomPanViewport("fit", viewportRef, {
+    activePhotoId: activePhoto.id,
+    getFittedBox: computeFittedBoxForViewport,
+  });
   const zoomHandlers = createHandlers();
+  const wheelHandlerRef = useRef(zoomHandlers.onWheel);
+  wheelHandlerRef.current = zoomHandlers.onWheel;
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      wheelHandlerRef.current(e);
+    };
+    el.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onNativeWheel);
+    };
+  }, []);
+
   const { fullResUrl, fullResMaxDim, isLoadingFullRes, needsGoogleAuth, retryFullRes } =
     useFullResZoomUrl({
       photoId: activePhoto.id,
@@ -200,11 +251,6 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       backend,
     });
   const tileSourceUrl = fullResUrl?.trim() || activePreview?.dataUrl?.trim() || "";
-
-  const showTwoUp = Boolean(
-    compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
-  );
-  const twoUpCap = showTwoUp && isMobile ? 1280 : undefined;
 
   const swipe = useSwipeCardPhysics({
     activePhotoId: activePhoto.id,
@@ -239,13 +285,14 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     }, 200);
   };
 
-  const getViewportBox = () => {
+  const getViewportBox = (): ViewportBox | null => {
     const rect = viewportRef.current?.getBoundingClientRect();
     return rect && rect.width > 40 && rect.height > 40
       ? { width: rect.width, height: rect.height }
       : null;
   };
-  const stageMaxPan = computeStageMaxPan(zoom, getViewportBox());
+  const vpBoxNow = getViewportBox();
+  const stageMaxPan = computeStageMaxPan(zoom, vpBoxNow, computeFittedBoxForViewport(vpBoxNow));
 
   const touchGestures = useTouchPinchPan({
     enabled: true,
@@ -254,7 +301,10 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     panOffset: pan,
     maxPanX: stageMaxPan.x,
     maxPanY: stageMaxPan.y,
-    getMaxPanForZoom: (z) => computeStageMaxPan(z, getViewportBox()),
+    getMaxPanForZoom: (z) => {
+      const vp = getViewportBox();
+      return computeStageMaxPan(z, vp, computeFittedBoxForViewport(vp));
+    },
     minZoom: MIN_STAGE_ZOOM,
     maxZoom: MAX_STAGE_ZOOM,
     fitBaseZoom: 0.5,
@@ -280,23 +330,8 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   resetGesturesRef.current = touchGestures.resetGestures;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
-  const currentViewportBox = zoom !== "fit" ? getViewportBox() : null;
-  const fittedCanvasBox = (() => {
-    if (showTwoUp || zoom === "fit" || !currentViewportBox) return null;
-    const pad = isMobile ? 12 : 24;
-    const availW = Math.max(40, currentViewportBox.width - pad);
-    const availH = Math.max(40, currentViewportBox.height - pad);
-    const pw = Math.max(1, activePhoto.width || 3);
-    const ph = Math.max(1, activePhoto.height || 2);
-    const rotSwapped =
-      activePhoto.edits.rotation === 90 || activePhoto.edits.rotation === 270;
-    const cropW = Math.max(0.05, activePhoto.edits.cropW || 1);
-    const cropH = Math.max(0.05, activePhoto.edits.cropH || 1);
-    const ar = ((rotSwapped ? ph : pw) * cropW) / Math.max(1e-4, (rotSwapped ? pw : ph) * cropH);
-    return availW / availH > ar
-      ? { width: availH * ar, height: availH }
-      : { width: availW, height: availW / ar };
-  })();
+  const currentViewportBox = zoom !== "fit" ? vpBoxNow : null;
+  const fittedCanvasBox = zoom !== "fit" ? computeFittedBoxForViewport(currentViewportBox) : null;
   const isInteracting = isDragging || isTouchInteracting;
   const blinkActiveNow =
     highlightBlinkies && !effectiveShowBefore && !isInteracting && swipe.swipeState === "idle";
@@ -320,7 +355,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const transformStyle = computeZoomTransformStyle(
     zoom,
     pan,
-    isInteracting,
+    isInteracting || isPhotoSwitching,
     fittedCanvasBox
   );
 
@@ -382,7 +417,6 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
         if (isMobile || performance.now() - lastTouchTsRef.current < 500) return;
         zoomHandlers.onClick(e);
       }}
-      onWheel={zoomHandlers.onWheel}
       onContextMenu={(e) => {
         if (isMobile || window.matchMedia?.("(pointer: coarse)").matches) {
           e.preventDefault();
@@ -516,7 +550,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       {!isMobile && hasPrev && (
         <button
           type="button"
-          className="stage-nav-arrow stage-nav-left"
+          className="stage-nav-arrow inbox-nav-arrow stage-nav-left"
           data-testid="btn-inbox-prev"
           onClick={() => onNavigate(-1)}
           aria-label="Previous item"
@@ -623,7 +657,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       {!isMobile && hasNext && (
         <button
           type="button"
-          className="stage-nav-arrow stage-nav-right"
+          className="stage-nav-arrow inbox-nav-arrow stage-nav-right"
           data-testid="btn-inbox-next"
           onClick={() => onNavigate(1)}
           aria-label="Next item"

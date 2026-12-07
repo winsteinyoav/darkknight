@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EditSettings, PhotoRecord } from "../types/darkknight";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import type { PanOffset, StageZoomLevel, ViewportBox } from "./useZoomPanViewport";
@@ -139,6 +139,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     height: 320,
   });
   const [tileState, setTileState] = useState<{
+    photoId: string;
     left: number;
     top: number;
     width: number;
@@ -147,6 +148,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     tilePx: string;
     ready: boolean;
   }>({
+    photoId: "",
     left: 0,
     top: 0,
     width: 320,
@@ -218,12 +220,17 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
       return;
     }
     let cancelled = false;
+    const targetPhotoId = photo.id;
     void loadCachedPreviewImage(fullResUrl)
       .then(({ img }) => {
         if (cancelled || !rendererRef.current || !canvasRef.current) return;
         const natW = img.naturalWidth || img.width;
         const natH = img.naturalHeight || img.height;
-        if (natW <= 0 || natH <= 0) return;
+        if (natW <= 0 || natH <= 0) {
+          canvasRef.current.style.opacity = "0";
+          setTileState((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+          return;
+        }
 
         const geom = computeRetinaTileGeometry({
           viewport: { width: vpW, height: vpH },
@@ -241,7 +248,11 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
                 h: photo.edits.cropH,
               },
         });
-        if (!geom) return;
+        if (!geom) {
+          canvasRef.current.style.opacity = "0";
+          setTileState((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+          return;
+        }
 
         // Native devicePixelRatio (up to 3× Retina) without wasteful 9× pre-shader oversampling
         // when deeply zoomed into a small sensor sub-rect (keeps >2× Nyquist clarity at 2.25× speed!)
@@ -263,7 +274,11 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
           stage.height = tilePxH;
         }
         const ctx = stage.getContext("2d");
-        if (!ctx) return;
+        if (!ctx) {
+          canvasRef.current.style.opacity = "0";
+          setTileState((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+          return;
+        }
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
         ctx.clearRect(0, 0, tilePxW, tilePxH);
@@ -304,6 +319,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
         canvas.style.opacity = "1";
 
         setTileState({
+          photoId: targetPhotoId,
           left: geom.dstLeft,
           top: geom.dstTop,
           width: geom.dstW,
@@ -331,6 +347,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     isInteracting,
     panX,
     panY,
+    photo.id,
     photo.edits.cropH,
     photo.edits.cropW,
     photo.edits.cropX,
@@ -342,8 +359,15 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     zoomScale,
   ]);
 
-  const visible = eligible && tileState.ready && !isInteracting;
+  const visible =
+    eligible && tileState.ready && tileState.photoId === photo.id && !isInteracting;
   const box = visible ? tileState : lastBoxRef.current;
+
+  useLayoutEffect(() => {
+    if (!visible && canvasRef.current) {
+      canvasRef.current.style.opacity = "0";
+    }
+  }, [visible, photo.id]);
 
   // Lightweight Pass-2-only blink redraw (0ms drawImage / 0ms texture upload!)
   useEffect(() => {

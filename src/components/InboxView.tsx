@@ -550,24 +550,26 @@ export const InboxView: React.FC = () => {
       </div>
 
       <div className="deck-floating-hud">
-        <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
-          {`${displayPhotoPos} / ${totalPhotosCount}`}
-          {!showAllReviewed && remainingPhotosCount > 0 && (
-            <span className="deck-remaining-counter" data-testid="inbox-remaining-photos">
-              · {remainingPhotosCount} left
-            </span>
-          )}
-          {isBurstItem && activeItem && (
-            <span className="deck-burst-counter" data-testid="inbox-burst-badge">
-              · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
-            </span>
-          )}
-          {autoStatus.active && (
-            <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
-              <Sparkles size={10} />
-            </span>
-          )}
-        </span>
+        {activeItem && activePhoto && (
+          <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
+            {`${displayPhotoPos} / ${totalPhotosCount}`}
+            {!showAllReviewed && remainingPhotosCount > 0 && (
+              <span className="deck-remaining-counter" data-testid="inbox-remaining-photos">
+                · {remainingPhotosCount} left
+              </span>
+            )}
+            {isBurstItem && activeItem && (
+              <span className="deck-burst-counter" data-testid="inbox-burst-badge">
+                · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
+              </span>
+            )}
+            {autoStatus.active && (
+              <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
+                <Sparkles size={10} />
+              </span>
+            )}
+          </span>
+        )}
         {stagedTrashCount > 0 && !lastUndo && (
           <button
             type="button"

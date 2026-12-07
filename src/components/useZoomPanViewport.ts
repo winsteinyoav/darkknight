@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 export type StageZoomLevel = "fit" | number;
 
@@ -28,7 +28,14 @@ export interface ZoomPanHandlers {
   onPointerUp: (e: React.PointerEvent<HTMLElement>) => void;
   onPointerCancel: (e: React.PointerEvent<HTMLElement>) => void;
   onClick: (e: React.MouseEvent<HTMLElement>) => void;
-  onWheel: (e: React.WheelEvent<HTMLElement>) => void;
+  onWheel: (e: React.WheelEvent<HTMLElement> | WheelEvent) => void;
+}
+
+export interface UseZoomPanViewportOptions {
+  /** Active photo ID; changing it synchronously resets zoom/pan to Fit on the first render frame. */
+  activePhotoId?: string;
+  /** Optional getter returning the fitted image box inside the viewport for exact pan bounds. */
+  getFittedBox?: (viewport: ViewportBox | null) => ViewportBox | null;
 }
 
 export function clampStageZoom(zoom: StageZoomLevel): StageZoomLevel {
@@ -55,16 +62,25 @@ export function stepStageZoom(zoom: StageZoomLevel, dir: 1 | -1): StageZoomLevel
 
 export function computeStageMaxPan(
   zoom: StageZoomLevel,
-  viewport?: ViewportBox | null
+  viewport?: ViewportBox | null,
+  fitted?: ViewportBox | null
 ): { x: number; y: number } {
   if (zoom === "fit") return { x: 0, y: 0 };
   const scale = stageZoomToCssScale(zoom);
   if (viewport && viewport.width > 40 && viewport.height > 40) {
+    if (fitted && fitted.width > 20 && fitted.height > 20) {
+      const overX = (fitted.width * scale - viewport.width) / 2;
+      const overY = (fitted.height * scale - viewport.height) / 2;
+      return {
+        x: overX > 0 ? Math.round(overX + Math.min(12, overX)) : 0,
+        y: overY > 0 ? Math.round(overY + Math.min(12, overY)) : 0,
+      };
+    }
     const overX = Math.max(0, ((scale - 1) * viewport.width) / 2);
     const overY = Math.max(0, ((scale - 1) * viewport.height) / 2);
     return {
-      x: Math.round(Math.max(160, overX + 48)),
-      y: Math.round(Math.max(160, overY + 48)),
+      x: Math.round(overX),
+      y: Math.round(overY),
     };
   }
   const fallback = Math.round(Math.max(240, (scale - 1) * 420));
@@ -74,10 +90,11 @@ export function computeStageMaxPan(
 export function clampPanOffset(
   pan: PanOffset,
   zoom: StageZoomLevel,
-  viewport?: ViewportBox | null
+  viewport?: ViewportBox | null,
+  fitted?: ViewportBox | null
 ): PanOffset {
   if (zoom === "fit") return { x: 0, y: 0 };
-  const { x: limX, y: limY } = computeStageMaxPan(zoom, viewport);
+  const { x: limX, y: limY } = computeStageMaxPan(zoom, viewport, fitted);
   return {
     x: Math.max(-limX, Math.min(limX, Math.round(pan.x))),
     y: Math.max(-limY, Math.min(limY, Math.round(pan.y))),
@@ -124,23 +141,44 @@ export function computeZoomTransformStyle(
 
 export function useZoomPanViewport(
   initialZoom: StageZoomLevel = "fit",
-  viewportRef?: React.RefObject<HTMLElement | null>
+  viewportRef?: React.RefObject<HTMLElement | null>,
+  options?: UseZoomPanViewportOptions
 ) {
-  const [zoom, setZoomState] = useState<StageZoomLevel>(() => clampStageZoom(initialZoom));
-  const [pan, setPanState] = useState<PanOffset>({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
+  const activePhotoId = options?.activePhotoId;
+  const [zoomState, setZoomState] = useState<StageZoomLevel>(() => clampStageZoom(initialZoom));
+  const [panState, setPanState] = useState<PanOffset>({ x: 0, y: 0 });
+  const [isDraggingState, setIsDraggingState] = useState(false);
+  const [statePhotoId, setStatePhotoId] = useState<string | undefined>(activePhotoId);
+
+  const activePhotoIdRef = useRef<string | undefined>(activePhotoId);
+  activePhotoIdRef.current = activePhotoId;
+  const statePhotoIdRef = useRef<string | undefined>(statePhotoId);
+  statePhotoIdRef.current = statePhotoId;
+  const getFittedBoxRef = useRef(options?.getFittedBox);
+  getFittedBoxRef.current = options?.getFittedBox;
+
+  const isPhotoSwitching =
+    activePhotoId !== undefined && statePhotoId !== activePhotoId;
+  const zoom: StageZoomLevel = isPhotoSwitching ? "fit" : zoomState;
+  const pan: PanOffset = isPhotoSwitching ? { x: 0, y: 0 } : panState;
+  const isDragging = isPhotoSwitching ? false : isDraggingState;
+
   const zoomRef = useRef<StageZoomLevel>(zoom);
   zoomRef.current = zoom;
   const panRef = useRef<PanOffset>(pan);
   panRef.current = pan;
 
-  const getViewportBox = useCallback((): ViewportBox | null => {
+  const getBounds = useCallback((): {
+    viewport: ViewportBox | null;
+    fitted: ViewportBox | null;
+  } => {
     const el = viewportRef?.current;
-    if (!el) return null;
+    if (!el) return { viewport: null, fitted: null };
     const rect = el.getBoundingClientRect();
-    return rect.width > 40 && rect.height > 40
-      ? { width: rect.width, height: rect.height }
-      : null;
+    const viewport =
+      rect.width > 40 && rect.height > 40 ? { width: rect.width, height: rect.height } : null;
+    const fitted = getFittedBoxRef.current ? getFittedBoxRef.current(viewport) : null;
+    return { viewport, fitted };
   }, [viewportRef]);
 
   const dragRef = useRef<{
@@ -152,63 +190,96 @@ export function useZoomPanViewport(
     moved: boolean;
   } | null>(null);
 
+  const syncActivePhotoIfNeeded = useCallback(() => {
+    if (
+      activePhotoIdRef.current !== undefined &&
+      statePhotoIdRef.current !== activePhotoIdRef.current
+    ) {
+      statePhotoIdRef.current = activePhotoIdRef.current;
+      setStatePhotoId(activePhotoIdRef.current);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activePhotoId === undefined) return;
+    if (statePhotoIdRef.current !== activePhotoId) {
+      dragRef.current = null;
+      zoomRef.current = "fit";
+      panRef.current = { x: 0, y: 0 };
+      statePhotoIdRef.current = activePhotoId;
+      setStatePhotoId(activePhotoId);
+      setZoomState("fit");
+      setPanState((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
+      setIsDraggingState(false);
+    }
+  }, [activePhotoId]);
+
   const setPan = useCallback(
     (next: PanOffset | ((prev: PanOffset) => PanOffset)) => {
-      const box = getViewportBox();
+      syncActivePhotoIfNeeded();
+      const { viewport, fitted } = getBounds();
       const curZoom = zoomRef.current;
       const resolved = typeof next === "function" ? next(panRef.current) : next;
-      const clamped = clampPanOffset(resolved, curZoom, box);
+      const clamped = clampPanOffset(resolved, curZoom, viewport, fitted);
       panRef.current = clamped;
       setPanState(clamped);
     },
-    [getViewportBox]
+    [getBounds, syncActivePhotoIfNeeded]
   );
 
   const setZoom = useCallback(
     (next: StageZoomLevel) => {
+      syncActivePhotoIfNeeded();
       const normalized = clampStageZoom(next);
-      const clampedPan = clampPanOffset(panRef.current, normalized, getViewportBox());
+      const { viewport, fitted } = getBounds();
+      const clampedPan = clampPanOffset(panRef.current, normalized, viewport, fitted);
       zoomRef.current = normalized;
       panRef.current = clampedPan;
       setZoomState(normalized);
       setPanState(clampedPan);
     },
-    [getViewportBox]
+    [getBounds, syncActivePhotoIfNeeded]
   );
 
   const setZoomAndPan = useCallback(
     (nextZoom: StageZoomLevel, nextPan: PanOffset) => {
+      syncActivePhotoIfNeeded();
       const normalized = clampStageZoom(nextZoom);
-      const clampedPan = clampPanOffset(nextPan, normalized, getViewportBox());
+      const { viewport, fitted } = getBounds();
+      const clampedPan = clampPanOffset(nextPan, normalized, viewport, fitted);
       zoomRef.current = normalized;
       panRef.current = clampedPan;
       setZoomState(normalized);
       setPanState(clampedPan);
     },
-    [getViewportBox]
+    [getBounds, syncActivePhotoIfNeeded]
   );
 
   const toggleFit100 = useCallback(() => {
+    syncActivePhotoIfNeeded();
     const next: StageZoomLevel = zoomRef.current === "fit" ? 1 : "fit";
+    const { viewport, fitted } = getBounds();
     const clampedPan = clampPanOffset(
       next === "fit" ? { x: 0, y: 0 } : panRef.current,
       next,
-      getViewportBox()
+      viewport,
+      fitted
     );
     zoomRef.current = next;
     panRef.current = clampedPan;
     setZoomState(next);
     setPanState(clampedPan);
-  }, [getViewportBox]);
+  }, [getBounds, syncActivePhotoIfNeeded]);
 
   const resetView = useCallback(() => {
+    syncActivePhotoIfNeeded();
     dragRef.current = null;
-    setIsDragging(false);
+    setIsDraggingState(false);
     zoomRef.current = "fit";
     panRef.current = { x: 0, y: 0 };
     setZoomState("fit");
-    setPanState({ x: 0, y: 0 });
-  }, []);
+    setPanState((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
+  }, [syncActivePhotoIfNeeded]);
 
   const createHandlers = useCallback(
     (onPanDelta?: (dx: number, dy: number) => void): ZoomPanHandlers => ({
@@ -224,7 +295,7 @@ export function useZoomPanViewport(
           basePanY: panRef.current.y,
           moved: false,
         };
-        setIsDragging(true);
+        setIsDraggingState(true);
       },
       onPointerMove: (e) => {
         const d = dragRef.current;
@@ -246,7 +317,7 @@ export function useZoomPanViewport(
         } catch {
           // ignore if capture already released
         }
-        setIsDragging(false);
+        setIsDraggingState(false);
         setTimeout(() => {
           if (dragRef.current === d) dragRef.current = null;
         }, 0);
@@ -259,7 +330,7 @@ export function useZoomPanViewport(
         } catch {
           // ignore if capture already lost
         }
-        setIsDragging(false);
+        setIsDraggingState(false);
         // Defer clearing `dragRef` by 1 tick when user actually moved so a lostpointercapture
         // arriving between pointerup and click never triggers an accidental toggleFit100()!
         if (d.moved) {
@@ -291,6 +362,7 @@ export function useZoomPanViewport(
     zoom,
     pan,
     isDragging,
+    isPhotoSwitching,
     setZoom,
     setPan,
     setZoomAndPan,

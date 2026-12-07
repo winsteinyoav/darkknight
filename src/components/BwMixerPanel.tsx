@@ -178,22 +178,29 @@ export const BwMixerPanel: React.FC<BwMixerPanelProps> = ({
         data-testid="panel-bw-mixer"
         data-expanded={isOpen ? "true" : "false"}
       >
-        <div
-          className="accordion-header color-accordion-header bw-mixer-header"
-          role="button"
-          tabIndex={0}
-          aria-expanded={isOpen}
-          data-testid="accordion-header-bw-mixer"
-          onClick={() => setIsOpen((open) => !open)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setIsOpen((open) => !open); }
-          }}
-        >
-          <span className="accordion-title">
+        <div className="accordion-header color-accordion-header bw-mixer-header">
+          <button
+            type="button"
+            className="accordion-title"
+            aria-expanded={isOpen}
+            data-testid="accordion-header-bw-mixer"
+            onClick={() => setIsOpen((open) => !open)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: "100%",
+              padding: 0,
+              border: "none",
+              background: "transparent",
+              textAlign: "left",
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
             {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             <Contrast size={12} className="accordion-icon" />
             <span>B&amp;W Mixer</span>
-          </span>
+          </button>
           <span className="bw-mixer-header-controls">
             {(bwEnabled || hasNonZeroMix) && (
               <span className="color-accordion-dot" title="Black & White Mixer active" aria-hidden="true" />
@@ -206,7 +213,6 @@ export const BwMixerPanel: React.FC<BwMixerPanelProps> = ({
               className={`bw-toggle-pill ${bwEnabled ? "is-active" : ""}`}
               title="Toggle Black & White Monochrome (V)"
               onClick={handleToggleBw}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") e.stopPropagation(); }}
             >
               B&amp;W
             </button>

@@ -288,20 +288,70 @@ export function renderCpu2dFrame(params: Cpu2dFrameParams): Cpu2dFrameResult {
     const out = destImageData.data;
     const src = sourceImageData.data;
     const sameDims = imageWidth === outW && imageHeight === outH;
-    const pixelCount = outW * outH;
-    for (let i = 0; i < pixelCount; i++) {
-      const o = i * 4;
-      const postMax = Math.max(out[o], out[o + 1], out[o + 2]);
-      let blown = postMax >= 253;
-      if (!blown && sameDims) {
-        const sMin = Math.min(src[o], src[o + 1], src[o + 2]);
-        const sLuma = 0.2126 * src[o] + 0.7152 * src[o + 1] + 0.0722 * src[o + 2];
-        blown = sMin >= 248 || sLuma >= 248;
+    const isIdentityGeometry =
+      sameDims &&
+      edits.rotation === 0 &&
+      !edits.flipH &&
+      !edits.flipV &&
+      Math.abs(edits.straighten) < 0.01 &&
+      Math.abs(edits.perspectiveVertical) < 0.01 &&
+      Math.abs(edits.perspectiveHorizontal) < 0.01 &&
+      (!applyCrop ||
+        (edits.cropX === 0 &&
+          edits.cropY === 0 &&
+          edits.cropW === 1 &&
+          edits.cropH === 1));
+
+    if (isIdentityGeometry) {
+      const pixelCount = outW * outH;
+      for (let i = 0; i < pixelCount; i++) {
+        const o = i * 4;
+        const postMax = Math.max(out[o], out[o + 1], out[o + 2]);
+        let blown = postMax >= 253;
+        if (!blown) {
+          const sMin = Math.min(src[o], src[o + 1], src[o + 2]);
+          const sLuma = 0.2126 * src[o] + 0.7152 * src[o + 1] + 0.0722 * src[o + 2];
+          blown = sMin >= 248 || sLuma >= 248;
+        }
+        if (blown) {
+          out[o] = 13;
+          out[o + 1] = 13;
+          out[o + 2] = 18;
+        }
       }
-      if (blown) {
-        out[o] = 13;
-        out[o + 1] = 13;
-        out[o + 2] = 18;
+    } else {
+      const hasSource = imageWidth > 0 && imageHeight > 0;
+      const maxSx = imageWidth - 1;
+      const maxSy = imageHeight - 1;
+      for (let y = 0; y < outH; y++) {
+        const vOut = (y + 0.5) / outH;
+        const rowOff = y * outW;
+        for (let x = 0; x < outW; x++) {
+          const o = (rowOff + x) << 2;
+          const postMax = Math.max(out[o], out[o + 1], out[o + 2]);
+          let blown = postMax >= 253;
+          if (!blown && hasSource) {
+            const [srcU, srcV] = mapOutputUvToSourceUv(
+              (x + 0.5) / outW,
+              vOut,
+              imageWidth,
+              imageHeight,
+              edits,
+              applyCrop
+            );
+            const sx = Math.max(0, Math.min(maxSx, Math.floor(srcU * imageWidth)));
+            const sy = Math.max(0, Math.min(maxSy, Math.floor(srcV * imageHeight)));
+            const so = (sy * imageWidth + sx) << 2;
+            const sMin = Math.min(src[so], src[so + 1], src[so + 2]);
+            const sLuma = 0.2126 * src[so] + 0.7152 * src[so + 1] + 0.0722 * src[so + 2];
+            blown = sMin >= 248 || sLuma >= 248;
+          }
+          if (blown) {
+            out[o] = 13;
+            out[o + 1] = 13;
+            out[o + 2] = 18;
+          }
+        }
       }
     }
   }
