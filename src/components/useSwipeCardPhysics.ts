@@ -36,6 +36,7 @@ export interface UseSwipeCardPhysicsOptions {
   nextDiscardPhoto: PhotoRecord | null;
   cache: MediaCache;
   viewportRef: React.RefObject<HTMLDivElement | null>;
+  getViewportBox?: () => { width: number; height: number } | null;
   onSwipeKeep: () => void;
   onSwipeDiscard: () => void;
   onResetPhotoView: () => void;
@@ -51,6 +52,7 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
     nextDiscardPhoto,
     cache,
     viewportRef,
+    getViewportBox,
     onSwipeKeep,
     onSwipeDiscard,
     onResetPhotoView,
@@ -83,6 +85,8 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
   activePhotoIdRef.current = activePhotoId;
   const onResetPhotoViewRef = useRef(onResetPhotoView);
   onResetPhotoViewRef.current = onResetPhotoView;
+  const getViewportBoxRef = useRef(getViewportBox);
+  getViewportBoxRef.current = getViewportBox;
 
   const mouseSwipeRef = useRef<{
     pointerId: number;
@@ -152,7 +156,11 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
 
     const startDx = release?.dx ?? swipeDragRef.current.dx;
     const startDy = release?.dy ?? swipeDragRef.current.dy;
-    const vpWidth = viewportRef.current?.clientWidth || window.innerWidth || 390;
+    const vpWidth =
+      getViewportBoxRef.current?.()?.width ||
+      viewportRef.current?.clientWidth ||
+      window.innerWidth ||
+      390;
     const sign = dir === "right" ? 1 : -1;
     const targetX = sign * Math.max(Math.round(vpWidth * 0.95), Math.abs(startDx) + 260, 360);
     const targetY = Math.round(startDy * 0.65) + 32;

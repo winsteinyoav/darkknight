@@ -45,11 +45,33 @@ export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig 
   };
 }
 
+export interface PipelineConfigSnapshot {
+  config: PipelineConfig;
+  isReady: boolean;
+  isSandbox: boolean;
+}
+
 let cachedConfig: PipelineConfig | null = null;
 let sampleSandboxActive = false;
+let configVersion = 0;
+let cachedDesktopSnapshot: { version: number; value: PipelineConfigSnapshot } | null = null;
+let cachedWebSnapshot: { version: number; value: PipelineConfigSnapshot } | null = null;
+const SERVER_DESKTOP_SNAPSHOT: PipelineConfigSnapshot = {
+  config: createDefaultPipelineConfig(true),
+  isReady: false,
+  isSandbox: false,
+};
+const SERVER_WEB_SNAPSHOT: PipelineConfigSnapshot = {
+  config: createDefaultPipelineConfig(false),
+  isReady: false,
+  isSandbox: false,
+};
 const listeners = new Set<() => void>();
 
 function emit(): void {
+  configVersion += 1;
+  cachedDesktopSnapshot = null;
+  cachedWebSnapshot = null;
   for (const fn of listeners) fn();
 }
 
@@ -217,11 +239,13 @@ export function clearAllPipelineSourceSyncCursors(): void {
 }
 
 export function enterSampleSandbox(): void {
+  if (sampleSandboxActive) return;
   sampleSandboxActive = true;
   emit();
 }
 
 export function exitSampleSandbox(): void {
+  if (!sampleSandboxActive) return;
   sampleSandboxActive = false;
   emit();
 }
@@ -235,27 +259,47 @@ export function subscribePipelineConfig(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-export function usePipelineConfig(isDesktop = false): {
-  config: PipelineConfig;
-  isReady: boolean;
-  isSandbox: boolean;
-} {
-  const snapshot = useSyncExternalStore(
-    subscribePipelineConfig,
-    () => {
-      const cfg = loadPipelineConfig(isDesktop);
-      return `${cfg.setupCompleted ? 1 : 0}|${sampleSandboxActive ? 1 : 0}|${JSON.stringify(cfg)}`;
-    },
-    () => "0|0|{}"
-  );
-  // Snapshot string ensures re-render whenever config or sandbox flips
-  void snapshot;
+function getPipelineConfigSnapshot(isDesktop: boolean): PipelineConfigSnapshot {
+  const slot = isDesktop ? cachedDesktopSnapshot : cachedWebSnapshot;
+  if (slot && slot.version === configVersion) {
+    return slot.value;
+  }
   const config = loadPipelineConfig(isDesktop);
-  return {
+  const value: PipelineConfigSnapshot = {
     config,
     isReady: isPipelineReady(config),
     isSandbox: sampleSandboxActive,
   };
+  if (isDesktop) {
+    cachedDesktopSnapshot = { version: configVersion, value };
+  } else {
+    cachedWebSnapshot = { version: configVersion, value };
+  }
+  return value;
+}
+
+function getDesktopPipelineSnapshot(): PipelineConfigSnapshot {
+  return getPipelineConfigSnapshot(true);
+}
+
+function getWebPipelineSnapshot(): PipelineConfigSnapshot {
+  return getPipelineConfigSnapshot(false);
+}
+
+function getServerDesktopPipelineSnapshot(): PipelineConfigSnapshot {
+  return SERVER_DESKTOP_SNAPSHOT;
+}
+
+function getServerWebPipelineSnapshot(): PipelineConfigSnapshot {
+  return SERVER_WEB_SNAPSHOT;
+}
+
+export function usePipelineConfig(isDesktop = false): PipelineConfigSnapshot {
+  return useSyncExternalStore(
+    subscribePipelineConfig,
+    isDesktop ? getDesktopPipelineSnapshot : getWebPipelineSnapshot,
+    isDesktop ? getServerDesktopPipelineSnapshot : getServerWebPipelineSnapshot
+  );
 }
 
 export function resetPipelineConfigForTests(): void {

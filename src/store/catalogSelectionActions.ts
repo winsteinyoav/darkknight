@@ -41,6 +41,9 @@ export interface CatalogSelectionActionDeps {
   setLibraryViewRaw: React.Dispatch<React.SetStateAction<LibraryView>>;
   findPhotoById: (photoId: string | null) => PhotoRecord | null;
   patchLocalPhoto: (updated: PhotoRecord) => void;
+  patchLocalPhotos: (updated: PhotoRecord[]) => void;
+  activeModuleRef: React.MutableRefObject<ActiveModule>;
+  smartCollectionsDirtyRef: React.MutableRefObject<boolean>;
   refreshCatalog: (
     nextFilters?: ListPhotosFilter,
     preferSelectedId?: string | null
@@ -70,6 +73,9 @@ export function createCatalogSelectionActions(
     setLibraryViewRaw,
     findPhotoById,
     patchLocalPhoto,
+    patchLocalPhotos,
+    activeModuleRef,
+    smartCollectionsDirtyRef,
     refreshCatalog,
     refreshSmartCollections,
   } = deps;
@@ -281,12 +287,49 @@ export function createCatalogSelectionActions(
       else forgetDiscardedPhoto(updated);
     }
     patchLocalPhoto(updated);
-    const tasks: Promise<unknown>[] = [refreshSmartCollections()];
+    const tasks: Promise<unknown>[] = [];
+    const isInboxFlagOnly =
+      activeModuleRef.current === "inbox" &&
+      patch.flag !== undefined &&
+      patch.rating === undefined &&
+      patch.colorLabel === undefined;
+    if (isInboxFlagOnly) {
+      smartCollectionsDirtyRef.current = true;
+    } else {
+      tasks.push(refreshSmartCollections());
+    }
     if (checkHasActiveFilters(filtersRef.current)) {
       const preferId = selectedPhotoIdRef.current ?? photoId;
       tasks.push(refreshCatalog(filtersRef.current, preferId));
     }
-    await Promise.all(tasks);
+    if (tasks.length > 0) await Promise.all(tasks);
+  };
+
+  const applyFlagsBatch = async (
+    updates: Array<{ photoId: string; flag: Flag }>
+  ): Promise<PhotoRecord[]> => {
+    if (updates.length === 0) return [];
+    const updatedPhotos = await Promise.all(
+      updates.map(async ({ photoId, flag }) => {
+        const updated = await backend.updatePhotoMetadata(photoId, { flag });
+        if (updated.flag === "reject") rememberDiscardedPhoto(updated);
+        else forgetDiscardedPhoto(updated);
+        return updated;
+      })
+    );
+    patchLocalPhotos(updatedPhotos);
+    const tasks: Promise<unknown>[] = [];
+    if (activeModuleRef.current === "inbox") {
+      smartCollectionsDirtyRef.current = true;
+    } else {
+      tasks.push(refreshSmartCollections());
+    }
+    if (checkHasActiveFilters(filtersRef.current)) {
+      const preferId = selectedPhotoIdRef.current ?? updates[0].photoId;
+      tasks.push(refreshCatalog(filtersRef.current, preferId));
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+    return updatedPhotos;
   };
 
   const updateMetadata = async (photoId: string, patch: PhotoMetadataPatch) => {
@@ -348,6 +391,54 @@ export function createCatalogSelectionActions(
     if (id) await updateMetadata(id, { flag });
   };
 
+  const setFlagsBatch = async (
+    updates: Array<{ photoId: string; flag: Flag }>
+  ): Promise<void> => {
+    if (updates.length === 0) return;
+    const dedupMap = new Map<string, Flag>();
+    for (const u of updates) {
+      if (u.photoId) dedupMap.set(u.photoId, u.flag);
+    }
+    const normalized = Array.from(dedupMap.entries()).map(([photoId, flag]) => ({
+      photoId,
+      flag,
+    }));
+    if (normalized.length === 0) return;
+
+    const prevUpdates: Array<{ photoId: string; flag: Flag }> = [];
+    for (const u of normalized) {
+      const before = findPhotoById(u.photoId);
+      if (before && before.flag !== u.flag) {
+        prevUpdates.push({ photoId: u.photoId, flag: before.flag });
+      }
+    }
+
+    try {
+      await applyFlagsBatch(normalized);
+      if (prevUpdates.length > 0) {
+        const firstPhoto = findPhotoById(normalized[0].photoId);
+        const label =
+          normalized.length === 1 && firstPhoto
+            ? `${normalized[0].flag === "pick" ? "Pick" : normalized[0].flag === "reject" ? "Reject" : "Unflag"} ${firstPhoto.fileName}`
+            : `Update ${normalized.length} flags`;
+        pushGlobalUndo({
+          scope: "library",
+          label,
+          photoIds: normalized.map((u) => u.photoId),
+          undo: async () => {
+            await applyFlagsBatch(prevUpdates);
+          },
+          redo: async () => {
+            await applyFlagsBatch(normalized);
+          },
+        });
+      }
+    } catch (err) {
+      console.error("Failed to batch update flags:", err);
+      throw err;
+    }
+  };
+
   const setColorLabel = async (colorLabel: ColorLabel, photoId?: string) => {
     const id = photoId ?? selectedPhotoIdRef.current;
     if (id) await updateMetadata(id, { colorLabel });
@@ -376,6 +467,7 @@ export function createCatalogSelectionActions(
     updateMetadata,
     setRating,
     setFlag,
+    setFlagsBatch,
     setColorLabel,
     toggleColorLabel,
   };

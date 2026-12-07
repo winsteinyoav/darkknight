@@ -21,7 +21,7 @@ import {
   usePipelineConfig,
 } from "../services/pipelineConfig";
 import { syncPipelineSources } from "../services/pipelineSync";
-import { isSyncInFlight, useSyncStatus } from "../services/syncStatusStore";
+import { isSyncInFlight, useIsSyncing } from "../services/syncStatusStore";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
 
@@ -77,8 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [iosInstallOpen, setIosInstallOpen] = useState(false);
-  const syncState = useSyncStatus();
-  const syncing = syncState.syncing;
+  const syncing = useIsSyncing();
 
   const { pendingReviewCount, outboxCount } = useMemo(() => {
     let pending = 0;

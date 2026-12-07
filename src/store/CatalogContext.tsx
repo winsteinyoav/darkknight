@@ -8,7 +8,9 @@ import React, {
   useState,
 } from "react";
 import {
+  ActiveModule,
   CollectionRecord,
+  Flag,
   KeywordRecord,
   ListPhotosFilter,
   PhotoRecord,
@@ -20,12 +22,16 @@ import {
   INITIAL_FILTERS,
   checkHasActiveFilters,
 } from "./storeTypes";
-import { useStoreInternals } from "./UiContext";
+import { useStoreInternals, useUi } from "./UiContext";
 import { createCatalogBatchActions } from "./catalogBatchActions";
 import { createCatalogLibraryActions } from "./catalogLibraryActions";
 import { createCatalogSelectionActions } from "./catalogSelectionActions";
 
-const CatalogContext = createContext<CatalogContextValue | null>(null);
+export type CatalogContextWithBatchFlags = CatalogContextValue & {
+  setFlagsBatch: (updates: Array<{ photoId: string; flag: Flag }>) => Promise<void>;
+};
+
+const CatalogContext = createContext<CatalogContextWithBatchFlags | null>(null);
 const SEARCH_DEBOUNCE_MS = 150;
 
 export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
@@ -43,6 +49,10 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
     removeModalPhotoIdRef,
     showToast,
   } = useStoreInternals();
+  const { activeModule } = useUi();
+  const activeModuleRef = useRef<ActiveModule>(activeModule);
+  activeModuleRef.current = activeModule;
+  const smartCollectionsDirtyRef = useRef<boolean>(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [allPhotos, setAllPhotos] = useState<PhotoRecord[]>([]);
@@ -126,7 +136,13 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
   const patchLocalPhotos = useCallback((updated: PhotoRecord[]) => {
     if (updated.length === 0) return;
     const seq = ++localMutationSeqRef.current;
-    for (const p of updated) recentPatchesRef.current.set(p.id, { seq, photo: p });
+    for (const p of updated) {
+      recentPatchesRef.current.set(p.id, { seq, photo: p });
+      if (recentPatchesRef.current.size > 64) {
+        const oldestKey = recentPatchesRef.current.keys().next().value;
+        if (oldestKey) recentPatchesRef.current.delete(oldestKey);
+      }
+    }
     const map = new Map(updated.map((p) => [p.id, p]));
     allPhotosRef.current = allPhotosRef.current.map((p) => map.get(p.id) ?? p);
     photosRef.current = photosRef.current.map((p) => map.get(p.id) ?? p);
@@ -238,9 +254,16 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [backend]);
 
   const refreshSmartCollections = useCallback(async () => {
+    smartCollectionsDirtyRef.current = false;
     try { setSmartCollections(await backend.listSmartCollections()); }
     catch (err) { console.error("Failed to load smart collections:", err); }
   }, [backend]);
+
+  useEffect(() => {
+    if (activeModule !== "inbox" && smartCollectionsDirtyRef.current) {
+      void refreshSmartCollections();
+    }
+  }, [activeModule, refreshSmartCollections]);
 
   useEffect(() => {
     let active = true;
@@ -353,6 +376,9 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
         setLibraryViewRaw,
         findPhotoById,
         patchLocalPhoto,
+        patchLocalPhotos,
+        activeModuleRef,
+        smartCollectionsDirtyRef,
         refreshCatalog,
         refreshSmartCollections,
       }),
@@ -361,6 +387,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       bridgeRef,
       findPhotoById,
       patchLocalPhoto,
+      patchLocalPhotos,
       refreshCatalog,
       refreshSmartCollections,
       setActiveModuleRaw,
@@ -448,7 +475,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
     [filters]
   );
 
-  const value = useMemo<CatalogContextValue>(
+  const value = useMemo<CatalogContextWithBatchFlags>(
     () => ({
       isLoading,
       allPhotos,
@@ -491,7 +518,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 };
 
-export function useCatalog(): CatalogContextValue {
+export function useCatalog(): CatalogContextWithBatchFlags {
   const ctx = useContext(CatalogContext);
   if (!ctx) {
     throw new Error("useCatalog must be used inside DarkKnightProvider");

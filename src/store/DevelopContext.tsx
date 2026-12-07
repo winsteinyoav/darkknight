@@ -13,7 +13,7 @@ import {
 import {
   AutoEnhanceSceneInfo, AutoEnhanceSession, DevelopContextValue, PendingSliderCommit,
 } from "./storeTypes";
-import { useStoreInternals } from "./UiContext";
+import { useStoreInternals, useUi } from "./UiContext";
 import { useCatalog } from "./CatalogContext";
 import { createDevelopEditActions } from "./developEditActions";
 import { createDevelopMaskActions } from "./developMaskActions";
@@ -22,6 +22,7 @@ import { createDevelopWorkflowActions } from "./developWorkflowActions";
 import { createDevelopErgonomicsActions } from "./developErgonomicsActions";
 
 const DevelopContext = createContext<DevelopContextValue | null>(null);
+const EMPTY_HISTORY_ENTRIES: PhotoHistory["entries"] = [];
 
 interface ActiveEditsEntry {
   photoId: string;
@@ -32,6 +33,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const {
     backend, bridgeRef, setExportModalOpenRaw, setCopySettingsModalOpenRaw, showToast,
   } = useStoreInternals();
+  const { activeModule } = useUi();
   const {
     selectedPhotoId, selectedPhoto: catalogSelectedPhoto, selectedPhotoIds,
   } = useCatalog();
@@ -237,15 +239,17 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const refreshSnapshots = useCallback(
     async (photoId: string | null) => {
       if (!photoId) {
-        setSnapshots([]);
+        setSnapshots((prev) => (prev.length === 0 ? prev : []));
         return;
       }
       try {
         const list = await backend.listSnapshots(photoId);
-        if (bridgeRef.current.getSelectedPhotoId() === photoId) setSnapshots(list);
+        if (bridgeRef.current.getSelectedPhotoId() === photoId) {
+          setSnapshots((prev) => (prev.length === 0 && list.length === 0 ? prev : list));
+        }
       } catch (err) {
         console.error("Failed to load snapshots:", err);
-        setSnapshots([]);
+        setSnapshots((prev) => (prev.length === 0 ? prev : []));
       }
     },
     [backend, bridgeRef]
@@ -309,9 +313,12 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     setLastAutoEnhanceScene((prev) => (prev && prev.photoId === selectedPhotoId ? prev : null));
     if (!selectedPhotoId) {
-      setSnapshots([]);
+      setSnapshots((prev) => (prev.length === 0 ? prev : []));
       bridgeRef.current.syncActiveMaskForPhoto(null);
       bridgeRef.current.syncActiveSpotForPhoto(null);
+      return;
+    }
+    if (activeModule !== "develop") {
       return;
     }
     const photo = bridgeRef.current.findPhotoById(selectedPhotoId);
@@ -322,7 +329,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     void refreshSnapshots(selectedPhotoId);
   }, [
-    selectedPhotoId, bridgeRef, clearActivePreset,
+    activeModule, selectedPhotoId, bridgeRef, clearActivePreset,
     ensurePhotoHistorySync, refreshSnapshots, setActiveEditsSync,
   ]);
 
@@ -486,7 +493,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const activeEdits = selectedPhoto?.edits ?? null;
   const selectedPhotoCount = selectedPhotoIds.length;
   const activeHistory = selectedPhotoId ? historyMap[selectedPhotoId] : undefined;
-  const historyEntries = activeHistory?.entries ?? [];
+  const historyEntries = activeHistory?.entries ?? EMPTY_HISTORY_ENTRIES;
   const historyIndex = activeHistory?.index ?? 0;
   const canUndo = canUndoHistory(activeHistory);
   const canRedo = canRedoHistory(activeHistory);

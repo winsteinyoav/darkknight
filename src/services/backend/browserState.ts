@@ -114,6 +114,7 @@ export interface BrowserBackendState {
   deleteImportedMediaAsync(photoId: string): Promise<void>;
   getImportedMediaCacheStats(): ImportedMediaCacheStats;
   persist(): void;
+  flushCatalogPersistNow(): void;
   persistPresets(): void;
   persistSnapshots(): void;
   persistCollections(): void;
@@ -144,16 +145,27 @@ export function createBrowserBackendState(
   let initialized = false;
   let initPromise: Promise<void> | null = null;
   let persistTimer: number | null = null;
+  let persistIdleId: number | null = null;
   let persistDirty = false;
   const importedMediaLru = createImportedMediaLru(MAX_IMPORTED_MEDIA_RAM_ENTRIES);
   const inFlightMediaWrites = new Set<string>();
   setActiveImportedMediaRamCounter(() => importedMediaLru.size());
 
-  const flushCatalogPersistNow = (): void => {
-    if (persistTimer !== null && typeof window !== "undefined") {
+  const cancelScheduledCatalogPersist = (): void => {
+    if (typeof window === "undefined") return;
+    if (persistTimer !== null) {
       window.clearTimeout(persistTimer);
       persistTimer = null;
     }
+    if (persistIdleId !== null) {
+      const w = window as Window & { cancelIdleCallback?: (id: number) => void };
+      w.cancelIdleCallback?.(persistIdleId);
+      persistIdleId = null;
+    }
+  };
+
+  const flushCatalogPersistNow = (): void => {
+    cancelScheduledCatalogPersist();
     if (!persistDirty) return;
     persistDirty = false;
     safeWriteJson(storage, STORAGE_CATALOG_KEY, state.catalog, writeOpts);
@@ -285,17 +297,33 @@ export function createBrowserBackendState(
 
     persist() {
       // In real browsers with 300+ photos (~1 MB catalog JSON), coalesce rapid swipe/Auto-Polish
-      // writes into one deferred localStorage write so main-thread panning/swiping stays 60fps.
+      // writes into one deferred idle localStorage write so main-thread panning/swiping stays 60fps.
       if (typeof window !== "undefined" && !isJsdomEnv()) {
         persistDirty = true;
-        if (persistTimer !== null) window.clearTimeout(persistTimer);
+        cancelScheduledCatalogPersist();
         persistTimer = window.setTimeout(() => {
           persistTimer = null;
-          flushCatalogPersistNow();
+          const w = window as Window & {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+          };
+          if (typeof w.requestIdleCallback === "function") {
+            persistIdleId = w.requestIdleCallback(
+              () => {
+                persistIdleId = null;
+                flushCatalogPersistNow();
+              },
+              { timeout: 1000 }
+            );
+          } else {
+            flushCatalogPersistNow();
+          }
         }, 350);
         return;
       }
       safeWriteJson(storage, STORAGE_CATALOG_KEY, state.catalog, writeOpts);
+    },
+    flushCatalogPersistNow() {
+      flushCatalogPersistNow();
     },
     persistPresets() {
       safeWriteJson(storage, STORAGE_PRESETS_KEY, state.userPresets, writeOpts);

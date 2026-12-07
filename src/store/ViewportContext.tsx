@@ -30,6 +30,7 @@ function useRefState<T>(initial: T | (() => T)) {
   const ref = useRef<T>(value);
   ref.current = value;
   const set = useCallback((next: T) => {
+    if (Object.is(ref.current, next)) return;
     ref.current = next;
     setState(next);
   }, []);
@@ -89,7 +90,14 @@ export const ViewportProvider: React.FC<{ children: React.ReactNode }> = ({
     const available = data !== null;
     setHasSourceHistogram((prev) => (prev === available ? prev : available));
   }, []);
-  const setShowBefore = useCallback((show: boolean) => setBeforeAfterMode(show ? "before" : "off"), []);
+  const setShowBefore = useCallback(
+    (show: boolean) =>
+      setBeforeAfterMode((prev) => {
+        const next: BeforeAfterMode = show ? "before" : "off";
+        return prev === next ? prev : next;
+      }),
+    []
+  );
   const toggleShowBefore = useCallback(
     () => setBeforeAfterMode((prev) => computeNextBeforeAfterMode(prev, "before")),
     []
@@ -99,14 +107,21 @@ export const ViewportProvider: React.FC<{ children: React.ReactNode }> = ({
     []
   );
   const setSplitPosition = useCallback(
-    (pos: number) => setSplitPositionState(clampSplitPosition(pos)),
+    (pos: number) =>
+      setSplitPositionState((prev) => {
+        const next = clampSplitPosition(pos);
+        return prev === next ? prev : next;
+      }),
     []
   );
   const toggleSplitOrientation = useCallback(
     () => setSplitOrientation((prev) => (prev === "vertical" ? "horizontal" : "vertical")),
     []
   );
-  const recenterSplitPosition = useCallback(() => setSplitPositionState(0.5), []);
+  const recenterSplitPosition = useCallback(
+    () => setSplitPositionState((prev) => (prev === 0.5 ? prev : 0.5)),
+    []
+  );
   const setIsMaskDragging = useCallback(
     (dragging: boolean) => {
       const next = Boolean(dragging);
@@ -124,16 +139,24 @@ export const ViewportProvider: React.FC<{ children: React.ReactNode }> = ({
     setSpotMode(false);
     setWbPickerMode(false);
     setTatModeState("off");
-    setClippingThresholdModeState("off");
+    setClippingThresholdModeState((prev) => (prev === "off" ? prev : "off"));
     setZoomLevelState("fit");
-    setPanOffsetState({ ...ZERO_PAN_OFFSET });
+    setPanOffsetState((prev) =>
+      prev.x === ZERO_PAN_OFFSET.x && prev.y === ZERO_PAN_OFFSET.y
+        ? prev
+        : { ...ZERO_PAN_OFFSET }
+    );
   }, [setIsMaskDraggingState, setMaskColorPickerActive, setMaskMode, setShowMaskOverlay, setSpotMode, setTatModeState, setWbPickerMode, setZoomLevelState]);
 
   const resetViewportForNavigation = useCallback(() => {
-    setBeforeAfterMode("off");
+    setBeforeAfterMode((prev) => (prev === "off" ? prev : "off"));
     setCropMode(false);
     resetInteractiveTools();
-    setDetailLoupeCenterState({ ...DEFAULT_LOUPE_CENTER });
+    setDetailLoupeCenterState((prev) =>
+      prev.x === DEFAULT_LOUPE_CENTER.x && prev.y === DEFAULT_LOUPE_CENTER.y
+        ? prev
+        : { ...DEFAULT_LOUPE_CENTER }
+    );
   }, [resetInteractiveTools, setCropMode]);
 
   // --- Crop, Zoom, Pan, Clipping & Soft-Proof ---
@@ -177,7 +200,13 @@ export const ViewportProvider: React.FC<{ children: React.ReactNode }> = ({
     (level: ZoomLevel) => {
       const normalized = clampZoom(level);
       setZoomLevelState(normalized);
-      if (normalized === "fit") setPanOffsetState({ ...ZERO_PAN_OFFSET });
+      if (normalized === "fit") {
+        setPanOffsetState((prev) =>
+          prev.x === ZERO_PAN_OFFSET.x && prev.y === ZERO_PAN_OFFSET.y
+            ? prev
+            : { ...ZERO_PAN_OFFSET }
+        );
+      }
     },
     [setZoomLevelState]
   );
@@ -186,11 +215,21 @@ export const ViewportProvider: React.FC<{ children: React.ReactNode }> = ({
     if (cropModeRef.current) return;
     const next = computeNextZoomToggle(zoomLevelRef.current);
     setZoomLevelState(next);
-    if (next === "fit") setPanOffsetState({ ...ZERO_PAN_OFFSET });
+    if (next === "fit") {
+      setPanOffsetState((prev) =>
+        prev.x === ZERO_PAN_OFFSET.x && prev.y === ZERO_PAN_OFFSET.y
+          ? prev
+          : { ...ZERO_PAN_OFFSET }
+      );
+    }
   }, [cropModeRef, setZoomLevelState, zoomLevelRef]);
 
   const setPanOffset = useCallback(
-    (offset: { x: number; y: number }) => setPanOffsetState(clampPanOffset(offset)),
+    (offset: { x: number; y: number }) =>
+      setPanOffsetState((prev) => {
+        const next = clampPanOffset(offset);
+        return prev.x === next.x && prev.y === next.y ? prev : next;
+      }),
     []
   );
 
@@ -447,11 +486,20 @@ export const ViewportProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const setDetailLoupeCenter = useCallback(
-    (center: DetailLoupeCenter) => setDetailLoupeCenterState(clampDetailLoupeCenter(center)),
+    (center: DetailLoupeCenter) =>
+      setDetailLoupeCenterState((prev) => {
+        const next = clampDetailLoupeCenter(center);
+        return prev.x === next.x && prev.y === next.y ? prev : next;
+      }),
     []
   );
   const resetDetailLoupeCenter = useCallback(
-    () => setDetailLoupeCenterState({ ...DEFAULT_LOUPE_CENTER }),
+    () =>
+      setDetailLoupeCenterState((prev) =>
+        prev.x === DEFAULT_LOUPE_CENTER.x && prev.y === DEFAULT_LOUPE_CENTER.y
+          ? prev
+          : { ...DEFAULT_LOUPE_CENTER }
+      ),
     []
   );
   const togglePanelBypass = useCallback(
@@ -465,7 +513,7 @@ export const ViewportProvider: React.FC<{ children: React.ReactNode }> = ({
 
   attachViewportBridgeHooks(bridgeRef.current, {
     resetViewportForNavigation,
-    resetBeforeAfterMode: () => setBeforeAfterMode("off"),
+    resetBeforeAfterMode: () => setBeforeAfterMode((prev) => (prev === "off" ? prev : "off")),
     syncActiveMaskForPhoto, reconcileMaskSelection, clearMaskState, activateMask,
     exitCropModeIfActive: exitCropMode,
     isCropModeActive: () => cropModeRef.current,

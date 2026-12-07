@@ -1,14 +1,45 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { EditSettings, PhotoRecord } from "../types/darkknight";
+import { areEditsEqual, type EditSettings, type PhotoRecord } from "../types/darkknight";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import type { PanOffset, StageZoomLevel, ViewportBox } from "./useZoomPanViewport";
 import { stageZoomToCssScale } from "./useZoomPanViewport";
+
+export interface HighlightBlinkBus {
+  subscribe: (fn: (on: boolean) => void) => () => void;
+  getPhase: () => boolean;
+  emit: (on: boolean) => void;
+}
+
+export function createHighlightBlinkBus(initialPhase = false): HighlightBlinkBus {
+  let phase = initialPhase;
+  const listeners = new Set<(on: boolean) => void>();
+  return {
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    getPhase() {
+      return phase;
+    },
+    emit(on) {
+      if (phase === on) return;
+      phase = on;
+      for (const fn of listeners) {
+        fn(on);
+      }
+    },
+  };
+}
 
 export interface ZoomRetinaTileOverlayProps {
   photo: PhotoRecord;
   fullResUrl: string;
   showBefore: boolean;
   showHighlightClipping?: boolean;
+  blinkBus?: HighlightBlinkBus;
+  blinkActive?: boolean;
   zoom: StageZoomLevel;
   pan: PanOffset;
   isInteracting: boolean;
@@ -116,22 +147,33 @@ export function computeRetinaTileGeometry(params: {
  * across zoom & pan!) and samples ONLY the visible zoomed sub-rect directly from the full
  * native 6000×4000 / 8192×5464 image at native devicePixelRatio (up to 3× Retina).
  */
-export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
-  photo,
-  fullResUrl,
-  showBefore,
-  showHighlightClipping = false,
-  zoom,
-  pan,
-  isInteracting,
-  viewportBox,
-  fittedBox,
-}) => {
+export const ZoomRetinaTileOverlay = React.memo<ZoomRetinaTileOverlayProps>(
+  function ZoomRetinaTileOverlay({
+    photo,
+    fullResUrl,
+    showBefore,
+    showHighlightClipping = false,
+    blinkBus,
+    blinkActive = false,
+    zoom,
+    pan,
+    isInteracting,
+    viewportBox,
+    fittedBox,
+  }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<DevelopRenderer | null>(null);
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const showHighlightClipRef = useRef(showHighlightClipping);
   showHighlightClipRef.current = showHighlightClipping;
+  const blinkBusRef = useRef(blinkBus);
+  blinkBusRef.current = blinkBus;
+  const blinkActiveRef = useRef(blinkActive);
+  blinkActiveRef.current = blinkActive;
+  const latestShowBeforeRef = useRef(showBefore);
+  latestShowBeforeRef.current = showBefore;
+  const visibleRef = useRef(false);
+  const lastRenderedBlinkRef = useRef(false);
   const lastBoxRef = useRef<{ left: number; top: number; width: number; height: number }>({
     left: 0,
     top: 0,
@@ -168,6 +210,14 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
   const panY = pan.y;
   const zoomScale = stageZoomToCssScale(zoom);
 
+  // Guard edits by deep value equality so background sync `refreshCatalog()` deep-clones
+  // of identical `photo.edits` NEVER trigger a redundant 45MP drawImage + setImage + render.
+  const stablePhotoEditsRef = useRef<EditSettings>(photo.edits);
+  if (!areEditsEqual(stablePhotoEditsRef.current, photo.edits)) {
+    stablePhotoEditsRef.current = photo.edits;
+  }
+  const stablePhotoEdits = stablePhotoEditsRef.current;
+
   const eligible =
     zoom !== "fit" &&
     Boolean(fullResUrl) &&
@@ -175,19 +225,21 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     vpH > 20 &&
     fitW > 20 &&
     fitH > 20 &&
-    canUseRetinaTileForEdits(photo.edits, showBefore);
+    canUseRetinaTileForEdits(stablePhotoEdits, showBefore);
 
   const tileEdits = useMemo<EditSettings>(
     () => ({
-      ...photo.edits,
+      ...stablePhotoEdits,
       cropX: 0,
       cropY: 0,
       cropW: 1,
       cropH: 1,
       vignette: 0,
     }),
-    [photo.edits]
+    [stablePhotoEdits]
   );
+  const latestTileEditsRef = useRef<EditSettings>(tileEdits);
+  latestTileEditsRef.current = tileEdits;
 
   // Persistent single WebGL2 renderer (never destroyed between zooms or pans -> zero shader recompile!)
   useEffect(() => {
@@ -221,7 +273,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     }
     let cancelled = false;
     const targetPhotoId = photo.id;
-    void loadCachedPreviewImage(fullResUrl)
+    void loadCachedPreviewImage(fullResUrl, { computeHistogram: false })
       .then(({ img }) => {
         if (cancelled || !rendererRef.current || !canvasRef.current) return;
         const natW = img.naturalWidth || img.width;
@@ -242,10 +294,10 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
           crop: showBefore
             ? null
             : {
-                x: photo.edits.cropX,
-                y: photo.edits.cropY,
-                w: photo.edits.cropW,
-                h: photo.edits.cropH,
+                x: stablePhotoEdits.cropX,
+                y: stablePhotoEdits.cropY,
+                w: stablePhotoEdits.cropW,
+                h: stablePhotoEdits.cropH,
               },
         });
         if (!geom) {
@@ -308,11 +360,19 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
         canvas.style.width = `${geom.dstW}px`;
         canvas.style.height = `${geom.dstH}px`;
 
+        const blinkOn = Boolean(
+          blinkBusRef.current
+            ? blinkActiveRef.current && blinkBusRef.current.getPhase()
+            : showHighlightClipRef.current
+        );
+        lastRenderedBlinkRef.current = blinkOn;
+        canvas.dataset.highlightBlinkPhase = blinkOn ? "on" : "off";
+
         const renderer = rendererRef.current;
         renderer.setImage(stage, Math.max(tilePxW, tilePxH), null);
         renderer.render(tileEdits, showBefore, -1, {
           applyCrop: false,
-          highlightBlinkOverlay: showHighlightClipRef.current,
+          highlightBlinkOverlay: blinkOn,
         });
 
         // Reveal immediately on the same frame the GPU draw completes!
@@ -348,10 +408,10 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     panX,
     panY,
     photo.id,
-    photo.edits.cropH,
-    photo.edits.cropW,
-    photo.edits.cropX,
-    photo.edits.cropY,
+    stablePhotoEdits.cropH,
+    stablePhotoEdits.cropW,
+    stablePhotoEdits.cropX,
+    stablePhotoEdits.cropY,
     showBefore,
     tileEdits,
     vpH,
@@ -361,6 +421,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
 
   const visible =
     eligible && tileState.ready && tileState.photoId === photo.id && !isInteracting;
+  visibleRef.current = visible;
   const box = visible ? tileState : lastBoxRef.current;
 
   useLayoutEffect(() => {
@@ -369,14 +430,44 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     }
   }, [visible, photo.id]);
 
-  // Lightweight Pass-2-only blink redraw (0ms drawImage / 0ms texture upload!)
+  // Imperative 650ms highlight blink subscription (0 React re-renders, 0 pan-end double-render!)
   useEffect(() => {
-    if (!visible || !rendererRef.current) return;
-    rendererRef.current.render(tileEdits, showBefore, -1, {
+    if (!blinkBus) return;
+    return blinkBus.subscribe((phaseOn) => {
+      const effectiveOn = Boolean(blinkActiveRef.current && phaseOn);
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const nextAttr = effectiveOn ? "on" : "off";
+        if (canvas.dataset.highlightBlinkPhase !== nextAttr) {
+          canvas.dataset.highlightBlinkPhase = nextAttr;
+        }
+      }
+      if (!visibleRef.current || !rendererRef.current) return;
+      lastRenderedBlinkRef.current = effectiveOn;
+      rendererRef.current.render(latestTileEditsRef.current, latestShowBeforeRef.current, -1, {
+        applyCrop: false,
+        highlightBlinkOverlay: effectiveOn,
+      });
+    });
+  }, [blinkBus]);
+
+  // Fallback for standalone callers that pass `showHighlightClipping` without a `blinkBus`
+  useEffect(() => {
+    if (blinkBusRef.current || !visible || !rendererRef.current) return;
+    if (lastRenderedBlinkRef.current === showHighlightClipping) return;
+    lastRenderedBlinkRef.current = showHighlightClipping;
+    if (canvasRef.current) {
+      canvasRef.current.dataset.highlightBlinkPhase = showHighlightClipping ? "on" : "off";
+    }
+    rendererRef.current.render(latestTileEditsRef.current, latestShowBeforeRef.current, -1, {
       applyCrop: false,
       highlightBlinkOverlay: showHighlightClipping,
     });
-  }, [showBefore, showHighlightClipping, tileEdits, visible]);
+  }, [showHighlightClipping, visible]);
+
+  const initialBlinkOn = Boolean(
+    blinkBus ? blinkActive && blinkBus.getPhase() : showHighlightClipping
+  );
 
   return (
     <canvas
@@ -385,7 +476,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
       data-testid="inbox-retina-tile-canvas"
       data-tile-eligible={eligible ? "true" : "false"}
       data-tile-ready={visible ? "true" : "false"}
-      data-highlight-blink-phase={showHighlightClipping ? "on" : "off"}
+      data-highlight-blink-phase={initialBlinkOn ? "on" : "off"}
       data-source-dim={tileState.sourceDim}
       data-tile-px={tileState.tilePx}
       aria-hidden="true"
@@ -401,4 +492,5 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
       }}
     />
   );
-};
+  }
+);

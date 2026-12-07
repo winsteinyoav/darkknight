@@ -12,6 +12,8 @@ export interface TouchPinchPanOptions {
   maxPanY?: number;
   /** Optional dynamic pan bounds computed for any target zoom level during live pinching. */
   getMaxPanForZoom?: (zoom: ZoomLevel) => { x: number; y: number };
+  /** Optional cached viewport-size getter (e.g., ResizeObserver ref) to avoid forced layout reflows. */
+  getViewportBox?: () => { width: number; height: number } | null;
   /** Minimum numeric zoom before snapping back to `"fit"` (default 0.5). */
   minZoom?: number;
   /** Maximum numeric zoom reachable by pinch-to-zoom (default 8). */

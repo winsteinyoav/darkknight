@@ -27,10 +27,10 @@ export interface BurstSiblingThumbProps {
   isBest: boolean;
   flag: string;
   ensureThumbnail: (id: string) => void;
-  onClick: () => void;
+  onClick: (photoId: string) => void;
 }
 
-export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = ({
+export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = React.memo(({
   photoId,
   fileName,
   isSelected,
@@ -51,7 +51,7 @@ export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = ({
       type="button"
       data-testid={`inbox-burst-thumb-${photoId}`}
       className={`inbox-burst-thumb ${isSelected ? "is-selected" : ""} flag-${flag}`}
-      onClick={onClick}
+      onClick={() => onClick(photoId)}
       aria-label={fileName}
     >
       <SafeImage
@@ -74,7 +74,8 @@ export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = ({
       )}
     </button>
   );
-};
+});
+BurstSiblingThumb.displayName = "BurstSiblingThumb";
 
 export interface InboxLookPopoverProps {
   activeLook: InboxAutoLook | null;
@@ -207,7 +208,7 @@ export interface InboxActionDockProps {
   onOpenEdit: () => void;
 }
 
-export const InboxActionDock: React.FC<InboxActionDockProps> = ({
+export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
   activeFlag,
   isBurstItem,
   compareMode,
@@ -291,7 +292,8 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = ({
       <span>Keep</span>
     </button>
   </div>
-);
+));
+InboxActionDock.displayName = "InboxActionDock";
 
 export const InboxEmptyDeck: React.FC<{
   onPullPhotos: () => void;

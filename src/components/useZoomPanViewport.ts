@@ -36,6 +36,8 @@ export interface UseZoomPanViewportOptions {
   activePhotoId?: string;
   /** Optional getter returning the fitted image box inside the viewport for exact pan bounds. */
   getFittedBox?: (viewport: ViewportBox | null) => ViewportBox | null;
+  /** Optional cached viewport-size getter (e.g., ResizeObserver ref) to avoid forced layout reflows. */
+  getViewportBox?: () => ViewportBox | null;
 }
 
 export function clampStageZoom(zoom: StageZoomLevel): StageZoomLevel {
@@ -156,6 +158,8 @@ export function useZoomPanViewport(
   statePhotoIdRef.current = statePhotoId;
   const getFittedBoxRef = useRef(options?.getFittedBox);
   getFittedBoxRef.current = options?.getFittedBox;
+  const getViewportBoxRef = useRef(options?.getViewportBox);
+  getViewportBoxRef.current = options?.getViewportBox;
 
   const isPhotoSwitching =
     activePhotoId !== undefined && statePhotoId !== activePhotoId;
@@ -172,11 +176,16 @@ export function useZoomPanViewport(
     viewport: ViewportBox | null;
     fitted: ViewportBox | null;
   } => {
-    const el = viewportRef?.current;
-    if (!el) return { viewport: null, fitted: null };
-    const rect = el.getBoundingClientRect();
-    const viewport =
-      rect.width > 40 && rect.height > 40 ? { width: rect.width, height: rect.height } : null;
+    let viewport: ViewportBox | null = null;
+    if (getViewportBoxRef.current) {
+      viewport = getViewportBoxRef.current();
+    } else {
+      const el = viewportRef?.current;
+      if (!el) return { viewport: null, fitted: null };
+      const rect = el.getBoundingClientRect();
+      viewport =
+        rect.width > 40 && rect.height > 40 ? { width: rect.width, height: rect.height } : null;
+    }
     const fitted = getFittedBoxRef.current ? getFittedBoxRef.current(viewport) : null;
     return { viewport, fitted };
   }, [viewportRef]);

@@ -8,7 +8,7 @@ import {
   resolveStableActiveSelection,
   stepCyclicTriagePhoto,
 } from "../engine/triageQueue";
-import { useSyncStatus } from "../services/syncStatusStore";
+import { useIsSyncing } from "../services/syncStatusStore";
 import {
   InboxAutoLook,
   applyInboxAutoLook,
@@ -64,6 +64,17 @@ interface LastSwipeUndo {
   label: string;
 }
 
+const AutoPolishIndicator: React.FC = React.memo(() => {
+  const autoStatus = useTriageAutoEnhanceStatus();
+  if (!autoStatus.active) return null;
+  return (
+    <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
+      <Sparkles size={10} />
+    </span>
+  );
+});
+AutoPolishIndicator.displayName = "AutoPolishIndicator";
+
 export const InboxView: React.FC = () => {
   const { isDesktop, setActiveModule, showToast } = useUi();
   const {
@@ -71,6 +82,7 @@ export const InboxView: React.FC = () => {
     allPhotos,
     selectPhoto,
     setFlag,
+    setFlagsBatch,
     ensureThumbnail,
     ensurePreview,
   } = useCatalog();
@@ -78,8 +90,8 @@ export const InboxView: React.FC = () => {
   const { config } = usePipelineConfig(isDesktop);
   const cleanupTrashIds = useCleanupTrashIds();
   const outbox = useOutbox();
-  const autoStatus = useTriageAutoEnhanceStatus();
-  const syncStatus = useSyncStatus();
+  const isSyncing = useIsSyncing();
+  const wasSyncingRef = useRef<boolean>(isSyncing);
 
   const [scanReport, setScanReport] = useState<CatalogScanReport | null>(null);
   const [showAllReviewed, setShowAllReviewed] = useState(false);
@@ -139,16 +151,20 @@ export const InboxView: React.FC = () => {
   }, [backend, burstSensitivity]);
 
   useEffect(() => {
+    const syncJustFinished = wasSyncingRef.current && !isSyncing;
+    wasSyncingRef.current = isSyncing;
     const scanKey = `${catalogIdsKey}|${burstSensitivity}`;
     if (!catalogIdsKey) { lastScannedKeyRef.current = ""; scanSeqRef.current++; setScanReport(null); return; }
     if (scanKey === lastScannedKeyRef.current) return;
     // While actively downloading photos from Drive/image.canon, throttle burst clustering to
-    // 2.5s intervals (with an immediate final pass once sync finishes) so browsing stays calm.
-    const delayMs = syncStatus.syncing
-      ? 2500
-      : allPhotosRef.current.length > 16
-        ? 450
-        : 0;
+    // 6s intervals (with an immediate final pass once sync finishes) so browsing stays calm.
+    const delayMs = isSyncing
+      ? 6000
+      : syncJustFinished
+        ? 0
+        : allPhotosRef.current.length > 16
+          ? 450
+          : 0;
     if (delayMs === 0) {
       lastScannedKeyRef.current = scanKey;
       void runBurstScan();
@@ -159,7 +175,7 @@ export const InboxView: React.FC = () => {
       void runBurstScan();
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [catalogIdsKey, burstSensitivity, runBurstScan, syncStatus.syncing]);
+  }, [catalogIdsKey, burstSensitivity, runBurstScan, isSyncing]);
 
   const { items: allItems, stats } = useMemo(
     () => buildChronologicalTriageQueue(allPhotos, scanReport),
@@ -307,23 +323,24 @@ export const InboxView: React.FC = () => {
         pinPhoto(nextNeighbor.photoIds[0]);
       }
       unstageFromCleanupTrash([activePhoto.id]);
-      await setFlag("pick", activePhoto.id);
-      enqueueApprovedPhoto(activePhoto, config.destination);
       const autoSkippedSiblingIds: string[] = [];
+      const flagUpdates: Array<{ photoId: string; flag: "pick" | "reject" | "none" }> = [
+        { photoId: activePhoto.id, flag: "pick" },
+      ];
       if (activeItem.photoIds.length > 1) {
         const toSkip = activeItem.photoIds
           .filter((sid) => sid !== activePhoto.id)
           .map((sid) => photoById.get(sid))
           .filter((sib): sib is PhotoRecord => Boolean(sib && sib.flag === "none"));
-        if (toSkip.length > 0) {
-          await Promise.all(
-            toSkip.map((sib) => {
-              autoSkippedSiblingIds.push(sib.id);
-              return setFlag("reject", sib.id);
-            })
-          );
-          stageForCleanupTrash(autoSkippedSiblingIds);
+        for (const sib of toSkip) {
+          autoSkippedSiblingIds.push(sib.id);
+          flagUpdates.push({ photoId: sib.id, flag: "reject" });
         }
+      }
+      await setFlagsBatch(flagUpdates);
+      enqueueApprovedPhoto(activePhoto, config.destination);
+      if (autoSkippedSiblingIds.length > 0) {
+        stageForCleanupTrash(autoSkippedSiblingIds);
       }
       if (!mountedRef.current) return;
       const keepLabel =
@@ -343,7 +360,7 @@ export const InboxView: React.FC = () => {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
-  }, [activeItem, activeItemIdx, activePhoto, config.destination, destShortLabel, photoById, pinPhoto, scheduleUndoPill, setFlag, showToast, visibleItems]);
+  }, [activeItem, activeItemIdx, activePhoto, config.destination, destShortLabel, photoById, pinPhoto, scheduleUndoPill, setFlagsBatch, showToast, visibleItems]);
 
   const handleDiscard = useCallback(async () => {
     if (!activeItem || !activePhoto || busyRef.current) return;
@@ -404,20 +421,21 @@ export const InboxView: React.FC = () => {
       if (action.kind === "approve") removeOutboxItem(action.photo.id);
       else forgetDiscardedPhoto(action.photo);
       unstageFromCleanupTrash([action.photo.id, ...action.autoSkippedSiblingIds]);
-      await Promise.all([
-        setFlag("none", action.photo.id),
-        ...action.autoSkippedSiblingIds.map((sibId) => {
-          const sib = photoById.get(sibId);
-          if (sib) forgetDiscardedPhoto(sib);
-          return setFlag("none", sibId);
-        }),
-      ]);
+      const flagUpdates: Array<{ photoId: string; flag: "none" }> = [
+        { photoId: action.photo.id, flag: "none" },
+      ];
+      for (const sibId of action.autoSkippedSiblingIds) {
+        const sib = photoById.get(sibId);
+        if (sib) forgetDiscardedPhoto(sib);
+        flagUpdates.push({ photoId: sibId, flag: "none" });
+      }
+      await setFlagsBatch(flagUpdates);
       if (!mountedRef.current) return;
       setLastUndo(null);
       pinPhoto(action.photo.id);
       showToast("Undone", action.photo.fileName, "info");
     });
-  }, [lastUndo, photoById, pinPhoto, runWithBusy, setFlag, showToast]);
+  }, [lastUndo, photoById, pinPhoto, runWithBusy, setFlagsBatch, showToast]);
 
   const handleToggleAuto = useCallback(async () => {
     if (!activePhoto) return;
@@ -482,18 +500,60 @@ export const InboxView: React.FC = () => {
     setActiveModule("develop");
   }, [activePhoto, selectPhoto, setActiveModule]);
 
+  const handleSelectComparePartner = useCallback((pid: string) => {
+    pinPhoto(pid);
+  }, [pinPhoto]);
+  const handleSwipeKeep = useCallback(() => {
+    void handleKeep();
+  }, [handleKeep]);
+  const handleSwipeDiscard = useCallback(() => {
+    void handleDiscard();
+  }, [handleDiscard]);
+  const handleToggleCompare = useCallback(() => {
+    setCompareMode((prev) => !prev);
+  }, []);
+  const handleToggleLook = useCallback(() => {
+    setLookOpen((prev) => !prev);
+  }, []);
+  const handleCloseLook = useCallback(() => {
+    setLookOpen(false);
+  }, []);
+  const handleSelectLookVoid = useCallback((look: InboxAutoLook) => {
+    void handleSelectLook(look);
+  }, [handleSelectLook]);
+  const handleToggleAutoVoid = useCallback(() => {
+    void handleToggleAuto();
+  }, [handleToggleAuto]);
+  const handleAutoLevelVoid = useCallback(() => {
+    void handleAutoLevel();
+  }, [handleAutoLevel]);
+
+  const { isActiveAutoEnhanced, activeLook } = useMemo<{
+    isActiveAutoEnhanced: boolean;
+    activeLook: InboxAutoLook | null;
+  }>(() => {
+    if (!activePhoto) {
+      return { isActiveAutoEnhanced: false, activeLook: null };
+    }
+    const enhanced = hasToneOrColorEdits(activePhoto.edits);
+    const look =
+      getAppliedAutoLook(activePhoto) ??
+      (enhanced ? lookByPhotoId[activePhoto.id] ?? null : null);
+    return { isActiveAutoEnhanced: enhanced, activeLook: look };
+  }, [activePhoto, lookByPhotoId]);
+
   useInboxKeybindings({
     hasActivePhoto: Boolean(activePhoto),
     isBurstItem: Boolean(activeItem && activeItem.photoIds.length > 1),
     canUndo: Boolean(lastUndo),
-    onKeep: () => void handleKeep(),
-    onDiscard: () => void handleDiscard(),
+    onKeep: handleSwipeKeep,
+    onDiscard: handleSwipeDiscard,
     onUndo: () => void handleUndoLast(),
     onNavigate: advanceToNext,
-    onToggleCompare: () => setCompareMode((prev) => !prev),
+    onToggleCompare: handleToggleCompare,
     onToggleBlinkies: toggleHighlightBlinkies,
-    onToggleAuto: () => void handleToggleAuto(),
-    onAutoLevel: () => void handleAutoLevel(),
+    onToggleAuto: handleToggleAutoVoid,
+    onAutoLevel: handleAutoLevelVoid,
     onOpenEdit: handleOpenEdit,
     onShowBeforeChange: setShowBeforeKey,
   });
@@ -529,11 +589,6 @@ export const InboxView: React.FC = () => {
 
   const isBurstItem = Boolean(activeItem && activeItem.photoIds.length > 1);
   const isActiveBestPick = Boolean(isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId);
-  const isActiveAutoEnhanced = activePhoto ? hasToneOrColorEdits(activePhoto.edits) : false;
-  const activeLook: InboxAutoLook | null = activePhoto
-    ? getAppliedAutoLook(activePhoto) ??
-      (isActiveAutoEnhanced ? lookByPhotoId[activePhoto.id] ?? null : null)
-    : null;
   const totalPhotosCount = Math.max(stats.totalPhotos, allOrderedPhotoIds.length);
   const remainingPhotosCount = stats.pendingPhotos;
   const activeOrderedPhotoIdx = activePhotoId ? allOrderedPhotoIds.indexOf(activePhotoId) : -1;
@@ -563,11 +618,7 @@ export const InboxView: React.FC = () => {
                 · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
               </span>
             )}
-            {autoStatus.active && (
-              <span className="deck-auto-dot" title={`Auto ${autoStatus.completed}/${autoStatus.total}`}>
-                <Sparkles size={10} />
-              </span>
-            )}
+            <AutoPolishIndicator />
           </span>
         )}
         {stagedTrashCount > 0 && !lastUndo && (
@@ -621,11 +672,9 @@ export const InboxView: React.FC = () => {
               ensurePreview={ensurePreview}
               backend={backend}
               onNavigate={advanceToNext}
-              onSelectComparePartner={(pid) => {
-                pinPhoto(pid);
-              }}
-              onSwipeKeep={() => void handleKeep()}
-              onSwipeDiscard={() => void handleDiscard()}
+              onSelectComparePartner={handleSelectComparePartner}
+              onSwipeKeep={handleSwipeKeep}
+              onSwipeDiscard={handleSwipeDiscard}
             />
 
             {isBurstItem && (
@@ -642,7 +691,7 @@ export const InboxView: React.FC = () => {
                       isBest={pid === activeItem.bestPhotoId}
                       flag={p.flag}
                       ensureThumbnail={ensureThumbnail}
-                      onClick={() => pinPhoto(pid)}
+                      onClick={handleSelectComparePartner}
                     />
                   );
                 })}
@@ -656,10 +705,10 @@ export const InboxView: React.FC = () => {
                   straightenDeg={activePhoto.edits.straighten}
                   isAutoEnhanced={isActiveAutoEnhanced}
                   busy={busy}
-                  onSelectLook={(look) => void handleSelectLook(look)}
-                  onToggleAuto={() => void handleToggleAuto()}
-                  onAutoLevel={() => void handleAutoLevel()}
-                  onClose={() => setLookOpen(false)}
+                  onSelectLook={handleSelectLookVoid}
+                  onToggleAuto={handleToggleAutoVoid}
+                  onAutoLevel={handleAutoLevelVoid}
+                  onClose={handleCloseLook}
                 />
               )}
               <InboxActionDock
@@ -669,10 +718,10 @@ export const InboxView: React.FC = () => {
                 isAutoEnhanced={isActiveAutoEnhanced}
                 lookOpen={lookOpen}
                 busy={busy}
-                onDiscard={() => void handleDiscard()}
-                onToggleCompare={() => setCompareMode((prev) => !prev)}
-                onToggleLook={() => setLookOpen((prev) => !prev)}
-                onKeep={() => void handleKeep()}
+                onDiscard={handleSwipeDiscard}
+                onToggleCompare={handleToggleCompare}
+                onToggleLook={handleToggleLook}
+                onKeep={handleSwipeKeep}
                 onOpenEdit={handleOpenEdit}
               />
             </div>

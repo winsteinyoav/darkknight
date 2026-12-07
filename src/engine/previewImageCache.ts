@@ -146,6 +146,35 @@ export const previewImageLruCache = new DecodedImageLruCache(
     : DECODED_IMAGE_CACHE_MAX_ENTRIES
 );
 
+export interface LoadCachedPreviewImageOptions {
+  /**
+   * Whether to compute the 512px 2D-canvas source histogram synchronously upon decode.
+   * Defaults to `true` for Develop backward compatibility; pass `false` for fast Swipe/Preview
+   * decode when no histogram is needed.
+   */
+  computeHistogram?: boolean;
+  /** Optional custom LRU cache instance (defaults to shared `previewImageLruCache`). */
+  cache?: DecodedImageLruCache;
+}
+
+const inFlightLoads = new Map<string, Promise<CachedDecodedImage>>();
+const inFlightLoadsByCache = new WeakMap<
+  DecodedImageLruCache,
+  Map<string, Promise<CachedDecodedImage>>
+>();
+inFlightLoadsByCache.set(previewImageLruCache, inFlightLoads);
+
+function getInFlightLoadsMap(
+  cache: DecodedImageLruCache
+): Map<string, Promise<CachedDecodedImage>> {
+  let map = inFlightLoadsByCache.get(cache);
+  if (!map) {
+    map = new Map<string, Promise<CachedDecodedImage>>();
+    inFlightLoadsByCache.set(cache, map);
+  }
+  return map;
+}
+
 export function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {
   const cleanUrl = typeof dataUrl === "string" ? dataUrl.trim() : "";
   if (!cleanUrl) {
@@ -159,6 +188,10 @@ export function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement>
         reject(new Error("Decoded image has zero dimensions"));
         return;
       }
+      if (!isJsdomEnv() && typeof img.decode === "function") {
+        void img.decode().catch(() => {}).then(() => resolve(img));
+        return;
+      }
       resolve(img);
     };
     img.onerror = (err) => reject(err);
@@ -167,23 +200,61 @@ export function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement>
 }
 
 /**
- * Loads & caches decoded `HTMLImageElement` + precomputed `sourceHistogram`
- * inside a bounded LRU map (max 8 entries) so switching back to a recently
- * viewed photo skips decode & 512px source histogram recomputation.
+ * Loads & caches decoded `HTMLImageElement` + optional precomputed `sourceHistogram`
+ * inside a bounded LRU map (max 8 entries desktop / 3 mobile) with in-flight promise
+ * deduplication so concurrent callers share a single decode and switching back to a
+ * recently viewed photo skips decode & 512px source histogram recomputation.
  */
 export async function loadCachedPreviewImage(
   dataUrl: string,
-  cache: DecodedImageLruCache = previewImageLruCache
+  optionsOrCache?: LoadCachedPreviewImageOptions | DecodedImageLruCache,
+  cacheOverride?: DecodedImageLruCache
 ): Promise<CachedDecodedImage> {
+  const isCacheArg = optionsOrCache instanceof DecodedImageLruCache;
+  const cache = isCacheArg
+    ? optionsOrCache
+    : (optionsOrCache?.cache ?? cacheOverride ?? previewImageLruCache);
+  const computeHistogram = isCacheArg
+    ? true
+    : (optionsOrCache?.computeHistogram ?? true);
+
   const cached = cache.get(dataUrl);
   if (cached) {
+    if (computeHistogram && cached.sourceHistogram === null) {
+      cached.sourceHistogram = computeSourceHistogramFromImage(cached.img);
+    }
     return cached;
   }
-  const img = await loadImageFromDataUrl(dataUrl);
-  const sourceHistogram = computeSourceHistogramFromImage(img);
-  const entry: CachedDecodedImage = { img, sourceHistogram };
-  cache.set(dataUrl, entry);
-  return entry;
+
+  const key = computeDataUrlCacheKey(dataUrl);
+  const inFlight = getInFlightLoadsMap(cache);
+  const existing = inFlight.get(key);
+  if (existing) {
+    const entry = await existing;
+    if (computeHistogram && entry.sourceHistogram === null) {
+      entry.sourceHistogram = computeSourceHistogramFromImage(entry.img);
+    }
+    return entry;
+  }
+
+  const loadPromise = (async (): Promise<CachedDecodedImage> => {
+    const img = await loadImageFromDataUrl(dataUrl);
+    const sourceHistogram = computeHistogram
+      ? computeSourceHistogramFromImage(img)
+      : null;
+    const entry: CachedDecodedImage = { img, sourceHistogram };
+    cache.set(dataUrl, entry);
+    return entry;
+  })();
+
+  inFlight.set(key, loadPromise);
+  try {
+    return await loadPromise;
+  } finally {
+    if (inFlight.get(key) === loadPromise) {
+      inFlight.delete(key);
+    }
+  }
 }
 
 /**
@@ -232,6 +303,7 @@ export function mountSiblingFallbackCanvas2d(
  */
 export function clearDecodedImageCache(): void {
   previewImageLruCache.clear();
+  inFlightLoads.clear();
   if (sharedHistogramSampleCanvas) {
     sharedHistogramSampleCanvas.width = 0;
     sharedHistogramSampleCanvas.height = 0;

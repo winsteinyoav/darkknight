@@ -9,16 +9,25 @@ export interface MediaCacheOptions {
   maxConcurrentPreviews?: number;
 }
 
+export type PreviewRequestPriority = "high" | "low";
+
+export interface PreviewRequestOptions {
+  priority?: PreviewRequestPriority;
+}
+
 export interface MediaCacheStats {
   thumbnailCount: number;
   previewCount: number;
   activeThumbnailFetches: number;
   queuedThumbnailFetches: number;
   activePreviewFetches: number;
+  queuedPreviewFetches: number;
   peakConcurrentThumbnails: number;
+  peakConcurrentPreviews: number;
   maxThumbnails: number;
   maxPreviews: number;
   maxConcurrentThumbnails: number;
+  maxConcurrentPreviews: number;
 }
 
 type Listener = () => void;
@@ -87,6 +96,17 @@ interface QueuedThumbTask {
   reject: (err: unknown) => void;
 }
 
+interface QueuedPreviewTask {
+  photoId: string;
+  fetcher: (photoId: string) => Promise<ImageDataResponse>;
+  priority: PreviewRequestPriority;
+  reqEpoch: number;
+  reqEvictVer: number;
+  promise: Promise<ImageDataResponse>;
+  resolve: (value: ImageDataResponse) => void;
+  reject: (err: unknown) => void;
+}
+
 export const DEFAULT_MAX_THUMBNAILS = 250;
 export const DEFAULT_MAX_PREVIEWS = 8;
 export const DEFAULT_MAX_CONCURRENT_THUMBNAILS = 6;
@@ -112,11 +132,15 @@ export class MediaCache {
   private activeThumbCount = 0;
   private peakConcurrentThumbnails = 0;
 
+  private readonly highPreviewQueue: QueuedPreviewTask[] = [];
+  private readonly lowPreviewQueue: QueuedPreviewTask[] = [];
+  private readonly queuedPreviewMap = new Map<string, QueuedPreviewTask>();
   private readonly activePreviewPromises = new Map<
     string,
     Promise<ImageDataResponse>
   >();
   private activePreviewCount = 0;
+  private peakConcurrentPreviews = 0;
 
   private readonly thumbKeyListeners = new Map<string, Set<Listener>>();
   private readonly previewKeyListeners = new Map<string, Set<Listener>>();
@@ -298,7 +322,8 @@ export class MediaCache {
 
   public requestPreview(
     photoId: string,
-    fetcher: (id: string) => Promise<ImageDataResponse>
+    fetcher: (id: string) => Promise<ImageDataResponse>,
+    options?: PreviewRequestOptions
   ): Promise<ImageDataResponse> {
     const cached = this.previews.get(photoId);
     if (cached) {
@@ -311,30 +336,105 @@ export class MediaCache {
       return active;
     }
 
-    this.clearPreviewError(photoId);
-    const reqEpoch = this.clearEpoch;
-    const reqEvictVer = this.evictedVersion.get(photoId) ?? 0;
-    this.activePreviewCount += 1;
-    const promise = Promise.resolve()
-      .then(() => fetcher(photoId))
-      .then((img) => {
-        if (
-          this.clearEpoch === reqEpoch &&
-          (this.evictedVersion.get(photoId) ?? 0) === reqEvictVer
-        ) {
-          this.setPreview(photoId, img);
-        }
-        return img;
-      })
-      .finally(() => {
-        if (this.activePreviewPromises.get(photoId) === promise) {
-          this.activePreviewPromises.delete(photoId);
-        }
-        this.activePreviewCount = Math.max(0, this.activePreviewCount - 1);
-      });
+    const priority: PreviewRequestPriority = options?.priority ?? "high";
+    const queued = this.queuedPreviewMap.get(photoId);
+    if (queued) {
+      if (priority === "high" && queued.priority !== "high") {
+        const idx = this.lowPreviewQueue.indexOf(queued);
+        if (idx !== -1) this.lowPreviewQueue.splice(idx, 1);
+        queued.priority = "high";
+        this.highPreviewQueue.push(queued);
+      }
+      return queued.promise;
+    }
 
-    this.activePreviewPromises.set(photoId, promise);
+    this.clearPreviewError(photoId);
+    let resolveFn!: (value: ImageDataResponse) => void;
+    let rejectFn!: (err: unknown) => void;
+    const promise = new Promise<ImageDataResponse>((resolve, reject) => {
+      resolveFn = resolve;
+      rejectFn = reject;
+    });
+
+    const task: QueuedPreviewTask = {
+      photoId,
+      fetcher,
+      priority,
+      reqEpoch: this.clearEpoch,
+      reqEvictVer: this.evictedVersion.get(photoId) ?? 0,
+      promise,
+      resolve: resolveFn,
+      reject: rejectFn,
+    };
+
+    this.queuedPreviewMap.set(photoId, task);
+    if (priority === "high") {
+      this.highPreviewQueue.push(task);
+    } else {
+      this.lowPreviewQueue.push(task);
+    }
+    this.drainPreviewQueue();
     return promise;
+  }
+
+  private removeQueuedPreview(photoId: string): void {
+    const queued = this.queuedPreviewMap.get(photoId);
+    if (!queued) return;
+    this.queuedPreviewMap.delete(photoId);
+    const q = queued.priority === "high" ? this.highPreviewQueue : this.lowPreviewQueue;
+    const idx = q.indexOf(queued);
+    if (idx !== -1) q.splice(idx, 1);
+  }
+
+  private drainPreviewQueue(): void {
+    while (
+      this.activePreviewCount < this.maxConcurrentPreviews &&
+      (this.highPreviewQueue.length > 0 || this.lowPreviewQueue.length > 0)
+    ) {
+      const task =
+        this.highPreviewQueue.length > 0
+          ? this.highPreviewQueue.shift()!
+          : this.lowPreviewQueue.shift()!;
+      this.queuedPreviewMap.delete(task.photoId);
+
+      // Re-check cache in case it arrived while queued
+      const cached = this.previews.get(task.photoId);
+      if (cached) {
+        this.clearPreviewError(task.photoId);
+        task.resolve(cached);
+        continue;
+      }
+
+      this.activePreviewCount += 1;
+      if (this.activePreviewCount > this.peakConcurrentPreviews) {
+        this.peakConcurrentPreviews = this.activePreviewCount;
+      }
+      this.activePreviewPromises.set(task.photoId, task.promise);
+
+      Promise.resolve()
+        .then(() => task.fetcher(task.photoId))
+        .then(
+          (img) => {
+            if (
+              this.clearEpoch === task.reqEpoch &&
+              (this.evictedVersion.get(task.photoId) ?? 0) === task.reqEvictVer
+            ) {
+              this.setPreview(task.photoId, img);
+            }
+            task.resolve(img);
+          },
+          (err) => {
+            task.reject(err);
+          }
+        )
+        .finally(() => {
+          if (this.activePreviewPromises.get(task.photoId) === task.promise) {
+            this.activePreviewPromises.delete(task.photoId);
+          }
+          this.activePreviewCount = Math.max(0, this.activePreviewCount - 1);
+          this.drainPreviewQueue();
+        });
+    }
   }
 
   public evictThumbnail(photoId: string): void {
@@ -347,6 +447,7 @@ export class MediaCache {
 
   public evictPreview(photoId: string): void {
     this.evictedVersion.set(photoId, (this.evictedVersion.get(photoId) ?? 0) + 1);
+    this.removeQueuedPreview(photoId);
     this.activePreviewPromises.delete(photoId);
     this.clearPreviewError(photoId);
     if (this.previews.delete(photoId)) {
@@ -363,6 +464,9 @@ export class MediaCache {
   public clear(): void {
     this.clearEpoch += 1;
     this.evictedVersion.clear();
+    this.highPreviewQueue.length = 0;
+    this.lowPreviewQueue.length = 0;
+    this.queuedPreviewMap.clear();
     this.activePreviewPromises.clear();
     while (this.thumbQueue.length > 0) {
       const task = this.thumbQueue.pop()!;
@@ -374,6 +478,7 @@ export class MediaCache {
     const clearedErrors = Array.from(this.previewErrors.keys());
     this.previewErrors.clear();
     this.peakConcurrentThumbnails = 0;
+    this.peakConcurrentPreviews = 0;
 
     if (clearedThumbs.length > 0) {
       this.thumbRecordDirty = true;
@@ -490,11 +595,18 @@ export class MediaCache {
       activeThumbnailFetches: this.activeThumbCount,
       queuedThumbnailFetches: this.thumbQueue.length,
       activePreviewFetches: this.activePreviewCount,
+      queuedPreviewFetches: this.highPreviewQueue.length + this.lowPreviewQueue.length,
       peakConcurrentThumbnails: this.peakConcurrentThumbnails,
+      peakConcurrentPreviews: this.peakConcurrentPreviews,
       maxThumbnails: this.thumbnails.maxSize,
       maxPreviews: this.previews.maxSize,
       maxConcurrentThumbnails: this.maxConcurrentThumbnails,
+      maxConcurrentPreviews: this.maxConcurrentPreviews,
     };
+  }
+
+  public getMaxPreviews(): number {
+    return this.previews.maxSize;
   }
 
   public getMaxConcurrentPreviews(): number {

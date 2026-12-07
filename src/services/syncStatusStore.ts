@@ -37,14 +37,36 @@ const INITIAL_STATUS: PipelineSyncStatus = {
 let status: PipelineSyncStatus = { ...INITIAL_STATUS };
 let inFlightPromise: Promise<unknown> | null = null;
 const listeners = new Set<() => void>();
+const syncingListeners = new Set<() => void>();
+let lastEmittedSyncing: boolean = status.syncing;
 let fadeTimer: ReturnType<typeof setTimeout> | null = null;
 
 function emit(): void {
+  const curSyncing = status.syncing;
+  const syncingChanged = curSyncing !== lastEmittedSyncing;
+  lastEmittedSyncing = curSyncing;
   for (const fn of listeners) fn();
+  if (syncingChanged) {
+    for (const fn of syncingListeners) fn();
+  }
 }
 
 export function getSyncStatusSnapshot(): PipelineSyncStatus {
   return status;
+}
+
+export function getIsSyncingSnapshot(): boolean {
+  return status.syncing;
+}
+
+export function subscribeSyncStatus(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+export function subscribeIsSyncing(cb: () => void): () => void {
+  syncingListeners.add(cb);
+  return () => syncingListeners.delete(cb);
 }
 
 export function isSyncInFlight(): boolean {
@@ -130,12 +152,17 @@ export function dismissSyncBanner(): void {
 
 export function useSyncStatus(): PipelineSyncStatus {
   return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
+    subscribeSyncStatus,
     getSyncStatusSnapshot,
     getSyncStatusSnapshot
+  );
+}
+
+export function useIsSyncing(): boolean {
+  return useSyncExternalStore(
+    subscribeIsSyncing,
+    getIsSyncingSnapshot,
+    getIsSyncingSnapshot
   );
 }
 

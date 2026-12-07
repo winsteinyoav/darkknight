@@ -12,7 +12,13 @@ const CLEANUP_TRASH_QUEUE_KEY = "dk_cleanup_trash_queue_v1";
  * photographer photos!
  */
 let stagedSet: Set<string> | null = null;
+const EMPTY_STAGED_SET: Set<string> = new Set();
 const listeners = new Set<() => void>();
+
+export function subscribeCleanupTrash(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
 
 function loadSet(): Set<string> {
   if (stagedSet) return stagedSet;
@@ -50,29 +56,38 @@ function persistAndEmit(): void {
 
 export function stageForCleanupTrash(photoIds: readonly string[]): void {
   const cur = loadSet();
-  let changed = false;
+  let next: Set<string> | null = null;
   for (const id of photoIds) {
     if (typeof id === "string" && id.trim() && !cur.has(id)) {
-      cur.add(id);
-      changed = true;
+      if (!next) next = new Set(cur);
+      next.add(id);
     }
   }
-  if (changed) persistAndEmit();
+  if (next) {
+    stagedSet = next;
+    persistAndEmit();
+  }
 }
 
 export function unstageFromCleanupTrash(photoIds: readonly string[]): void {
   const cur = loadSet();
-  let changed = false;
+  let next: Set<string> | null = null;
   for (const id of photoIds) {
-    if (cur.delete(id)) changed = true;
+    if (cur.has(id)) {
+      if (!next) next = new Set(cur);
+      next.delete(id);
+    }
   }
-  if (changed) persistAndEmit();
+  if (next) {
+    stagedSet = next;
+    persistAndEmit();
+  }
 }
 
 export function clearCleanupTrashQueue(): void {
   const cur = loadSet();
   if (cur.size === 0) return;
-  cur.clear();
+  stagedSet = new Set();
   persistAndEmit();
 }
 
@@ -84,17 +99,20 @@ export function isStagedForCleanupTrash(photoId: string): boolean {
   return loadSet().has(photoId);
 }
 
+function getCleanupTrashSnapshot(): Set<string> {
+  return loadSet();
+}
+
+function getServerCleanupTrashSnapshot(): Set<string> {
+  return EMPTY_STAGED_SET;
+}
+
 export function useCleanupTrashIds(): Set<string> {
-  const key = useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    () => Array.from(loadSet()).join("|"),
-    () => ""
+  return useSyncExternalStore(
+    subscribeCleanupTrash,
+    getCleanupTrashSnapshot,
+    getServerCleanupTrashSnapshot
   );
-  void key;
-  return new Set(loadSet());
 }
 
 export function resetCleanupTrashForTests(): void {

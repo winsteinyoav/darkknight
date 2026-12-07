@@ -2,8 +2,8 @@ import {
   BUILT_IN_EXPORT_PRESETS, BUILT_IN_EXPORT_PRESET_IDS, BatchXmpExportItem, BatchXmpExportResult,
   CatalogBackupResult, CatalogRestoreResult, CatalogScanReport, ContactSheetOptions,
   ContactSheetResult, CreateExportPresetInput, DEFAULT_EDIT_SETTINGS, DkCatalogBackupFile,
-  ExportPresetRecord, PhotoRecord, XmpSidecarResult, normalizeEditSettings,
-  normalizeIptcMetadata, normalizeKeywordsList,
+  DuplicatePhotoAssessment, ExportPresetRecord, PhotoRecord, XmpSidecarResult,
+  normalizeEditSettings, normalizeIptcMetadata, normalizeKeywordsList,
 } from "../../types/darkknight";
 import { fuseExposureBracketRgba } from "../../engine/exposureFusion";
 import {
@@ -38,6 +38,35 @@ const HDR_BROWSER_MAX_EDGE = 1200;
 const HDR_THUMB_MAX_EDGE = 420;
 const PERCEPTUAL_CACHE_STORAGE_KEY = "dk_perceptual_fp_cache_v3";
 const MAX_PERSISTED_PERCEPTUAL_ENTRIES = 1200;
+const MAX_BURST_QUALITY_CACHE_ENTRIES = 600;
+
+type WindowWithIdleCallback = Window & {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+};
+
+interface DeferredPerceptualPersistState {
+  timerId: ReturnType<typeof setTimeout> | null;
+  idleId: number | null;
+  dirty: boolean;
+  lifecycleBound: boolean;
+}
+
+const deferredPerceptualPersistByState = new WeakMap<
+  BrowserBackendState,
+  DeferredPerceptualPersistState
+>();
+
+function getDeferredPerceptualState(
+  state: BrowserBackendState
+): DeferredPerceptualPersistState {
+  let rec = deferredPerceptualPersistByState.get(state);
+  if (!rec) {
+    rec = { timerId: null, idleId: null, dirty: false, lifecycleBound: false };
+    deferredPerceptualPersistByState.set(state, rec);
+  }
+  return rec;
+}
 
 interface SerializedPerceptualEntry {
   h: string;
@@ -131,6 +160,61 @@ function persistPerceptualCache(state: BrowserBackendState): void {
   }
 }
 
+function flushPerceptualCacheNow(state: BrowserBackendState): void {
+  const rec = getDeferredPerceptualState(state);
+  if (rec.timerId !== null) {
+    clearTimeout(rec.timerId);
+    rec.timerId = null;
+  }
+  if (rec.idleId !== null && typeof window !== "undefined") {
+    (window as WindowWithIdleCallback).cancelIdleCallback?.(rec.idleId);
+    rec.idleId = null;
+  }
+  if (!rec.dirty) return;
+  rec.dirty = false;
+  persistPerceptualCache(state);
+}
+
+function schedulePersistPerceptualCache(state: BrowserBackendState): void {
+  if (!state.storage || isJsdomEnv() || state.perceptualCache.size === 0) return;
+  const rec = getDeferredPerceptualState(state);
+  rec.dirty = true;
+  if (!rec.lifecycleBound && typeof window !== "undefined") {
+    rec.lifecycleBound = true;
+    window.addEventListener("pagehide", () => flushPerceptualCacheNow(state));
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) flushPerceptualCacheNow(state);
+      });
+    }
+  }
+  if (rec.idleId !== null || rec.timerId !== null) return;
+  const ric =
+    typeof window !== "undefined"
+      ? (window as WindowWithIdleCallback).requestIdleCallback
+      : undefined;
+  if (typeof ric === "function") {
+    rec.idleId = ric(
+      () => {
+        rec.idleId = null;
+        flushPerceptualCacheNow(state);
+      },
+      { timeout: 1000 }
+    );
+  } else {
+    rec.timerId = setTimeout(() => {
+      rec.timerId = null;
+      flushPerceptualCacheNow(state);
+    }, 150);
+  }
+}
+
+function buildQualityAssessmentCacheKey(sourceKey: string, photo: PhotoRecord): string {
+  const iso = photo.exif?.iso ?? "";
+  const shutterSpeed = photo.exif?.shutterSpeed ?? "";
+  return `${sourceKey}|${photo.width}x${photo.height}|${iso}|${shutterSpeed}`;
+}
+
 function buildHdrFileName(sourceFileName: string, existingLower: Set<string>): string {
   const dot = sourceFileName.lastIndexOf(".");
   const stem = dot > 0 ? sourceFileName.slice(0, dot) : sourceFileName || "photo";
@@ -176,6 +260,10 @@ export type BrowserStudioHelperMethods = Pick<
 export function createBrowserStudioHelperMethods(
   state: BrowserBackendState
 ): BrowserStudioHelperMethods {
+  // Bounded LRU cache (max 600 entries) so repeated burst scans during sync skip redundant
+  // IDB thumbnail reads and canvas decodes for already-assessed burst siblings.
+  const qualityAssessmentCache = new Map<string, DuplicatePhotoAssessment>();
+
   return {
     async exportXmpSidecar(photoId: string): Promise<XmpSidecarResult> {
       await state.ensureInitialized();
@@ -411,6 +499,7 @@ export function createBrowserStudioHelperMethods(
           : 10;
       const offlinePhotoIds: string[] = [];
       const localFallbackCache = new Map<string, bigint>();
+      const sourceKeyById = new Map<string, string>();
       const entries: PerceptualHashEntry[] = [];
       const { renderDemoImage } = await loadDemoGalleryModule();
       hydratePersistedPerceptualCache(state);
@@ -442,6 +531,7 @@ export function createBrowserStudioHelperMethods(
               : fp.length > 0
                 ? `file:${fp}`
                 : `name:${photo.fileName.toLowerCase()}`;
+        sourceKeyById.set(photo.id, sourceKey);
 
         let hash: bigint;
         let fingerprint: RotationPerceptualFingerprint | null = null;
@@ -505,18 +595,32 @@ export function createBrowserStudioHelperMethods(
       }
 
       if (newlyComputedFingerprints > 0) {
-        persistPerceptualCache(state);
+        schedulePersistPerceptualCache(state);
       }
 
       const rawGroups = await clusterPhotoDuplicatesAsync(entries, maxHamming);
       const photoById = new Map(state.catalog.map((p) => [p.id, p]));
-      const assessedById = new Map<string, ReturnType<typeof assessPhotoQualityTs>>();
+      const assessedById = new Map<string, DuplicatePhotoAssessment>();
       let assessedCount = 0;
       for (const g of rawGroups) {
         for (const pid of g.photoIds) {
           if (assessedById.has(pid)) continue;
           const photo = photoById.get(pid);
           if (!photo) continue;
+          const sourceKey = sourceKeyById.get(pid) ?? `id:${pid}`;
+          const qualityKey = buildQualityAssessmentCacheKey(sourceKey, photo);
+          const cachedQuality = qualityAssessmentCache.get(qualityKey);
+          if (cachedQuality) {
+            // Refresh LRU recency and clone with this photo's ID & tags
+            qualityAssessmentCache.delete(qualityKey);
+            qualityAssessmentCache.set(qualityKey, cachedQuality);
+            assessedById.set(pid, {
+              ...cachedQuality,
+              photoId: pid,
+              tags: cachedQuality.tags.map((t) => ({ ...t })),
+            });
+            continue;
+          }
           const fp = (photo.filePath ?? "").trim();
           const imp =
             (await state.getImportedMediaAsync(pid)) ??
@@ -528,7 +632,20 @@ export function createBrowserStudioHelperMethods(
               ? renderDemoImage(resolveDemoSpecId(photo), "thumbnail").dataUrl
               : "";
           const dec = url ? await decodeDataUrlToSmallRgba(url, 160) : null;
-          assessedById.set(pid, assessPhotoQualityTs(photo, dec));
+          const assessment = assessPhotoQualityTs(photo, dec);
+          assessedById.set(pid, assessment);
+          if (dec && dec.width >= 8 && dec.height >= 8) {
+            if (qualityAssessmentCache.has(qualityKey)) {
+              qualityAssessmentCache.delete(qualityKey);
+            } else if (qualityAssessmentCache.size >= MAX_BURST_QUALITY_CACHE_ENTRIES) {
+              const oldestKey = qualityAssessmentCache.keys().next().value;
+              if (oldestKey !== undefined) qualityAssessmentCache.delete(oldestKey);
+            }
+            qualityAssessmentCache.set(qualityKey, {
+              ...assessment,
+              tags: assessment.tags.map((t) => ({ ...t })),
+            });
+          }
           assessedCount += 1;
           if (!isJsdomEnv() && assessedCount % 6 === 0) {
             await new Promise<void>((r) => setTimeout(r, 0));

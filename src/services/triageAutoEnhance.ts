@@ -210,6 +210,14 @@ let handledCache: Set<string> | null = null;
 let appliedLookCache: Map<string, AppliedLookEntry> | null = null;
 let queueChain: Promise<void> = Promise.resolve();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistIdleId: number | null = null;
+let persistDirty = false;
+let persistLifecycleBound = false;
+
+type WindowWithIdle = Window & {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+};
 
 function emit(): void {
   for (const fn of listeners) fn();
@@ -285,7 +293,34 @@ function loadAppliedLookMap(): Map<string, AppliedLookEntry> {
   return map;
 }
 
-function flushHandledSetNow(): void {
+function cancelScheduledHandledPersist(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (persistIdleId !== null && typeof window !== "undefined") {
+    (window as WindowWithIdle).cancelIdleCallback?.(persistIdleId);
+    persistIdleId = null;
+  }
+}
+
+function bindHandledPersistLifecycleOnce(): void {
+  if (persistLifecycleBound || typeof window === "undefined" || isJsdomEnv()) return;
+  persistLifecycleBound = true;
+  const onLifecycleFlush = () => {
+    if (persistDirty) flushHandledSetNow();
+  };
+  window.addEventListener("pagehide", onLifecycleFlush);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && persistDirty) flushHandledSetNow();
+    });
+  }
+}
+
+export function flushHandledSetNow(): void {
+  cancelScheduledHandledPersist();
+  persistDirty = false;
   try {
     if (typeof localStorage === "undefined") return;
     if (handledCache) {
@@ -308,10 +343,26 @@ function flushHandledSetNow(): void {
 }
 
 function schedulePersistHandledSet(): void {
-  if (persistTimer !== null) return;
+  persistDirty = true;
+  bindHandledPersistLifecycleOnce();
+  if (persistTimer !== null || persistIdleId !== null) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    flushHandledSetNow();
+    const ric =
+      typeof window !== "undefined" && !isJsdomEnv()
+        ? (window as WindowWithIdle).requestIdleCallback
+        : undefined;
+    if (typeof ric === "function") {
+      persistIdleId = ric(
+        () => {
+          persistIdleId = null;
+          if (persistDirty) flushHandledSetNow();
+        },
+        { timeout: 1000 }
+      );
+    } else {
+      flushHandledSetNow();
+    }
   }, 250);
 }
 
@@ -380,10 +431,8 @@ export function markAutoEnhanceHandled(photoId: string): void {
 }
 
 export function resetTriageAutoEnhanceStateForTests(): void {
-  if (persistTimer !== null) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
+  cancelScheduledHandledPersist();
+  persistDirty = false;
   handledCache = new Set<string>();
   appliedLookCache = new Map<string, AppliedLookEntry>();
   preferredLookCache = null;
@@ -774,7 +823,7 @@ export function enqueuePreFiltrationAutoEnhance(params: {
         });
       }
       params.signal?.removeEventListener("abort", onAbort);
-      flushHandledSetNow();
+      schedulePersistHandledSet();
       if (inFlightIds.size === 0 && status.active) {
         status = { active: false, completed: 0, total: 0 };
         emit();
@@ -878,7 +927,7 @@ export function reapplyAutoLookToPendingPhotos(params: {
         }
         await new Promise<void>((r) => setTimeout(r, 4));
       }
-      flushHandledSetNow();
+      schedulePersistHandledSet();
       if (inFlightIds.size === 0 && status.active) {
         status = { active: false, completed: 0, total: 0 };
         emit();

@@ -1,6 +1,7 @@
 import { MutableRefObject, useEffect, useRef } from "react";
-import type { PhotoRecord } from "../types/darkknight";
+import type { ImageDataResponse, PhotoRecord } from "../types/darkknight";
 import type { TriageItem } from "../engine/triageQueue";
+import { isMobileMemoryConstrained } from "../engine/deviceProfile";
 import type { BackendService } from "../services/backend/types";
 import { enqueuePreFiltrationAutoEnhance } from "../services/triageAutoEnhance";
 
@@ -28,6 +29,51 @@ export function saveInboxResumePhotoId(photoId: string | null): void {
 }
 
 /**
+ * Computes bounded lookahead photo IDs for Swipe Review background preview prefetch.
+ * Caps mobile / small-LRU prefetch count to `Math.max(1, Math.min(2, maxPreviews - 1))`
+ * so a 3-slot mobile LRU never evicts the active photo or immediate next swipe card.
+ */
+export function computeInboxPrefetchLookaheadIds(params: {
+  visibleItems: readonly Pick<TriageItem, "photoIds">[];
+  activeItemIdx: number;
+  clampedPhotoIdx: number;
+  activePhotoId: string | null;
+  maxPreviews: number;
+  isMobile?: boolean;
+}): string[] {
+  const { visibleItems, activeItemIdx, clampedPhotoIdx, activePhotoId, maxPreviews } = params;
+  const mobile = params.isMobile ?? isMobileMemoryConstrained();
+  if (visibleItems.length === 0 || activeItemIdx < 0) return [];
+
+  const seen = new Set<string>();
+  if (activePhotoId) seen.add(activePhotoId);
+  const candidates: string[] = [];
+  const pushId = (id: string | null | undefined) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    candidates.push(id);
+  };
+
+  const cur = visibleItems[activeItemIdx];
+  if (cur) {
+    pushId(cur.photoIds[clampedPhotoIdx + 1]);
+    pushId(cur.photoIds[clampedPhotoIdx - 1]);
+  }
+  for (const off of [1, 2, -1]) {
+    const item = visibleItems[activeItemIdx + off];
+    pushId(item?.photoIds[0]);
+  }
+
+  const safeMax = Math.max(1, maxPreviews);
+  const cap =
+    mobile || safeMax <= 4
+      ? Math.max(1, Math.min(2, safeMax - 1))
+      : Math.max(1, safeMax - 1);
+
+  return candidates.slice(0, cap);
+}
+
+/**
  * Keeps Swipe Review instant & hands-free in the background:
  * 1) Prefetches upcoming card & burst sibling previews for 0ms swipe transitions.
  * 2) Runs active-first, never-aborting Auto-Polish (survives streaming Drive sync).
@@ -41,7 +87,18 @@ export function useInboxBackgroundCache(params: {
   visibleItems: readonly TriageItem[];
   allPhotosRef: MutableRefObject<PhotoRecord[]>;
   backend: BackendService;
-  cache: { getThumbnail: (id: string) => { dataUrl: string } | null | undefined };
+  cache: {
+    getThumbnail: (id: string) => { dataUrl: string } | null | undefined;
+    getPreview?: (id: string) => ImageDataResponse | undefined;
+    touchPreview?: (id: string) => unknown;
+    getMaxPreviews?: () => number;
+    getStats?: () => { maxPreviews: number };
+    requestPreview?: (
+      photoId: string,
+      fetcher: (id: string) => Promise<ImageDataResponse>,
+      options?: { priority?: "high" | "low" }
+    ) => Promise<ImageDataResponse>;
+  };
   ensurePreview: (photoId: string) => void;
   onPhotoEnhanced: (updated: PhotoRecord) => void;
 }): void {
@@ -65,6 +122,8 @@ export function useInboxBackgroundCache(params: {
   onEnhancedRef.current = onPhotoEnhanced;
   const visibleItemsRef = useRef(visibleItems);
   visibleItemsRef.current = visibleItems;
+  const activePhotoIdRef = useRef(activePhotoId);
+  activePhotoIdRef.current = activePhotoId;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -81,21 +140,46 @@ export function useInboxBackgroundCache(params: {
     const items = visibleItemsRef.current;
     if (items.length === 0 || activeItemIdx < 0) return;
     const timer = window.setTimeout(() => {
+      // Promote active photo to MRU BEFORE enqueueing background prefetches so it is never evicted
+      if (activePhotoId) {
+        cache.touchPreview?.(activePhotoId);
+      }
       const liveItems = visibleItemsRef.current;
-      const ids: string[] = [];
-      const cur = liveItems[activeItemIdx];
-      if (cur) {
-        if (cur.photoIds[clampedPhotoIdx + 1]) ids.push(cur.photoIds[clampedPhotoIdx + 1]);
-        if (cur.photoIds[clampedPhotoIdx - 1]) ids.push(cur.photoIds[clampedPhotoIdx - 1]);
+      const maxPreviews =
+        typeof cache.getMaxPreviews === "function"
+          ? cache.getMaxPreviews()
+          : typeof cache.getStats === "function"
+            ? cache.getStats().maxPreviews
+            : 8;
+      const ids = computeInboxPrefetchLookaheadIds({
+        visibleItems: liveItems,
+        activeItemIdx,
+        clampedPhotoIdx,
+        activePhotoId,
+        maxPreviews,
+      });
+      for (const id of ids) {
+        if (typeof cache.requestPreview === "function") {
+          if (cache.getPreview?.(id)) continue;
+          void cache
+            .requestPreview(id, (pid) => backend.getPhotoPreview(pid), {
+              priority: "low",
+            })
+            .then(() => {
+              if (activePhotoIdRef.current) {
+                cache.touchPreview?.(activePhotoIdRef.current);
+              }
+            })
+            .catch(() => {
+              // Silent for background prefetch; active stage surfaces errors on demand
+            });
+        } else {
+          ensurePreview(id);
+        }
       }
-      for (const off of [1, 2, -1]) {
-        const item = liveItems[activeItemIdx + off];
-        if (item?.photoIds[0]) ids.push(item.photoIds[0]);
-      }
-      for (const id of ids) ensurePreview(id);
     }, 65);
     return () => window.clearTimeout(timer);
-  }, [activePhotoId, activeItemIdx, clampedPhotoIdx, catalogIdsKey, ensurePreview]);
+  }, [activePhotoId, activeItemIdx, clampedPhotoIdx, catalogIdsKey, backend, cache, ensurePreview]);
 
   // Sliding-window active-first Auto-Polish: only processes the active card + next 12 upcoming
   // items instead of hammering CPU/IDB/localStorage across all 300+ photos at once!

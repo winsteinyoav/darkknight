@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
 import type { DuplicatePhotoAssessment } from "../types/ipc";
@@ -14,10 +14,16 @@ import { signInWithGoogleWeb } from "../services/googleWebAuth";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useFullResZoomUrl } from "./useFullResZoomUrl";
-import { ZoomRetinaTileOverlay } from "./ZoomRetinaTileOverlay";
+import {
+  canUseRetinaTileForEdits,
+  createHighlightBlinkBus,
+  type HighlightBlinkBus,
+  ZoomRetinaTileOverlay,
+} from "./ZoomRetinaTileOverlay";
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
+  type StageZoomLevel,
   type ViewportBox,
   computeStageMaxPan,
   computeZoomTransformStyle,
@@ -32,6 +38,9 @@ interface LivePhotoCanvasProps {
   photo: PhotoRecord;
   showBefore: boolean;
   showHighlightClipping?: boolean;
+  blinkBus?: HighlightBlinkBus;
+  blinkActive?: boolean;
+  suppressBlink?: boolean;
   isZoomed?: boolean;
   fullResUrl?: string | null;
   maxDimCap?: number;
@@ -40,17 +49,20 @@ interface LivePhotoCanvasProps {
   testId?: string;
 }
 
-const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
+const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanvas({
   photo,
   showBefore,
   showHighlightClipping = false,
+  blinkBus,
+  blinkActive = false,
+  suppressBlink = false,
   isZoomed = false,
   fullResUrl = null,
   maxDimCap,
   ensurePreview,
   style,
   testId,
-}) => {
+}) {
   const cache = useMediaCache();
   const preview = usePhotoPreview(photo.id, cache);
   const dpr = getEffectiveDpr();
@@ -58,6 +70,19 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
   const rendererRef = useRef<DevelopRenderer | null>(null);
   const loadedKeyRef = useRef<string>("");
   const lastPhotoIdRef = useRef<string>("");
+  const latestEditsRef = useRef(photo.edits);
+  latestEditsRef.current = photo.edits;
+  const latestShowBeforeRef = useRef(showBefore);
+  latestShowBeforeRef.current = showBefore;
+  const blinkBusRef = useRef(blinkBus);
+  blinkBusRef.current = blinkBus;
+  const blinkActiveRef = useRef(blinkActive);
+  blinkActiveRef.current = blinkActive;
+  const suppressBlinkRef = useRef(suppressBlink);
+  suppressBlinkRef.current = suppressBlink;
+  const showHighlightClipRef = useRef(showHighlightClipping);
+  showHighlightClipRef.current = showHighlightClipping;
+  const lastRenderedBlinkRef = useRef<boolean>(false);
 
   useEffect(() => {
     ensurePreview(photo.id);
@@ -80,6 +105,52 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
       loadedKeyRef.current = "";
     };
   }, []);
+
+  // Imperative 650ms highlight blink subscription — ZERO React re-renders per tick and
+  // ZERO WebGL draws while ZoomRetinaTileOverlay covers the zoomed stage!
+  useEffect(() => {
+    if (!blinkBus) return;
+    return blinkBus.subscribe((phaseOn) => {
+      if (suppressBlinkRef.current) return;
+      const effectiveOn = Boolean(blinkActiveRef.current && phaseOn);
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const nextAttr = effectiveOn ? "on" : "off";
+        if (canvas.dataset.highlightBlinkPhase !== nextAttr) {
+          canvas.dataset.highlightBlinkPhase = nextAttr;
+        }
+      }
+      const renderer = rendererRef.current;
+      if (!renderer || !loadedKeyRef.current) return;
+      lastRenderedBlinkRef.current = effectiveOn;
+      renderer.render(latestEditsRef.current, latestShowBeforeRef.current, -1, {
+        highlightBlinkOverlay: effectiveOn,
+      });
+    });
+  }, [blinkBus]);
+
+  // Keep DOM attribute & WebGL buffer synced when blinkActive or suppressBlink flips
+  useEffect(() => {
+    if (suppressBlink) return;
+    const effectiveOn = Boolean(
+      blinkActive && (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipping)
+    );
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const nextAttr = effectiveOn ? "on" : "off";
+      if (canvas.dataset.highlightBlinkPhase !== nextAttr) {
+        canvas.dataset.highlightBlinkPhase = nextAttr;
+      }
+    }
+    const renderer = rendererRef.current;
+    if (!renderer || !loadedKeyRef.current) return;
+    if (lastRenderedBlinkRef.current !== effectiveOn) {
+      lastRenderedBlinkRef.current = effectiveOn;
+      renderer.render(latestEditsRef.current, latestShowBeforeRef.current, -1, {
+        highlightBlinkOverlay: effectiveOn,
+      });
+    }
+  }, [blinkActive, suppressBlink, showHighlightClipping]);
 
   useEffect(() => {
     const renderer = rendererRef.current;
@@ -105,13 +176,22 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
     const draw = async () => {
       try {
         if (loadedKeyRef.current !== key) {
-          const { img, sourceHistogram } = await loadCachedPreviewImage(url);
+          const { img } = await loadCachedPreviewImage(url, { computeHistogram: false });
           if (cancelled || !rendererRef.current) return;
-          renderer.setImage(img, uploadMaxDim, sourceHistogram);
+          renderer.setImage(img, uploadMaxDim, null);
           loadedKeyRef.current = key;
         }
+        const effectiveOn = Boolean(
+          blinkActiveRef.current &&
+            !suppressBlinkRef.current &&
+            (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipRef.current)
+        );
+        lastRenderedBlinkRef.current = effectiveOn;
+        if (canvasRef.current) {
+          canvasRef.current.dataset.highlightBlinkPhase = effectiveOn ? "on" : "off";
+        }
         renderer.render(photo.edits, showBefore, -1, {
-          highlightBlinkOverlay: showHighlightClipping,
+          highlightBlinkOverlay: effectiveOn,
         });
       } catch {
         // Ignore transient decode errors
@@ -121,7 +201,13 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [dpr, fullResUrl, isZoomed, maxDimCap, photo.edits, photo.id, preview?.dataUrl, showBefore, showHighlightClipping]);
+  }, [dpr, fullResUrl, isZoomed, maxDimCap, photo.edits, photo.id, preview?.dataUrl, showBefore]);
+
+  const initialBlinkOn = Boolean(
+    blinkActive &&
+      !suppressBlink &&
+      (blinkBus ? blinkBus.getPhase() : showHighlightClipping)
+  );
 
   return (
     <canvas
@@ -130,12 +216,12 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
       data-testid={testId}
       data-photo-id={photo.id}
       data-show-before={showBefore ? "true" : "false"}
-      data-highlight-blink-phase={showHighlightClipping ? "on" : "off"}
+      data-highlight-blink-phase={initialBlinkOn ? "on" : "off"}
       style={style}
       aria-label={photo.fileName}
     />
   );
-};
+});
 
 export interface InboxStageCanvasProps {
   activePhoto: PhotoRecord;
@@ -158,7 +244,7 @@ export interface InboxStageCanvasProps {
   onSwipeDiscard: () => void;
 }
 
-export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
+export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function InboxStageCanvas({
   activePhoto,
   nextKeepPhoto = null,
   nextDiscardPhoto = null,
@@ -177,17 +263,20 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   onSelectComparePartner,
   onSwipeKeep,
   onSwipeDiscard,
-}) => {
+}) {
   const cache = useMediaCache();
   const { isMobile } = useViewportMode();
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const viewportBoxRef = useRef<ViewportBox | null>(null);
+  const zoomRef = useRef<StageZoomLevel>("fit");
+  const blinkBusRef = useRef<HighlightBlinkBus | null>(null);
   const [holdBefore, setHoldBefore] = useState(false);
   const [isTouchInteracting, setIsTouchInteracting] = useState(false);
   const [reconnectingHd, setReconnectingHd] = useState(false);
   const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
-  const [blinkPhaseOn, setBlinkPhaseOn] = useState<boolean>(highlightBlinkies);
+  const [, setViewportBoxTick] = useState(0);
   const edgeFlashTimerRef = useRef<number | null>(null);
-  const lastTouchTsRef = useRef(0);
+  const lastTouchTsRef = useRef(-Infinity);
   const resetGesturesRef = useRef<() => void>(() => {});
 
   const activePreview = usePhotoPreview(activePhoto.id, cache);
@@ -195,6 +284,61 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
   );
   const twoUpCap = showTwoUp && isMobile ? 1280 : undefined;
+
+  // Read ResizeObserver-cached viewport dimensions with a lazy fallback ONLY when still null.
+  // Never call this during render (especially in Fit mode) to avoid forced layout reflows.
+  const getViewportBox = useCallback((): ViewportBox | null => {
+    if (viewportBoxRef.current) return viewportBoxRef.current;
+    const el = viewportRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 40 && rect.height > 40) {
+      const box: ViewportBox = { width: rect.width, height: rect.height };
+      viewportBoxRef.current = box;
+      return box;
+    }
+    return null;
+  }, []);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const commitBox = (w: number, h: number) => {
+      if (w > 40 && h > 40) {
+        const nextW = Math.round(w * 10) / 10;
+        const nextH = Math.round(h * 10) / 10;
+        const prev = viewportBoxRef.current;
+        if (!prev || prev.width !== nextW || prev.height !== nextH) {
+          viewportBoxRef.current = { width: nextW, height: nextH };
+          if (zoomRef.current !== "fit") {
+            setViewportBoxTick((t) => t + 1);
+          }
+        }
+      }
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const borderBox = Array.isArray(entry.borderBoxSize)
+          ? entry.borderBoxSize[0]
+          : (entry.borderBoxSize as unknown as ResizeObserverSize | undefined);
+        const w = borderBox?.inlineSize || entry.contentRect.width;
+        const h = borderBox?.blockSize || entry.contentRect.height;
+        commitBox(w, h);
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    const onResize = () => {
+      viewportBoxRef.current = null;
+      if (zoomRef.current !== "fit") {
+        setViewportBoxTick((t) => t + 1);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const computeFittedBoxForViewport = (vp: ViewportBox | null): ViewportBox | null => {
     if (showTwoUp || !vp) return null;
@@ -227,7 +371,9 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   } = useZoomPanViewport("fit", viewportRef, {
     activePhotoId: activePhoto.id,
     getFittedBox: computeFittedBoxForViewport,
+    getViewportBox,
   });
+  zoomRef.current = zoom;
   const zoomHandlers = createHandlers();
   const wheelHandlerRef = useRef(zoomHandlers.onWheel);
   wheelHandlerRef.current = zoomHandlers.onWheel;
@@ -261,6 +407,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     nextDiscardPhoto,
     cache,
     viewportRef,
+    getViewportBox,
     onSwipeKeep,
     onSwipeDiscard,
     onResetPhotoView: () => {
@@ -285,14 +432,12 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     }, 200);
   };
 
-  const getViewportBox = (): ViewportBox | null => {
-    const rect = viewportRef.current?.getBoundingClientRect();
-    return rect && rect.width > 40 && rect.height > 40
-      ? { width: rect.width, height: rect.height }
-      : null;
-  };
-  const vpBoxNow = getViewportBox();
-  const stageMaxPan = computeStageMaxPan(zoom, vpBoxNow, computeFittedBoxForViewport(vpBoxNow));
+  const currentViewportBox = zoom !== "fit" ? viewportBoxRef.current : null;
+  const fittedCanvasBox = zoom !== "fit" ? computeFittedBoxForViewport(currentViewportBox) : null;
+  const stageMaxPan =
+    zoom !== "fit"
+      ? computeStageMaxPan(zoom, currentViewportBox, fittedCanvasBox)
+      : { x: 0, y: 0 };
 
   const touchGestures = useTouchPinchPan({
     enabled: true,
@@ -301,6 +446,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
     panOffset: pan,
     maxPanX: stageMaxPan.x,
     maxPanY: stageMaxPan.y,
+    getViewportBox,
     getMaxPanForZoom: (z) => {
       const vp = getViewportBox();
       return computeStageMaxPan(z, vp, computeFittedBoxForViewport(vp));
@@ -330,28 +476,35 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   resetGesturesRef.current = touchGestures.resetGestures;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
-  const currentViewportBox = zoom !== "fit" ? vpBoxNow : null;
-  const fittedCanvasBox = zoom !== "fit" ? computeFittedBoxForViewport(currentViewportBox) : null;
   const isInteracting = isDragging || isTouchInteracting;
   const blinkActiveNow =
     highlightBlinkies && !effectiveShowBefore && !isInteracting && swipe.swipeState === "idle";
+  if (!blinkBusRef.current) {
+    blinkBusRef.current = createHighlightBlinkBus(blinkActiveNow);
+  }
+  const retinaTileEligibleEdits =
+    !showTwoUp && canUseRetinaTileForEdits(activePhoto.edits, effectiveShowBefore);
+  const tileCoveringStage = Boolean(
+    zoom !== "fit" && tileSourceUrl && retinaTileEligibleEdits && !isInteracting
+  );
 
   // Camera-style highlight warning ("blinkies"): pulses clipped highlights (~650ms on / 650ms off)
-  // via cached WebGL2 Pass-2 redraws and pauses automatically while dragging, swiping, or backgrounded.
+  // via an imperative subscription bus with ZERO React setState / re-renders per tick.
   useEffect(() => {
+    const bus = blinkBusRef.current;
+    if (!bus) return;
     if (!blinkActiveNow) {
-      setBlinkPhaseOn(false);
+      bus.emit(false);
       return;
     }
-    setBlinkPhaseOn(true);
+    bus.emit(true);
     const interval = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      setBlinkPhaseOn((prev) => !prev);
+      bus.emit(!bus.getPhase());
     }, 650);
     return () => window.clearInterval(interval);
   }, [blinkActiveNow, activePhoto.id]);
 
-  const effectiveHighlightBlink = blinkActiveNow && blinkPhaseOn;
   const transformStyle = computeZoomTransformStyle(
     zoom,
     pan,
@@ -538,7 +691,8 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           photo={activePhoto}
           fullResUrl={tileSourceUrl}
           showBefore={effectiveShowBefore}
-          showHighlightClipping={effectiveHighlightBlink}
+          blinkBus={blinkBusRef.current}
+          blinkActive={blinkActiveNow}
           zoom={zoom}
           pan={pan}
           isInteracting={isInteracting}
@@ -614,9 +768,11 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
           <LivePhotoCanvas
             photo={activePhoto}
             showBefore={effectiveShowBefore}
-            showHighlightClipping={effectiveHighlightBlink}
-            isZoomed={zoom !== "fit"}
-            fullResUrl={fullResUrl}
+            blinkBus={blinkBusRef.current}
+            blinkActive={blinkActiveNow}
+            suppressBlink={tileCoveringStage}
+            isZoomed={zoom !== "fit" && !retinaTileEligibleEdits}
+            fullResUrl={retinaTileEligibleEdits ? null : fullResUrl}
             maxDimCap={twoUpCap}
             ensurePreview={ensurePreview}
             style={transformStyle}
@@ -644,7 +800,8 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
             <LivePhotoCanvas
               photo={comparePartnerPhoto}
               showBefore={effectiveShowBefore}
-              showHighlightClipping={effectiveHighlightBlink}
+              blinkBus={blinkBusRef.current}
+              blinkActive={blinkActiveNow}
               maxDimCap={twoUpCap}
               ensurePreview={ensurePreview}
               style={transformStyle}
@@ -667,4 +824,4 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       )}
     </div>
   );
-};
+});
