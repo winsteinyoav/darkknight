@@ -10,6 +10,7 @@ import {
 } from "../engine/hidpi";
 import { usePhotoPreview } from "../services/mediaCache";
 import type { BackendService } from "../services/backend";
+import { signInWithGoogleWeb } from "../services/googleWebAuth";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useFullResZoomUrl } from "./useFullResZoomUrl";
@@ -173,6 +174,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [holdBefore, setHoldBefore] = useState(false);
   const [isTouchInteracting, setIsTouchInteracting] = useState(false);
+  const [reconnectingHd, setReconnectingHd] = useState(false);
   const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
   const edgeFlashTimerRef = useRef<number | null>(null);
   const lastTouchTsRef = useRef(0);
@@ -181,7 +183,7 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   const { zoom, pan, isDragging, setZoom, setPan, setZoomAndPan, toggleFit100, resetView, createHandlers } =
     useZoomPanViewport("fit", viewportRef);
   const zoomHandlers = createHandlers();
-  const { fullResUrl, isLoadingFullRes } = useFullResZoomUrl({
+  const { fullResUrl, isLoadingFullRes, needsGoogleAuth, retryFullRes } = useFullResZoomUrl({
     photoId: activePhoto.id,
     isZoomed: zoom !== "fit",
     backend,
@@ -266,7 +268,30 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
   resetGesturesRef.current = touchGestures.resetGestures;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
-  const transformStyle = computeZoomTransformStyle(zoom, pan, isDragging || isTouchInteracting);
+  const fittedCanvasBox = (() => {
+    if (showTwoUp || zoom === "fit") return null;
+    const box = getViewportBox();
+    if (!box) return null;
+    const pad = isMobile ? 12 : 24;
+    const availW = Math.max(40, box.width - pad);
+    const availH = Math.max(40, box.height - pad);
+    const pw = Math.max(1, activePhoto.width || 3);
+    const ph = Math.max(1, activePhoto.height || 2);
+    const rotSwapped =
+      activePhoto.edits.rotation === 90 || activePhoto.edits.rotation === 270;
+    const cropW = Math.max(0.05, activePhoto.edits.cropW || 1);
+    const cropH = Math.max(0.05, activePhoto.edits.cropH || 1);
+    const ar = ((rotSwapped ? ph : pw) * cropW) / Math.max(1e-4, (rotSwapped ? pw : ph) * cropH);
+    return availW / availH > ar
+      ? { width: availH * ar, height: availH }
+      : { width: availW, height: availW / ar };
+  })();
+  const transformStyle = computeZoomTransformStyle(
+    zoom,
+    pan,
+    isDragging || isTouchInteracting,
+    fittedCanvasBox
+  );
 
   return (
     <div
@@ -356,17 +381,47 @@ export const InboxStageCanvas: React.FC<InboxStageCanvasProps> = ({
       )}
 
       {zoom !== "fit" && (
-        <button
-          type="button"
-          className="inbox-zoom-pill tabular-nums"
-          data-testid="inbox-zoom-pill"
-          data-full-res={fullResUrl ? "ready" : isLoadingFullRes ? "loading" : "preview"}
-          onClick={resetView}
-          title="Reset zoom to Fit"
-        >
-          {stageZoomToCssScale(zoom).toFixed(1)}×
-          {isLoadingFullRes ? " · HD…" : fullResUrl ? " · HD" : ""} · Fit
-        </button>
+        <div className="inbox-zoom-controls">
+          {needsGoogleAuth && (
+            <button
+              type="button"
+              className="inbox-zoom-pill is-hd-cta"
+              data-testid="btn-inbox-hd-signin"
+              disabled={reconnectingHd}
+              onClick={() => {
+                if (reconnectingHd) return;
+                setReconnectingHd(true);
+                void signInWithGoogleWeb()
+                  .then(() => retryFullRes())
+                  .catch(() => {})
+                  .finally(() => setReconnectingHd(false));
+              }}
+              title="Sign in to Google Drive to load full-resolution RAW/original"
+            >
+              {reconnectingHd ? "Signing in…" : "Sign in for HD"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="inbox-zoom-pill tabular-nums"
+            data-testid="inbox-zoom-pill"
+            data-zoom-scale={String(stageZoomToCssScale(zoom))}
+            data-full-res={
+              fullResUrl
+                ? "ready"
+                : isLoadingFullRes
+                  ? "loading"
+                  : needsGoogleAuth
+                    ? "needs_auth"
+                    : "preview"
+            }
+            onClick={resetView}
+            title="Reset zoom to Fit"
+          >
+            {stageZoomToCssScale(zoom).toFixed(1)}×
+            {isLoadingFullRes ? " · HD…" : fullResUrl ? " · HD" : ""} · Fit
+          </button>
+        </div>
       )}
 
       {!isMobile && hasPrev && (

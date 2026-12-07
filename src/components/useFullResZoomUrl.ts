@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { BackendService } from "../services/backend";
 
 export interface UseFullResZoomUrlOptions {
@@ -11,26 +11,34 @@ export interface UseFullResZoomUrlOptions {
 export interface FullResZoomState {
   fullResUrl: string | null;
   isLoadingFullRes: boolean;
+  needsGoogleAuth: boolean;
+  retryFullRes: () => void;
 }
 
 /**
  * Loads the full-resolution image URL on demand whenever the user zooms into a photo
  * (e.g. full original JPEG/PNG/HEIC from IDB or full-res WASM/Drive-hydrated RAW).
- * Automatically cancels on zoom-out or photo switch so Fit browsing stays fast & low-RAM.
+ * Reports `needsGoogleAuth` when a Google Drive photo needs a fresh sign-in to hydrate.
  */
 export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomState {
-  const { photoId, isZoomed, backend, debounceMs = 120 } = opts;
+  const { photoId, isZoomed, backend, debounceMs = 100 } = opts;
+  const [retryTick, setRetryTick] = useState(0);
   const [state, setState] = useState<{
     photoId: string | null;
     url: string | null;
     loading: boolean;
-  }>({ photoId: null, url: null, loading: false });
+    needsGoogleAuth: boolean;
+  }>({ photoId: null, url: null, loading: false, needsGoogleAuth: false });
+
+  const retryFullRes = useCallback(() => {
+    setRetryTick((t) => t + 1);
+  }, []);
 
   useEffect(() => {
     if (!isZoomed || !photoId || !backend || typeof backend.getPhotoFullResPreview !== "function") {
       setState((prev) =>
-        prev.loading || prev.url !== null
-          ? { photoId: photoId ?? null, url: null, loading: false }
+        prev.loading || prev.url !== null || prev.needsGoogleAuth
+          ? { photoId: photoId ?? null, url: null, loading: false, needsGoogleAuth: false }
           : prev
       );
       return;
@@ -40,7 +48,7 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
     setState((prev) =>
       prev.photoId === photoId && prev.url
         ? prev
-        : { photoId, url: null, loading: true }
+        : { photoId, url: null, loading: true, needsGoogleAuth: false }
     );
 
     const timer = window.setTimeout(() => {
@@ -48,12 +56,16 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
         .getPhotoFullResPreview!(photoId)
         .then((res) => {
           if (cancelled) return;
+          if (res?.fullResStatus === "needs_google_auth") {
+            setState({ photoId, url: null, loading: false, needsGoogleAuth: true });
+            return;
+          }
           const url = res?.dataUrl?.trim() || null;
-          setState({ photoId, url, loading: false });
+          setState({ photoId, url, loading: false, needsGoogleAuth: false });
         })
         .catch(() => {
           if (cancelled) return;
-          setState({ photoId, url: null, loading: false });
+          setState({ photoId, url: null, loading: false, needsGoogleAuth: false });
         });
     }, debounceMs);
 
@@ -61,13 +73,20 @@ export function useFullResZoomUrl(opts: UseFullResZoomUrlOptions): FullResZoomSt
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [backend, debounceMs, isZoomed, photoId]);
+  }, [backend, debounceMs, isZoomed, photoId, retryTick]);
 
   if (!isZoomed || !photoId || state.photoId !== photoId) {
-    return { fullResUrl: null, isLoadingFullRes: false };
+    return {
+      fullResUrl: null,
+      isLoadingFullRes: false,
+      needsGoogleAuth: false,
+      retryFullRes,
+    };
   }
   return {
     fullResUrl: state.url,
     isLoadingFullRes: state.loading,
+    needsGoogleAuth: state.needsGoogleAuth,
+    retryFullRes,
   };
 }

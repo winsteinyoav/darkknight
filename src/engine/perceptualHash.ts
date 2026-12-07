@@ -310,6 +310,184 @@ export function clusterPhotoDuplicates(
     return finalizeDuplicateGroups(groups);
   }
 
+  return clusterSimpleDHashFallback(entries, threshold);
+}
+
+/**
+ * Non-blocking async variant of `clusterPhotoDuplicates` that yields to the browser main thread
+ * every ~10ms during the O(N²) pairwise scoring loop so catalogs of 300–1,000+ photos on mobile
+ * NEVER freeze swiping, pinching, or scrolling while producing byte-identical cluster output.
+ */
+export async function clusterPhotoDuplicatesAsync(
+  entries: readonly PerceptualHashEntry[],
+  maxHamming = 10,
+  sliceBudgetMs = 10
+): Promise<DuplicateGroup[]> {
+  const n = entries.length;
+  if (n < 2) return [];
+  const threshold = Math.max(0, Math.min(64, Math.round(maxHamming)));
+  const useRotationCompleteLinkage = entries.some((e) => Boolean(e.fingerprint));
+  if (!useRotationCompleteLinkage || n <= 24) {
+    return clusterPhotoDuplicates(entries, maxHamming);
+  }
+
+  const allowTemporalBoost = threshold > 0;
+  const limits = getAlignmentLimitsForThreshold(threshold);
+  const dHardTs =
+    threshold <= DUPLICATE_HAMMING_THRESHOLD
+      ? threshold
+      : Math.min(64, threshold + Math.max(4, Math.round(threshold * 0.6)));
+  const dHardNoTs = Math.min(64, threshold + 2);
+  const anchorLimit = Math.min(64, threshold + 1);
+
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
+
+  const prepared: Array<PreparedRotationBank | null> = new Array(n);
+  let sliceStart = now();
+  for (let i = 0; i < n; i++) {
+    prepared[i] = entries[i].fingerprint ? prepareRotationBank(entries[i].fingerprint!) : null;
+    if (now() - sliceStart >= sliceBudgetMs) {
+      await yieldFrame();
+      sliceStart = now();
+    }
+  }
+
+  const distMatrix = new Uint8Array(n * n);
+  const dupMatrix = new Uint8Array(n * n);
+  const edges: Array<{ i: number; j: number; d: number }> = [];
+
+  for (let i = 0; i < n; i++) {
+    const rowI = i * n;
+    for (let j = i + 1; j < n; j++) {
+      const m = pairMetrics(
+        entries[i],
+        entries[j],
+        prepared[i],
+        prepared[j],
+        allowTemporalBoost,
+        limits
+      );
+      distMatrix[rowI + j] = m.dist;
+      distMatrix[j * n + i] = m.dist;
+      dupMatrix[rowI + j] = m.isDuplicate ? 1 : 0;
+      dupMatrix[j * n + i] = m.isDuplicate ? 1 : 0;
+      if (m.dist <= threshold) edges.push({ i, j, d: m.dist });
+    }
+    if (now() - sliceStart >= sliceBudgetMs) {
+      await yieldFrame();
+      sliceStart = now();
+    }
+  }
+
+  edges.sort((a, b) => a.d - b.d || a.i - b.i || a.j - b.j);
+  const memberCluster = Int32Array.from({ length: n }, (_, i) => i);
+  const clusterMembers: number[][] = Array.from({ length: n }, (_, i) => [i]);
+
+  for (const edge of edges) {
+    const ca = memberCluster[edge.i];
+    const cb = memberCluster[edge.j];
+    if (ca === cb) continue;
+    const listA = clusterMembers[ca];
+    const listB = clusterMembers[cb];
+
+    let allHaveTs = true;
+    let minTs = Number.POSITIVE_INFINITY;
+    let maxTs = Number.NEGATIVE_INFINITY;
+    for (const idx of listA) {
+      const ts = entries[idx].capturedAtMs;
+      if (typeof ts === "number" && ts > 0) {
+        if (ts < minTs) minTs = ts;
+        if (ts > maxTs) maxTs = ts;
+      } else {
+        allHaveTs = false;
+      }
+    }
+    for (const idx of listB) {
+      const ts = entries[idx].capturedAtMs;
+      if (typeof ts === "number" && ts > 0) {
+        if (ts < minTs) minTs = ts;
+        if (ts > maxTs) maxTs = ts;
+      } else {
+        allHaveTs = false;
+      }
+    }
+
+    const dHard = allHaveTs ? dHardTs : dHardNoTs;
+    let crossSum = 0;
+    let crossCnt = 0;
+    let allCrossDups = true;
+    let canMerge = true;
+    for (let a = 0; a < listA.length && canMerge; a++) {
+      const rowOff = listA[a] * n;
+      for (let b = 0; b < listB.length; b++) {
+        const d = distMatrix[rowOff + listB[b]];
+        if (d > dHard) {
+          canMerge = false;
+          break;
+        }
+        crossSum += d;
+        crossCnt += 1;
+        if (!dupMatrix[rowOff + listB[b]]) allCrossDups = false;
+      }
+    }
+    if (!canMerge) continue;
+    if (allHaveTs && !allCrossDups && maxTs - minTs > limits.maxBurstSpanMs) continue;
+    if (crossCnt > 0 && crossSum > threshold * crossCnt) continue;
+
+    const unionLen = listA.length + listB.length;
+    if (unionLen > 2) {
+      const union = [...listA, ...listB];
+      let hasAnchor = false;
+      for (let u = 0; u < union.length; u++) {
+        const rowOff = union[u] * n;
+        let ok = true;
+        for (let v = 0; v < union.length; v++) {
+          if (u === v) continue;
+          if (distMatrix[rowOff + union[v]] > anchorLimit) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          hasAnchor = true;
+          break;
+        }
+      }
+      if (!hasAnchor) continue;
+    }
+
+    for (const idx of listB) {
+      listA.push(idx);
+      memberCluster[idx] = ca;
+    }
+    clusterMembers[cb] = [];
+  }
+
+  const groups: DuplicateGroup[] = [];
+  for (const indices of clusterMembers) {
+    if (indices.length < 2) continue;
+    let maxDist = 0;
+    let allDup = true;
+    for (let a = 0; a < indices.length; a++) {
+      for (let b = a + 1; b < indices.length; b++) {
+        const d = distMatrix[indices[a] * n + indices[b]];
+        if (d > maxDist) maxDist = d;
+        if (!dupMatrix[indices[a] * n + indices[b]]) allDup = false;
+      }
+    }
+    groups.push(buildDuplicateGroup(entries, indices, maxDist, allDup));
+  }
+
+  return finalizeDuplicateGroups(groups);
+}
+
+function clusterSimpleDHashFallback(
+  entries: readonly PerceptualHashEntry[],
+  threshold: number
+): DuplicateGroup[] {
+  const n = entries.length;
+
   // Legacy raw-dHash single-linkage path (100% preserved for direct hash-only callers)
   const legacyLimits = getAlignmentLimitsForThreshold(threshold);
   const parent = Int32Array.from({ length: n }, (_, i) => i);

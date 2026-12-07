@@ -138,19 +138,21 @@ async function ensureOriginalBlob(
   photo: PhotoRecord,
   sourcePhotoId: string,
   ext: string
-): Promise<StoredRawOriginalEntry | null> {
+): Promise<{ entry: StoredRawOriginalEntry | null; needsGoogleAuth: boolean }> {
   const existing = await loadRawOriginalFromIdb(sourcePhotoId);
-  if (existing && existing.blob.size > 0) return existing;
+  if (existing && existing.blob.size > 0) {
+    return { entry: existing, needsGoogleAuth: false };
+  }
 
   // Hydrate full original bytes on demand from Google Drive (upgrades 3 MB CR3 smart previews
   // AND previously synced Drive JPEGs/RAWs to true native resolution when the user zooms in!)
   const driveId = extractGoogleDriveFileId(photo);
-  if (!driveId) return null;
+  if (!driveId) return { entry: null, needsGoogleAuth: false };
   const token = getValidGoogleAccessToken();
-  if (!token) return null;
+  if (!token) return { entry: null, needsGoogleAuth: true };
 
   const buf = await downloadDriveRawBytesById(driveId, token);
-  if (!buf || buf.byteLength === 0) return null;
+  if (!buf || buf.byteLength === 0) return { entry: null, needsGoogleAuth: false };
   const blob = new Blob([buf], {
     type: RAW_EXTS.has(ext) ? "application/octet-stream" : mimeFromExt(ext, "image/jpeg"),
   });
@@ -168,11 +170,14 @@ async function ensureOriginalBlob(
     }
   }
   return {
-    blob,
-    fileName: photo.fileName,
-    ext: ext || "jpg",
-    byteLength: buf.byteLength,
-    lastAccessedAt: Date.now(),
+    entry: {
+      blob,
+      fileName: photo.fileName,
+      ext: ext || "jpg",
+      byteLength: buf.byteLength,
+      lastAccessedAt: Date.now(),
+    },
+    needsGoogleAuth: false,
   };
 }
 
@@ -213,23 +218,25 @@ export async function resolveBrowserFullResZoomPreview(
     const isRaw = RAW_EXTS.has(ext) || imported.previewSource !== undefined;
     const targetMaxEdge = computeFullResUploadMaxDim();
 
-    // If RAW was already decoded at full8 with enough resolution, reuse immediately
-    if (
-      isRaw &&
-      imported.previewSource === "wasm-raw-full8" &&
-      Math.max(imported.width, imported.height) >= Math.min(targetMaxEdge, Math.max(photo.width, photo.height))
-    ) {
-      return {
-        photoId: photo.id,
-        dataUrl: imported.previewDataUrl,
-        width: imported.width,
-        height: imported.height,
-        mimeType: imported.mimeType,
-      };
+    const { entry: original, needsGoogleAuth } = await ensureOriginalBlob(
+      state,
+      photo,
+      sourcePhotoId,
+      ext
+    );
+    if (!original) {
+      if (needsGoogleAuth) {
+        return {
+          photoId: photo.id,
+          dataUrl: "",
+          width: 0,
+          height: 0,
+          mimeType: "",
+          fullResStatus: "needs_google_auth",
+        };
+      }
+      return null;
     }
-
-    const original = await ensureOriginalBlob(state, photo, sourcePhotoId, ext);
-    if (!original) return null;
 
     const effectiveExt = (original.ext || ext).toLowerCase();
     const isOriginalRaw = RAW_EXTS.has(effectiveExt) || isRaw;
@@ -244,6 +251,7 @@ export async function resolveBrowserFullResZoomPreview(
         fallbackOrientation: imported.orientation ?? 1,
         priority: "high",
         recycleAfter: profile.isMobile,
+        skipDataUrl: true,
         loadBytes: () => original.blob.arrayBuffer(),
       });
       if (!decoded && profile.isMobile) {
@@ -254,6 +262,7 @@ export async function resolveBrowserFullResZoomPreview(
           fallbackOrientation: imported.orientation ?? 1,
           priority: "high",
           recycleAfter: true,
+          skipDataUrl: true,
           loadBytes: () => original.blob.arrayBuffer(),
         });
       }
@@ -285,6 +294,7 @@ export async function resolveBrowserFullResZoomPreview(
         width,
         height,
         mimeType: "image/jpeg",
+        fullResStatus: "ready",
       };
     }
 

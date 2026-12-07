@@ -189,7 +189,66 @@ workerScope.onmessage = async (event: MessageEvent<RawWasmDecodeRequest>) => {
       return;
     }
 
-    // 8-bit RGBA preview: paint into compact OffscreenCanvas (avoiding >16.7 MP iOS Safari canvas limit)
+function downsampleRgbaDirectlyToImageData(
+  src: Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number
+): ImageData {
+  const out = new ImageData(dstW, dstH);
+  const dst = out.data;
+  if (srcW === dstW && srcH === dstH) {
+    dst.set(src);
+    return out;
+  }
+  const scaleX = srcW / dstW;
+  const scaleY = srcH / dstH;
+  const srcMaxX = srcW - 1;
+  const srcMaxY = srcH - 1;
+  for (let y = 0; y < dstH; y++) {
+    const sy = (y + 0.5) * scaleY - 0.5;
+    const y0 = Math.max(0, Math.min(srcMaxY, Math.floor(sy)));
+    const y1 = Math.min(srcMaxY, y0 + 1);
+    const fy = Math.max(0, sy - y0);
+    const invFy = 1 - fy;
+    const row0 = y0 * srcW;
+    const row1 = y1 * srcW;
+    const dstRow = y * dstW;
+    for (let x = 0; x < dstW; x++) {
+      const sx = (x + 0.5) * scaleX - 0.5;
+      const x0 = Math.max(0, Math.min(srcMaxX, Math.floor(sx)));
+      const x1 = Math.min(srcMaxX, x0 + 1);
+      const fx = Math.max(0, sx - x0);
+      const invFx = 1 - fx;
+
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
+      const w11 = fx * fy;
+
+      const i00 = (row0 + x0) << 2;
+      const i10 = (row0 + x1) << 2;
+      const i01 = (row1 + x0) << 2;
+      const i11 = (row1 + x1) << 2;
+      const o = (dstRow + x) << 2;
+
+      dst[o] = (src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11 + 0.5) | 0;
+      dst[o + 1] =
+        (src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11 + 0.5) |
+        0;
+      dst[o + 2] =
+        (src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11 + 0.5) |
+        0;
+      dst[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+    // 8-bit RGBA preview: downsample directly from WASM linear memory to (drawW x drawH) BEFORE
+    // allocating ImageData / OffscreenCanvas so 24MP-45MP cameras NEVER allocate a 96-180 MB
+    // ImageData or trip iOS Safari's 16.7 MP canvas / createImageBitmap({ resizeWidth }) limits!
     const rgbaView = new Uint8ClampedArray(wasm.memory.buffer, ptr, len);
     const swapped = orientation >= 5 && orientation <= 8;
     const orientedW = swapped ? height : width;
@@ -207,44 +266,40 @@ workerScope.onmessage = async (event: MessageEvent<RawWasmDecodeRequest>) => {
       typeof ImageData !== "undefined";
 
     if (canOffscreen) {
-      let imgData: ImageData | null = new ImageData(width, height);
-      imgData.data.set(rgbaView);
+      let compactImgData: ImageData | null = downsampleRgbaDirectlyToImageData(
+        rgbaView,
+        width,
+        height,
+        drawW,
+        drawH
+      );
       output.free();
       output = null;
 
-      let bitmap: ImageBitmap | null = null;
       let srcCanvas: OffscreenCanvas | null = null;
       let dstCanvas: OffscreenCanvas | null = null;
       try {
-        dstCanvas = new OffscreenCanvas(outW, outH);
-        const dstCtx = dstCanvas.getContext("2d");
-        if (!dstCtx) throw new Error("Destination OffscreenCanvas 2D context unavailable");
-        dstCtx.imageSmoothingEnabled = true;
-        dstCtx.imageSmoothingQuality = "high";
-        applyExifCanvasTransform(dstCtx, orientation, drawW, drawH);
-
-        if (typeof createImageBitmap === "function") {
-          bitmap = await createImageBitmap(imgData, {
-            resizeWidth: drawW,
-            resizeHeight: drawH,
-            resizeQuality: "high",
-          });
-          imgData = null;
-          dstCtx.drawImage(bitmap, 0, 0, drawW, drawH);
-          bitmap.close();
-          bitmap = null;
-        } else if (width * height <= 16_000_000) {
-          srcCanvas = new OffscreenCanvas(width, height);
+        if (orientation === 1) {
+          dstCanvas = new OffscreenCanvas(outW, outH);
+          const dstCtx = dstCanvas.getContext("2d");
+          if (!dstCtx) throw new Error("Destination OffscreenCanvas 2D context unavailable");
+          dstCtx.putImageData(compactImgData, 0, 0);
+          compactImgData = null;
+        } else {
+          srcCanvas = new OffscreenCanvas(drawW, drawH);
           const srcCtx = srcCanvas.getContext("2d");
           if (!srcCtx) throw new Error("Source OffscreenCanvas 2D context unavailable");
-          srcCtx.putImageData(imgData, 0, 0);
-          imgData = null;
-          dstCtx.drawImage(srcCanvas, 0, 0, width, height, 0, 0, drawW, drawH);
+          srcCtx.putImageData(compactImgData, 0, 0);
+          compactImgData = null;
+
+          dstCanvas = new OffscreenCanvas(outW, outH);
+          const dstCtx = dstCanvas.getContext("2d");
+          if (!dstCtx) throw new Error("Destination OffscreenCanvas 2D context unavailable");
+          applyExifCanvasTransform(dstCtx, orientation, drawW, drawH);
+          dstCtx.drawImage(srcCanvas, 0, 0, drawW, drawH);
           srcCanvas.width = 0;
           srcCanvas.height = 0;
           srcCanvas = null;
-        } else {
-          throw new Error("Exceeds safe canvas area without createImageBitmap");
         }
 
         const blob = await dstCanvas.convertToBlob({
@@ -262,17 +317,17 @@ workerScope.onmessage = async (event: MessageEvent<RawWasmDecodeRequest>) => {
         } satisfies RawWasmWorkerResponse);
         return;
       } catch {
-        // Fall through to transferring RGBA buffer if imgData is still intact
-        if (imgData) {
-          const rgbaBuffer = imgData.data.buffer;
-          imgData = null;
+        // Fall through to transferring compact RGBA buffer if intact
+        if (compactImgData) {
+          const rgbaBuffer = compactImgData.data.buffer;
+          compactImgData = null;
           workerScope.postMessage(
             {
               type: "done",
               jobId: req.jobId,
               mode: req.mode,
-              width,
-              height,
+              width: drawW,
+              height: drawH,
               rgbaBuffer,
               meta,
             } satisfies RawWasmWorkerResponse,
@@ -282,9 +337,6 @@ workerScope.onmessage = async (event: MessageEvent<RawWasmDecodeRequest>) => {
         }
         throw new Error("OffscreenCanvas RAW preview encoding failed");
       } finally {
-        if (bitmap) {
-          try { bitmap.close(); } catch { /* ignore */ }
-        }
         if (srcCanvas) {
           srcCanvas.width = 0;
           srcCanvas.height = 0;

@@ -63,6 +63,8 @@ export function useInboxBackgroundCache(params: {
   const abortRef = useRef<AbortController | null>(null);
   const onEnhancedRef = useRef(onPhotoEnhanced);
   onEnhancedRef.current = onPhotoEnhanced;
+  const visibleItemsRef = useRef(visibleItems);
+  visibleItemsRef.current = visibleItems;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -76,36 +78,53 @@ export function useInboxBackgroundCache(params: {
 
   // Debounced lookahead preview prefetch: skips intermediate cards when holding down ArrowRight!
   useEffect(() => {
-    if (visibleItems.length === 0 || activeItemIdx < 0) return;
+    const items = visibleItemsRef.current;
+    if (items.length === 0 || activeItemIdx < 0) return;
     const timer = window.setTimeout(() => {
+      const liveItems = visibleItemsRef.current;
       const ids: string[] = [];
-      const cur = visibleItems[activeItemIdx];
+      const cur = liveItems[activeItemIdx];
       if (cur) {
         if (cur.photoIds[clampedPhotoIdx + 1]) ids.push(cur.photoIds[clampedPhotoIdx + 1]);
         if (cur.photoIds[clampedPhotoIdx - 1]) ids.push(cur.photoIds[clampedPhotoIdx - 1]);
       }
       for (const off of [1, 2, -1]) {
-        const item = visibleItems[activeItemIdx + off];
+        const item = liveItems[activeItemIdx + off];
         if (item?.photoIds[0]) ids.push(item.photoIds[0]);
       }
       for (const id of ids) ensurePreview(id);
     }, 65);
     return () => window.clearTimeout(timer);
-  }, [activeItemIdx, clampedPhotoIdx, visibleItems, ensurePreview]);
+  }, [activePhotoId, activeItemIdx, clampedPhotoIdx, catalogIdsKey, ensurePreview]);
 
-  // Active-first, never-aborting background Auto-Polish (also re-triggers when WASM upgrades a RAW placeholder)
+  // Sliding-window active-first Auto-Polish: only processes the active card + next 12 upcoming
+  // items instead of hammering CPU/IDB/localStorage across all 300+ photos at once!
   useEffect(() => {
     if (!catalogIdsKey || !autoEnhanceOnIngest) return;
     const runPass = () => {
       if (!mountedRef.current) return;
+      const liveItems = visibleItemsRef.current;
+      const windowIds = new Set<string>();
       const priorityIds: string[] = [];
-      if (activePhotoId) priorityIds.push(activePhotoId);
+      const addId = (pid: string | null | undefined) => {
+        if (!pid || windowIds.has(pid)) return;
+        windowIds.add(pid);
+        priorityIds.push(pid);
+      };
+      addId(activePhotoId);
       const start = Math.max(0, activeItemIdx);
-      for (let i = start; i < Math.min(visibleItems.length, start + 5); i += 1) {
-        for (const pid of visibleItems[i].photoIds) priorityIds.push(pid);
+      const windowEnd = Math.min(liveItems.length, start + 13);
+      for (let i = start; i < windowEnd; i += 1) {
+        for (const pid of liveItems[i].photoIds) addId(pid);
       }
+      const windowPhotos =
+        windowIds.size > 0
+          ? allPhotosRef.current.filter((p) => windowIds.has(p.id))
+          : allPhotosRef.current.slice(0, 12);
+      if (windowPhotos.length === 0) return;
+
       enqueuePreFiltrationAutoEnhance({
-        photos: allPhotosRef.current,
+        photos: windowPhotos,
         priorityPhotoIds: priorityIds,
         backend,
         getCachedThumbUrl: (id) => cache.getThumbnail(id)?.dataUrl ?? null,
@@ -114,12 +133,12 @@ export function useInboxBackgroundCache(params: {
         signal: abortRef.current?.signal,
       });
     };
-    const timer = window.setTimeout(runPass, 100);
+    const timer = window.setTimeout(runPass, 140);
     const onWasmReady = () => runPass();
     window.addEventListener("dk-wasm-preview-ready", onWasmReady);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("dk-wasm-preview-ready", onWasmReady);
     };
-  }, [catalogIdsKey, autoEnhanceOnIngest, activePhotoId, activeItemIdx, visibleItems, allPhotosRef, backend, cache]);
+  }, [catalogIdsKey, autoEnhanceOnIngest, activePhotoId, activeItemIdx, allPhotosRef, backend, cache]);
 }

@@ -119,8 +119,17 @@ export const InboxView: React.FC = () => {
     const scanKey = `${catalogIdsKey}|${burstSensitivity}`;
     if (!catalogIdsKey) { lastScannedKeyRef.current = ""; scanSeqRef.current++; setScanReport(null); return; }
     if (scanKey === lastScannedKeyRef.current) return;
-    lastScannedKeyRef.current = scanKey;
-    void runBurstScan();
+    const delayMs = allPhotosRef.current.length > 16 ? 450 : 0;
+    if (delayMs === 0) {
+      lastScannedKeyRef.current = scanKey;
+      void runBurstScan();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastScannedKeyRef.current = scanKey;
+      void runBurstScan();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
   }, [catalogIdsKey, burstSensitivity, runBurstScan]);
 
   const { items: allItems, stats } = useMemo(

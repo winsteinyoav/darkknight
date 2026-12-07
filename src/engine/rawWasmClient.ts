@@ -35,6 +35,7 @@ interface QueuedRawJob {
   maxPreviewEdge: number;
   fallbackOrientation: number;
   recycleAfter: boolean;
+  skipDataUrl: boolean;
   resolve: (res: RawWasmDecodedResult | null) => void;
 }
 
@@ -202,10 +203,12 @@ function ensureWorker(): Worker | null {
           let outWidth = msg.width;
           let outHeight = msg.height;
           if (msg.blob) {
-            try {
-              dataUrl = await blobToDataUrl(msg.blob);
-            } catch {
-              dataUrl = undefined;
+            if (!job.skipDataUrl) {
+              try {
+                dataUrl = await blobToDataUrl(msg.blob);
+              } catch {
+                dataUrl = undefined;
+              }
             }
           } else if (msg.rgbaBuffer) {
             const converted = rgbaBufferToDataUrl(
@@ -324,6 +327,7 @@ export function decodeRawViaWasm(options: {
   fallbackOrientation?: number;
   priority?: "high" | "normal";
   recycleAfter?: boolean;
+  skipDataUrl?: boolean;
 }): Promise<RawWasmDecodedResult | null> {
   if (!isRawWasmSupported()) return Promise.resolve(null);
   const profile = detectRawDecodeProfile();
@@ -341,6 +345,7 @@ export function decodeRawViaWasm(options: {
       maxPreviewEdge,
       fallbackOrientation: options.fallbackOrientation ?? 1,
       recycleAfter,
+      skipDataUrl: Boolean(options.skipDataUrl),
       resolve,
     };
     if (options.priority === "high") {

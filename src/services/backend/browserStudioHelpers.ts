@@ -9,10 +9,12 @@ import { fuseExposureBracketRgba } from "../../engine/exposureFusion";
 import {
   PerceptualHashEntry,
   RotationPerceptualFingerprint,
-  clusterPhotoDuplicates,
+  clusterPhotoDuplicatesAsync,
   computeDHash64,
   computeRotationFingerprint,
   deterministicFallbackHash64,
+  dhashToHex,
+  hexToDHash64,
 } from "../../engine/perceptualHash";
 import {
   assessPhotoQualityTs, sortAndAnnotateDuplicateGroupTs,
@@ -34,6 +36,100 @@ const HDR_FALLBACK_PNG_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const HDR_BROWSER_MAX_EDGE = 1200;
 const HDR_THUMB_MAX_EDGE = 420;
+const PERCEPTUAL_CACHE_STORAGE_KEY = "dk_perceptual_fp_cache_v3";
+const MAX_PERSISTED_PERCEPTUAL_ENTRIES = 1200;
+
+interface SerializedPerceptualEntry {
+  h: string;
+  y: string;
+  c: string;
+  r: number[];
+  ar: number;
+  ls: number;
+  af: number;
+  le: number;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof btoa !== "function") return "";
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string, expectedLen: number): Uint8Array | null {
+  if (typeof atob !== "function" || !b64) return null;
+  try {
+    const bin = atob(b64);
+    if (bin.length !== expectedLen) return null;
+    const out = new Uint8Array(expectedLen);
+    for (let i = 0; i < expectedLen; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function hydratePersistedPerceptualCache(
+  state: BrowserBackendState
+): void {
+  if (state.perceptualCache.size > 0 || !state.storage || isJsdomEnv()) return;
+  try {
+    const raw = state.storage.getItem(PERCEPTUAL_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, SerializedPerceptualEntry>;
+    if (!parsed || typeof parsed !== "object") return;
+    for (const [key, item] of Object.entries(parsed)) {
+      if (!item || typeof item.h !== "string" || !Array.isArray(item.r) || item.r.length !== 6) {
+        continue;
+      }
+      const y16 = base64ToBytes(item.y, 256);
+      const cBytes = base64ToBytes(item.c, 72);
+      if (!y16 || !cBytes) continue;
+      state.perceptualCache.set(key, {
+        hash: hexToDHash64(item.h),
+        fingerprint: {
+          y16,
+          chroma6: new Int8Array(cBytes.buffer, cBytes.byteOffset, 72),
+          radialChroma: new Float32Array(item.r),
+          aspectRatio: Number.isFinite(item.ar) ? item.ar : 1,
+          lumaStd: Number.isFinite(item.ls) ? item.ls : 0,
+          activeFraction: Number.isFinite(item.af) ? item.af : 0,
+          isLowEntropy: Boolean(item.le),
+        },
+      });
+    }
+  } catch {
+    // Ignore corrupt cache; will regenerate lazily
+  }
+}
+
+function persistPerceptualCache(state: BrowserBackendState): void {
+  if (!state.storage || isJsdomEnv() || state.perceptualCache.size === 0) return;
+  try {
+    const entries = Array.from(state.perceptualCache.entries()).slice(
+      -MAX_PERSISTED_PERCEPTUAL_ENTRIES
+    );
+    const out: Record<string, SerializedPerceptualEntry> = {};
+    for (const [key, val] of entries) {
+      const fp = val.fingerprint;
+      const cView = new Uint8Array(fp.chroma6.buffer, fp.chroma6.byteOffset, fp.chroma6.byteLength);
+      out[key] = {
+        h: dhashToHex(val.hash),
+        y: bytesToBase64(fp.y16),
+        c: bytesToBase64(cView),
+        r: Array.from(fp.radialChroma, (v) => Math.round(v * 10000) / 10000),
+        ar: Math.round(fp.aspectRatio * 1000) / 1000,
+        ls: Math.round(fp.lumaStd * 1000) / 1000,
+        af: Math.round(fp.activeFraction * 1000) / 1000,
+        le: fp.isLowEntropy ? 1 : 0,
+      };
+    }
+    state.storage.setItem(PERCEPTUAL_CACHE_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore localStorage quota — RAM cache still accelerates current session
+  }
+}
 
 function buildHdrFileName(sourceFileName: string, existingLower: Set<string>): string {
   const dot = sourceFileName.lastIndexOf(".");
@@ -317,6 +413,8 @@ export function createBrowserStudioHelperMethods(
       const localFallbackCache = new Map<string, bigint>();
       const entries: PerceptualHashEntry[] = [];
       const { renderDemoImage } = await loadDemoGalleryModule();
+      hydratePersistedPerceptualCache(state);
+      let newlyComputedFingerprints = 0;
 
       const parseExifCaptureMs = (raw?: string | null): number | null => {
         const s = (raw ?? "").trim();
@@ -374,6 +472,10 @@ export function createBrowserStudioHelperMethods(
               trueAr
             );
             state.perceptualCache.set(sourceKey, { hash, fingerprint });
+            newlyComputedFingerprints += 1;
+            if (!isJsdomEnv() && newlyComputedFingerprints % 4 === 0) {
+              await new Promise<void>((r) => setTimeout(r, 0));
+            }
           } else {
             const fb = localFallbackCache.get(sourceKey) ?? deterministicFallbackHash64(sourceKey);
             localFallbackCache.set(sourceKey, fb);
@@ -396,9 +498,14 @@ export function createBrowserStudioHelperMethods(
         });
       }
 
-      const rawGroups = clusterPhotoDuplicates(entries, maxHamming);
+      if (newlyComputedFingerprints > 0) {
+        persistPerceptualCache(state);
+      }
+
+      const rawGroups = await clusterPhotoDuplicatesAsync(entries, maxHamming);
       const photoById = new Map(state.catalog.map((p) => [p.id, p]));
       const assessedById = new Map<string, ReturnType<typeof assessPhotoQualityTs>>();
+      let assessedCount = 0;
       for (const g of rawGroups) {
         for (const pid of g.photoIds) {
           if (assessedById.has(pid)) continue;
@@ -408,13 +515,18 @@ export function createBrowserStudioHelperMethods(
           const imp =
             (await state.getImportedMediaAsync(pid)) ??
             (photo.parentPhotoId ? await state.getImportedMediaAsync(photo.parentPhotoId) : null);
+          // Decode the compact 400px thumbnail (not 2048px preview) since assessment only uses 160px!
           const url = imp
-            ? imp.previewDataUrl || imp.thumbnailDataUrl
+            ? imp.thumbnailDataUrl || imp.previewDataUrl
             : fp.startsWith("demo://")
               ? renderDemoImage(resolveDemoSpecId(photo), "thumbnail").dataUrl
               : "";
           const dec = url ? await decodeDataUrlToSmallRgba(url, 160) : null;
           assessedById.set(pid, assessPhotoQualityTs(photo, dec));
+          assessedCount += 1;
+          if (!isJsdomEnv() && assessedCount % 6 === 0) {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
         }
       }
       const groups = rawGroups.map((g) => sortAndAnnotateDuplicateGroupTs(g, photoById, assessedById));

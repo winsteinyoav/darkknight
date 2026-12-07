@@ -70,12 +70,16 @@ test.describe("Always-Delete Left-Swipe Source Deletion", () => {
       const tick = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const readState = () => {
         const m = canvas.style.transform.match(
-          /translate3d\(([-\d.]+)px,\s*([-\d.]+)px,\s*0px\)\s*scale\(([-\d.]+)\)/
+          /translate3d\(([-\d.]+)px,\s*([-\d.]+)px,\s*0px\)(?:\s*scale\(([-\d.]+)\))?/
         );
+        const pill = document.querySelector('[data-testid="inbox-zoom-pill"]');
+        const pillScale = pill ? Number(pill.getAttribute("data-zoom-scale") || "1") : 1;
         return {
           x: m ? Number(m[1]) : 0,
           y: m ? Number(m[2]) : 0,
-          scale: m ? Number(m[3]) : 1,
+          scale: m && m[3] ? Number(m[3]) : pillScale,
+          hasCssScale: Boolean(m && m[3]),
+          cssWidth: canvas.getBoundingClientRect().width,
           transition: canvas.style.transition,
         };
       };
@@ -111,8 +115,10 @@ test.describe("Always-Delete Left-Swipe Source Deletion", () => {
       return { afterPinch, duringHandoffPan, onPanStart, afterAnchor, afterPan };
     });
 
-    // Zoomed well past old 2.6x cap
+    // Zoomed well past old 2.6x cap using true CSS layout sizing (NO blurry CSS scale()!)
     expect(samples.afterPinch.scale).toBeGreaterThan(3.5);
+    expect(samples.afterPinch.hasCssScale).toBe(false);
+    expect(samples.afterPinch.cssWidth).toBeGreaterThan(1000);
     expect(samples.afterPinch.transition).toBe("none");
     // Off-center pinch kept focal point (non-zero pan, never wiped to 0 by stale Fit)
     expect(samples.afterPinch.x).not.toBe(0);

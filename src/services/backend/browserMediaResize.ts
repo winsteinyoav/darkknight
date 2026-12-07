@@ -6,7 +6,7 @@ import {
 
 export const BROWSER_IMPORT_THUMB_MAX_EDGE = 400;
 export const BROWSER_IMPORT_PREVIEW_MAX_EDGE = 2048;
-export const BROWSER_IMPORT_MOBILE_PREVIEW_MAX_EDGE = 1600;
+export const BROWSER_IMPORT_MOBILE_PREVIEW_MAX_EDGE = 2048;
 
 /**
  * Detects true container format from file magic bytes so iOS Photos / Safari `<input type="file">`

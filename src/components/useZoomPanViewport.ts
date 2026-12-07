@@ -87,7 +87,8 @@ export function clampPanOffset(
 export function computeZoomTransformStyle(
   zoom: StageZoomLevel,
   pan: PanOffset,
-  isInteracting: boolean
+  isInteracting: boolean,
+  fittedSize?: ViewportBox | null
 ): React.CSSProperties {
   if (zoom === "fit") {
     return {
@@ -97,6 +98,21 @@ export function computeZoomTransformStyle(
     };
   }
   const scale = stageZoomToCssScale(zoom);
+  if (fittedSize && fittedSize.width > 20 && fittedSize.height > 20) {
+    // True CSS layout sizing (NO CSS `scale()`): prevents iOS Safari & Android Chrome from
+    // stretching a low-res 390px compositor bitmap when zooming into a 4096px/8192px WebGL canvas!
+    return {
+      width: `${Math.round(fittedSize.width * scale)}px`,
+      height: `${Math.round(fittedSize.height * scale)}px`,
+      maxWidth: "none",
+      maxHeight: "none",
+      flexShrink: 0,
+      transform: `translate3d(${pan.x}px, ${pan.y}px, 0px)`,
+      transformOrigin: "center center",
+      cursor: isInteracting ? "grabbing" : "grab",
+      transition: isInteracting ? "none" : "transform 110ms ease-out",
+    };
+  }
   return {
     transform: `translate3d(${pan.x}px, ${pan.y}px, 0px) scale(${scale})`,
     transformOrigin: "center center",

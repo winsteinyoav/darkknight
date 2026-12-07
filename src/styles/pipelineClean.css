@@ -86,13 +86,19 @@
 .deck-undo-cta { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; color: #8ab4ff; flex-shrink: 0; }
 .inbox-stage-column.is-clean-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; padding: 0; }
 .is-clean-stage .inbox-hud-pills { top: auto; bottom: 10px; left: 10px; }
-.inbox-zoom-pill {
+.inbox-zoom-controls {
   position: absolute; bottom: 10px; right: 10px; z-index: 16;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.inbox-zoom-pill {
   padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(10, 11, 14, 0.78); backdrop-filter: blur(8px);
   color: #e8ecf5; font-size: 11.5px; font-weight: 600; cursor: pointer;
 }
 .inbox-zoom-pill:hover { background: rgba(24, 28, 36, 0.92); border-color: rgba(91, 140, 255, 0.5); }
+.inbox-zoom-pill.is-hd-cta {
+  background: rgba(59, 130, 246, 0.88); border-color: rgba(147, 197, 253, 0.55); color: #ffffff;
+}
 .is-clean-stage .inbox-pane-badge { top: 44px; }
 .inbox-two-up-pane.is-selectable-pane { cursor: pointer; }
 .inbox-two-up-pane.is-selectable-pane:hover { outline: 2px solid rgba(91, 140, 255, 0.55); outline-offset: -2px; }

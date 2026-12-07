@@ -7,6 +7,7 @@ import {
   SnapshotRecord,
 } from "../../types/darkknight";
 import type { RotationPerceptualFingerprint } from "../../engine/perceptualHash";
+import { isJsdomEnv } from "../../engine/previewImageCache";
 import {
   StoredCollectionRecord,
   safeReadJson,
@@ -142,9 +143,32 @@ export function createBrowserBackendState(
 
   let initialized = false;
   let initPromise: Promise<void> | null = null;
+  let persistTimer: number | null = null;
+  let persistDirty = false;
   const importedMediaLru = createImportedMediaLru(MAX_IMPORTED_MEDIA_RAM_ENTRIES);
   const inFlightMediaWrites = new Set<string>();
   setActiveImportedMediaRamCounter(() => importedMediaLru.size());
+
+  const flushCatalogPersistNow = (): void => {
+    if (persistTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    if (!persistDirty) return;
+    persistDirty = false;
+    safeWriteJson(storage, STORAGE_CATALOG_KEY, state.catalog, writeOpts);
+  };
+
+  if (typeof window !== "undefined" && !isJsdomEnv()) {
+    const onLifecycleFlush = () => flushCatalogPersistNow();
+    window.addEventListener("pagehide", onLifecycleFlush);
+    window.addEventListener("beforeunload", onLifecycleFlush);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) flushCatalogPersistNow();
+      });
+    }
+  }
 
   const persistSingleMediaEntryToStorage = (
     photoId: string,
@@ -260,6 +284,17 @@ export function createBrowserBackendState(
     },
 
     persist() {
+      // In real browsers with 300+ photos (~1 MB catalog JSON), coalesce rapid swipe/Auto-Polish
+      // writes into one deferred localStorage write so main-thread panning/swiping stays 60fps.
+      if (typeof window !== "undefined" && !isJsdomEnv()) {
+        persistDirty = true;
+        if (persistTimer !== null) window.clearTimeout(persistTimer);
+        persistTimer = window.setTimeout(() => {
+          persistTimer = null;
+          flushCatalogPersistNow();
+        }, 350);
+        return;
+      }
       safeWriteJson(storage, STORAGE_CATALOG_KEY, state.catalog, writeOpts);
     },
     persistPresets() {

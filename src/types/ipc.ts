@@ -51,6 +51,7 @@ export interface ImageDataResponse {
   height: number;
   mimeType: string;
   dataUrl: string;
+  fullResStatus?: "ready" | "needs_google_auth" | "unavailable";
 }
 
 export type OutputSharpenTarget = "screen" | "matte" | "glossy";
