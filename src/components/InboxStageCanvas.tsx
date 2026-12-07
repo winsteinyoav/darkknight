@@ -110,7 +110,7 @@ const LivePhotoCanvas: React.FC<LivePhotoCanvasProps> = ({
           loadedKeyRef.current = key;
         }
         renderer.render(photo.edits, showBefore, -1, {
-          showHighlightClipping,
+          highlightBlinkOverlay: showHighlightClipping,
         });
       } catch {
         // Ignore transient decode errors

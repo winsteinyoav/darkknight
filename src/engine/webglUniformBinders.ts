@@ -327,6 +327,7 @@ export interface Pass2BindArgs {
   targetH: number;
   showShadowClipping: boolean;
   showHighlightClipping: boolean;
+  highlightBlinkOverlay?: boolean;
   clippingThresholdMode?: ClippingThresholdMode;
   showMaskOverlay?: boolean;
   activeMaskId?: string | null;
@@ -342,6 +343,7 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     gl, program, vao, pass1Tex, sourceTexture = null, u2, scratch, edits, showBefore,
     activeSplit, splitOrientation = "vertical", applyCrop, outW, outH,
     rotWidth = outW, rotHeight = outH, targetW, targetH, showShadowClipping, showHighlightClipping,
+    highlightBlinkOverlay = false,
     clippingThresholdMode = "off", showMaskOverlay = false, activeMaskId = null,
     softProofMode = false, lut3dTexture = null, lut3dSize = 0, lut3dIntensity = 0,
     maskAtlasTexture = null,
@@ -359,7 +361,7 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   if (u2.u_splitOrientation) {
     gl.uniform1i(u2.u_splitOrientation, splitOrientation === "horizontal" ? 1 : 0);
   }
-  if (activeSplit >= 0 && sourceTexture && u2.u_sourceTex) {
+  if ((activeSplit >= 0 || highlightBlinkOverlay) && sourceTexture && u2.u_sourceTex) {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
     gl.uniform1i(u2.u_sourceTex, 1);
@@ -501,7 +503,10 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   gl.uniform1i(u2.u_showMaskOverlay, showMaskOverlay && activeIdx >= 0 ? 1 : 0);
   gl.uniform1i(u2.u_activeMaskIndex, activeIdx);
   gl.uniform1i(u2.u_showShadowClipping, showShadowClipping ? 1 : 0);
-  gl.uniform1i(u2.u_showHighlightClipping, showHighlightClipping ? 1 : 0);
+  gl.uniform1i(
+    u2.u_showHighlightClipping,
+    highlightBlinkOverlay ? 2 : showHighlightClipping ? 1 : 0
+  );
   const thresholdCode =
     clippingThresholdMode === "highlights"
       ? 1

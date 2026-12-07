@@ -395,7 +395,7 @@ export class DevelopRenderer {
     this.lastRenderState = { edits, showBefore, splitPosition, options: normOpts };
 
     const {
-      applyCrop, showShadowClipping, showHighlightClipping, clippingThresholdMode,
+      applyCrop, showShadowClipping, showHighlightClipping, highlightBlinkOverlay, clippingThresholdMode,
       showMaskOverlay, activeMaskId, softProofMode, splitOrientation,
     } = normOpts;
     const activeSplit = !showBefore && splitPosition >= 0 && splitPosition <= 1 ? splitPosition : -1;
@@ -460,6 +460,7 @@ export class DevelopRenderer {
         gl, program: activePass2.program, vao, pass1Tex, sourceTexture, u2: activePass2.uniforms,
         scratch: this.uniformScratch, edits, showBefore, activeSplit, splitOrientation, applyCrop,
         outW, outH, rotWidth, rotHeight, targetW: outW, targetH: outH, showShadowClipping, showHighlightClipping,
+        highlightBlinkOverlay,
         clippingThresholdMode, showMaskOverlay, activeMaskId, softProofMode: enableSoftProof,
         lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture,
       });
@@ -472,7 +473,7 @@ export class DevelopRenderer {
     const cpuResult = renderCpu2dFrame({
       sourceImageData: this.sourceImageData, imageWidth: this.imageWidth, imageHeight: this.imageHeight,
       outW, outH, backingW, backingH, edits, showBefore, activeSplit, splitOrientation, applyCrop,
-      showShadowClipping, showHighlightClipping, clippingThresholdMode, showMaskOverlay, activeMaskId,
+      showShadowClipping, showHighlightClipping, highlightBlinkOverlay, clippingThresholdMode, showMaskOverlay, activeMaskId,
       enableSoftProof, active2d: this.ctx2d ?? this.fallbackCtx2d,
       targetCanvas: this.ctx2d ? this.canvas : this.fallbackCanvas,
       unclipped2dBuffer: this.unclipped2dBuffer, destImageData: this.destImageData,

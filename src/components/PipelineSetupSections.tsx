@@ -347,11 +347,13 @@ export interface AutoPolishStageProps {
   burstSensitivity: BurstSensitivity;
   autoEnhanceOnIngest: boolean;
   preferCr3: boolean;
+  blinkBlownHighlights: boolean;
   pendingCount: number;
   onChangeDefaultLook: (look: InboxAutoLook) => void;
   onChangeBurstSensitivity: (sens: BurstSensitivity) => void;
   onToggleAutoEnhance: (enabled: boolean) => void;
   onTogglePreferCr3: (enabled: boolean) => void;
+  onToggleBlinkBlownHighlights: (enabled: boolean) => void;
   onOpenReview: () => void;
 }
 
@@ -360,11 +362,13 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
   burstSensitivity,
   autoEnhanceOnIngest,
   preferCr3,
+  blinkBlownHighlights,
   pendingCount,
   onChangeDefaultLook,
   onChangeBurstSensitivity,
   onToggleAutoEnhance,
   onTogglePreferCr3,
+  onToggleBlinkBlownHighlights,
   onOpenReview,
 }) => (
   <div className="pipeline-stage-panel" data-testid="pipeline-panel-polish">
@@ -443,6 +447,19 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
           className="dk-pill-switch"
           checked={preferCr3}
           onChange={(e) => onTogglePreferCr3(e.target.checked)}
+        />
+      </label>
+      <label className="pipeline-switch-row">
+        <span className="pipeline-setting-meta">
+          <strong>Blink blown highlights</strong>
+          <span>Flash clipped white highlights in Review like a camera screen (J).</span>
+        </span>
+        <input
+          type="checkbox"
+          className="dk-pill-switch"
+          data-testid="pipeline-switch-blinkies"
+          checked={blinkBlownHighlights}
+          onChange={(e) => onToggleBlinkBlownHighlights(e.target.checked)}
         />
       </label>
     </div>

@@ -24,6 +24,7 @@ export interface CpuRenderOptions {
   applyCrop?: boolean;
   showShadowClipping?: boolean;
   showHighlightClipping?: boolean;
+  highlightBlinkOverlay?: boolean;
   clippingThresholdMode?: ClippingThresholdMode;
   showMaskOverlay?: boolean;
   activeMaskId?: string | null;
@@ -51,6 +52,7 @@ export interface Cpu2dFrameParams {
   applyCrop: boolean;
   showShadowClipping: boolean;
   showHighlightClipping: boolean;
+  highlightBlinkOverlay: boolean;
   clippingThresholdMode: ClippingThresholdMode;
   showMaskOverlay: boolean;
   activeMaskId: string | null;
@@ -74,6 +76,7 @@ export function normalizeDevelopRenderOptions(
     applyCrop: options?.applyCrop ?? true,
     showShadowClipping: options?.showShadowClipping ?? false,
     showHighlightClipping: options?.showHighlightClipping ?? false,
+    highlightBlinkOverlay: options?.highlightBlinkOverlay ?? false,
     clippingThresholdMode: options?.clippingThresholdMode ?? "off",
     showMaskOverlay: options?.showMaskOverlay ?? false,
     activeMaskId: options?.activeMaskId ?? null,
@@ -233,7 +236,7 @@ export function renderCpu2dFrame(params: Cpu2dFrameParams): Cpu2dFrameResult {
   const {
     sourceImageData, imageWidth, imageHeight, outW, outH, backingW, backingH,
     edits, showBefore, activeSplit, splitOrientation, applyCrop,
-    showShadowClipping, showHighlightClipping, clippingThresholdMode,
+    showShadowClipping, showHighlightClipping, highlightBlinkOverlay, clippingThresholdMode,
     showMaskOverlay, activeMaskId, enableSoftProof, active2d, targetCanvas,
     resizeSurface,
   } = params;
@@ -279,6 +282,28 @@ export function renderCpu2dFrame(params: Cpu2dFrameParams): Cpu2dFrameResult {
       destImageData.data, unclipped2dBuffer, outW, outH, activeSplit,
       showShadowClipping, showHighlightClipping, splitOrientation
     );
+  }
+
+  if (highlightBlinkOverlay && !showBefore && clippingThresholdMode === "off") {
+    const out = destImageData.data;
+    const src = sourceImageData.data;
+    const sameDims = imageWidth === outW && imageHeight === outH;
+    const pixelCount = outW * outH;
+    for (let i = 0; i < pixelCount; i++) {
+      const o = i * 4;
+      const postMax = Math.max(out[o], out[o + 1], out[o + 2]);
+      let blown = postMax >= 253;
+      if (!blown && sameDims) {
+        const sMin = Math.min(src[o], src[o + 1], src[o + 2]);
+        const sLuma = 0.2126 * src[o] + 0.7152 * src[o + 1] + 0.0722 * src[o + 2];
+        blown = sMin >= 248 || sLuma >= 248;
+      }
+      if (blown) {
+        out[o] = 13;
+        out[o + 1] = 13;
+        out[o + 2] = 18;
+      }
+    }
   }
 
   if (backingW !== outW || backingH !== outH) {

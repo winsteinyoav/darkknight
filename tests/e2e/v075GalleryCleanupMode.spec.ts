@@ -144,7 +144,7 @@ test.describe("Always-Delete Left-Swipe Source Deletion", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("Blown highlight blinkies are ON by default, pulse red<->white on blown pixels, and toggle via HUD pill or J key", async ({
+  test("Blown highlight blinkies flash dark<->bright on blown pixels even after Auto-Polish, have no glowing HUD pill, and toggle in Pipeline or via J", async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -152,10 +152,15 @@ test.describe("Always-Delete Left-Swipe Source Deletion", () => {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
+    await page.getByTestId("pipeline-stage-polish").click();
+    await expect(page.getByTestId("pipeline-switch-blinkies")).toBeChecked();
     await page.getByTestId("pipeline-stage-destination").click();
     await page.getByTestId("pipeline-dest-mobile_share").click();
     await page.getByTestId("btn-gate-start-pipeline").click();
     await expect(page.getByTestId("inbox-view")).toBeVisible();
+
+    // No glowing HL pill in the Review HUD
+    await expect(page.getByTestId("btn-inbox-blinkies")).toHaveCount(0);
 
     // Generate a 200x120 PNG whose left half is pure blown white (255,255,255) and right half is mid-gray (128,128,128)
     const pngBase64 = await page.evaluate(() => {
@@ -173,25 +178,69 @@ test.describe("Always-Delete Left-Swipe Source Deletion", () => {
       { name: "BLOWN_TEST.png", mimeType: "image/png", buffer: Buffer.from(pngBase64, "base64") },
     ]);
 
+    const viewport = page.getByTestId("inbox-stage-viewport");
     const canvas = page.getByTestId("inbox-canvas");
-    const toggleBtn = page.getByTestId("btn-inbox-blinkies");
     await expect(canvas).toBeVisible();
-    await expect(toggleBtn).toBeVisible();
-    await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(viewport).toHaveAttribute("data-highlight-blinkies", "on");
 
-    // Verify blink phase alternates between "on" and "off" automatically (~650ms cadence)
-    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "on", { timeout: 2500 });
-    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "off", { timeout: 2500 });
-    await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "on", { timeout: 2500 });
+    // Wait briefly so Auto-Polish on ingest finishes pulling highlights down, proving blinkies STILL fire!
+    await page.waitForTimeout(450);
 
-    // Tapping the HL toggle pill turns blinkies OFF cleanly
-    await toggleBtn.click();
-    await expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    const sampleCanvasHalves = async (targetPhase: "on" | "off") => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await expect(canvas).toHaveAttribute("data-highlight-blink-phase", targetPhase, {
+          timeout: 2500,
+        });
+        const buf = await canvas.screenshot();
+        const phaseAfter = await canvas.getAttribute("data-highlight-blink-phase");
+        if (phaseAfter !== targetPhase) continue;
+        return await page.evaluate(async (b64) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${b64}`;
+          await img.decode();
+          const c = document.createElement("canvas");
+          c.width = img.width;
+          c.height = img.height;
+          const ctx = c.getContext("2d")!;
+          ctx.drawImage(img, 0, 0);
+          const left = ctx.getImageData(Math.floor(img.width * 0.25), Math.floor(img.height * 0.5), 1, 1).data;
+          const right = ctx.getImageData(Math.floor(img.width * 0.75), Math.floor(img.height * 0.5), 1, 1).data;
+          return {
+            left: [left[0], left[1], left[2]],
+            right: [right[0], right[1], right[2]],
+          };
+        }, buf.toString("base64"));
+      }
+      throw new Error(`Could not stably capture canvas in blink phase=${targetPhase}`);
+    };
+
+    const onPixels = await sampleCanvasHalves("on");
+    const offPixels = await sampleCanvasHalves("off");
+
+    // Blown left half MUST visibly flash dark charcoal (<35) during "on" and bright (>160) during "off"
+    expect(Math.max(...onPixels.left)).toBeLessThan(35);
+    expect(Math.min(...offPixels.left)).toBeGreaterThan(160);
+    // Mid-gray right half MUST NOT blink dark
+    expect(Math.min(...onPixels.right)).toBeGreaterThan(60);
+    expect(Math.min(...offPixels.right)).toBeGreaterThan(60);
+
+    // Toggle OFF in Pipeline -> Auto-Polish & Review
+    await page.getByTestId("nav-pipeline").click();
+    await page.getByTestId("pipeline-stage-polish").click();
+    const blinkSwitch = page.getByTestId("pipeline-switch-blinkies");
+    await expect(blinkSwitch).toBeChecked();
+    await blinkSwitch.uncheck();
+    await expect(blinkSwitch).not.toBeChecked();
+
+    await page.getByTestId("nav-inbox").click();
+    await expect(viewport).toHaveAttribute("data-highlight-blinkies", "off");
     await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "off");
+    const disabledPixels = await sampleCanvasHalves("off");
+    expect(Math.min(...disabledPixels.left)).toBeGreaterThan(160);
 
-    // Pressing J toggles blinkies back ON
+    // Pressing J toggles blinkies back ON and syncs the Pipeline setting
     await page.keyboard.press("j");
-    await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(viewport).toHaveAttribute("data-highlight-blinkies", "on");
     await expect(canvas).toHaveAttribute("data-highlight-blink-phase", "on", { timeout: 2500 });
 
     expect(pageErrors).toEqual([]);

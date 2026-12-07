@@ -34,6 +34,7 @@ const HANDLED_STORAGE_KEY = "dk_triage_auto_enhanced_v1";
 const APPLIED_LOOK_MAP_KEY = "dk_triage_auto_look_map_v1";
 const PREFERRED_LOOK_KEY = "dk_preferred_auto_look_v1";
 const BURST_SENSITIVITY_KEY = "dk_burst_sensitivity_v1";
+const HIGHLIGHT_BLINKIES_KEY = "dk_review_highlight_blinkies_v1";
 const MAX_TRACKED_IDS = 4000;
 
 export type BurstSensitivity = "strict" | "balanced" | "loose";
@@ -90,6 +91,53 @@ function subscribeBurstSens(fn: () => void): () => void {
 
 export function useBurstSensitivity(): BurstSensitivity {
   return useSyncExternalStore(subscribeBurstSens, getBurstSensitivity, getBurstSensitivity);
+}
+
+const highlightBlinkiesListeners = new Set<() => void>();
+let highlightBlinkiesCache: boolean | null = null;
+
+export function getHighlightBlinkiesEnabled(): boolean {
+  if (highlightBlinkiesCache !== null) return highlightBlinkiesCache;
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(HIGHLIGHT_BLINKIES_KEY) : null;
+    if (raw === "0" || raw === "false") {
+      highlightBlinkiesCache = false;
+      return false;
+    }
+    if (raw === "1" || raw === "true") {
+      highlightBlinkiesCache = true;
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function setHighlightBlinkiesEnabled(enabled: boolean): void {
+  highlightBlinkiesCache = enabled;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(HIGHLIGHT_BLINKIES_KEY, enabled ? "1" : "0");
+    }
+  } catch {
+    // ignore
+  }
+  for (const fn of highlightBlinkiesListeners) fn();
+}
+
+function subscribeHighlightBlinkies(fn: () => void): () => void {
+  highlightBlinkiesListeners.add(fn);
+  return () => highlightBlinkiesListeners.delete(fn);
+}
+
+export function useHighlightBlinkies(): boolean {
+  return useSyncExternalStore(
+    subscribeHighlightBlinkies,
+    getHighlightBlinkiesEnabled,
+    getHighlightBlinkiesEnabled
+  );
 }
 
 interface AppliedLookEntry {

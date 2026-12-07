@@ -43,8 +43,10 @@ import {
   INBOX_AUTO_LOOKS,
   reapplyAutoLookToPendingPhotos,
   setBurstSensitivity,
+  setHighlightBlinkiesEnabled,
   setPreferredAutoLook,
   useBurstSensitivity,
+  useHighlightBlinkies,
   usePreferredAutoLook,
 } from "../services/triageAutoEnhance";
 import { readInboxResumePhotoId } from "./useInboxBackgroundCache";
@@ -103,6 +105,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const [cfProxyError, setCfProxyError] = useState<string | null>(null);
   const defaultLook = usePreferredAutoLook();
   const burstSensitivity = useBurstSensitivity();
+  const blinkBlownHighlights = useHighlightBlinkies();
   const allPhotosRef = useRef(allPhotos);
   allPhotosRef.current = allPhotos;
   const globalSync = useSyncStatus();
@@ -545,6 +548,7 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                       burstSensitivity={burstSensitivity}
                       autoEnhanceOnIngest={autoEnhanceOnIngest}
                       preferCr3={preferCr3}
+                      blinkBlownHighlights={blinkBlownHighlights}
                       pendingCount={isGate ? 0 : queueCounts.pending}
                       onChangeDefaultLook={(look) => {
                         setPreferredAutoLook(look);
@@ -578,6 +582,10 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                       }}
                       onToggleAutoEnhance={handleToggleAutoEnhance}
                       onTogglePreferCr3={handleTogglePreferCr3}
+                      onToggleBlinkBlownHighlights={(enabled) => {
+                        setHighlightBlinkiesEnabled(enabled);
+                        flashSaved();
+                      }}
                       onOpenReview={() => setActiveModule("inbox")}
                     />
                   )}

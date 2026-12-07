@@ -297,6 +297,16 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL}
     rgb = step(254.0 / 255.0, rgb);
   } else if (u_clippingThresholdMode == 2) {
     rgb = step(1.5 / 255.0, rgb);
+  } else if (u_showHighlightClipping == 2) {
+    // Camera-style Review blinkies: detect blown highlights in BOTH the original captured photo
+    // (even if Auto-Polish pulled highlights down) AND post-edit pixels, flashing high-contrast black.
+    vec3 srcClipRgb = texture(u_sourceTex, mapSplitBeforeUv(v_outUv)).rgb;
+    float srcMin = min(srcClipRgb.r, min(srcClipRgb.g, srcClipRgb.b));
+    float srcLuma = dot(srcClipRgb, vec3(0.2126, 0.7152, 0.0722));
+    float postMax = max(rgb.r, max(rgb.g, rgb.b));
+    if (srcMin >= (248.0 / 255.0) || srcLuma >= (248.0 / 255.0) || postMax >= (253.0 / 255.0)) {
+      rgb = vec3(0.05, 0.05, 0.07);
+    }
   } else if (u_showHighlightClipping == 1 && max(rgb.r, max(rgb.g, rgb.b)) >= (254.0 / 255.0)) {
     rgb = vec3(1.0, 36.0 / 255.0, 36.0 / 255.0);
   } else if (u_showShadowClipping == 1 && min(rgb.r, min(rgb.g, rgb.b)) <= (1.0 / 255.0)) {

@@ -51,32 +51,6 @@
 .deck-auto-dot { display: inline-flex; color: #7da8ff; }
 .deck-remaining-counter { color: rgba(226, 232, 240, 0.78); font-weight: 500; }
 .deck-burst-counter { color: #93c5fd; font-weight: 700; }
-.deck-hud-right-group {
-  display: inline-flex; align-items: center; gap: 6px; min-width: 0; justify-content: flex-end;
-}
-.deck-blinkies-pill {
-  pointer-events: auto; display: inline-flex; align-items: center; gap: 4px;
-  padding: 4px 9px; border-radius: 999px;
-  background: rgba(10, 12, 16, 0.72); backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: rgba(203, 213, 225, 0.78); font-size: 11px; font-weight: 700;
-  cursor: pointer; flex-shrink: 0;
-}
-.deck-blinkies-pill:hover {
-  border-color: rgba(255, 255, 255, 0.28); color: #f8fafc;
-}
-.deck-blinkies-pill.is-active {
-  background: rgba(185, 28, 28, 0.28); border-color: rgba(248, 113, 113, 0.55); color: #fecaca;
-}
-.deck-blinkies-dot {
-  width: 6px; height: 6px; border-radius: 999px; background: #ef4444;
-  animation: dk-blinkies-pulse 1.3s steps(2, start) infinite;
-}
-@keyframes dk-blinkies-pulse {
-  0% { opacity: 1; }
-  50% { opacity: 0.15; }
-  100% { opacity: 1; }
-}
 
 /* Live Global Pipeline Sync Progress Banner */
 .pipeline-sync-banner {

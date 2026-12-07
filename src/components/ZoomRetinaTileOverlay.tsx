@@ -297,7 +297,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
         renderer.setImage(stage, Math.max(tilePxW, tilePxH), null);
         renderer.render(tileEdits, showBefore, -1, {
           applyCrop: false,
-          showHighlightClipping: showHighlightClipRef.current,
+          highlightBlinkOverlay: showHighlightClipRef.current,
         });
 
         // Reveal immediately on the same frame the GPU draw completes!
@@ -350,7 +350,7 @@ export const ZoomRetinaTileOverlay: React.FC<ZoomRetinaTileOverlayProps> = ({
     if (!visible || !rendererRef.current) return;
     rendererRef.current.render(tileEdits, showBefore, -1, {
       applyCrop: false,
-      showHighlightClipping,
+      highlightBlinkOverlay: showHighlightClipping,
     });
   }, [showBefore, showHighlightClipping, tileEdits, visible]);
 
