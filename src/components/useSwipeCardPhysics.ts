@@ -19,12 +19,41 @@ export function shouldCommitSwipeRelease(dx: number, dy: number, dt: number): bo
   return pastDist || fastFlick;
 }
 
+export interface PendingSwipeExitInfo {
+  photoId: string;
+  dir: "left" | "right";
+  nextPhotoId: string | null;
+}
+
+export interface SwipeCommitOptions {
+  /** When true, commit the flag mutation without overriding the caller's explicit pin navigation. */
+  suppressPin?: boolean;
+  /** Internal hint indicating the flush was triggered by a new pointerdown on the incoming card. */
+  fromPointerDown?: boolean;
+}
+
+export interface SwipePhysicsController {
+  /** Returns info about any in-flight swipe exit commit, or null if idle. */
+  getPendingExit: () => PendingSwipeExitInfo | null;
+  /** Returns true if an exit animation commit is currently pending for `photoId`. */
+  hasPendingExitFor: (photoId: string) => boolean;
+  /**
+   * Synchronously cancels the exit timer and immediately commits the pending swipe
+   * for its locked `photoId`. Returns the flushed pending exit info, or null if none.
+   */
+  flushPendingExitCommit: (options?: SwipeCommitOptions) => PendingSwipeExitInfo | null;
+}
+
 interface SwipeExitState {
   photoId: string;
   dir: "left" | "right";
   targetX: number;
   targetY: number;
   tiltDeg: number;
+}
+
+interface PendingExitRecord extends PendingSwipeExitInfo {
+  commit: (options?: SwipeCommitOptions) => void;
 }
 
 export interface UseSwipeCardPhysicsOptions {
@@ -35,9 +64,11 @@ export interface UseSwipeCardPhysicsOptions {
   cache: MediaCache;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   getViewportBox?: () => { width: number; height: number } | null;
-  onSwipeKeep: () => void;
-  onSwipeDiscard: () => void;
-  onResetPhotoView: () => void;
+  hasActiveTouchPointer?: () => boolean;
+  swipeControllerRef?: React.MutableRefObject<SwipePhysicsController | null>;
+  onSwipeKeep: (targetPhotoId: string, options?: SwipeCommitOptions) => void;
+  onSwipeDiscard: (targetPhotoId: string, options?: SwipeCommitOptions) => void;
+  onResetPhotoView: (options?: { preserveActiveGesture?: boolean }) => void;
 }
 
 export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
@@ -49,6 +80,8 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
     cache,
     viewportRef,
     getViewportBox,
+    hasActiveTouchPointer,
+    swipeControllerRef,
     onSwipeKeep,
     onSwipeDiscard,
     onResetPhotoView,
@@ -67,7 +100,7 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
   const enterTimerRef = useRef<number | null>(null);
   const exitCommitTimerRef = useRef<number | null>(null);
   const exitSafetyTimerRef = useRef<number | null>(null);
-  const pendingExitActionRef = useRef<(() => void) | null>(null);
+  const pendingExitRef = useRef<PendingExitRecord | null>(null);
 
   const swipeDragRef = useRef(swipeDrag);
   swipeDragRef.current = swipeDrag;
@@ -79,10 +112,29 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
   onSwipeDiscardRef.current = onSwipeDiscard;
   const activePhotoIdRef = useRef(activePhotoId);
   activePhotoIdRef.current = activePhotoId;
+  const nextKeepPhotoIdRef = useRef<string | null>(nextKeepPhoto?.id ?? null);
+  nextKeepPhotoIdRef.current = nextKeepPhoto?.id ?? null;
+  const nextDiscardPhotoIdRef = useRef<string | null>(nextDiscardPhoto?.id ?? null);
+  nextDiscardPhotoIdRef.current = nextDiscardPhoto?.id ?? null;
   const onResetPhotoViewRef = useRef(onResetPhotoView);
   onResetPhotoViewRef.current = onResetPhotoView;
   const getViewportBoxRef = useRef(getViewportBox);
   getViewportBoxRef.current = getViewportBox;
+  const hasActiveTouchPointerRef = useRef(hasActiveTouchPointer);
+  hasActiveTouchPointerRef.current = hasActiveTouchPointer;
+
+  // Keep pendingExit's nextPhotoId fresh once React renders the matching activePhotoId
+  if (pendingExitRef.current && pendingExitRef.current.photoId === activePhotoId) {
+    pendingExitRef.current.nextPhotoId =
+      pendingExitRef.current.dir === "right"
+        ? nextKeepPhoto?.id ?? null
+        : nextDiscardPhoto?.id ?? null;
+  }
+
+  // Rapid consecutive swipe tracking: preserves a 2nd gesture started mid-exit on pointerdown
+  const flushedOnPointerDownRef = useRef(false);
+  const lastFlushedPhotoIdRef = useRef<string | null>(null);
+  const flushedTargetPhotoIdRef = useRef<string | null>(null);
 
   const mouseSwipeRef = useRef<{
     pointerId: number;
@@ -104,13 +156,43 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
     }
   };
 
-  const flushPendingExitCommit = () => {
-    const fn = pendingExitActionRef.current;
-    if (!fn) return;
-    pendingExitActionRef.current = null;
+  const flushPendingExitCommit = (options?: SwipeCommitOptions): PendingSwipeExitInfo | null => {
+    const pending = pendingExitRef.current;
+    if (!pending) return null;
+    pendingExitRef.current = null;
     clearExitTimers();
-    fn();
+
+    const info: PendingSwipeExitInfo = {
+      photoId: pending.photoId,
+      dir: pending.dir,
+      nextPhotoId: pending.nextPhotoId,
+    };
+
+    if (options?.fromPointerDown) {
+      flushedOnPointerDownRef.current = true;
+      lastFlushedPhotoIdRef.current = pending.photoId;
+      flushedTargetPhotoIdRef.current = pending.nextPhotoId;
+    }
+
+    swipeExitRef.current = null;
+    setSwipeExit(null);
+    setSwipeDrag({ dx: 0, dy: 0, active: false });
+    setSpringBack(false);
+
+    pending.commit(options);
+    return info;
   };
+
+  if (swipeControllerRef) {
+    swipeControllerRef.current = {
+      getPendingExit: () => {
+        const p = pendingExitRef.current;
+        return p ? { photoId: p.photoId, dir: p.dir, nextPhotoId: p.nextPhotoId } : null;
+      },
+      hasPendingExitFor: (photoId: string) => pendingExitRef.current?.photoId === photoId,
+      flushPendingExitCommit,
+    };
+  }
 
   const handleSwipeDragUpdate = (next: { dx: number; dy: number; active: boolean }) => {
     const prev = swipeDragRef.current;
@@ -135,7 +217,11 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
     dir: "left" | "right",
     release?: { dx: number; dy: number; dt: number }
   ) => {
-    const currentId = activePhotoIdRef.current;
+    const currentId =
+      flushedTargetPhotoIdRef.current &&
+      activePhotoIdRef.current === lastFlushedPhotoIdRef.current
+        ? flushedTargetPhotoIdRef.current
+        : activePhotoIdRef.current;
     if (swipeExitRef.current?.photoId === currentId) return;
 
     if (springBackTimerRef.current !== null) {
@@ -166,25 +252,42 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
         ? Math.max(16, Math.min(24, baseTilt + 10))
         : Math.min(-16, Math.max(-24, baseTilt - 10));
 
+    const nextExit: SwipeExitState = { photoId: currentId, dir, targetX, targetY, tiltDeg };
+    swipeExitRef.current = nextExit;
     setSwipeDrag({ dx: startDx, dy: startDy, active: false });
-    setSwipeExit({ photoId: currentId, dir, targetX, targetY, tiltDeg });
+    setSwipeExit(nextExit);
 
-    pendingExitActionRef.current = () => {
-      if (dir === "right") onSwipeKeepRef.current();
-      else onSwipeDiscardRef.current();
+    const isSameTickNext =
+      currentId !== activePhotoIdRef.current && currentId === flushedTargetPhotoIdRef.current;
+    const nextPhotoId = isSameTickNext
+      ? null
+      : dir === "right"
+        ? nextKeepPhotoIdRef.current
+        : nextDiscardPhotoIdRef.current;
+
+    pendingExitRef.current = {
+      photoId: currentId,
+      dir,
+      nextPhotoId,
+      commit: (commitOpts?: SwipeCommitOptions) => {
+        if (dir === "right") onSwipeKeepRef.current(currentId, commitOpts);
+        else onSwipeDiscardRef.current(currentId, commitOpts);
+      },
     };
     clearExitTimers();
 
     exitCommitTimerRef.current = window.setTimeout(() => {
       exitCommitTimerRef.current = null;
-      const fn = pendingExitActionRef.current;
-      pendingExitActionRef.current = null;
-      fn?.();
+      const pending = pendingExitRef.current;
+      if (!pending || pending.photoId !== currentId) return;
+      pendingExitRef.current = null;
+      pending.commit();
     }, SWIPE_EXIT_DURATION_MS);
 
     exitSafetyTimerRef.current = window.setTimeout(() => {
       exitSafetyTimerRef.current = null;
       if (swipeExitRef.current?.photoId === currentId) {
+        swipeExitRef.current = null;
         setSwipeExit(null);
         setSwipeDrag({ dx: 0, dy: 0, active: false });
       }
@@ -192,14 +295,56 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
   };
 
   useEffect(() => {
+    const flushedViaPointerDown = flushedOnPointerDownRef.current;
+    flushedOnPointerDownRef.current = false;
+
+    // Safety backstop: if activePhotoId changed externally while a pending exit commit is still
+    // scheduled for a DIFFERENT photoId, cancel the stale timer immediately!
+    if (pendingExitRef.current && pendingExitRef.current.photoId !== activePhotoId) {
+      pendingExitRef.current = null;
+      clearExitTimers();
+    }
+
+    if (
+      flushedTargetPhotoIdRef.current &&
+      (activePhotoId === flushedTargetPhotoIdRef.current ||
+        activePhotoId !== lastFlushedPhotoIdRef.current)
+    ) {
+      flushedTargetPhotoIdRef.current = null;
+      lastFlushedPhotoIdRef.current = null;
+    }
+
+    // If a rapid 2nd swipe ALREADY triggered exit for this incoming activePhotoId in the same tick,
+    // keep its exit animation and timer intact.
+    if (swipeExitRef.current && swipeExitRef.current.photoId === activePhotoId) {
+      onResetPhotoViewRef.current({ preserveActiveGesture: true });
+      return;
+    }
+
+    // If activePhotoId transitioned because a new pointerdown flushed the previous exiting card,
+    // preserve the active touch/mouse pointer & live drag so the 2nd swipe is never aborted!
+    const hasActivePointer = Boolean(
+      flushedViaPointerDown &&
+        (mouseSwipeRef.current !== null || hasActiveTouchPointerRef.current?.())
+    );
+    if (hasActivePointer) {
+      onResetPhotoViewRef.current({ preserveActiveGesture: true });
+      swipeExitRef.current = null;
+      setSwipeExit(null);
+      setSpringBack(false);
+      setEnteringPhotoId(null);
+      return;
+    }
+
     const cameFromSwipeExit = Boolean(
       swipeExitRef.current && swipeExitRef.current.photoId !== activePhotoId
     );
-    onResetPhotoViewRef.current();
+    onResetPhotoViewRef.current({ preserveActiveGesture: false });
     setSwipeDrag({ dx: 0, dy: 0, active: false });
     setSpringBack(false);
     mouseSwipeRef.current = null;
     if (cameFromSwipeExit) {
+      swipeExitRef.current = null;
       setSwipeExit(null);
       setEnteringPhotoId(activePhotoId);
       if (enterTimerRef.current !== null) window.clearTimeout(enterTimerRef.current);
@@ -214,9 +359,11 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
     return () => {
       if (springBackTimerRef.current !== null) window.clearTimeout(springBackTimerRef.current);
       if (enterTimerRef.current !== null) window.clearTimeout(enterTimerRef.current);
+      pendingExitRef.current = null;
       clearExitTimers();
+      if (swipeControllerRef) swipeControllerRef.current = null;
     };
-  }, []);
+  }, [swipeControllerRef]);
 
   const onMousePointerDown = (e: React.PointerEvent<HTMLElement>): boolean => {
     if (zoom !== "fit" || e.button !== 0) return false;

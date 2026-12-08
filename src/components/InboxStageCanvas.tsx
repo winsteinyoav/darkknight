@@ -30,7 +30,11 @@ import {
   useZoomPanViewport,
 } from "./useZoomPanViewport";
 import { useTouchPinchPan } from "./useTouchPinchPan";
-import { useSwipeCardPhysics } from "./useSwipeCardPhysics";
+import {
+  useSwipeCardPhysics,
+  type SwipeCommitOptions,
+  type SwipePhysicsController,
+} from "./useSwipeCardPhysics";
 import { SafeImage } from "./SafeImage";
 
 interface LivePhotoCanvasProps {
@@ -231,8 +235,9 @@ export interface InboxStageCanvasProps {
   ensurePreview: (photoId: string) => void;
   backend?: BackendService | null;
   onNavigate: (delta: -1 | 1) => void;
-  onSwipeKeep: () => void;
-  onSwipeDiscard: () => void;
+  onSwipeKeep: (targetPhotoId: string, options?: SwipeCommitOptions) => void;
+  onSwipeDiscard: (targetPhotoId: string, options?: SwipeCommitOptions) => void;
+  swipeControllerRef?: React.MutableRefObject<SwipePhysicsController | null>;
 }
 
 export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function InboxStageCanvas({
@@ -250,6 +255,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   onNavigate,
   onSwipeKeep,
   onSwipeDiscard,
+  swipeControllerRef,
 }) {
   const cache = useMediaCache();
   const { isMobile } = useViewportMode();
@@ -263,6 +269,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   const [, setViewportBoxTick] = useState(0);
   const lastTouchTsRef = useRef(-Infinity);
   const resetGesturesRef = useRef<() => void>(() => {});
+  const hasActiveTouchPointerRef = useRef<() => boolean>(() => false);
 
   const activePreview = usePhotoPreview(activePhoto.id, cache);
 
@@ -388,12 +395,16 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
     cache,
     viewportRef,
     getViewportBox,
+    hasActiveTouchPointer: () => hasActiveTouchPointerRef.current(),
+    swipeControllerRef,
     onSwipeKeep,
     onSwipeDiscard,
-    onResetPhotoView: () => {
+    onResetPhotoView: ({ preserveActiveGesture } = {}) => {
       resetView();
       setHoldBefore(false);
-      resetGesturesRef.current();
+      if (!preserveActiveGesture) {
+        resetGesturesRef.current();
+      }
     },
   });
 
@@ -437,6 +448,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
     onHoldPreviewChange: setHoldBefore,
   });
   resetGesturesRef.current = touchGestures.resetGestures;
+  hasActiveTouchPointerRef.current = touchGestures.hasActivePointers;
 
   const effectiveShowBefore = showBeforeExternal || holdBefore;
   const isInteracting = isDragging || isTouchInteracting;
@@ -486,7 +498,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
       data-highlight-blinkies={highlightBlinkies ? "on" : "off"}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement)?.closest("button")) return;
-        swipe.flushPendingExitCommit();
+        swipe.flushPendingExitCommit({ fromPointerDown: true });
         if (e.pointerType === "touch") {
           lastTouchTsRef.current = performance.now();
           touchGestures.onTouchPointerDown(e);

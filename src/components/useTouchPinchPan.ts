@@ -524,10 +524,13 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     [clearHoldTimer, clearSwipeDrag, releaseHoldPreview, setInteracting, setPinchActive]
   );
 
+  const hasActivePointers = useCallback(() => pointersRef.current.size > 0, []);
+
   return {
     onTouchPointerDown,
     onTouchPointerMove,
     onTouchPointerUpOrCancel,
     resetGestures,
+    hasActivePointers,
   };
 }

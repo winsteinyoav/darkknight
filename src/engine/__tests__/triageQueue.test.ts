@@ -5,9 +5,12 @@ import {
   buildChronologicalTriageQueue,
   filterTriageItems,
   parsePhotoTimestampMs,
+  pickFirstActionablePhotoId,
+  pickNextBurstSiblingAfterDiscard,
   resolveStableActiveSelection,
   stepCyclicTriagePhoto,
 } from "../triageQueue";
+import type { Flag } from "../../types/darkknight";
 
 function makePhoto(overrides: Partial<PhotoRecord> & { id: string; fileName: string }): PhotoRecord {
   return {
@@ -201,5 +204,131 @@ describe("v0.66.0 Chronological Triage Queue Engine", () => {
     expect(stepCyclicTriagePhoto(items, "p1", 1, skipped)).toEqual({ photoId: "p3", itemId: "burst_1" });
     expect(stepCyclicTriagePhoto(items, "p3", -1, skipped)).toEqual({ photoId: "p1", itemId: "solo_p1" });
     expect(stepCyclicTriagePhoto(items, "p4", 1, skipped)).toEqual({ photoId: "p1", itemId: "solo_p1" });
+  });
+});
+
+describe("v0.78.8 Actionable Burst Selection & Forward-First Discard Helpers", () => {
+  it("pickFirstActionablePhotoId skips rejected and kept siblings in pending mode and falls back only when none are pending", () => {
+    const photos = [
+      makePhoto({ id: "b1", fileName: "B1.JPG", capturedAt: "2026-05-10T10:00:00Z", flag: "reject" }),
+      makePhoto({ id: "b2", fileName: "B2.JPG", capturedAt: "2026-05-10T10:00:01Z", flag: "pick" }),
+      makePhoto({ id: "b3", fileName: "B3.JPG", capturedAt: "2026-05-10T10:00:02Z", flag: "none" }),
+      makePhoto({ id: "b4", fileName: "B4.JPG", capturedAt: "2026-05-10T10:00:03Z", flag: "none" }),
+    ];
+    const { items } = buildChronologicalTriageQueue(photos, {
+      scannedCount: 4,
+      duplicateGroupCount: 0,
+      burstGroupCount: 1,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 2,
+      groups: [
+        { id: "burst_b", kind: "burst", photoIds: ["b1", "b2", "b3", "b4"], bestPhotoId: "b1", maxHammingDistance: 4, similarityPct: 95 },
+      ],
+    });
+    const flagsMap = new Map<string, Flag>(photos.map((p) => [p.id, p.flag]));
+    const flagsFn = (id: string): Flag => flagsMap.get(id) ?? "none";
+
+    // Pending mode skips both b1 (reject) and b2 (pick), landing on b3
+    expect(pickFirstActionablePhotoId(items[0], flagsMap, false)).toBe("b3");
+    expect(pickFirstActionablePhotoId(items[0], flagsFn, false)).toBe("b3");
+    // includeReviewed returns photoIds[0]
+    expect(pickFirstActionablePhotoId(items[0], flagsMap, true)).toBe("b1");
+
+    // When NO photo is pending, falls back to photoIds[0]
+    const allReviewed = new Map<string, Flag>([
+      ["b1", "reject"],
+      ["b2", "pick"],
+      ["b3", "reject"],
+      ["b4", "reject"],
+    ]);
+    expect(pickFirstActionablePhotoId(items[0], allReviewed, false)).toBe("b1");
+  });
+
+  it("pickNextBurstSiblingAfterDiscard searches strictly forward first, wraps only from the end, and never picks kept/rejected siblings in pending mode", () => {
+    const photos = [
+      makePhoto({ id: "a1", fileName: "A1.JPG", capturedAt: "2026-05-10T10:00:00Z" }),
+      makePhoto({ id: "a2", fileName: "A2.JPG", capturedAt: "2026-05-10T10:00:01Z" }),
+      makePhoto({ id: "a3", fileName: "A3.JPG", capturedAt: "2026-05-10T10:00:02Z" }),
+      makePhoto({ id: "a4", fileName: "A4.JPG", capturedAt: "2026-05-10T10:00:03Z" }),
+    ];
+    const { items } = buildChronologicalTriageQueue(photos, {
+      scannedCount: 4,
+      duplicateGroupCount: 0,
+      burstGroupCount: 1,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 2,
+      groups: [
+        { id: "burst_a", kind: "burst", photoIds: ["a1", "a2", "a3", "a4"], bestPhotoId: "a1", maxHammingDistance: 4, similarityPct: 95 },
+      ],
+    });
+    const burst = items[0];
+    const allPending = new Map<string, Flag>([
+      ["a1", "none"],
+      ["a2", "none"],
+      ["a3", "none"],
+      ["a4", "none"],
+    ]);
+
+    // Bug #1: discarding a3 (index 2) MUST pick a4 (index 3), NEVER a1!
+    expect(pickNextBurstSiblingAfterDiscard(burst, 2, allPending, false)).toBe("a4");
+    // Discarding a2 (index 1) picks a3 (index 2)
+    expect(pickNextBurstSiblingAfterDiscard(burst, 1, allPending, false)).toBe("a3");
+    // Discarding a4 (index 3, end of burst) wraps to a1 (index 0)
+    expect(pickNextBurstSiblingAfterDiscard(burst, 3, allPending, false)).toBe("a1");
+
+    // Bug #5: [a1=pick, a2=none, a3=reject, a4=reject] — discarding last pending a2 returns null (NEVER flashes to kept a1!)
+    const keptAndLastPending = new Map<string, Flag>([
+      ["a1", "pick"],
+      ["a2", "none"],
+      ["a3", "reject"],
+      ["a4", "reject"],
+    ]);
+    expect(pickNextBurstSiblingAfterDiscard(burst, 1, keptAndLastPending, false)).toBeNull();
+    // In includeReviewed mode, kept a1 IS still reachable (only reject is skipped)
+    expect(pickNextBurstSiblingAfterDiscard(burst, 1, keptAndLastPending, true)).toBe("a1");
+
+    // Solo item always returns null
+    const soloQueue = buildChronologicalTriageQueue([photos[0]], null);
+    expect(pickNextBurstSiblingAfterDiscard(soloQueue.items[0], 0, allPending, false)).toBeNull();
+  });
+
+  it("resolveStableActiveSelection falls back to the first actionable sibling (skipping rejected/kept photoIds[0])", () => {
+    const b1 = makePhoto({ id: "b1", fileName: "B1.JPG", capturedAt: "2026-05-10T10:01:00Z", flag: "reject" });
+    const b2 = makePhoto({ id: "b2", fileName: "B2.JPG", capturedAt: "2026-05-10T10:01:01Z", flag: "none" });
+    const b3 = makePhoto({ id: "b3", fileName: "B3.JPG", capturedAt: "2026-05-10T10:01:02Z", flag: "none" });
+
+    const { items } = buildChronologicalTriageQueue([b1, b2, b3], {
+      scannedCount: 3,
+      duplicateGroupCount: 0,
+      burstGroupCount: 1,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 2,
+      groups: [
+        { id: "burst_b", kind: "burst", photoIds: ["b1", "b2", "b3"], bestPhotoId: "b1", maxHammingDistance: 4, similarityPct: 94 },
+      ],
+    });
+    const flags = new Map<string, Flag>([
+      ["b1", "reject"],
+      ["b2", "none"],
+      ["b3", "none"],
+    ]);
+
+    // Bug #4: pinnedPhotoId not in visibleItems -> fallback picks b2 (photoIdx: 1), NOT rejected b1 (photoIdx: 0)!
+    expect(
+      resolveStableActiveSelection(items, "deleted-solo", 0, { photoFlags: flags, includeReviewed: false })
+    ).toEqual({ itemIdx: 0, photoIdx: 1, photoId: "b2" });
+
+    // When includeReviewed is true, fallback uses photoIds[0]
+    expect(
+      resolveStableActiveSelection(items, "deleted-solo", 0, { photoFlags: flags, includeReviewed: true })
+    ).toEqual({ itemIdx: 0, photoIdx: 0, photoId: "b1" });
+
+    // Explicitly pinned b1 stays pinned to b1
+    expect(
+      resolveStableActiveSelection(items, "b1", 0, { photoFlags: flags, includeReviewed: false })
+    ).toEqual({ itemIdx: 0, photoIdx: 0, photoId: "b1" });
   });
 });

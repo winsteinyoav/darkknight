@@ -1,4 +1,4 @@
-import type { PhotoRecord } from "../types/darkknight";
+import type { Flag, PhotoRecord } from "../types/darkknight";
 import type {
   CatalogScanReport,
   DuplicatePhotoAssessment,
@@ -261,6 +261,69 @@ export function filterTriageItems(
   return [...items];
 }
 
+export type PhotoFlagLookup = ReadonlyMap<string, Flag> | ((photoId: string) => Flag);
+
+function lookupPhotoFlag(photoId: string, photoFlags?: PhotoFlagLookup): Flag {
+  if (!photoFlags) return "none";
+  if (typeof photoFlags === "function") return photoFlags(photoId);
+  return photoFlags.get(photoId) ?? "none";
+}
+
+/**
+ * Picks the first actionable photo ID in `item.photoIds`:
+ * - When `!includeReviewed` (pending triage mode), returns the first photo whose flag is `"none"`,
+ *   falling back to `item.photoIds[0] ?? null` ONLY if none are pending.
+ * - When `includeReviewed` is true, returns `item.photoIds[0] ?? null`.
+ */
+export function pickFirstActionablePhotoId(
+  item: TriageItem,
+  photoFlags?: PhotoFlagLookup,
+  includeReviewed = false
+): string | null {
+  if (item.photoIds.length === 0) return null;
+  if (includeReviewed || !photoFlags) {
+    return item.photoIds[0] ?? null;
+  }
+  for (const id of item.photoIds) {
+    if (lookupPhotoFlag(id, photoFlags) === "none") {
+      return id;
+    }
+  }
+  return item.photoIds[0] ?? null;
+}
+
+/**
+ * Picks the next burst sibling to view after discarding `item.photoIds[currentPhotoIdx]`.
+ * Searches STRICTLY FORWARD FIRST (`currentPhotoIdx + 1 .. len - 1`), then WRAPS (`0 .. currentPhotoIdx - 1`).
+ * - When `!includeReviewed`, matches strictly `flag === "none"` (never jumping to already-kept or already-rejected siblings).
+ * - When `includeReviewed`, matches any non-rejected sibling (`flag !== "reject"`).
+ */
+export function pickNextBurstSiblingAfterDiscard(
+  item: TriageItem,
+  currentPhotoIdx: number,
+  photoFlags: PhotoFlagLookup,
+  includeReviewed = false
+): string | null {
+  const len = item.photoIds.length;
+  if (len <= 1) return null;
+  const clampedCur = Number.isFinite(currentPhotoIdx)
+    ? Math.max(0, Math.min(len - 1, Math.floor(currentPhotoIdx)))
+    : 0;
+  const matches = (id: string): boolean => {
+    const flag = lookupPhotoFlag(id, photoFlags);
+    return includeReviewed ? flag !== "reject" : flag === "none";
+  };
+  for (let i = clampedCur + 1; i < len; i++) {
+    const id = item.photoIds[i];
+    if (matches(id)) return id;
+  }
+  for (let i = 0; i < clampedCur; i++) {
+    const id = item.photoIds[i];
+    if (matches(id)) return id;
+  }
+  return null;
+}
+
 /**
  * Resolves the exact `(itemIdx, photoIdx, photoId)` for a pinned photo ID across live catalog
  * streaming, earlier-timestamp insertions, solo->burst merges, burst member re-ranking, and
@@ -269,7 +332,11 @@ export function filterTriageItems(
 export function resolveStableActiveSelection(
   visibleItems: readonly TriageItem[],
   pinnedPhotoId: string | null,
-  fallbackItemIdx = 0
+  fallbackItemIdx = 0,
+  options?: {
+    photoFlags?: PhotoFlagLookup;
+    includeReviewed?: boolean;
+  }
 ): { itemIdx: number; photoIdx: number; photoId: string | null } {
   if (visibleItems.length === 0) {
     return { itemIdx: -1, photoIdx: 0, photoId: null };
@@ -285,10 +352,17 @@ export function resolveStableActiveSelection(
   const safeIdx = Number.isFinite(fallbackItemIdx)
     ? Math.max(0, Math.min(Math.floor(fallbackItemIdx), visibleItems.length - 1))
     : 0;
+  const fallbackItem = visibleItems[safeIdx];
+  const actionableId = pickFirstActionablePhotoId(
+    fallbackItem,
+    options?.photoFlags,
+    options?.includeReviewed ?? false
+  );
+  const actionableIdx = actionableId ? fallbackItem.photoIds.indexOf(actionableId) : 0;
   return {
     itemIdx: safeIdx,
-    photoIdx: 0,
-    photoId: visibleItems[safeIdx].photoIds[0] ?? null,
+    photoIdx: actionableIdx >= 0 ? actionableIdx : 0,
+    photoId: actionableId,
   };
 }
 
