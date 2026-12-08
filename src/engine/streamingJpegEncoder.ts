@@ -1,9 +1,11 @@
 /**
- * Pure-TypeScript, zero-dependency streaming Baseline JPEG (SOF0, 4:2:0 YCbCr) encoder.
+ * Pure-TypeScript, zero-dependency streaming Baseline JPEG (SOF0, 4:4:4 & 4:2:0 YCbCr) encoder.
  *
  * Designed for true full-resolution (54 MP: 9000x6000 / 6000x9000) tiled exports on
  * Mobile iOS Safari and texture-capped GPUs without allocating a full-frame canvas or
  * monolithic RGBA framebuffer:
+ * - Automatic 4:4:4 full-resolution chroma at quality >= 90 (zero chroma subsampling loss),
+ *   and 4:2:0 chroma subsampling at quality < 90 (overridable via `subsampling` option)
  * - Standard ITU-T T.81 Annex K quantization & Huffman tables
  * - Fast separable 1D AAN (Arai-Agui-Nakajima) 8x8 FDCT with pre-baked scale/quant reciprocals
  * - Streaming horizontal RGBA8 band ingestion (`appendRgbaBand`) with automatic partial-MCU carry
@@ -177,11 +179,19 @@ const MAG_BITS = new Uint16Array(4095);
   }
 }
 
+export type JpegSubsampling = "444" | "420";
+
+export interface StreamingJpegEncoderOptions {
+  subsampling?: JpegSubsampling;
+}
+
 export class StreamingJpegEncoder {
   public readonly width: number;
   public readonly height: number;
   public readonly quality: number;
+  public readonly subsampling: JpegSubsampling;
 
+  private readonly mcuHeight: number;
   private readonly yQuantZz = new Uint8Array(64);
   private readonly uvQuantZz = new Uint8Array(64);
   private readonly yFdctScale = new Float64Array(64);
@@ -196,7 +206,7 @@ export class StreamingJpegEncoder {
   private readonly crBlock = new Float64Array(64);
   private readonly zzCoeffs = new Int32Array(64);
 
-  // Partial MCU row carry buffer (max 15 rows * width * 4 bytes)
+  // Partial MCU row carry buffer (max (mcuHeight - 1) rows * width * 4 bytes)
   private readonly carryBuf: Uint8Array;
   private carryRows = 0;
   private rowsReceived = 0;
@@ -214,7 +224,12 @@ export class StreamingJpegEncoder {
   private bitCount = 0;
   private finished = false;
 
-  constructor(width: number, height: number, quality = 98) {
+  constructor(
+    width: number,
+    height: number,
+    quality = 98,
+    subsampling?: JpegSubsampling | StreamingJpegEncoderOptions
+  ) {
     const w = Math.round(width);
     const h = Math.round(height);
     if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1 || w > 65535 || h > 65535) {
@@ -223,7 +238,11 @@ export class StreamingJpegEncoder {
     this.width = w;
     this.height = h;
     this.quality = Math.max(1, Math.min(100, Math.round(Number.isFinite(quality) ? quality : 98)));
-    this.carryBuf = new Uint8Array(w * 16 * 4);
+    const requestedSubsampling =
+      typeof subsampling === "string" ? subsampling : subsampling?.subsampling;
+    this.subsampling = requestedSubsampling ?? (this.quality >= 90 ? "444" : "420");
+    this.mcuHeight = this.subsampling === "444" ? 8 : 16;
+    this.carryBuf = new Uint8Array(w * this.mcuHeight * 4);
 
     this.initQuantTables();
     this.writeHeaders();
@@ -325,7 +344,8 @@ export class StreamingJpegEncoder {
     this.writeRawByte(0x01);
     this.writeRawBytes(this.uvQuantZz);
 
-    // SOF0 (Baseline DCT, 8-bit, 4:2:0)
+    // SOF0 (Baseline DCT, 8-bit, 4:4:4 or 4:2:0)
+    const ySamplingFactor = this.subsampling === "444" ? 0x11 : 0x22;
     this.writeWord(0xffc0);
     this.writeWord(17);
     this.writeRawByte(8);
@@ -333,7 +353,7 @@ export class StreamingJpegEncoder {
     this.writeWord(this.width);
     this.writeRawByte(3); // 3 components: Y, Cb, Cr
     this.writeRawByte(1); // Y id
-    this.writeRawByte(0x22); // H=2, V=2
+    this.writeRawByte(ySamplingFactor); // 4:4:4 -> H=1,V=1 (0x11); 4:2:0 -> H=2,V=2 (0x22)
     this.writeRawByte(0); // quant table 0
     this.writeRawByte(2); // Cb id
     this.writeRawByte(0x11); // H=1, V=1
@@ -567,10 +587,107 @@ export class StreamingJpegEncoder {
   }
 
   /**
-   * Encodes a single 16-pixel-tall MCU row from `rgba` starting at `startRow`,
-   * with `availRows` valid rows (1..16; rows beyond `availRows` replicate the last row).
+   * Dispatches a single MCU row (`8` rows in 4:4:4 mode, `16` rows in 4:2:0 mode).
    */
   private encodeMcuRow(
+    rgba: Uint8Array | Uint8ClampedArray,
+    startRow: number,
+    availRows: number
+  ): void {
+    if (this.subsampling === "444") {
+      this.encodeMcuRow444(rgba, startRow, availRows);
+    } else {
+      this.encodeMcuRow420(rgba, startRow, availRows);
+    }
+  }
+
+  /**
+   * Encodes a single 8-pixel-tall MCU row in 4:4:4 full-resolution chroma mode
+   * from `rgba` starting at `startRow`, with `availRows` valid rows (1..8;
+   * rows beyond `availRows` replicate the last row).
+   */
+  private encodeMcuRow444(
+    rgba: Uint8Array | Uint8ClampedArray,
+    startRow: number,
+    availRows: number
+  ): void {
+    const w = this.width;
+    const rowStride = w * 4;
+    const fullBlocksX = w >> 3;
+    const hasPartialX = (w & 7) !== 0;
+    const fullHeight = availRows >= 8;
+
+    const yBlk = this.yBlock00;
+    const cb = this.cbBlock;
+    const cr = this.crBlock;
+    const yScale = this.yFdctScale;
+    const uvScale = this.uvFdctScale;
+
+    // Fast path for full interior 8x8 MCUs (zero per-pixel bounds clamping!)
+    if (fullHeight) {
+      const baseOff = startRow * rowStride;
+      for (let bx = 0; bx < fullBlocksX; bx++) {
+        let rowOff = baseOff + (bx << 5); // bx * 8 * 4
+        for (let py = 0; py < 8; py++) {
+          const bOff = py << 3;
+          let p = rowOff;
+          for (let px = 0; px < 8; px++) {
+            const r = rgba[p];
+            const g = rgba[p + 1];
+            const b = rgba[p + 2];
+            p += 4;
+            const idx = bOff + px;
+            yBlk[idx] = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
+            cb[idx] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+            cr[idx] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+          }
+          rowOff += rowStride;
+        }
+
+        this.dcY = this.encodeBlock(yBlk, yScale, this.dcY, Y_DC_HUF, Y_AC_HUF);
+        this.dcCb = this.encodeBlock(cb, uvScale, this.dcCb, UV_DC_HUF, UV_AC_HUF);
+        this.dcCr = this.encodeBlock(cr, uvScale, this.dcCr, UV_DC_HUF, UV_AC_HUF);
+      }
+      if (!hasPartialX) return;
+    }
+
+    // General edge-replicated path (handles rightmost partial-width MCU and/or bottom partial-height strip)
+    const startBx = fullHeight ? fullBlocksX : 0;
+    const totalBlocksX = fullBlocksX + (hasPartialX ? 1 : 0);
+    const maxY = availRows - 1;
+    const maxX = w - 1;
+
+    for (let bx = startBx; bx < totalBlocksX; bx++) {
+      const mcuX0 = bx << 3;
+      for (let py = 0; py < 8; py++) {
+        const sy = py < maxY ? py : maxY;
+        const rowOff = (startRow + sy) * rowStride;
+        const bOff = py << 3;
+        for (let px = 0; px < 8; px++) {
+          const sx = mcuX0 + px;
+          const p = rowOff + ((sx < maxX ? sx : maxX) << 2);
+          const r = rgba[p];
+          const g = rgba[p + 1];
+          const b = rgba[p + 2];
+          const idx = bOff + px;
+          yBlk[idx] = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
+          cb[idx] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+          cr[idx] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+        }
+      }
+
+      this.dcY = this.encodeBlock(yBlk, yScale, this.dcY, Y_DC_HUF, Y_AC_HUF);
+      this.dcCb = this.encodeBlock(cb, uvScale, this.dcCb, UV_DC_HUF, UV_AC_HUF);
+      this.dcCr = this.encodeBlock(cr, uvScale, this.dcCr, UV_DC_HUF, UV_AC_HUF);
+    }
+  }
+
+  /**
+   * Encodes a single 16-pixel-tall MCU row in 4:2:0 subsampled chroma mode
+   * from `rgba` starting at `startRow`, with `availRows` valid rows (1..16;
+   * rows beyond `availRows` replicate the last row).
+   */
+  private encodeMcuRow420(
     rgba: Uint8Array | Uint8ClampedArray,
     startRow: number,
     availRows: number
@@ -717,7 +834,8 @@ export class StreamingJpegEncoder {
 
   /**
    * Appends a full-width RGBA8 horizontal band (`width * stripHeight * 4` bytes;
-   * `stripHeight` may be any positive integer — multiples of 16 hit the zero-copy fast path).
+   * `stripHeight` may be any positive integer — multiples of MCU height (8 in 4:4:4,
+   * 16 in 4:2:0) hit the zero-copy fast path).
    */
   public appendRgbaBand(
     rgba: Uint8Array | Uint8ClampedArray,
@@ -739,11 +857,12 @@ export class StreamingJpegEncoder {
       );
     }
 
+    const mcuH = this.mcuHeight;
     let rowCursor = 0;
 
     // 1. Complete any carried partial MCU strip first
     if (this.carryRows > 0) {
-      const need = 16 - this.carryRows;
+      const need = mcuH - this.carryRows;
       const take = Math.min(need, effectiveRows);
       this.carryBuf.set(
         rgba.subarray(0, take * rowStride),
@@ -751,19 +870,19 @@ export class StreamingJpegEncoder {
       );
       this.carryRows += take;
       rowCursor += take;
-      if (this.carryRows === 16) {
-        this.encodeMcuRow(this.carryBuf, 0, 16);
+      if (this.carryRows === mcuH) {
+        this.encodeMcuRow(this.carryBuf, 0, mcuH);
         this.carryRows = 0;
       }
     }
 
-    // 2. Encode full 16-row MCU strips directly from `rgba` (zero copy!)
-    while (effectiveRows - rowCursor >= 16) {
-      this.encodeMcuRow(rgba, rowCursor, 16);
-      rowCursor += 16;
+    // 2. Encode full MCU-height strips directly from `rgba` (zero copy!)
+    while (effectiveRows - rowCursor >= mcuH) {
+      this.encodeMcuRow(rgba, rowCursor, mcuH);
+      rowCursor += mcuH;
     }
 
-    // 3. Carry over any trailing 1..15 rows until next band or finish()
+    // 3. Carry over any trailing 1..(mcuH - 1) rows until next band or finish()
     const tail = effectiveRows - rowCursor;
     if (tail > 0) {
       this.carryBuf.set(

@@ -10,7 +10,9 @@ import {
   AutoEnhanceResult,
   AutoStyle,
   computeDeepAutoEnhance,
+  computeIsoNoiseFloor,
 } from "../engine/sceneAutoEnhance";
+import { applyFullPipelineToRgba } from "../engine/colorPipeline";
 import { computeAutoBwMix } from "../engine/autoBwMix";
 import { detectHorizonAngle } from "../engine/autoStraighten";
 import { isJsdomEnv } from "../engine/previewImageCache";
@@ -506,98 +508,438 @@ function clampVal(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, Math.round(v)));
 }
 
+function roundExposureStep(v: number): number {
+  return Math.round(v * 20) / 20 || 0;
+}
+
+interface ClipCrushStats {
+  blackChan: number;
+  blackAny: number;
+  blackLuma: number;
+  whiteChan: number;
+  whiteAny: number;
+  whiteLuma: number;
+}
+
+function buildGuardSample(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): { buf: Uint8ClampedArray; w: number; h: number } {
+  const total = width * height;
+  const step = total <= 4800 ? 1 : Math.max(2, Math.ceil(Math.sqrt(total / 4800)));
+  if (step === 1) {
+    return { buf: rgba, w: width, h: height };
+  }
+  const sw = Math.max(8, Math.ceil(width / step));
+  const sh = Math.max(8, Math.ceil(height / step));
+  const buf = new Uint8ClampedArray(sw * sh * 4);
+  for (let sy = 0; sy < sh; sy++) {
+    const srcY = Math.min(height - 1, sy * step);
+    const srcRow = srcY * width;
+    const dstRow = sy * sw;
+    for (let sx = 0; sx < sw; sx++) {
+      const srcX = Math.min(width - 1, sx * step);
+      const so = (srcRow + srcX) << 2;
+      const doff = (dstRow + sx) << 2;
+      buf[doff] = rgba[so];
+      buf[doff + 1] = rgba[so + 1];
+      buf[doff + 2] = rgba[so + 2];
+      buf[doff + 3] = 255;
+    }
+  }
+  return { buf, w: sw, h: sh };
+}
+
+function measureClipCrush(rgba: Uint8ClampedArray, pxCount: number): ClipCrushStats {
+  let bChan = 0;
+  let bAny = 0;
+  let bLum = 0;
+  let wChan = 0;
+  let wAny = 0;
+  let wLum = 0;
+  const len = pxCount << 2;
+  for (let i = 0; i < len; i += 4) {
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    if (r <= 2) bChan++;
+    if (g <= 2) bChan++;
+    if (b <= 2) bChan++;
+    if (r <= 2 || g <= 2 || b <= 2) bAny++;
+    if (r >= 254) wChan++;
+    if (g >= 254) wChan++;
+    if (b >= 254) wChan++;
+    if (r >= 254 || g >= 254 || b >= 254) wAny++;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (lum <= 2.0) bLum++;
+    if (lum >= 254.0) wLum++;
+  }
+  const invPx = 1 / Math.max(1, pxCount);
+  const invCh = 1 / Math.max(1, pxCount * 3);
+  return {
+    blackChan: bChan * invCh,
+    blackAny: bAny * invPx,
+    blackLuma: bLum * invPx,
+    whiteChan: wChan * invCh,
+    whiteAny: wAny * invPx,
+    whiteLuma: wLum * invPx,
+  };
+}
+
+/**
+ * Post-shaping projection guard: validates shaped look edits through the real pipeline
+ * on a fast sample buffer and pulls back aggressive tone/color sliders if newly crushed
+ * blacks (<= 2) or newly blown highlights (>= 254) exceed safe optical budgets.
+ */
+export function guardAutoLookEditsAgainstClipAndCrush(
+  edits: EditSettings,
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  opts: { isDarkOrSunset: boolean; isHighKey: boolean; isMono: boolean }
+): EditSettings {
+  if (width < 8 || height < 8 || rgba.length < width * height * 4) return edits;
+  const sample = buildGuardSample(rgba, width, height);
+  const pxCount = sample.w * sample.h;
+  const base = measureClipCrush(sample.buf, pxCount);
+  const blackBudget = opts.isDarkOrSunset ? 0.012 : 0.020;
+  const whiteBudget = opts.isHighKey ? 0.0 : 0.008;
+
+  const d = createDefaultEditSettings();
+  const work: EditSettings = {
+    ...edits,
+    cropX: d.cropX,
+    cropY: d.cropY,
+    cropW: d.cropW,
+    cropH: d.cropH,
+    straighten: d.straighten,
+    rotation: d.rotation,
+    flipH: d.flipH,
+    flipV: d.flipV,
+  };
+  const dst = new Uint8ClampedArray(sample.buf.length);
+
+  for (let iter = 0; iter < 40; iter++) {
+    applyFullPipelineToRgba(sample.buf, sample.w, sample.h, dst, sample.w, sample.h, work);
+    const out = measureClipCrush(dst, pxCount);
+
+    const newBlackChan = out.blackChan - base.blackChan;
+    const newBlackAny = out.blackAny - base.blackAny;
+    const newBlackLuma = out.blackLuma - base.blackLuma;
+    const newBlack = Math.max(newBlackChan, newBlackAny, newBlackLuma);
+
+    const newWhiteChan = out.whiteChan - base.whiteChan;
+    const newWhiteAny = out.whiteAny - base.whiteAny;
+    const newWhiteLuma = out.whiteLuma - base.whiteLuma;
+    const newWhite = Math.max(newWhiteChan, newWhiteAny, newWhiteLuma);
+
+    if (newBlack <= blackBudget && newWhite <= whiteBudget) break;
+
+    let changed = false;
+
+    if (newBlack > blackBudget) {
+      const chromaBlackCrush = newBlackAny > newBlackLuma + 0.004;
+      if (chromaBlackCrush && work.dehaze > 0) {
+        work.dehaze = Math.max(0, work.dehaze - 3);
+        changed = true;
+      } else if (chromaBlackCrush && work.saturation > 0) {
+        work.saturation = Math.max(0, work.saturation - 2);
+        changed = true;
+      } else if (chromaBlackCrush && work.vibrance > 0) {
+        work.vibrance = Math.max(0, work.vibrance - 4);
+        changed = true;
+      } else if (work.curveShadows < 0) {
+        work.curveShadows = Math.min(0, work.curveShadows + 2);
+        changed = true;
+      } else if (work.blacks < 0) {
+        work.blacks = Math.min(0, work.blacks + 4);
+        changed = true;
+      } else if (work.dehaze > 0) {
+        work.dehaze = Math.max(0, work.dehaze - 3);
+        changed = true;
+      } else if (work.curveDarks < 0) {
+        work.curveDarks = Math.min(0, work.curveDarks + 3);
+        changed = true;
+      } else if (work.vignette < 0) {
+        work.vignette = Math.min(0, work.vignette + 4);
+        changed = true;
+      } else if (work.saturation > 0) {
+        work.saturation = Math.max(0, work.saturation - 2);
+        changed = true;
+      } else if (work.contrast > 0) {
+        work.contrast = Math.max(0, work.contrast - 3);
+        changed = true;
+      } else if (work.clarity > 0) {
+        work.clarity = Math.max(0, work.clarity - 3);
+        changed = true;
+      } else if (work.vibrance > 0) {
+        work.vibrance = Math.max(0, work.vibrance - 4);
+        changed = true;
+      } else if (work.exposure < 0) {
+        work.exposure = roundExposureStep(Math.min(0, work.exposure + 0.05));
+        changed = true;
+      } else if (work.shadows < 0) {
+        work.shadows = Math.min(0, work.shadows + 4);
+        changed = true;
+      } else if (work.blacks < 16) {
+        work.blacks = Math.min(16, work.blacks + 3);
+        changed = true;
+      } else if (!opts.isMono && (Math.abs(work.temperature) > 3 || Math.abs(work.tint) > 3)) {
+        work.temperature = Math.trunc(work.temperature * 0.75);
+        work.tint = Math.trunc(work.tint * 0.75);
+        changed = true;
+      }
+    }
+
+    if (newWhite > whiteBudget) {
+      const chromaWhiteClip = newWhiteAny > newWhiteLuma + 0.003;
+      if (chromaWhiteClip && work.dehaze > 0) {
+        work.dehaze = Math.max(0, work.dehaze - 3);
+        changed = true;
+      } else if (chromaWhiteClip && work.saturation > 0) {
+        work.saturation = Math.max(0, work.saturation - 2);
+        changed = true;
+      } else if (chromaWhiteClip && work.vibrance > 0) {
+        work.vibrance = Math.max(0, work.vibrance - 4);
+        changed = true;
+      } else if (work.curveLights > 0) {
+        work.curveLights = Math.max(0, work.curveLights - 3);
+        changed = true;
+      } else if (work.whites > 0) {
+        work.whites = Math.max(0, work.whites - 4);
+        changed = true;
+      } else if (work.clarity > 0) {
+        work.clarity = Math.max(0, work.clarity - 3);
+        changed = true;
+      } else if (work.contrast > 4) {
+        work.contrast = Math.max(4, work.contrast - 3);
+        changed = true;
+      } else if (work.highlights > -85) {
+        work.highlights = Math.max(-85, work.highlights - 5);
+        changed = true;
+      } else if (work.curveHighlights > -25) {
+        work.curveHighlights = Math.max(-25, work.curveHighlights - 3);
+        changed = true;
+      } else if (work.whites > -30) {
+        work.whites = Math.max(-30, work.whites - 4);
+        changed = true;
+      } else if (work.exposure > -1.5) {
+        work.exposure = roundExposureStep(work.exposure - 0.05);
+        changed = true;
+      }
+    }
+
+    if (!changed) break;
+  }
+
+  return clampEditSettings(preserveGeometryFields(edits, work));
+}
+
 /**
  * Shapes scene-adaptive Auto-Enhance edits into 5 unmistakably distinct, photographer-grade
- * Pipeline Looks while preserving optical safety guards (highlights, skin tones, snow, night).
+ * Pipeline Looks while preserving optical safety guards (highlights, black-crush, high-ISO noise,
+ * skin tones, snow, night, and monochrome neutrality).
  */
 export function shapeInboxLookEdits(
   result: AutoEnhanceResult,
   look: InboxAutoLook,
   rgba?: Uint8ClampedArray,
   width = 0,
-  height = 0
+  height = 0,
+  exifIso?: number | null
 ): EditSettings {
   const e = result.edits;
   const m = result.metrics;
-  const isMono = result.scene === "monochrome";
+  const effectiveNoise = Math.max(m.estimatedNoise, computeIsoNoiseFloor(exifIso));
+  const isMono = result.scene === "monochrome" || (m.p90Sat < 0.09 && m.meanSat < 0.035);
   const isNight = result.scene === "night";
+  const isSunset = result.scene === "sunset";
   const isHighKey = m.p50 > 0.65 && m.clipHighRatio < 0.14;
+  const isDarkScene =
+    isNight || m.p50 < 0.26 || (e.shadows >= 12 && e.blacks >= 0 && e.exposure >= 0);
   const hasSkin = m.skinFraction > 0.08;
-  const noisy = m.estimatedNoise > 0.032;
+  const noisy = effectiveNoise > 0.032;
+  const veryNoisy = effectiveNoise >= 0.048;
+
+  let shaped: EditSettings;
 
   if (look === "natural") {
-    return clampEditSettings({
+    shaped = clampEditSettings({
       ...e,
       bwEnabled: false,
-      contrast: clampVal(Math.max(e.contrast, isNight ? 2 : 5), -15, 24),
-      curveLights: isHighKey ? 2 : 5,
-      curveDarks: isNight ? 0 : -4,
-      vibrance: isMono || m.meanSat >= 0.48 ? 0 : clampVal(Math.max(e.vibrance, 6), 0, 20),
+      temperature: isMono ? 0 : e.temperature,
+      tint: isMono ? 0 : e.tint,
+      contrast: veryNoisy
+        ? clampVal(e.contrast, -15, 6)
+        : isDarkScene
+          ? clampVal(Math.max(e.contrast, isNight ? 2 : 4), -15, 12)
+          : clampVal(Math.max(e.contrast, 5), -15, hasSkin ? 18 : 24),
+      blacks:
+        isDarkScene || veryNoisy
+          ? clampVal(Math.max(e.blacks, 0), 0, 20)
+          : hasSkin
+            ? clampVal(e.blacks, -15, 20)
+            : e.blacks,
+      whites: isHighKey ? clampVal(Math.min(e.whites, 0), -25, 0) : e.whites,
+      curveLights: isHighKey ? 0 : hasSkin ? 2 : 5,
+      curveDarks: isDarkScene || veryNoisy ? 0 : hasSkin ? -2 : -4,
+      vibrance:
+        isMono || m.meanSat >= 0.48
+          ? 0
+          : clampVal(Math.max(e.vibrance, hasSkin ? 4 : 6), 0, hasSkin ? 8 : 20),
+      saturation: 0,
       clarity: 0,
       dehaze: 0,
     });
-  }
-
-  if (look === "balanced") {
-    return clampEditSettings({
+  } else if (look === "balanced") {
+    shaped = clampEditSettings({
       ...e,
       bwEnabled: false,
-      contrast: clampVal(Math.max(e.contrast + 6, isNight ? 4 : isHighKey ? 6 : 12), -12, 32),
-      highlights: clampVal(Math.min(e.highlights, m.p95 > 0.78 ? -14 : e.highlights), -75, 20),
-      shadows: clampVal(Math.max(e.shadows, !isNight && !noisy && m.p05 < 0.18 ? 14 : e.shadows), -20, 52),
-      whites: clampVal(Math.max(e.whites, !isHighKey && m.p99 < 0.94 ? 8 : e.whites), -25, 35),
-      blacks: clampVal(Math.min(e.blacks, !isNight && !isHighKey && m.p01 > 0.02 ? -6 : e.blacks), -40, 20),
-      curveLights: isHighKey ? 4 : 10,
-      curveDarks: isNight ? -2 : -9,
+      temperature: isMono ? 0 : e.temperature,
+      tint: isMono ? 0 : e.tint,
+      contrast: veryNoisy
+        ? clampVal(e.contrast, -12, 6)
+        : isDarkScene
+          ? clampVal(Math.max(e.contrast + (isNight ? 0 : 2), isNight ? 2 : 6), -12, 14)
+          : noisy
+            ? clampVal(Math.min(e.contrast + 3, 12), -12, 12)
+            : isMono
+              ? clampVal(Math.max(e.contrast + 4, 8), -12, 16)
+              : hasSkin
+                ? clampVal(Math.max(e.contrast + 6, isHighKey ? 6 : 12), -12, 22)
+                : clampVal(Math.max(e.contrast + 6, isHighKey ? 6 : 12), -12, 32),
+      highlights: clampVal(
+        Math.min(e.highlights, m.p95 > 0.78 && !isHighKey ? -14 : e.highlights),
+        -75,
+        20
+      ),
+      shadows: clampVal(
+        Math.max(e.shadows, !isNight && !noisy && !isDarkScene && m.p05 < 0.18 ? 14 : e.shadows),
+        -20,
+        veryNoisy ? 8 : 52
+      ),
+      whites: isHighKey
+        ? clampVal(Math.min(e.whites, 0), -25, 0)
+        : clampVal(Math.max(e.whites, m.p99 < 0.94 ? 8 : e.whites), -25, 35),
+      blacks:
+        isDarkScene || veryNoisy
+          ? clampVal(Math.max(e.blacks, 0), 0, 20)
+          : noisy
+            ? clampVal(e.blacks, -8, 20)
+            : hasSkin
+              ? clampVal(Math.min(e.blacks, !isHighKey && m.p01 > 0.02 ? -6 : e.blacks), -15, 20)
+              : clampVal(Math.min(e.blacks, !isHighKey && m.p01 > 0.02 ? -6 : e.blacks), -40, 20),
+      curveLights: isHighKey ? 0 : isMono ? 6 : hasSkin ? 7 : 10,
+      curveDarks: isDarkScene || veryNoisy ? 0 : isMono ? -5 : noisy ? -3 : hasSkin ? -6 : -9,
       vibrance:
         isMono || m.meanSat >= 0.50
           ? 0
-          : clampVal(Math.max(e.vibrance + 6, hasSkin ? 10 : 14), 0, hasSkin ? 20 : 28),
-      clarity: isNight || noisy ? 0 : clampVal(Math.max(e.clarity, hasSkin ? 2 : 7), 0, hasSkin ? 3 : 16),
+          : hasSkin
+            ? clampVal(Math.min(Math.max(e.vibrance + 3, 6), 10), 0, 10)
+            : veryNoisy
+              ? clampVal(Math.min(e.vibrance + 3, 12), 0, 12)
+              : clampVal(Math.max(e.vibrance + 6, 14), 0, 28),
+      saturation: 0,
+      clarity:
+        isNight || noisy
+          ? 0
+          : isMono
+            ? clampVal(Math.min(e.clarity, 4), 0, 4)
+            : hasSkin
+              ? clampVal(Math.min(Math.max(e.clarity, 2), 2), 0, 2)
+              : clampVal(Math.max(e.clarity, 7), 0, 16),
+      dehaze: isNight || isHighKey || noisy || hasSkin || isMono ? 0 : e.dehaze,
     });
-  }
-
-  if (look === "vivid") {
-    const satBoost = isMono || m.meanSat >= 0.50 ? 0 : hasSkin ? 5 : 11;
-    const vibFloor = isMono || m.meanSat >= 0.52 ? 0 : hasSkin ? 15 : 22;
-    return clampEditSettings({
+  } else if (look === "vivid") {
+    const satBoost = isMono || m.meanSat >= 0.50 ? 0 : hasSkin ? 2 : veryNoisy ? 4 : 11;
+    const vibFloor = isMono || m.meanSat >= 0.52 ? 0 : hasSkin ? 10 : veryNoisy ? 8 : 22;
+    shaped = clampEditSettings({
       ...e,
       bwEnabled: false,
-      contrast: clampVal(Math.max(e.contrast + 12, isNight ? 10 : 20), -10, 42),
-      highlights: clampVal(Math.min(e.highlights - 8, -10), -80, 10),
-      shadows: clampVal(e.shadows + (isNight || noisy ? 0 : 10), -15, 58),
-      whites: clampVal(e.whites + (isHighKey ? 0 : 10), -20, 40),
-      blacks: clampVal(e.blacks - (isHighKey ? 2 : 10), -42, 12),
-      curveHighlights: -6,
-      curveLights: isHighKey ? 6 : 16,
-      curveDarks: isNight ? -4 : -14,
-      curveShadows: -4,
-      vibrance: isMono || m.meanSat >= 0.52 ? 0 : clampVal(Math.max(e.vibrance + 12, vibFloor), 0, hasSkin ? 22 : 36),
+      temperature: isMono ? 0 : e.temperature,
+      tint: isMono ? 0 : e.tint,
+      contrast: veryNoisy
+        ? clampVal(Math.min(e.contrast + 4, 8), -10, 8)
+        : isDarkScene
+          ? clampVal(Math.max(e.contrast + 4, isNight ? 6 : 10), -10, 18)
+          : noisy
+            ? clampVal(Math.min(e.contrast + 6, 16), -10, 16)
+            : isMono
+              ? clampVal(Math.max(e.contrast + 6, 12), -10, 18)
+              : hasSkin
+                ? clampVal(Math.max(e.contrast + 10, 18), -10, 26)
+                : clampVal(Math.max(e.contrast + 12, 20), -10, 42),
+      highlights: isHighKey
+        ? clampVal(Math.min(e.highlights, -4), -22, 0)
+        : clampVal(Math.min(e.highlights - 8, -10), -80, 10),
+      shadows: clampVal(
+        e.shadows + (isNight || noisy || isDarkScene ? 0 : 10),
+        -15,
+        veryNoisy ? 8 : 58
+      ),
+      whites: isHighKey
+        ? clampVal(Math.min(e.whites, 0), -20, 0)
+        : clampVal(e.whites + (hasSkin ? 4 : 10), -20, hasSkin ? 20 : 40),
+      blacks:
+        isDarkScene || veryNoisy
+          ? clampVal(Math.max(e.blacks, 0), 0, 12)
+          : noisy
+            ? clampVal(Math.max(e.blacks, -6), -6, 12)
+            : hasSkin
+              ? clampVal(e.blacks - (isHighKey ? 2 : 8), -20, 12)
+              : clampVal(e.blacks - (isHighKey ? 2 : 10), -42, 12),
+      curveHighlights: hasSkin ? 0 : -6,
+      curveLights: isHighKey ? 0 : isMono ? 7 : hasSkin ? 4 : 16,
+      curveDarks: isDarkScene || veryNoisy ? 0 : isMono ? -6 : noisy ? -5 : hasSkin ? -4 : -14,
+      curveShadows: isDarkScene || veryNoisy || noisy || hasSkin || isMono ? 0 : -4,
+      vibrance:
+        isMono || m.meanSat >= 0.52
+          ? 0
+          : hasSkin
+            ? clampVal(Math.min(Math.max(e.vibrance + 6, vibFloor), 14), 0, 14)
+            : veryNoisy
+              ? clampVal(Math.min(Math.max(e.vibrance + 4, vibFloor), 14), 0, 14)
+              : clampVal(Math.max(e.vibrance + 12, vibFloor), 0, 36),
       saturation: satBoost,
-      clarity: isNight || noisy ? 0 : clampVal(Math.max(e.clarity + 6, hasSkin ? 3 : 12), 0, hasSkin ? 3 : 22),
+      clarity:
+        isNight || noisy
+          ? 0
+          : isMono
+            ? clampVal(Math.min(e.clarity, 4), 0, 4)
+            : hasSkin
+              ? clampVal(Math.max(e.clarity, 3), 0, 3)
+              : clampVal(Math.max(e.clarity + 6, 12), 0, 22),
       dehaze:
-        isNight || isHighKey || noisy || hasSkin
+        isNight || isHighKey || noisy || hasSkin || isMono
           ? 0
           : clampVal(Math.max(e.dehaze + 5, 8), 0, 16),
     });
-  }
-
-  if (look === "filmic") {
-    return clampEditSettings({
+  } else if (look === "filmic") {
+    shaped = clampEditSettings({
       ...e,
       bwEnabled: false,
       temperature: isMono ? 0 : clampVal(Math.min(isHighKey ? 8 : 45, e.temperature + 10), -40, 45),
       tint: isMono ? 0 : clampVal(e.tint + 3, -30, 30),
-      contrast: clampVal(Math.max(e.contrast + 6, 10), -10, 30),
+      contrast: veryNoisy
+        ? clampVal(e.contrast, -10, 8)
+        : isDarkScene
+          ? clampVal(Math.max(e.contrast + 2, 6), -10, 14)
+          : clampVal(Math.max(e.contrast + 6, 10), -10, hasSkin ? 22 : 30),
       highlights: clampVal(Math.min(e.highlights - 16, -18), -85, 0),
       blacks: clampVal(Math.max(e.blacks + 8, 8), -12, 22),
       curveHighlights: -16,
-      curveLights: 8,
-      curveDarks: -10,
+      curveLights: isHighKey ? 0 : 8,
+      curveDarks: isDarkScene || veryNoisy ? 0 : -10,
       curveShadows: 14,
       vibrance: isMono ? 0 : clampVal(Math.min(e.vibrance, 8), 0, 12),
       saturation: isMono ? 0 : -8,
-      clarity: isNight || noisy ? 0 : clampVal(Math.min(e.clarity, 3), 0, 4),
+      clarity:
+        isNight || noisy
+          ? 0
+          : isMono
+            ? clampVal(Math.min(e.clarity, 4), 0, 4)
+            : clampVal(Math.min(e.clarity, 3), 0, 4),
       dehaze: 0,
       splitShadowHue: 212,
       splitShadowSat: isMono ? 0 : 18,
@@ -607,27 +949,52 @@ export function shapeInboxLookEdits(
       splitBlending: 55,
       vignette: -16,
     });
+  } else {
+    // "bw": High-acutance Leica-style obsidian monochrome (built on balanced, never filmic's lifted toe!)
+    const bwMix =
+      rgba && width >= 8 && height >= 8 ? computeAutoBwMix(rgba, width, height) : e.bwMix;
+    shaped = clampEditSettings({
+      ...e,
+      bwEnabled: true,
+      bwMix,
+      temperature: 0,
+      tint: 0,
+      saturation: 0,
+      vibrance: 0,
+      contrast: veryNoisy
+        ? clampVal(Math.max(e.contrast + 4, 8), 6, 14)
+        : isDarkScene
+          ? clampVal(Math.max(e.contrast + 8, 12), 8, 22)
+          : clampVal(Math.max(e.contrast + 22, 24), 12, 52),
+      whites: isHighKey
+        ? clampVal(Math.min(e.whites, 0), -15, 0)
+        : clampVal(Math.max(e.whites + 10, 10), -15, 42),
+      blacks:
+        isDarkScene || veryNoisy
+          ? clampVal(Math.max(e.blacks, 0), 0, 8)
+          : clampVal(Math.min(e.blacks - 10, -10), -42, 8),
+      curveLights: isHighKey ? 0 : 14,
+      curveDarks: isDarkScene || veryNoisy ? 0 : -14,
+      curveShadows: isDarkScene || veryNoisy ? 0 : -4,
+      clarity:
+        isNight || noisy
+          ? 0
+          : isMono
+            ? clampVal(Math.min(e.clarity, 4), 0, 4)
+            : clampVal(Math.max(e.clarity + 12, 14), 0, 28),
+      dehaze: isNight || isHighKey || noisy || isMono ? 0 : clampVal(Math.max(e.dehaze, 6), 0, 14),
+      vignette: isDarkScene ? -6 : -14,
+    });
   }
 
-  // "bw": High-acutance Leica-style obsidian monochrome (built on balanced, never filmic's lifted toe!)
-  const bwMix =
-    rgba && width >= 8 && height >= 8 ? computeAutoBwMix(rgba, width, height) : e.bwMix;
-  return clampEditSettings({
-    ...e,
-    bwEnabled: true,
-    bwMix,
-    saturation: 0,
-    vibrance: 0,
-    contrast: clampVal(Math.max(e.contrast + 22, 24), 12, 52),
-    whites: clampVal(Math.max(e.whites + 10, 10), -15, 42),
-    blacks: clampVal(Math.min(e.blacks - 10, -10), -42, 8),
-    curveLights: 14,
-    curveDarks: -14,
-    curveShadows: -4,
-    clarity: isNight || noisy ? 0 : clampVal(Math.max(e.clarity + 12, 14), 0, 28),
-    dehaze: isNight || isHighKey || noisy ? 0 : clampVal(Math.max(e.dehaze, 6), 0, 14),
-    vignette: -14,
-  });
+  if (rgba && width >= 8 && height >= 8) {
+    return guardAutoLookEditsAgainstClipAndCrush(shaped, rgba, width, height, {
+      isDarkOrSunset: isDarkScene || isSunset,
+      isHighKey,
+      isMono,
+    });
+  }
+  return shaped;
 }
 
 /**
@@ -667,14 +1034,24 @@ export async function computePhotoAutoEnhanceEdits(
   const chosenLook = look ?? getPreferredAutoLook();
   const baseStyle: AutoStyle = chosenLook === "bw" ? "balanced" : chosenLook;
   const baseEdits = preserveGeometryFields(photo.edits, createDefaultEditSettings());
+  const exifIso = photo.exif?.iso ?? null;
   const result = computeDeepAutoEnhance(
     decoded.rgba,
     decoded.width,
     decoded.height,
     baseEdits,
-    baseStyle
+    baseStyle,
+    1.0,
+    { exifIso }
   );
-  return shapeInboxLookEdits(result, chosenLook, decoded.rgba, decoded.width, decoded.height);
+  return shapeInboxLookEdits(
+    result,
+    chosenLook,
+    decoded.rgba,
+    decoded.width,
+    decoded.height,
+    exifIso
+  );
 }
 
 /**

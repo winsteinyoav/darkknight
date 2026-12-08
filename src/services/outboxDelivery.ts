@@ -8,6 +8,7 @@ import {
 } from "../engine/metadataPreservation";
 import type { BackendService } from "./backend/types";
 import { reclaimProcessedPhotoCache } from "./backend/browserCacheHygiene";
+import { readJpegExifOrientation, sniffImageDimensions } from "./backend/browserCr3Import";
 import { deleteOutboxBlobFromIdb, saveOutboxBlobToIdb } from "./backend/browserOutboxBlobs";
 import { getCloudflareProxyUrl, publishBlobViaCloudflareProxy } from "./cloudflareBridge";
 import { isSlowOrMeteredConnection } from "./driveFileMeta";
@@ -37,7 +38,7 @@ export function hasVisualEditsForExport(edits?: Partial<EditSettings> | null): b
   return hasEdits(edits);
 }
 
-async function resolveOriginalUrlToBlob(url: string, fallbackMime: string): Promise<Blob | null> {
+export async function resolveOriginalUrlToBlob(url: string, fallbackMime: string): Promise<Blob | null> {
   if (url.startsWith("data:")) {
     const comma = url.indexOf(",");
     if (comma < 0) return null;
@@ -122,7 +123,7 @@ const ORIENTATION_STUB_PREFIX = [
  * Returns `true` when `bytes` is a JPEG that already contains a non-stub `APP1 Exif` segment
  * (returns `false` for bare JPEGs and for the 36-byte Orientation-only stub injected onto CR3 `trak[0]`).
  */
-function hasRealExifSegment(bytes: Uint8Array): boolean {
+export function hasRealExifSegment(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 12 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
   let pos = 2;
   while (pos + 1 < bytes.byteLength) {
@@ -212,21 +213,28 @@ export async function renderBrowserEditedJpeg(
         rawBlob.type === "image/jpeg" ? rawBlob : new Blob([rawBlob], { type: "image/jpeg" });
       const rawBytes = await readBlobToUint8Array(normalizedRawBlob);
       const isCr3 = isCr3Photo(photo);
-      if (!isCr3 && hasRealExifSegment(rawBytes)) {
+      const hasRealExif = hasRealExifSegment(rawBytes);
+      if (!isCr3 && hasRealExif) {
         return normalizedRawBlob;
       }
-      if (!hasMetadataPacketContent(metadataPacket)) {
+      // Only fall back to extracting from rawBytes when it carries a real EXIF segment
+      // (ignore the 36-byte Orientation-only CR3 stub so it never suppresses minimal EXIF fallback).
+      if (!hasMetadataPacketContent(metadataPacket) && hasRealExif) {
         const extracted = extractOriginalMetadataPacket(rawBytes, photo.fileName);
         if (hasMetadataPacketContent(extracted)) {
           metadataPacket = extracted;
         }
       }
       const preserveSourceOrientation = isCr3 || isJpegPhoto(photo);
+      const codedDims = sniffImageDimensions(rawBytes);
+      const fallbackOrientation = readJpegExifOrientation(rawBytes) ?? 1;
       return splicePreservedMetadataIntoJpegBlob(normalizedRawBlob, metadataPacket, {
         photo,
-        outWidth: fullRes!.width || photo.width,
-        outHeight: fullRes!.height || photo.height,
+        outWidth: preserveSourceOrientation ? codedDims?.width : fullRes!.width || photo.width,
+        outHeight: preserveSourceOrientation ? codedDims?.height : fullRes!.height || photo.height,
         forceOrientation1: !preserveSourceOrientation,
+        fallbackOrientation,
+        colorSpacePolicy: "preserve_source",
       });
     }
   }
@@ -243,9 +251,11 @@ export async function renderBrowserEditedJpeg(
     if (srcBlob && srcBlob.size > 4) {
       try {
         const srcBytes = await readBlobToUint8Array(srcBlob);
-        const extracted = extractOriginalMetadataPacket(srcBytes, photo.fileName);
-        if (hasMetadataPacketContent(extracted)) {
-          metadataPacket = extracted;
+        if (hasRealExifSegment(srcBytes)) {
+          const extracted = extractOriginalMetadataPacket(srcBytes, photo.fileName);
+          if (hasMetadataPacketContent(extracted)) {
+            metadataPacket = extracted;
+          }
         }
       } catch {
         // ignore extraction errors
@@ -277,6 +287,7 @@ export async function renderBrowserEditedJpeg(
     outWidth: rendered.width,
     outHeight: rendered.height,
     forceOrientation1: true,
+    colorSpacePolicy: "srgb",
   });
 }
 

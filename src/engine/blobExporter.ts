@@ -27,6 +27,12 @@ const TILED_BAND_HEIGHT = 256; // Exact multiple of 16 for JPEG 4:2:0 MCUs
 const TILED_WIDTH_MOBILE = 1024; // 1024x256 = 0.26 MP (64x under iOS Safari's 16.7 MP cap)
 const TILED_WIDTH_DESKTOP = 2048; // 2048x256 = 0.52 MP
 
+export type ExportBandTransform = (
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+) => Uint8ClampedArray | void;
+
 /**
  * Decides whether an edited export must route through the tiled WebGL2 + StreamingJpegEncoder
  * path to preserve 100% full native resolution (e.g. 9000x6000 / 6000x9000 on Mobile iOS Safari
@@ -227,7 +233,8 @@ export async function renderEditedBlobTiled(
   targetH: number,
   quality: number,
   isMobile: boolean,
-  watermark?: WatermarkOptions | null
+  watermark?: WatermarkOptions | null,
+  bandTransform?: ExportBandTransform | null
 ): Promise<{ blob: Blob; width: number; height: number }> {
   const bandH = TILED_BAND_HEIGHT;
   const tileW = isMobile ? TILED_WIDTH_MOBILE : TILED_WIDTH_DESKTOP;
@@ -239,7 +246,7 @@ export async function renderEditedBlobTiled(
 
   const encoder = new StreamingJpegEncoder(targetW, targetH, quality);
   const rowStrideBytes = targetW * 4;
-  const bandRgba = new Uint8Array(targetW * bandH * 4);
+  const bandRgba = new Uint8ClampedArray(targetW * bandH * 4);
   let wmCanvas: HTMLCanvasElement | null = null;
   let wmCtx: CanvasRenderingContext2D | null = null;
 
@@ -271,7 +278,16 @@ export async function renderEditedBlobTiled(
         }
       }
 
-      let bandToEncode: Uint8Array | Uint8ClampedArray = bandRgba;
+      let bandToEncode: Uint8ClampedArray = bandRgba.subarray(
+        0,
+        stripH * rowStrideBytes
+      );
+      if (bandTransform) {
+        const transformed = bandTransform(bandToEncode, targetW, stripH);
+        if (transformed) {
+          bandToEncode = transformed;
+        }
+      }
       if (bandIntersectsWatermark(bandY, stripH, targetW, targetH, watermark)) {
         if (!wmCanvas) {
           wmCanvas = document.createElement("canvas");
@@ -283,7 +299,7 @@ export async function renderEditedBlobTiled(
             wmCanvas.height = stripH;
           }
           const imgData = wmCtx.createImageData(targetW, stripH);
-          imgData.data.set(bandRgba.subarray(0, stripH * rowStrideBytes));
+          imgData.data.set(bandToEncode);
           wmCtx.putImageData(imgData, 0, 0);
           wmCtx.save();
           wmCtx.translate(0, -bandY);
@@ -311,6 +327,105 @@ export async function renderEditedBlobTiled(
 }
 
 /**
+ * Composites tiled WebGL2 bands onto a full-resolution 2D `<canvas>` for non-JPEG
+ * formats (PNG/WebP) whenever WebGL2 single-canvas dimensions exceed Chromium's
+ * 33.17 MP `DrawingBuffer::Resize` clamp or `MAX_TEXTURE_SIZE`, preventing silent
+ * top-right viewport cropping on >32 MP photos.
+ */
+async function renderTiledToCanvas2d(
+  renderer: DevelopRenderer,
+  img: HTMLImageElement,
+  srcW: number,
+  srcH: number,
+  edits: EditSettings,
+  targetW: number,
+  targetH: number,
+  isMobile: boolean,
+  watermark?: WatermarkOptions | null,
+  bandTransform?: ExportBandTransform | null
+): Promise<HTMLCanvasElement> {
+  const outputCanvas = document.createElement("canvas");
+  outputCanvas.width = targetW;
+  outputCanvas.height = targetH;
+  const outCtx = outputCanvas.getContext("2d");
+  if (!outCtx) {
+    outputCanvas.width = 0;
+    outputCanvas.height = 0;
+    throw new Error("Failed to acquire 2D canvas context for tiled export");
+  }
+
+  const bandH = TILED_BAND_HEIGHT;
+  const tileW = isMobile ? TILED_WIDTH_MOBILE : TILED_WIDTH_DESKTOP;
+  const useSubSlice = canSliceSourceTextureForTile(edits);
+
+  if (!useSubSlice) {
+    renderer.setImage(img, Math.max(srcW, srcH), null);
+  }
+
+  const rowStrideBytes = targetW * 4;
+  const bandRgba = new Uint8ClampedArray(targetW * bandH * 4);
+  let bandIdx = 0;
+
+  for (let bandY = 0; bandY < targetH; bandY += bandH) {
+    const stripH = Math.min(bandH, targetH - bandY);
+    for (let tileX = 0; tileX < targetW; tileX += tileW) {
+      const tw = Math.min(tileW, targetW - tileX);
+      const ok = renderer.renderTile(
+        edits,
+        targetW,
+        targetH,
+        tileX,
+        bandY,
+        tw,
+        stripH,
+        {
+          fullSourceImage: useSubSlice ? img : null,
+          sourceWidth: srcW,
+          sourceHeight: srcH,
+          destTopDownRgba: bandRgba,
+          destRowStrideBytes: rowStrideBytes,
+          destByteOffset: tileX * 4,
+        }
+      );
+      if (!ok) {
+        outputCanvas.width = 0;
+        outputCanvas.height = 0;
+        throw new Error("Tiled WebGL2 render failed");
+      }
+    }
+
+    let bandPixels: Uint8ClampedArray = bandRgba.subarray(
+      0,
+      stripH * rowStrideBytes
+    );
+    if (bandTransform) {
+      const transformed = bandTransform(bandPixels, targetW, stripH);
+      if (transformed) {
+        bandPixels = transformed;
+      }
+    }
+    const imgData = outCtx.createImageData(targetW, stripH);
+    imgData.data.set(bandPixels);
+    outCtx.putImageData(imgData, 0, bandY);
+
+    bandIdx += 1;
+    if (bandIdx % 4 === 0 && bandY + stripH < targetH) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  if (
+    watermark?.enabled &&
+    typeof watermark.text === "string" &&
+    watermark.text.trim().length > 0
+  ) {
+    stampWatermarkOnCanvas(outCtx, targetW, targetH, watermark);
+  }
+
+  return outputCanvas;
+}
+
+/**
  * Renders a full-resolution (or longest-edge downscaled) edited image Blob using
  * the exact shared Sprint 1–8 geometry + color + lens + denoise pipeline (never exports
  * display-only clipping or mask overlays), optionally stamping a post-crop/post-resize
@@ -324,7 +439,8 @@ export async function renderEditedBlob(
   quality: number,
   maxEdge?: number | null,
   fallbackNaturalSize?: { width: number; height: number },
-  watermark?: WatermarkOptions | null
+  watermark?: WatermarkOptions | null,
+  bandTransform?: ExportBandTransform | null
 ): Promise<{ blob: Blob; width: number; height: number }> {
   const edits = normalizeEditSettings(rawEdits);
   const mime =
@@ -388,79 +504,162 @@ export async function renderEditedBlob(
         target.height,
         quality,
         mobile,
-        watermark
+        watermark,
+        bandTransform
       );
     }
 
     // Fast native single-canvas path (when output fits safely inside single-canvas & GPU ceilings)
     const preCropMaxEdge = hasCropEdits(edits) ? null : maxEdge;
     const safeSrc = computeSafeExportDimensions(srcW, srcH, mobile, preCropMaxEdge);
-    canvas.width = safeSrc.width;
-    canvas.height = safeSrc.height;
-
-    // Defense-in-depth: if browser/GPU silently clamped WebGL2 drawingBuffer below requested
-    // canvas dimensions (e.g. Chromium DrawingBuffer::Resize cap), fall back to tiled export!
-    if (format === "jpeg" && renderer.mode === "webgl2") {
-      const gl = canvas.getContext("webgl2");
-      if (
-        gl &&
-        (gl.drawingBufferWidth < canvas.width || gl.drawingBufferHeight < canvas.height)
-      ) {
-        return await renderEditedBlobTiled(
-          renderer,
-          img,
-          srcW,
-          srcH,
-          edits,
-          target.width,
-          target.height,
-          quality,
-          mobile,
-          watermark
-        );
-      }
-    }
-
-    // Pass null for cachedSourceHistogram to skip unnecessary 512px source histogram during export
-    renderer.setImage(img, Math.max(safeSrc.width, safeSrc.height), null);
-    renderer.render(edits, false, -1, {
-      applyCrop: true,
-      showShadowClipping: false,
-      showHighlightClipping: false,
-      clippingThresholdMode: "off",
-      showMaskOverlay: false,
-      activeMaskId: null,
-    });
-
-    const resized = computeSafeExportDimensions(canvas.width, canvas.height, mobile, maxEdge);
-    const needsWatermark = Boolean(
-      watermark?.enabled &&
-        typeof watermark.text === "string" &&
-        watermark.text.trim().length > 0
+    const safeNonJpegTarget = computeSafeExportDimensions(
+      fullOut.width,
+      fullOut.height,
+      mobile,
+      maxEdge
     );
-    let targetCanvas = canvas;
-    if (
-      resized.width !== canvas.width ||
-      resized.height !== canvas.height ||
-      needsWatermark
-    ) {
-      outputCanvas = document.createElement("canvas");
-      outputCanvas.width = resized.width;
-      outputCanvas.height = resized.height;
-      const outCtx = outputCanvas.getContext("2d");
-      if (outCtx) {
-        outCtx.imageSmoothingEnabled = true;
-        outCtx.imageSmoothingQuality = "high";
-        outCtx.drawImage(canvas, 0, 0, resized.width, resized.height);
-        if (needsWatermark) {
-          stampWatermarkOnCanvas(
-            outCtx,
-            resized.width,
-            resized.height,
-            watermark
+    let targetCanvas: HTMLCanvasElement = canvas;
+
+    // For non-JPEG (PNG/WebP) exceeding Desktop 32 MP single-canvas cap or GPU MAX_TEXTURE_SIZE,
+    // composite WebGL2 tiles directly onto a full-res 2D canvas without triggering Chromium's
+    // 33.17 MP WebGL DrawingBuffer::Resize clamp (which silently crops the top-right!).
+    const needsUpfrontTiled2d =
+      format !== "jpeg" &&
+      renderer.mode === "webgl2" &&
+      ((!mobile &&
+        (safeNonJpegTarget.width * safeNonJpegTarget.height >
+          MAX_DESKTOP_SINGLE_CANVAS_PIXELS ||
+          srcW * srcH > MAX_DESKTOP_SINGLE_CANVAS_PIXELS)) ||
+        Math.max(srcW, srcH, safeNonJpegTarget.width, safeNonJpegTarget.height) >
+          maxTex);
+
+    if (needsUpfrontTiled2d) {
+      outputCanvas = await renderTiledToCanvas2d(
+        renderer,
+        img,
+        srcW,
+        srcH,
+        edits,
+        safeNonJpegTarget.width,
+        safeNonJpegTarget.height,
+        mobile,
+        watermark,
+        bandTransform
+      );
+      targetCanvas = outputCanvas;
+    } else {
+      canvas.width = safeSrc.width;
+      canvas.height = safeSrc.height;
+
+      // Defense-in-depth: if browser/GPU silently clamped WebGL2 drawingBuffer below requested
+      // canvas dimensions (e.g. Chromium DrawingBuffer::Resize cap), fall back to tiled export!
+      let handledByTiled2d = false;
+      if (renderer.mode === "webgl2") {
+        const gl = canvas.getContext("webgl2");
+        if (
+          gl &&
+          (gl.drawingBufferWidth < canvas.width ||
+            gl.drawingBufferHeight < canvas.height)
+        ) {
+          if (format === "jpeg") {
+            return await renderEditedBlobTiled(
+              renderer,
+              img,
+              srcW,
+              srcH,
+              edits,
+              target.width,
+              target.height,
+              quality,
+              mobile,
+              watermark,
+              bandTransform
+            );
+          }
+          outputCanvas = await renderTiledToCanvas2d(
+            renderer,
+            img,
+            srcW,
+            srcH,
+            edits,
+            safeNonJpegTarget.width,
+            safeNonJpegTarget.height,
+            mobile,
+            watermark,
+            bandTransform
           );
+          targetCanvas = outputCanvas;
+          handledByTiled2d = true;
         }
-        targetCanvas = outputCanvas;
+      }
+
+      if (!handledByTiled2d) {
+        // Pass null for cachedSourceHistogram to skip unnecessary 512px source histogram during export
+        renderer.setImage(img, Math.max(safeSrc.width, safeSrc.height), null);
+        renderer.render(edits, false, -1, {
+          applyCrop: true,
+          showShadowClipping: false,
+          showHighlightClipping: false,
+          clippingThresholdMode: "off",
+          showMaskOverlay: false,
+          activeMaskId: null,
+        });
+
+        const resized = computeSafeExportDimensions(
+          canvas.width,
+          canvas.height,
+          mobile,
+          maxEdge
+        );
+        const needsWatermark = Boolean(
+          watermark?.enabled &&
+            typeof watermark.text === "string" &&
+            watermark.text.trim().length > 0
+        );
+        if (
+          resized.width !== canvas.width ||
+          resized.height !== canvas.height ||
+          needsWatermark ||
+          Boolean(bandTransform)
+        ) {
+          outputCanvas = document.createElement("canvas");
+          outputCanvas.width = resized.width;
+          outputCanvas.height = resized.height;
+          const outCtx = outputCanvas.getContext("2d", {
+            willReadFrequently: Boolean(bandTransform),
+          });
+          if (outCtx) {
+            outCtx.imageSmoothingEnabled = true;
+            outCtx.imageSmoothingQuality = "high";
+            outCtx.drawImage(canvas, 0, 0, resized.width, resized.height);
+            if (bandTransform) {
+              const imgData = outCtx.getImageData(
+                0,
+                0,
+                resized.width,
+                resized.height
+              );
+              const transformed = bandTransform(
+                imgData.data,
+                resized.width,
+                resized.height
+              );
+              if (transformed && transformed !== imgData.data) {
+                imgData.data.set(transformed);
+              }
+              outCtx.putImageData(imgData, 0, 0);
+            }
+            if (needsWatermark) {
+              stampWatermarkOnCanvas(
+                outCtx,
+                resized.width,
+                resized.height,
+                watermark
+              );
+            }
+            targetCanvas = outputCanvas;
+          }
+        }
       }
     }
 

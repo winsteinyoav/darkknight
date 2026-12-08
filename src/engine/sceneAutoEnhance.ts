@@ -25,6 +25,24 @@ export interface SceneMetrics {
 export interface AutoEnhanceResult {
   edits: EditSettings; scene: SceneClass; sceneLabel: string; style: AutoStyle; metrics: SceneMetrics;
 }
+export interface DeepAutoEnhanceOptions {
+  /** Optional EXIF ISO sensitivity so downscaled analysis still engages the high-ISO noise guard. */
+  exifIso?: number | null;
+}
+
+/**
+ * Returns a conservative Immerkaer-scale noise floor inferred from EXIF ISO when downscaling
+ * (e.g., 1600x1200 -> 160x120) averages out sensor noise before 2D scene analysis.
+ */
+export function computeIsoNoiseFloor(exifIso?: number | null): number {
+  if (typeof exifIso !== "number" || !Number.isFinite(exifIso) || exifIso < 1600) {
+    return 0;
+  }
+  if (exifIso >= 12800) return 0.065;
+  if (exifIso >= 6400) return 0.052;
+  if (exifIso >= 3200) return 0.038;
+  return 0.028;
+}
 interface ToneParams {
   temp: number; tint: number; exp: number; con: number; hi: number; sh: number;
   wh: number; bl: number; vib: number; clarity: number; dh: number;
@@ -245,7 +263,7 @@ function analyzeSamples(a: InternalAnalysis): SampleFeatures {
 }
 
 function classifyScene(m: SceneMetrics, sf: SampleFeatures, highKeyConf: number): SceneClass {
-  if (sf.p90Sat < 0.06) return "monochrome";
+  if (sf.p90Sat < 0.06 || (sf.p90Sat < 0.09 && m.meanSat < 0.035)) return "monochrome";
   const daylightCanopy = sf.daylightSkyRatio >= 0.05 || (sf.sunlitFoliageRatio >= 0.08 && m.p95 >= 0.80);
   const darkFrame = m.p50 < 0.22 && (m.p95 < 0.72 || m.p75 < 0.36);
   if (darkFrame && !daylightCanopy) return "night";
@@ -414,6 +432,7 @@ function solveSceneParams(
 
   let vib = mono ? 0 : roundAway(rc((0.44 - m.meanSat) * 55, 0, 26) * lerp(1.0, 0.55, skinConf));
   let clarity = scene === "night" || ns > 0.030 ? ((dh = 0), 0) : rc((1.0 - ns * 28.0) * (scene === "flat" ? 14.0 : 8.0), 0, 14);
+  if (mono) clarity = Math.min(clarity, 4);
 
   if (highKeyConf > 0.35) {
     exp = roundStep(clamp((lerp(0.48, 0.76, highKeyConf) - p50) * 1.1, -0.20, 0.35));
@@ -444,7 +463,7 @@ function applyStyleShaping(p: ToneParams, m: SceneMetrics, sf: SampleFeatures, s
     p.con = rc(p.con + 6, -15, 34);
     const hr = Math.max(0.0, 0.78 - sf.p90Sat);
     p.vib = mono ? 0 : rc(p.vib * (1.0 + hr * 0.75) + Math.min(10.0, hr * 22.0), 0, 32);
-    if (scene !== "night" && ns <= 0.030) p.clarity = rc(p.clarity + 4, 0, 18);
+    if (scene !== "night" && ns <= 0.030) p.clarity = rc(p.clarity + 4, 0, mono ? 4 : 18);
     if (scene !== "night" && ns < 0.028) p.dh = rc(p.dh + 4, 0, 16);
   } else if (style === "filmic") {
     p.hi = rc(p.hi - 8, -75, 10); p.bl = rc(Math.max(p.bl, -14) + 4, -14, 14);
@@ -477,15 +496,35 @@ function applyOpticalGuards(p: ToneParams, m: SceneMetrics, sf: SampleFeatures, 
     p.dh = 0; p.temp = Math.min(p.temp, 8);
   }
   if (p.sh > 0) p.sh = roundAway(p.sh * (1.0 - clamp((m.estimatedNoise - 0.015) * 14.0, 0, 0.72)));
+  if (m.estimatedNoise > 0.030) {
+    p.clarity = 0;
+    p.dh = 0;
+  }
+  const highNoiseAmt = ss(0.032, 0.058, m.estimatedNoise);
+  if (highNoiseAmt > 0) {
+    const maxSh = roundAway(lerp(22, 6, highNoiseAmt));
+    if (p.sh > maxSh) p.sh = maxSh;
+    const maxExp = roundStep(lerp(0.55, 0.20, highNoiseAmt), 0.05);
+    if (p.exp > maxExp) p.exp = maxExp;
+    const maxCon = roundAway(lerp(14, 4, highNoiseAmt));
+    if (p.con > maxCon) p.con = maxCon;
+    const minBl = roundAway(lerp(-8, 0, highNoiseAmt));
+    if (p.bl < minBl) p.bl = minBl;
+  }
 }
 
 export function computeDeepAutoEnhance(
   rgba: Uint8ClampedArray, width: number, height: number,
-  currentEdits?: EditSettings, style: AutoStyle = "balanced", strength = 1.0
+  currentEdits?: EditSettings, style: AutoStyle = "balanced", strength = 1.0,
+  options?: DeepAutoEnhanceOptions
 ): AutoEnhanceResult {
   const baseEdits = clampEditSettings(currentEdits);
   const analysis = runInternalAnalysis(rgba, width, height);
   const m = analysis.metrics, sf = analyzeSamples(analysis);
+  const isoNoiseFloor = computeIsoNoiseFloor(options?.exifIso);
+  if (isoNoiseFloor > m.estimatedNoise) {
+    m.estimatedNoise = isoNoiseFloor;
+  }
   const highKeyConf = ss(0.28, 0.55, sf.brightNeutralRatio) * ss(0.60, 0.74, m.p50) * (1.0 - ss(0.14, 0.28, sf.srcClipHigh));
   const scene = classifyScene(m, sf, highKeyConf);
   const s = Number.isFinite(strength) ? clamp(strength, 0, 1.5) : 0;

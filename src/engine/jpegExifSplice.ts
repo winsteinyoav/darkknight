@@ -1,19 +1,27 @@
 import type { PhotoRecord } from "../types/darkknight";
 import {
+  buildCanonicalAdobeRgbIccProfile,
+  buildCanonicalDisplayP3IccProfile,
+  buildCanonicalSrgbIccProfile,
   extractOriginalMetadataPacket,
   mergeCr3CmtBlocksToTiff,
   normalizeExifTiffForJpegExport,
   splicePreservedMetadataIntoJpegBlob,
+  type ExportColorSpacePolicy,
   type NormalizeExifTiffOptions,
   type OriginalMetadataPacket,
   type SplicePreservedMetadataOptions,
 } from "./metadataPreservation";
 
 export {
+  buildCanonicalAdobeRgbIccProfile,
+  buildCanonicalDisplayP3IccProfile,
+  buildCanonicalSrgbIccProfile,
   extractOriginalMetadataPacket,
   mergeCr3CmtBlocksToTiff,
   normalizeExifTiffForJpegExport,
   splicePreservedMetadataIntoJpegBlob,
+  type ExportColorSpacePolicy,
   type NormalizeExifTiffOptions,
   type OriginalMetadataPacket,
   type SplicePreservedMetadataOptions,
@@ -114,8 +122,12 @@ function numberToRational(val: number | null | undefined): [number, number] | nu
  * so exports without an original binary packet still preserve shoot & camera metadata.
  */
 export function buildMinimalExifApp1(
-  photo: Pick<PhotoRecord, "capturedAt" | "exif">
+  photo: Pick<PhotoRecord, "capturedAt" | "exif">,
+  orientation = 1
 ): Uint8Array | null {
+  const safeOrientation = Number.isFinite(orientation)
+    ? Math.max(1, Math.min(8, Math.round(orientation)))
+    : 1;
   const exifDate = formatExifDate(photo.capturedAt);
   const offsetTime = extractExifOffsetTime(photo.capturedAt);
   const make = photo.exif?.cameraMake?.trim() || "";
@@ -124,10 +136,12 @@ export function buildMinimalExifApp1(
   const exposureRat = parseShutterSpeedRational(photo.exif?.shutterSpeed);
   const fNumberRat = numberToRational(photo.exif?.aperture);
   const focalRat = numberToRational(photo.exif?.focalLength);
-  const iso =
+  const rawIso =
     typeof photo.exif?.iso === "number" && Number.isFinite(photo.exif.iso) && photo.exif.iso > 0
-      ? Math.min(65535, Math.round(photo.exif.iso))
+      ? Math.round(photo.exif.iso)
       : null;
+  const iso = rawIso !== null ? Math.min(65535, rawIso) : null;
+  const isoRei = rawIso !== null && rawIso > 65535 ? rawIso : null;
 
   if (
     !exifDate &&
@@ -159,8 +173,8 @@ export function buildMinimalExifApp1(
     const b = encodeAscii(model);
     ifd0.push({ tag: 0x0110, type: 2, count: b.length, extraBytes: b });
   }
-  // Orientation = 1 (Normal — canvas output is already upright)
-  ifd0.push({ tag: 0x0112, type: 3, count: 1, inlineVal: 1 });
+  // Orientation (defaults to 1 = Normal when canvas output is upright; clamped 1..8)
+  ifd0.push({ tag: 0x0112, type: 3, count: 1, inlineVal: safeOrientation });
   if (exifDate) {
     const b = encodeAscii(exifDate);
     ifd0.push({ tag: 0x0132, type: 2, count: b.length, extraBytes: b });
@@ -185,6 +199,9 @@ export function buildMinimalExifApp1(
   }
   if (iso !== null) {
     exifIfd.push({ tag: 0x8827, type: 3, count: 1, inlineVal: iso });
+  }
+  if (isoRei !== null) {
+    exifIfd.push({ tag: 0x8832, type: 4, count: 1, inlineVal: isoRei });
   }
   if (exifDate) {
     const bOrig = encodeAscii(exifDate);

@@ -1,8 +1,14 @@
 import type { ImageDataResponse, PhotoRecord } from "../../types/darkknight";
 import { detectRawDecodeProfile } from "../../engine/deviceProfile";
-import { extractCr3FullJpegTrackLocation } from "../../engine/cr3Parser";
+import {
+  extractCr3FullJpegTrackLocation,
+  parseCr3Buffer,
+} from "../../engine/cr3Parser";
 import { computeFullResUploadMaxDim } from "../../engine/hidpi";
-import { extractOriginalMetadataPacket } from "../../engine/metadataPreservation";
+import {
+  extractOriginalMetadataPacket,
+  type OriginalMetadataPacket,
+} from "../../engine/metadataPreservation";
 import { decodeRawViaWasm, isRawWasmSupported } from "../../engine/rawWasmClient";
 import { isJsdomEnv } from "../../engine/previewImageCache";
 import {
@@ -18,6 +24,7 @@ import {
 } from "../googleWebAuth";
 import { decodeHeicBytesViaWasm } from "./browserHeicDecode";
 import {
+  loadOriginalMetadataFromIdb,
   loadRawOriginalFromIdb,
   saveOriginalMetadataToIdb,
   saveRawOriginalToIdb,
@@ -37,8 +44,19 @@ const HEIC_EXTS = new Set(["heic", "heif", "hif"]);
 
 /** Bounded 2-slot LRU so mobile Safari never accumulates full-resolution object URLs in memory. */
 const MAX_FULL_RES_CACHE_ENTRIES = 2;
-/** 2 MiB CR3 header slice ensures large `moov` + `XMP` UUID boxes are never truncated. */
+/** Initial 2 MiB CR3 header slice covers normal `moov` + `XMP` UUID boxes in a single read. */
 const CR3_HEADER_SLICE_BYTES = 2_097_152;
+/** Hard safety cap when expanding a Canon `.CR3` header read for oversized `moov` boxes (>2 MiB). */
+const CR3_MOOV_MAX_CAP_BYTES = 16 * 1024 * 1024;
+/** Extra headroom after an expanded `moov` box to also capture an immediately following top-level `uuid(XMP)` box. */
+const CR3_POST_MOOV_XMP_HEADROOM_BYTES = 65_536;
+/** Tail scan window for Canon `.CR3` `uuid(XMP)` boxes appended after `mdat` by desktop tools. */
+const CR3_TAIL_XMP_SCAN_BYTES = 512 * 1024;
+/** Adobe XMP UUID in ISOBMFF / Canon CR3: be7acfcb-97a9-42e8-9c71-999491e3afac */
+const CR3_XMP_UUID = new Uint8Array([
+  0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8,
+  0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac,
+]);
 /** Export decode ceiling that avoids downscaling 54 MP (9000x6000) / 45 MP (8192x5464) sensors. */
 const EXPORT_MAX_DECODE_EDGE = 16_384;
 
@@ -109,6 +127,24 @@ function mimeFromExt(ext: string, fallback: string): string {
   if (HEIC_EXTS.has(ext)) return "image/heic";
   if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
   return fallback || "image/jpeg";
+}
+
+function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === "function") {
+    return blob.arrayBuffer();
+  }
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Failed to read blob as ArrayBuffer"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+    reader.readAsArrayBuffer(blob);
+  });
 }
 
 function createBlobDisplayUrl(blob: Blob, fallbackMime: string): Promise<{
@@ -206,27 +242,174 @@ function orientDims(width: number, height: number, orientation: number): { width
   return { width, height };
 }
 
-function persistMetadataFromBytes(
+/**
+ * Walks top-level ISOBMFF boxes in an initial Canon `.CR3` prefix read.
+ * If a `moov` box begins inside `prefixBytes` and its declared `boxEnd = offset + size`
+ * exceeds `prefixBytes.byteLength` (up to `maxCap`), returns `boxEnd` so callers can
+ * expand the slice/Range to the full `moov`; otherwise returns `prefixBytes.byteLength`
+ * to preserve the fast 1-request path for normal `.CR3` files.
+ */
+export function computeCr3MoovRangeEnd(
+  prefixBytes: Uint8Array,
+  maxCap = CR3_MOOV_MAX_CAP_BYTES
+): number {
+  const len = prefixBytes.byteLength;
+  if (len < 16) return len;
+  const view = new DataView(prefixBytes.buffer, prefixBytes.byteOffset, len);
+  let pos = 0;
+  while (pos + 8 <= len) {
+    const size32 = view.getUint32(pos, false);
+    const type = String.fromCharCode(
+      prefixBytes[pos + 4],
+      prefixBytes[pos + 5],
+      prefixBytes[pos + 6],
+      prefixBytes[pos + 7]
+    );
+    let headerSize = 8;
+    let boxSize: number;
+    if (size32 === 1) {
+      if (pos + 16 > len) break;
+      boxSize =
+        view.getUint32(pos + 8, false) * 0x100000000 +
+        view.getUint32(pos + 12, false);
+      headerSize = 16;
+    } else if (size32 === 0) {
+      break;
+    } else {
+      boxSize = size32;
+    }
+    if (!Number.isFinite(boxSize) || boxSize < headerSize) break;
+    const boxEnd = pos + boxSize;
+    if (type === "moov") {
+      if (boxEnd > len && boxEnd <= maxCap) {
+        return boxEnd;
+      }
+      return len;
+    }
+    if (boxEnd <= pos || boxEnd > len) break;
+    pos = boxEnd;
+  }
+  return len;
+}
+
+function matchesCr3XmpUuid(bytes: Uint8Array, offset: number): boolean {
+  if (offset < 0 || offset + 16 > bytes.byteLength) return false;
+  for (let i = 0; i < 16; i += 1) {
+    if (bytes[offset + i] !== CR3_XMP_UUID[i]) return false;
+  }
+  return true;
+}
+
+function isUuidFourCC(bytes: Uint8Array, offset: number): boolean {
+  return (
+    offset >= 0 &&
+    offset + 4 <= bytes.byteLength &&
+    bytes[offset] === 0x75 &&
+    bytes[offset + 1] === 0x75 &&
+    bytes[offset + 2] === 0x69 &&
+    bytes[offset + 3] === 0x64
+  );
+}
+
+/**
+ * Scans an arbitrary byte slice (such as the last 512 KiB tail of a `.CR3` after `mdat`)
+ * for an ISOBMFF `uuid(be7acfcb-97a9-42e8-9c71-999491e3afac)` XMP box and returns its
+ * trimmed UTF-8 XML payload.
+ */
+function extractCr3UuidXmpFromSlice(bytes: Uint8Array): Uint8Array | null {
+  const len = bytes.byteLength;
+  if (len < 24) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, len);
+
+  for (let i = len - 16; i >= 8; i -= 1) {
+    if (bytes[i] !== 0xbe || bytes[i + 1] !== 0x7a || !matchesCr3XmpUuid(bytes, i)) {
+      continue;
+    }
+    let boxEnd = -1;
+    if (isUuidFourCC(bytes, i - 4)) {
+      const size32 = view.getUint32(i - 8, false);
+      if (size32 === 0) {
+        boxEnd = len;
+      } else if (size32 >= 24 && i - 8 + size32 <= len) {
+        boxEnd = i - 8 + size32;
+      }
+    } else if (i >= 16 && isUuidFourCC(bytes, i - 12) && view.getUint32(i - 16, false) === 1) {
+      const boxSize =
+        view.getUint32(i - 8, false) * 0x100000000 + view.getUint32(i - 4, false);
+      if (Number.isFinite(boxSize) && boxSize >= 32 && i - 16 + boxSize <= len) {
+        boxEnd = i - 16 + boxSize;
+      }
+    }
+    if (boxEnd > i + 16) {
+      let payloadEnd = boxEnd;
+      while (payloadEnd > i + 16 && bytes[payloadEnd - 1] === 0) {
+        payloadEnd -= 1;
+      }
+      if (payloadEnd > i + 16) {
+        return bytes.slice(i + 16, payloadEnd);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves effective EXIF orientation for a Canon `.CR3`: when the catalog record's
+ * stored `orientation <= 1` (e.g., pre-v0.80.0 imports), falls back to `CMT1`
+ * orientation parsed from the CR3 `moov` header so portrait shots never export sideways.
+ */
+function resolveCr3EffectiveOrientation(
+  orientation: number,
+  headerBytes: Uint8Array
+): number {
+  if (Number.isInteger(orientation) && orientation >= 2 && orientation <= 8) {
+    return orientation;
+  }
+  try {
+    const parsed = parseCr3Buffer(headerBytes);
+    if (
+      parsed.isCr3 &&
+      Number.isInteger(parsed.orientation) &&
+      parsed.orientation >= 2 &&
+      parsed.orientation <= 8
+    ) {
+      return parsed.orientation;
+    }
+  } catch {
+    // Ignore parse errors and keep caller orientation
+  }
+  return orientation;
+}
+
+async function persistMetadataFromBytes(
   sourcePhotoId: string,
   bytes: Uint8Array,
   fileName?: string
-): void {
+): Promise<void> {
   try {
     const packet = extractOriginalMetadataPacket(bytes, fileName);
-    if (packet.exifTiff || packet.xmpXml || packet.iccProfile || packet.iptcBlock) {
-      void saveOriginalMetadataToIdb(sourcePhotoId, packet);
+    const existing = await loadOriginalMetadataFromIdb(sourcePhotoId);
+    const merged: OriginalMetadataPacket = {
+      exifTiff: packet.exifTiff ?? existing?.exifTiff ?? null,
+      xmpXml: packet.xmpXml ?? existing?.xmpXml ?? null,
+      iccProfile: packet.iccProfile ?? existing?.iccProfile ?? null,
+      iptcBlock: packet.iptcBlock ?? existing?.iptcBlock ?? null,
+    };
+    if (merged.exifTiff || merged.xmpXml || merged.iccProfile || merged.iptcBlock) {
+      await saveOriginalMetadataToIdb(sourcePhotoId, merged);
     }
   } catch {
     // Best-effort metadata preservation — never fail zoom or export
   }
 }
 
-function persistCr3MetadataPacket(
+async function persistCr3MetadataPacket(
   sourcePhotoId: string,
   headerBytes: Uint8Array,
   track0HeadBytes: Uint8Array | null,
-  fileName?: string
-): void {
+  fileName?: string,
+  rawBlob?: Blob | null
+): Promise<void> {
   try {
     const packet = extractOriginalMetadataPacket(headerBytes, fileName);
     if (!packet.iccProfile && track0HeadBytes && track0HeadBytes.byteLength > 16) {
@@ -235,8 +418,27 @@ function persistCr3MetadataPacket(
         packet.iccProfile = trackPacket.iccProfile;
       }
     }
-    if (packet.exifTiff || packet.xmpXml || packet.iccProfile || packet.iptcBlock) {
-      void saveOriginalMetadataToIdb(sourcePhotoId, packet);
+    if (!packet.xmpXml && rawBlob && rawBlob.size > headerBytes.byteLength) {
+      const tailLen = Math.min(
+        CR3_TAIL_XMP_SCAN_BYTES,
+        rawBlob.size - headerBytes.byteLength
+      );
+      if (tailLen >= 24) {
+        const tailBytes = new Uint8Array(
+          await readBlobAsArrayBuffer(rawBlob.slice(rawBlob.size - tailLen, rawBlob.size))
+        );
+        packet.xmpXml = extractCr3UuidXmpFromSlice(tailBytes);
+      }
+    }
+    const existing = await loadOriginalMetadataFromIdb(sourcePhotoId);
+    const merged: OriginalMetadataPacket = {
+      exifTiff: packet.exifTiff ?? existing?.exifTiff ?? null,
+      xmpXml: packet.xmpXml ?? existing?.xmpXml ?? null,
+      iccProfile: packet.iccProfile ?? existing?.iccProfile ?? null,
+      iptcBlock: packet.iptcBlock ?? existing?.iptcBlock ?? null,
+    };
+    if (merged.exifTiff || merged.xmpXml || merged.iccProfile || merged.iptcBlock) {
+      await saveOriginalMetadataToIdb(sourcePhotoId, merged);
     }
   } catch {
     // Best-effort metadata preservation
@@ -245,9 +447,10 @@ function persistCr3MetadataPacket(
 
 /**
  * Fast-path full-sensor JPEG extractor for Canon `.CR3` on Google Drive:
- * Fetches ONLY the 2 MB `moov` header + the exact 2–5 MB full-resolution `trak[0]` JPEG
- * (6000×4000 / 8192×5464) via HTTP Range (~10× faster than downloading a 35 MB `.CR3`
- * and 0 WASM demosaic wait / 0 4096px downsampling!), while persisting full CR3 EXIF/GPS/XMP/ICC.
+ * Fetches ONLY the 2 MB `moov` header (expanding dynamically if `moov > 2 MiB`) +
+ * the exact 2–5 MB full-resolution `trak[0]` JPEG (6000×4000 / 8192×5464) via HTTP Range
+ * (~10× faster than downloading a 35 MB `.CR3` and 0 WASM demosaic wait / 0 4096px downsampling!),
+ * while persisting full CR3 EXIF/GPS/XMP/ICC without clobbering existing IDB metadata.
  */
 async function tryRangeFetchCr3FullJpegFromDrive(
   driveId: string,
@@ -263,10 +466,30 @@ async function tryRangeFetchCr3FullJpegFromDrive(
       0,
       CR3_HEADER_SLICE_BYTES - 1
     );
-    const headerBytes = new Uint8Array(headerBuf);
-    const loc = extractCr3FullJpegTrackLocation(headerBuf);
+    let headerBytes = new Uint8Array(headerBuf);
+    const moovRangeEnd = computeCr3MoovRangeEnd(headerBytes);
+    if (moovRangeEnd > headerBytes.byteLength) {
+      const expandedEnd = Math.min(
+        CR3_MOOV_MAX_CAP_BYTES,
+        moovRangeEnd + CR3_POST_MOOV_XMP_HEADROOM_BYTES
+      );
+      const extraBuf = await downloadDriveFileRangeById(
+        driveId,
+        token,
+        headerBytes.byteLength,
+        expandedEnd - 1
+      );
+      const extraBytes = new Uint8Array(extraBuf);
+      if (extraBytes.byteLength > 0) {
+        const combined = new Uint8Array(headerBytes.byteLength + extraBytes.byteLength);
+        combined.set(headerBytes, 0);
+        combined.set(extraBytes, headerBytes.byteLength);
+        headerBytes = combined;
+      }
+    }
+    const loc = extractCr3FullJpegTrackLocation(headerBytes);
     if (!loc || loc.offset <= 0 || loc.size < 50_000) {
-      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      await persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
       return null;
     }
     const jpegBuf = await downloadDriveFileRangeById(
@@ -277,19 +500,20 @@ async function tryRangeFetchCr3FullJpegFromDrive(
     );
     const jpegBytes = new Uint8Array(jpegBuf);
     if (!isValidJpegPrefix(jpegBytes)) {
-      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      await persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
       return null;
     }
     const headBytes = jpegBytes.subarray(0, Math.min(jpegBytes.byteLength, 65_536));
-    persistCr3MetadataPacket(sourcePhotoId, headerBytes, headBytes, fileName);
+    await persistCr3MetadataPacket(sourcePhotoId, headerBytes, headBytes, fileName);
     const dims = sniffImageDimensions(jpegBytes);
     const rawW = dims?.width || loc.width || 0;
     const rawH = dims?.height || loc.height || 0;
     if (Math.max(rawW, rawH) < 2000) return null;
-    const oriented = orientDims(rawW, rawH, orientation);
+    const effectiveOrientation = resolveCr3EffectiveOrientation(orientation, headerBytes);
+    const oriented = orientDims(rawW, rawH, effectiveOrientation);
     const rawBlob = new Blob([jpegBytes], { type: "image/jpeg" });
     return {
-      blob: ensureJpegBlobOrientation(rawBlob, headBytes, orientation),
+      blob: ensureJpegBlobOrientation(rawBlob, headBytes, effectiveOrientation),
       width: oriented.width,
       height: oriented.height,
     };
@@ -311,27 +535,37 @@ async function tryExtractCr3FullJpegFromBlob(
   try {
     const headerLen = Math.min(rawBlob.size, CR3_HEADER_SLICE_BYTES);
     if (headerLen < 64) return null;
-    const headerBuf = await rawBlob.slice(0, headerLen).arrayBuffer();
-    const headerBytes = new Uint8Array(headerBuf);
-    const loc = extractCr3FullJpegTrackLocation(headerBuf);
+    let headerBytes = new Uint8Array(await readBlobAsArrayBuffer(rawBlob.slice(0, headerLen)));
+    const moovRangeEnd = computeCr3MoovRangeEnd(headerBytes);
+    if (moovRangeEnd > headerBytes.byteLength && rawBlob.size > headerBytes.byteLength) {
+      const expandedEnd = Math.min(
+        rawBlob.size,
+        Math.min(CR3_MOOV_MAX_CAP_BYTES, moovRangeEnd + CR3_POST_MOOV_XMP_HEADROOM_BYTES)
+      );
+      headerBytes = new Uint8Array(await readBlobAsArrayBuffer(rawBlob.slice(0, expandedEnd)));
+    }
+    const loc = extractCr3FullJpegTrackLocation(headerBytes);
     if (!loc || loc.offset <= 0 || loc.offset + loc.size > rawBlob.size) {
-      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      await persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName, rawBlob);
       return null;
     }
     const jpegBlob = rawBlob.slice(loc.offset, loc.offset + loc.size, "image/jpeg");
-    const headBytes = new Uint8Array(await jpegBlob.slice(0, Math.min(jpegBlob.size, 65_536)).arrayBuffer());
+    const headBytes = new Uint8Array(
+      await readBlobAsArrayBuffer(jpegBlob.slice(0, Math.min(jpegBlob.size, 65_536)))
+    );
     if (!isValidJpegPrefix(headBytes)) {
-      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      await persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName, rawBlob);
       return null;
     }
-    persistCr3MetadataPacket(sourcePhotoId, headerBytes, headBytes, fileName);
+    await persistCr3MetadataPacket(sourcePhotoId, headerBytes, headBytes, fileName, rawBlob);
     const dims = sniffImageDimensions(headBytes);
     const rawW = dims?.width || loc.width || 0;
     const rawH = dims?.height || loc.height || 0;
     if (Math.max(rawW, rawH) < 2000) return null;
-    const oriented = orientDims(rawW, rawH, orientation);
+    const effectiveOrientation = resolveCr3EffectiveOrientation(orientation, headerBytes);
+    const oriented = orientDims(rawW, rawH, effectiveOrientation);
     return {
-      blob: ensureJpegBlobOrientation(jpegBlob, headBytes, orientation),
+      blob: ensureJpegBlobOrientation(jpegBlob, headBytes, effectiveOrientation),
       width: oriented.width,
       height: oriented.height,
     };
@@ -477,7 +711,7 @@ async function ensureOriginalBlob(
     throw err;
   }
   if (!buf || buf.byteLength === 0) return { entry: null, needsGoogleAuth: false };
-  persistMetadataFromBytes(sourcePhotoId, new Uint8Array(buf), photo.fileName);
+  await persistMetadataFromBytes(sourcePhotoId, new Uint8Array(buf), photo.fileName);
   const blob = new Blob([buf], {
     type: RAW_EXTS.has(ext) ? "application/octet-stream" : mimeFromExt(ext, "image/jpeg"),
   });

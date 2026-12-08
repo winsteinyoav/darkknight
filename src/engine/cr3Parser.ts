@@ -447,7 +447,7 @@ export function parseTiffExifBlock(
     height = ifdH;
   }
 
-  if (exif.iso === null && fallbackIso !== null) exif.iso = fallbackIso;
+  if ((exif.iso === null || exif.iso === 65535) && fallbackIso !== null) exif.iso = fallbackIso;
   const rawDate = rawDateOriginal ?? rawDateDigitized ?? rawDateTime;
   const effectiveTz = tzOffsetOriginal ?? tzOffsetDigitized ?? tzOffset;
   const effectiveSubSec = rawDateOriginal
@@ -486,6 +486,7 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
   let subSecDigitized: string | null = null;
   let subSec: string | null = null;
   let fallbackIso: number | null = null;
+  let cmt3LensModel: string | null = null;
   let fallbackLensMake: string | null = null;
 
   const parseMetaChildren = (start: number, end: number) => {
@@ -506,7 +507,8 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
             const r = rat();
             if (r && r[1] > 0) result.exif.aperture = Number((r[0] / r[1]).toFixed(1));
           } else if (tag === 0x8827) {
-            result.exif.iso = int();
+            const v = int();
+            if (v !== null && v > 0) result.exif.iso = v;
           } else if (tag === 0x8832) {
             const v = int();
             if (v !== null && v > 0) fallbackIso = v;
@@ -537,6 +539,13 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
             result.width = int() ?? result.width;
           } else if (tag === 0xa003) {
             result.height = int() ?? result.height;
+          }
+        });
+      } else if (child.type === "CMT3") {
+        parseTiffIfd(bytes, view, child.payloadStart, child.end, (tag, str) => {
+          if (tag === 0x0095) {
+            const lens = str();
+            if (lens) cmt3LensModel = lens;
           }
         });
       } else if (child.type === "THMB" && !result.thumbnailJpeg) {
@@ -573,8 +582,11 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
     }
   });
 
-  if (result.exif.iso === null && fallbackIso !== null) {
+  if ((result.exif.iso === null || result.exif.iso === 65535) && fallbackIso !== null) {
     result.exif.iso = fallbackIso;
+  }
+  if (!result.exif.lens && cmt3LensModel) {
+    result.exif.lens = cmt3LensModel;
   }
   if (!result.exif.lens && fallbackLensMake) {
     result.exif.lens = fallbackLensMake;

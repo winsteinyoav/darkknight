@@ -120,16 +120,23 @@ export function computeTileHaloPx(
     maxRadius = Math.max(maxRadius, getDcpDehazeRadius(fullOutW, fullOutH));
   }
   if (edits.nrLuminance > 1e-4 || edits.nrColor > 1e-4) {
-    maxRadius = Math.max(
-      maxRadius,
-      edits.nrNightMode ? 24 : getDenoiseRadius(fullOutW, fullOutH)
-    );
+    const nrRad = getDenoiseRadius(fullOutW, fullOutH);
+    if (edits.nrNightMode) {
+      const nightLumaReach = edits.nrLuminance > 1e-4 ? Math.max(5, 3 * nrRad) : 0;
+      const nightColorReach =
+        edits.nrColor > 1e-4
+          ? Math.max(22, Math.round(nrRad * (2.2 + (edits.nrSmoothness ?? 50) / 28.0)))
+          : 0;
+      maxRadius = Math.max(maxRadius, nightLumaReach, nightColorReach);
+    } else {
+      maxRadius = Math.max(maxRadius, nrRad);
+    }
   }
   if (edits.halationAmount > 1e-4) {
     maxRadius = Math.max(maxRadius, 16);
   }
   if (maxRadius <= 0) return 0;
-  return Math.min(64, Math.ceil(maxRadius) + 2);
+  return Math.min(128, Math.ceil(maxRadius) + 2);
 }
 
 export function computeTileSourceSubRect(
@@ -488,6 +495,9 @@ export class DevelopRenderer {
       if (naturalW > targetW || naturalH > targetH) {
         const surface = ensureResizeSurface2d(this.resizeSurface, targetW, targetH);
         if (surface) {
+          surface.ctx.clearRect(0, 0, targetW, targetH);
+          surface.ctx.imageSmoothingEnabled = true;
+          surface.ctx.imageSmoothingQuality = "high";
           surface.ctx.drawImage(img, 0, 0, targetW, targetH);
           uploadSource = surface.canvas;
         }
@@ -819,8 +829,15 @@ export class DevelopRenderer {
     if (useSubSlice && srcImg) {
       const sub = computeTileSourceSubRect(srcW, srcH, fullOutW, fullOutH, p1X, p1Y, p1W, p1H, edits);
       const maxTex = this.getMaxTextureSize();
+      const isSwap = edits.rotation === 90 || edits.rotation === 270;
+      const targetSrcW = isSwap ? p1H : p1W;
+      const targetSrcH = isSwap ? p1W : p1H;
       let drawW = sub.sw;
       let drawH = sub.sh;
+      if (sub.sw > targetSrcW * 2 || sub.sh > targetSrcH * 2) {
+        drawW = Math.min(drawW, Math.max(targetSrcW * 2, 1));
+        drawH = Math.min(drawH, Math.max(targetSrcH * 2, 1));
+      }
       if (maxTex && Math.max(drawW, drawH) > maxTex) {
         const s = maxTex / Math.max(drawW, drawH);
         drawW = Math.max(1, Math.round(drawW * s));
@@ -828,6 +845,9 @@ export class DevelopRenderer {
       }
       const surface = ensureResizeSurface2d(this.resizeSurface, drawW, drawH);
       if (!surface) return false;
+      surface.ctx.clearRect(0, 0, drawW, drawH);
+      surface.ctx.imageSmoothingEnabled = true;
+      surface.ctx.imageSmoothingQuality = "high";
       surface.ctx.drawImage(srcImg, sub.sx, sub.sy, sub.sw, sub.sh, 0, 0, drawW, drawH);
       gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);

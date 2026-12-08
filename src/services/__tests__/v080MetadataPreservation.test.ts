@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildMinimalJpeg,
   extractCr3FullJpegTrackLocation,
+  parseCr3Buffer,
   parseCr3ExtendedMetadata,
+  parseTiffExifBlock,
 } from "../../engine/cr3Parser";
 import {
+  buildCanonicalAdobeRgbIccProfile,
+  buildCanonicalDisplayP3IccProfile,
+  buildCanonicalSrgbIccProfile,
   buildMinimalExifApp1,
   extractOriginalMetadataPacket,
   injectMinimalExifIntoJpegBlob,
@@ -475,7 +480,7 @@ describe("v0.80.0 — Full Binary Metadata Preservation (JPEG, CR3, TIFF-RAW, HE
     const splicedBlob = await splicePreservedMetadataIntoJpegBlob(
       new Blob([renderedJpegWithStaleIcc], { type: "image/jpeg" }),
       packet,
-      { outWidth: 9000, outHeight: 6000, forceOrientation1: true }
+      { outWidth: 9000, outHeight: 6000, forceOrientation1: true, colorSpacePolicy: "preserve_source" }
     );
     const splicedBytes = await blobToUint8Array(splicedBlob);
 
@@ -533,11 +538,11 @@ describe("v0.80.0 — Full Binary Metadata Preservation (JPEG, CR3, TIFF-RAW, HE
     expect(t.gps.get(0x0005)!.bytes[0]).toBe(0);
     expect(readRatLE(t.gps.get(0x0006))).toEqual([125, 1]);
 
-    // When packet.iccProfile is null, canvas's existing APP2 ICC MUST be preserved untouched!
+    // In preserve_source mode, when packet.iccProfile is null, existing APP2 ICC stays untouched!
     const keptCanvasBlob = await splicePreservedMetadataIntoJpegBlob(
       new Blob([renderedJpegWithStaleIcc], { type: "image/jpeg" }),
       { ...packet, iccProfile: null },
-      { outWidth: 9000, outHeight: 6000 }
+      { outWidth: 9000, outHeight: 6000, colorSpacePolicy: "preserve_source" }
     );
     const keptCanvasPacket = extractOriginalMetadataPacket(await blobToUint8Array(keptCanvasBlob));
     expect(Array.from(keptCanvasPacket.iccProfile!)).toEqual(Array.from(staleCanvasIcc));
@@ -669,6 +674,7 @@ describe("v0.80.0 — Full Binary Metadata Preservation (JPEG, CR3, TIFF-RAW, HE
     expect(readSRatLE(t.exif.get(0x9204))).toEqual([2, 3]);
     expect(readRatLE(t.exif.get(0x920a))).toEqual([85, 1]);
     expect(readAsciiVal(t.exif.get(0x9291))).toBe("89");
+    expect(readU16LE(t.exif.get(0xa001))).toBe(1); // Default sRGB policy on re-encode!
     expect(readAsciiVal(t.exif.get(0xa433))).toBe("Canon");
     expect(readAsciiVal(t.exif.get(0xa434)).trim()).toBe("RF85mm F2 MACRO IS STM");
     expect(readAsciiVal(t.gps.get(0x0001))).toBe("N");
@@ -685,7 +691,17 @@ describe("v0.80.0 — Full Binary Metadata Preservation (JPEG, CR3, TIFF-RAW, HE
     ]);
     expect(readRatLE(t.gps.get(0x0006))).toEqual([350, 10]);
     expect(new TextDecoder().decode(outPacket.xmpXml!)).toBe(cr3Xmp);
-    expect(Array.from(outPacket.iccProfile!)).toEqual(Array.from(cr3Icc));
+    // Default sRGB re-encode embeds canonical sRGB ICC instead of Adobe RGB source ICC!
+    expect(Array.from(outPacket.iccProfile!)).toEqual(Array.from(buildCanonicalSrgbIccProfile()));
+
+    // Passthrough policy preserves CR3 track0 ICC verbatim!
+    const passthroughBlob = await splicePreservedMetadataIntoJpegBlob(
+      new Blob([bareJpeg], { type: "image/jpeg" }),
+      packet,
+      { forceOrientation1: false }
+    );
+    const passthroughPacket = extractOriginalMetadataPacket(await blobToUint8Array(passthroughBlob));
+    expect(Array.from(passthroughPacket.iccProfile!)).toEqual(Array.from(cr3Icc));
 
     // Also verify cr3Parser extended metadata (CMT4 GPS + LensMake + ExposureBias) & raised 80 MB stsz cap
     const ext = parseCr3ExtendedMetadata(cr3Buffer);
@@ -812,7 +828,15 @@ describe("v0.80.0 — Full Binary Metadata Preservation (JPEG, CR3, TIFF-RAW, HE
     expect(packet.exifTiff).not.toBeNull();
     expect(new TextDecoder().decode(packet.xmpXml!)).toBe(dngXmp);
     expect(Array.from(packet.iccProfile!)).toEqual(Array.from(dngIcc));
-    expect(Array.from(packet.iptcBlock!)).toEqual(Array.from(dngIptc));
+    // Raw 0x83BB IPTC-IIM MUST be wrapped in a valid Photoshop 8BIM 0x0404 resource block
+    const expectedWrappedIptc = concatBytes(
+      ascii("8BIM"),
+      new Uint8Array([0x04, 0x04, 0x00, 0x00]),
+      u32(dngIptc.byteLength, false),
+      dngIptc,
+      dngIptc.byteLength % 2 === 1 ? new Uint8Array([0]) : new Uint8Array(0)
+    );
+    expect(Array.from(packet.iptcBlock!)).toEqual(Array.from(expectedWrappedIptc));
 
     const t = inspectTiff(packet.exifTiff!);
     // Verify stripped tags are gone
@@ -1082,5 +1106,460 @@ describe("v0.80.0 — Full Binary Metadata Preservation (JPEG, CR3, TIFF-RAW, HE
     expect(readAsciiVal(t.ifd0.get(0x010f))).toBe("Canon");
     expect(readAsciiVal(t.ifd0.get(0x0110))).toBe("Canon EOS R50");
     expect(readAsciiVal(t.exif.get(0xa434))).toBe("RF-S18-45mm F4.5-6.3 IS STM");
+  });
+
+  it("9. Zero-Damage Color/ICC Policy: canonical v2 ICC profiles pass structural & D50 checks, srgb strips wide-gamut ICC + sets 0xA001=1, displayP3/adobeRgb set 0xA001=65535, preserve_source keeps source ICC, and duplicate APP2 keeps first", async () => {
+    const inspectIcc = (icc: Uint8Array) => {
+      const dv = new DataView(icc.buffer, icc.byteOffset, icc.byteLength);
+      expect(dv.getUint32(0, false)).toBe(icc.byteLength);
+      expect(new TextDecoder().decode(icc.subarray(12, 16))).toBe("mntr");
+      expect(new TextDecoder().decode(icc.subarray(16, 20))).toBe("RGB ");
+      expect(new TextDecoder().decode(icc.subarray(20, 24))).toBe("XYZ ");
+      expect(new TextDecoder().decode(icc.subarray(36, 40))).toBe("acsp");
+      expect(dv.getInt32(68, false)).toBe(0x0000f6d6);
+      expect(dv.getInt32(72, false)).toBe(0x00010000);
+      expect(dv.getInt32(76, false)).toBe(0x0000d32d);
+
+      const tagCount = dv.getUint32(128, false);
+      const tags = new Map<string, { offset: number; size: number }>();
+      for (let i = 0; i < tagCount; i += 1) {
+        const pos = 132 + i * 12;
+        const sig = new TextDecoder().decode(icc.subarray(pos, pos + 4));
+        tags.set(sig, { offset: dv.getUint32(pos + 4, false), size: dv.getUint32(pos + 8, false) });
+      }
+      for (const req of ["desc", "cprt", "wtpt", "chad", "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC"]) {
+        expect(tags.has(req)).toBe(true);
+      }
+
+      const readXyz = (sig: string): [number, number, number] => {
+        const off = tags.get(sig)!.offset;
+        expect(new TextDecoder().decode(icc.subarray(off, off + 4))).toBe("XYZ ");
+        return [dv.getInt32(off + 8, false), dv.getInt32(off + 12, false), dv.getInt32(off + 16, false)];
+      };
+      const r = readXyz("rXYZ");
+      const g = readXyz("gXYZ");
+      const b = readXyz("bXYZ");
+      // Exact D50 matrix white-point sum (0 LSB error!)
+      expect(r[0] + g[0] + b[0]).toBe(0x0000f6d6);
+      expect(r[1] + g[1] + b[1]).toBe(0x00010000);
+      expect(r[2] + g[2] + b[2]).toBe(0x0000d32d);
+
+      const descOff = tags.get("desc")!.offset;
+      const descLen = dv.getUint32(descOff + 8, false);
+      const descText = new TextDecoder().decode(icc.subarray(descOff + 12, descOff + 12 + descLen - 1));
+      return { tags, descText, dv };
+    };
+
+    const srgbIcc = buildCanonicalSrgbIccProfile();
+    const p3Icc = buildCanonicalDisplayP3IccProfile();
+    const adobeIcc = buildCanonicalAdobeRgbIccProfile();
+
+    const srgbInfo = inspectIcc(srgbIcc);
+    expect(srgbInfo.descText).toBe("sRGB IEC61966-2.1");
+    expect(srgbInfo.dv.getUint32(srgbInfo.tags.get("rTRC")!.offset + 8, false)).toBe(256);
+
+    const p3Info = inspectIcc(p3Icc);
+    expect(p3Info.descText).toBe("Display P3");
+    expect(p3Info.dv.getUint32(p3Info.tags.get("rTRC")!.offset + 8, false)).toBe(256);
+
+    const adobeInfo = inspectIcc(adobeIcc);
+    expect(adobeInfo.descText).toBe("Adobe RGB (1998)");
+    const adobeTrcOff = adobeInfo.tags.get("rTRC")!.offset;
+    expect(adobeInfo.dv.getUint32(adobeTrcOff + 8, false)).toBe(1);
+    expect(adobeInfo.dv.getUint16(adobeTrcOff + 12, false)).toBe(0x0233); // 563/256 = 2.19921875
+
+    // Build source packet with wide-gamut Adobe RGB ICC and ColorSpace = 65535
+    const wideGamutTiff = buildTestTiff({
+      le: true,
+      ifd0: [{ tag: 0x010f, type: 2, count: 6, valueBytes: ascii0("Canon") }],
+      exifIfd: [{ tag: 0xa001, type: 3, count: 1, valueBytes: u16(65535, true) }],
+    });
+    const wideGamutPacket = {
+      exifTiff: wideGamutTiff,
+      xmpXml: null,
+      iccProfile: adobeIcc,
+      iptcBlock: null,
+    };
+
+    const bareJpeg = buildMinimalJpeg(1200, 800);
+    const jpegWithWideIcc = concatBytes(
+      bareJpeg.subarray(0, 2),
+      makeJpegSegment(0xe2, concatBytes(ascii("ICC_PROFILE\0"), new Uint8Array([1, 1]), p3Icc)),
+      bareJpeg.subarray(2)
+    );
+
+    // 1) colorSpacePolicy: "srgb" (and default when forceOrientation1 !== false) strips wide-gamut ICC, embeds sRGB ICC, sets 0xA001 = 1
+    const srgbBlob = await splicePreservedMetadataIntoJpegBlob(
+      new Blob([jpegWithWideIcc], { type: "image/jpeg" }),
+      wideGamutPacket,
+      { outWidth: 1200, outHeight: 800, colorSpacePolicy: "srgb" }
+    );
+    const srgbBytes = await blobToUint8Array(srgbBlob);
+    expect(countJpegSegments(srgbBytes, 0xe2, ascii("ICC_PROFILE\0"))).toBe(1);
+    const srgbExtracted = extractOriginalMetadataPacket(srgbBytes);
+    expect(Array.from(srgbExtracted.iccProfile!)).toEqual(Array.from(srgbIcc));
+    expect(readU16LE(inspectTiff(srgbExtracted.exifTiff!).exif.get(0xa001))).toBe(1);
+
+    // 2) colorSpacePolicy: "displayP3" embeds Display P3 ICC and sets 0xA001 = 65535
+    const p3Blob = await splicePreservedMetadataIntoJpegBlob(
+      new Blob([bareJpeg], { type: "image/jpeg" }),
+      wideGamutPacket,
+      { outWidth: 1200, outHeight: 800, colorSpacePolicy: "displayP3" }
+    );
+    const p3Extracted = extractOriginalMetadataPacket(await blobToUint8Array(p3Blob));
+    expect(Array.from(p3Extracted.iccProfile!)).toEqual(Array.from(p3Icc));
+    expect(readU16LE(inspectTiff(p3Extracted.exifTiff!).exif.get(0xa001))).toBe(65535);
+
+    // 3) colorSpacePolicy: "adobeRgb" embeds Adobe RGB ICC and sets 0xA001 = 65535
+    const adobeBlob = await splicePreservedMetadataIntoJpegBlob(
+      new Blob([bareJpeg], { type: "image/jpeg" }),
+      { ...wideGamutPacket, iccProfile: srgbIcc },
+      { outWidth: 1200, outHeight: 800, colorSpacePolicy: "adobeRgb" }
+    );
+    const adobeExtracted = extractOriginalMetadataPacket(await blobToUint8Array(adobeBlob));
+    expect(Array.from(adobeExtracted.iccProfile!)).toEqual(Array.from(adobeIcc));
+    expect(readU16LE(inspectTiff(adobeExtracted.exifTiff!).exif.get(0xa001))).toBe(65535);
+
+    // 4) colorSpacePolicy: "preserve_source" (and default when forceOrientation1 === false) keeps source ICC verbatim & leaves 0xA001 untouched
+    const customSourceIcc = ascii("CUSTOM_CAMERA_WIDE_ICC_BYTES");
+    const passthroughBlob = await splicePreservedMetadataIntoJpegBlob(
+      new Blob([bareJpeg], { type: "image/jpeg" }),
+      { ...wideGamutPacket, iccProfile: customSourceIcc },
+      { forceOrientation1: false }
+    );
+    const passthroughExtracted = extractOriginalMetadataPacket(await blobToUint8Array(passthroughBlob));
+    expect(Array.from(passthroughExtracted.iccProfile!)).toEqual(Array.from(customSourceIcc));
+    expect(readU16LE(inspectTiff(passthroughExtracted.exifTiff!).exif.get(0xa001))).toBe(65535);
+
+    // 5) extractFromJpeg with multiple single-chunk APP2 ICC_PROFILE segments keeps the FIRST profile
+    const firstIcc = ascii("FIRST_ICC_PROFILE_WINS");
+    const secondIcc = ascii("SECOND_DUPLICATE_ICC_IGNORED");
+    const dupIccJpeg = concatBytes(
+      bareJpeg.subarray(0, 2),
+      makeJpegSegment(0xe2, concatBytes(ascii("ICC_PROFILE\0"), new Uint8Array([1, 1]), firstIcc)),
+      makeJpegSegment(0xe2, concatBytes(ascii("ICC_PROFILE\0"), new Uint8Array([1, 1]), secondIcc)),
+      bareJpeg.subarray(2)
+    );
+    const dupPacket = extractOriginalMetadataPacket(dupIccJpeg);
+    expect(Array.from(dupPacket.iccProfile!)).toEqual(Array.from(firstIcc));
+  });
+
+  it("10. Unconditionally deletes 0x927C MakerNote (even small) and strips stale pre-crop IFD0 0x0100/0x0101 & raw pointer tags", () => {
+    const smallMakerNote = ascii("CanonMakerNoteWithInternalOffsets");
+    const dirtyTiff = buildTestTiff({
+      le: false, // Big-endian MM -> II conversion
+      ifd0: [
+        { tag: 0x0100, type: 4, count: 1, valueBytes: u32(6000, false) }, // Stale pre-crop ImageWidth
+        { tag: 0x0101, type: 4, count: 1, valueBytes: u32(4000, false) }, // Stale pre-crop ImageLength
+        { tag: 0x010f, type: 2, count: 6, valueBytes: ascii0("Canon") },
+        { tag: 0x0111, type: 4, count: 1, valueBytes: u32(99999, false) }, // Dangling StripOffsets
+        { tag: 0x014a, type: 4, count: 1, valueBytes: u32(88888, false) }, // Dangling SubIFDs
+        { tag: 0x0201, type: 4, count: 1, valueBytes: u32(77777, false) }, // JPEGInterchangeFormat
+        { tag: 0x0202, type: 4, count: 1, valueBytes: u32(12345, false) }, // JPEGInterchangeFormatLength
+        { tag: 0x927c, type: 7, count: smallMakerNote.byteLength, valueBytes: smallMakerNote }, // Stray IFD0 MakerNote
+      ],
+      exifIfd: [
+        { tag: 0x927c, type: 7, count: smallMakerNote.byteLength, valueBytes: smallMakerNote }, // Small ExifIFD MakerNote
+        { tag: 0xa002, type: 4, count: 1, valueBytes: u32(6000, false) },
+        { tag: 0xa003, type: 4, count: 1, valueBytes: u32(4000, false) },
+        { tag: 0xa434, type: 2, count: 16, valueBytes: ascii0("RF50mm F1.8 STM") },
+      ],
+    });
+
+    // Cropped export updates 0xA002/0xA003 and strips stale 0x0100/0x0101 + 0x927C
+    const cropped = normalizeExifTiffForJpegExport(dirtyTiff, {
+      outWidth: 3000,
+      outHeight: 2000,
+      colorSpacePolicy: "srgb",
+    });
+    expect(cropped).not.toBeNull();
+    const tc = inspectTiff(cropped!);
+    expect(tc.ifd0.has(0x0100)).toBe(false);
+    expect(tc.ifd0.has(0x0101)).toBe(false);
+    expect(tc.ifd0.has(0x0111)).toBe(false);
+    expect(tc.ifd0.has(0x014a)).toBe(false);
+    expect(tc.ifd0.has(0x0201)).toBe(false);
+    expect(tc.ifd0.has(0x0202)).toBe(false);
+    expect(tc.ifd0.has(0x927c)).toBe(false);
+    expect(tc.exif.has(0x927c)).toBe(false);
+    expect(readU32LE(tc.exif.get(0xa002))).toBe(3000);
+    expect(readU32LE(tc.exif.get(0xa003))).toBe(2000);
+    expect(readU16LE(tc.exif.get(0xa001))).toBe(1);
+    expect(readAsciiVal(tc.exif.get(0xa434))).toBe("RF50mm F1.8 STM");
+
+    // When outWidth/outHeight are omitted, existing 0xA002/0xA003 remain untouched
+    const unchangedDims = normalizeExifTiffForJpegExport(dirtyTiff, {
+      forceOrientation1: false,
+      colorSpacePolicy: "preserve_source",
+    });
+    const tu = inspectTiff(unchangedDims!);
+    expect(tu.exif.has(0x927c)).toBe(false);
+    expect(tu.ifd0.has(0x0100)).toBe(false);
+    expect(readU32LE(tu.exif.get(0xa002))).toBe(6000);
+    expect(readU32LE(tu.exif.get(0xa003))).toBe(4000);
+  });
+
+  it("11. DNG/TIFF 0x83BB raw IPTC-IIM wraps in valid 8BIM 0x0404 header (with even-byte pad) and 0x8649 takes precedence", async () => {
+    // Odd-length raw IPTC-IIM record (13 bytes -> padded to 14 bytes after 12-byte 8BIM header)
+    const rawIptcIim = new Uint8Array([
+      0x1c, 0x02, 0x74, 0x00, 0x08, // Record 2:116 Copyright Notice, len 8
+      0x59, 0x6f, 0x61, 0x76, 0x32, 0x30, 0x32, 0x36, // "Yoav2026"
+    ]);
+    expect(rawIptcIim.byteLength).toBe(13);
+
+    const dngWith83bb = buildTestTiff({
+      le: true,
+      ifd0: [
+        { tag: 0x010f, type: 2, count: 6, valueBytes: ascii0("Leica") },
+        { tag: 0x83bb, type: 7, count: rawIptcIim.byteLength, valueBytes: rawIptcIim },
+      ],
+    });
+
+    const packet = extractOriginalMetadataPacket(dngWith83bb, "shot.dng");
+    expect(packet.iptcBlock).not.toBeNull();
+    const blk = packet.iptcBlock!;
+    expect(blk.byteLength).toBe(12 + 13 + 1);
+    expect(new TextDecoder().decode(blk.subarray(0, 4))).toBe("8BIM");
+    expect(blk[4]).toBe(0x04);
+    expect(blk[5]).toBe(0x04);
+    expect(blk[6]).toBe(0x00);
+    expect(blk[7]).toBe(0x00);
+    expect(new DataView(blk.buffer, blk.byteOffset, blk.byteLength).getUint32(8, false)).toBe(13);
+    expect(Array.from(blk.subarray(12, 25))).toEqual(Array.from(rawIptcIim));
+    expect(blk[25]).toBe(0x00); // Even-byte zero pad
+
+    // Splice into JPEG and verify valid APP13 Photoshop 3.0\0 + 8BIM 0x0404
+    const splicedBlob = await splicePreservedMetadataIntoJpegBlob(
+      new Blob([buildMinimalJpeg(800, 600)], { type: "image/jpeg" }),
+      packet,
+      { outWidth: 800, outHeight: 600 }
+    );
+    const roundTrip = extractOriginalMetadataPacket(await blobToUint8Array(splicedBlob));
+    expect(Array.from(roundTrip.iptcBlock!)).toEqual(Array.from(blk));
+
+    // When 0x8649 (Photoshop 8BIM) is ALSO present, 0x8649 wins verbatim and is stripped from IFD0
+    const ps8Bim = concatBytes(
+      ascii("8BIM"),
+      new Uint8Array([0x04, 0x04, 0x00, 0x00]),
+      u32(4, false),
+      ascii("PS8B")
+    );
+    const dngWithBoth = buildTestTiff({
+      le: true,
+      ifd0: [
+        { tag: 0x010f, type: 2, count: 6, valueBytes: ascii0("Leica") },
+        { tag: 0x83bb, type: 7, count: rawIptcIim.byteLength, valueBytes: rawIptcIim },
+        { tag: 0x8649, type: 1, count: ps8Bim.byteLength, valueBytes: ps8Bim },
+      ],
+    });
+    const packetBoth = extractOriginalMetadataPacket(dngWithBoth, "shot2.dng");
+    expect(Array.from(packetBoth.iptcBlock!)).toEqual(Array.from(ps8Bim));
+    const tBoth = inspectTiff(packetBoth.exifTiff!);
+    expect(tBoth.ifd0.has(0x8649)).toBe(false);
+    expect(tBoth.ifd0.has(0x83bb)).toBe(false);
+  });
+
+  it("12. Canon .CR3 CMT3 tag 0x0095 LensModel fallback into 0xA434, ISO 102400 via 0x8832, and buildMinimalExifApp1 orientation + ISO > 65535", () => {
+    const cmt1 = buildTestTiff({
+      le: true,
+      ifd0: [
+        { tag: 0x010f, type: 2, count: 6, valueBytes: ascii0("Canon") },
+        { tag: 0x0110, type: 2, count: 13, valueBytes: ascii0("Canon EOS R5") },
+        { tag: 0x0112, type: 3, count: 1, valueBytes: u16(1, true) },
+      ],
+    });
+    // CMT2 intentionally omits 0xA434 LensModel and sets ISO 0x8827=65535 sentinel + 0x8832=102400!
+    const cmt2 = buildTestTiff({
+      le: true,
+      ifd0: [
+        { tag: 0x8827, type: 3, count: 1, valueBytes: u16(65535, true) },
+        { tag: 0x8832, type: 4, count: 1, valueBytes: u32(102400, true) },
+        { tag: 0x9003, type: 2, count: 20, valueBytes: ascii0("2026:11:05 22:15:00") },
+      ],
+    });
+    // CMT3 Canon MakerNote IFD holds tag 0x0095 LensModel
+    const cmt3 = buildTestTiff({
+      le: true,
+      ifd0: [
+        { tag: 0x0095, type: 2, count: 24, valueBytes: ascii0("RF24-70mm F2.8 L IS USM") },
+      ],
+    });
+
+    const ftyp = makeIsoBox("ftyp", concatBytes(ascii("crx "), u32(1, false), ascii("crx isom")));
+    const metaUuid = makeIsoBox(
+      "uuid",
+      concatBytes(
+        hexToBytes("85c0b687820f11e08111f4ce462b6a48"),
+        makeIsoBox("CMT1", cmt1),
+        makeIsoBox("CMT2", cmt2),
+        makeIsoBox("CMT3", cmt3)
+      )
+    );
+    const cr3Buf = concatBytes(ftyp, makeIsoBox("moov", metaUuid));
+
+    // 1) parseCr3Buffer extracts CMT3 0x0095 LensModel & ISO 102400 (NOT 65535!)
+    const parsedCr3 = parseCr3Buffer(cr3Buf);
+    expect(parsedCr3.isCr3).toBe(true);
+    expect(parsedCr3.exif.lens).toBe("RF24-70mm F2.8 L IS USM");
+    expect(parsedCr3.exif.iso).toBe(102400);
+
+    // 2) extractOriginalMetadataPacket & mergeCr3CmtBlocksToTiff inject 0xA434 into standard ExifIFD
+    const cr3Packet = extractOriginalMetadataPacket(cr3Buf, "NIGHT_R5.CR3");
+    expect(cr3Packet.exifTiff).not.toBeNull();
+    const mergedInspected = inspectTiff(cr3Packet.exifTiff!);
+    expect(readAsciiVal(mergedInspected.exif.get(0xa434))).toBe("RF24-70mm F2.8 L IS USM");
+    expect(readU16LE(mergedInspected.exif.get(0x8827))).toBe(65535);
+    expect(readU32LE(mergedInspected.exif.get(0x8832))).toBe(102400);
+
+    // 3) parseTiffExifBlock also resolves ISO 102400 when 0x8827 === 65535
+    const parsedBlock = parseTiffExifBlock(cr3Packet.exifTiff!);
+    expect(parsedBlock.exif.iso).toBe(102400);
+    expect(parsedBlock.exif.lens).toBe("RF24-70mm F2.8 L IS USM");
+
+    // 4) buildMinimalExifApp1 supports custom orientation (clamped 1..8) & ISO > 65535 (0x8827=65535 + 0x8832=102400)
+    const highIsoPhoto = {
+      capturedAt: "2026-11-05T22:15:00+02:00",
+      exif: {
+        cameraMake: "Canon",
+        cameraModel: "Canon EOS R5",
+        lens: "RF24-70mm F2.8 L IS USM",
+        iso: 102400,
+        shutterSpeed: "1/125",
+        aperture: 2.8,
+        focalLength: 50,
+      },
+    };
+    const app1Ori6 = buildMinimalExifApp1(highIsoPhoto, 6)!;
+    const t6 = inspectTiff(app1Ori6.subarray(10));
+    expect(readU16LE(t6.ifd0.get(0x0112))).toBe(6);
+    expect(readU16LE(t6.exif.get(0x8827))).toBe(65535);
+    expect(readU32LE(t6.exif.get(0x8832))).toBe(102400);
+
+    // Clamping bounds check (0 -> 1, 99 -> 8)
+    expect(readU16LE(inspectTiff(buildMinimalExifApp1(highIsoPhoto, 0)!.subarray(10)).ifd0.get(0x0112))).toBe(1);
+    expect(readU16LE(inspectTiff(buildMinimalExifApp1(highIsoPhoto, 99)!.subarray(10)).ifd0.get(0x0112))).toBe(8);
+  });
+
+  it("13. PNG compressed iTXt (compressionFlag=1) + iCCP (zlib stored + real deflate streams) & HEIC colr('nclx', primaries=12) extraction", async () => {
+    const makePngChunk = (type: string, data: Uint8Array) =>
+      concatBytes(u32(data.byteLength, false), ascii(type), data, new Uint8Array(4));
+
+    const adler32 = (data: Uint8Array): number => {
+      let a = 1;
+      let b = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        a = (a + data[i]) % 65521;
+        b = (b + a) % 65521;
+      }
+      return ((b << 16) | a) >>> 0;
+    };
+
+    // Builds an RFC-1950/1951 stored-block zlib stream (btype=0)
+    const zlibStored = (payload: Uint8Array): Uint8Array<ArrayBuffer> => {
+      const len = payload.byteLength;
+      const nlen = len ^ 0xffff;
+      return concatBytes(
+        new Uint8Array([0x78, 0x01]), // zlib header (CMF=0x78, FLG=0x01)
+        new Uint8Array([0x01, len & 0xff, (len >> 8) & 0xff, nlen & 0xff, (nlen >> 8) & 0xff]),
+        payload,
+        u32(adler32(payload), false)
+      );
+    };
+
+    // Real RFC-1950 zlib deflate via Web Standard CompressionStream("deflate")
+    const zlibDeflate = async (payload: Uint8Array): Promise<Uint8Array<ArrayBuffer>> => {
+      const cs = new CompressionStream("deflate");
+      const writer = cs.writable.getWriter();
+      await writer.write(new Uint8Array(payload));
+      await writer.close();
+      const chunks: Uint8Array[] = [];
+      const reader = cs.readable.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) chunks.push(value);
+      }
+      return concatBytes(...chunks);
+    };
+
+    const longXmp =
+      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+      '<rdf:Description dc:creator="DarkKnight Lab" xmp:Rating="5" dc:description="' +
+      "Repeated metadata payload to exercise dynamic Huffman back-references in RFC-1951 deflate. ".repeat(8) +
+      '"/></rdf:RDF></x:xmpmeta>';
+    const expectedIcc = buildCanonicalDisplayP3IccProfile();
+
+    const compressedPairs: Array<{ label: string; icc: Uint8Array; xmp: Uint8Array }> = [
+      { label: "stored", icc: zlibStored(expectedIcc), xmp: zlibStored(ascii(longXmp)) },
+      { label: "deflate", icc: await zlibDeflate(expectedIcc), xmp: await zlibDeflate(ascii(longXmp)) },
+    ];
+
+    // Also test a tiny payload (triggers fixed Huffman btype=1 in standard zlib)
+    const shortXmp = '<x:xmpmeta>TINY</x:xmpmeta>';
+    compressedPairs.push({
+      label: "fixed_short",
+      icc: await zlibDeflate(expectedIcc),
+      xmp: await zlibDeflate(ascii(shortXmp)),
+    });
+
+    for (const item of compressedPairs) {
+      const iccpData = concatBytes(
+        ascii0("Display P3"),
+        new Uint8Array([0]), // compressionMethod = 0 (zlib deflate)
+        item.icc
+      );
+      const itxtCompressedData = concatBytes(
+        ascii0("XML:com.adobe.xmp"),
+        new Uint8Array([1, 0]), // compressionFlag = 1, compressionMethod = 0
+        ascii0("en"),
+        ascii0("XMP"),
+        item.xmp
+      );
+      const pngBytes = concatBytes(
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        makePngChunk("iCCP", iccpData),
+        makePngChunk("iTXt", itxtCompressedData),
+        makePngChunk("IEND", new Uint8Array(0))
+      );
+
+      const pngPacket = extractOriginalMetadataPacket(pngBytes, `compressed_${item.label}.png`);
+      expect(pngPacket.iccProfile).not.toBeNull();
+      expect(Array.from(pngPacket.iccProfile!)).toEqual(Array.from(expectedIcc));
+      expect(pngPacket.xmpXml).not.toBeNull();
+      expect(new TextDecoder().decode(pngPacket.xmpXml!)).toBe(
+        item.label === "fixed_short" ? shortXmp : longXmp
+      );
+    }
+
+    // HEIC colr("nclx", primaries=12) synthesizes canonical Display P3 ICC profile
+    const makeHeicWithColr = (colrBoxes: Uint8Array[]) => {
+      const ftyp = makeIsoBox("ftyp", concatBytes(ascii("heic"), u32(0, false), ascii("mif1heic")));
+      const iprp = makeIsoBox("iprp", makeIsoBox("ipco", concatBytes(...colrBoxes)));
+      const meta = makeIsoBox("meta", concatBytes(new Uint8Array(4), iprp));
+      return concatBytes(ftyp, meta);
+    };
+
+    // nclx: colour_type="nclx" (4B) + colour_primaries=12 (2B BE) + transfer=13 (2B BE) + matrix=6 (2B BE) + full_range=0x80 (1B)
+    const nclxP3 = makeIsoBox(
+      "colr",
+      concatBytes(ascii("nclx"), u16(12, false), u16(13, false), u16(6, false), new Uint8Array([0x80]))
+    );
+    const heicNclxP3 = extractOriginalMetadataPacket(makeHeicWithColr([nclxP3]), "IPHONE_P3.HEIC");
+    expect(heicNclxP3.iccProfile).not.toBeNull();
+    expect(Array.from(heicNclxP3.iccProfile!)).toEqual(Array.from(buildCanonicalDisplayP3IccProfile()));
+
+    // nclx primaries=1 (sRGB/BT.709) does NOT synthesize Display P3
+    const nclxBt709 = makeIsoBox(
+      "colr",
+      concatBytes(ascii("nclx"), u16(1, false), u16(13, false), u16(1, false), new Uint8Array([0x80]))
+    );
+    const heicNclxSrgb = extractOriginalMetadataPacket(makeHeicWithColr([nclxBt709]), "SRGB.HEIC");
+    expect(heicNclxSrgb.iccProfile).toBeNull();
+
+    // Explicit colr("prof") takes priority even if colr("nclx", primaries=12) appears earlier
+    const explicitProfBytes = ascii("EXPLICIT_HEIC_PROF_ICC");
+    const explicitProfBox = makeIsoBox("colr", concatBytes(ascii("prof"), explicitProfBytes));
+    const heicBoth = extractOriginalMetadataPacket(makeHeicWithColr([nclxP3, explicitProfBox]), "BOTH.HEIC");
+    expect(Array.from(heicBoth.iccProfile!)).toEqual(Array.from(explicitProfBytes));
   });
 });

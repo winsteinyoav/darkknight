@@ -12,12 +12,15 @@ export interface OriginalMetadataPacket {
   iptcBlock: Uint8Array | null;
 }
 
+export type ExportColorSpacePolicy = "preserve_source" | "srgb" | "displayP3" | "adobeRgb";
+
 export interface NormalizeExifTiffOptions {
   outWidth?: number;
   outHeight?: number;
   forceOrientation1?: boolean;
   software?: string;
   fallbackPhoto?: Pick<PhotoRecord, "capturedAt" | "exif"> | null;
+  colorSpacePolicy?: ExportColorSpacePolicy;
 }
 
 export interface SplicePreservedMetadataOptions {
@@ -25,7 +28,9 @@ export interface SplicePreservedMetadataOptions {
   outWidth?: number;
   outHeight?: number;
   forceOrientation1?: boolean;
+  fallbackOrientation?: number;
   software?: string;
+  colorSpacePolicy?: ExportColorSpacePolicy;
 }
 
 interface RawTiffEntry {
@@ -145,6 +150,479 @@ function emptyPacket(): OriginalMetadataPacket {
     iccProfile: null,
     iptcBlock: null,
   };
+}
+
+// ============================================================================
+// Canonical ICC v2.1.0 RGB Matrix Profile Builders (sRGB, Display P3, Adobe RGB)
+// ============================================================================
+
+const ICC_D50_XYZ_FIXED: readonly [number, number, number] = [0x0000f6d6, 0x00010000, 0x0000d32d];
+
+/** Official Bradford D65 -> D50 chromatic adaptation matrix (s15Fixed16) */
+const ICC_BRADFORD_D65_TO_D50: readonly number[] = [
+  0x00010c42, 0x000005de, -0x00000cda,
+  0x00000793, 0x0000fd90, -0x0000045e,
+  -0x0000025d, 0x000003dc, 0x0000c06e,
+];
+
+function writeAscii4(out: Uint8Array, offset: number, fourCC: string): void {
+  out[offset] = fourCC.charCodeAt(0) & 0xff;
+  out[offset + 1] = fourCC.charCodeAt(1) & 0xff;
+  out[offset + 2] = fourCC.charCodeAt(2) & 0xff;
+  out[offset + 3] = fourCC.charCodeAt(3) & 0xff;
+}
+
+function makeIccDescTag(description: string): Uint8Array<ArrayBuffer> {
+  const asciiLen = description.length + 1; // includes trailing NUL
+  // 'desc' (4) + reserved (4) + asciiCount (4) + ascii + unicodeLang(4) + unicodeCount(4) + scriptCode(2) + scriptCount(1) + macScript(67)
+  const out = allocBytes(12 + asciiLen + 78);
+  const dv = new DataView(out.buffer);
+  writeAscii4(out, 0, "desc");
+  dv.setUint32(8, asciiLen, false);
+  for (let i = 0; i < description.length; i += 1) {
+    out[12 + i] = description.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
+function makeIccTextTag(text: string): Uint8Array<ArrayBuffer> {
+  const out = allocBytes(8 + text.length + 1);
+  writeAscii4(out, 0, "text");
+  for (let i = 0; i < text.length; i += 1) {
+    out[8 + i] = text.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
+function makeIccXyzTag(xyzFixed: readonly [number, number, number]): Uint8Array<ArrayBuffer> {
+  const out = allocBytes(20);
+  const dv = new DataView(out.buffer);
+  writeAscii4(out, 0, "XYZ ");
+  dv.setInt32(8, xyzFixed[0], false);
+  dv.setInt32(12, xyzFixed[1], false);
+  dv.setInt32(16, xyzFixed[2], false);
+  return out;
+}
+
+function makeIccSf32Tag(values: readonly number[]): Uint8Array<ArrayBuffer> {
+  const out = allocBytes(8 + values.length * 4);
+  const dv = new DataView(out.buffer);
+  writeAscii4(out, 0, "sf32");
+  for (let i = 0; i < values.length; i += 1) {
+    dv.setInt32(8 + i * 4, values[i], false);
+  }
+  return out;
+}
+
+function makeIccGammaCurvTag(gammaU8Fixed8: number): Uint8Array<ArrayBuffer> {
+  const out = allocBytes(14);
+  const dv = new DataView(out.buffer);
+  writeAscii4(out, 0, "curv");
+  dv.setUint32(8, 1, false);
+  dv.setUint16(12, gammaU8Fixed8 & 0xffff, false);
+  return out;
+}
+
+function makeIccSrgbCurvTag(): Uint8Array<ArrayBuffer> {
+  const count = 256;
+  const out = allocBytes(12 + count * 2);
+  const dv = new DataView(out.buffer);
+  writeAscii4(out, 0, "curv");
+  dv.setUint32(8, count, false);
+  for (let i = 0; i < count; i += 1) {
+    const x = i / (count - 1);
+    const y = x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    dv.setUint16(12 + i * 2, Math.max(0, Math.min(65535, Math.round(y * 65535))), false);
+  }
+  return out;
+}
+
+function buildCanonicalRgbMatrixIccProfile(spec: {
+  description: string;
+  rXyz: readonly [number, number, number];
+  gXyz: readonly [number, number, number];
+  bXyz: readonly [number, number, number];
+  trcTag: Uint8Array<ArrayBuffer>;
+}): Uint8Array<ArrayBuffer> {
+  const desc = makeIccDescTag(spec.description);
+  const cprt = makeIccTextTag("DarkKnight Canonical ICC v2");
+  const wtpt = makeIccXyzTag(ICC_D50_XYZ_FIXED);
+  const chad = makeIccSf32Tag(ICC_BRADFORD_D65_TO_D50);
+  const rXYZ = makeIccXyzTag(spec.rXyz);
+  const gXYZ = makeIccXyzTag(spec.gXyz);
+  const bXYZ = makeIccXyzTag(spec.bXyz);
+  const trc = spec.trcTag;
+
+  const uniqueBlocks: Array<{ key: string; data: Uint8Array<ArrayBuffer> }> = [
+    { key: "desc", data: desc },
+    { key: "cprt", data: cprt },
+    { key: "wtpt", data: wtpt },
+    { key: "chad", data: chad },
+    { key: "rXYZ", data: rXYZ },
+    { key: "gXYZ", data: gXYZ },
+    { key: "bXYZ", data: bXYZ },
+    { key: "trc", data: trc },
+  ];
+
+  const tagEntries: Array<{ sig: string; blockKey: string }> = [
+    { sig: "desc", blockKey: "desc" },
+    { sig: "cprt", blockKey: "cprt" },
+    { sig: "wtpt", blockKey: "wtpt" },
+    { sig: "chad", blockKey: "chad" },
+    { sig: "rXYZ", blockKey: "rXYZ" },
+    { sig: "gXYZ", blockKey: "gXYZ" },
+    { sig: "bXYZ", blockKey: "bXYZ" },
+    { sig: "rTRC", blockKey: "trc" },
+    { sig: "gTRC", blockKey: "trc" },
+    { sig: "bTRC", blockKey: "trc" },
+  ];
+
+  let cursor = 128 + 4 + tagEntries.length * 12;
+  const blockLayout = new Map<string, { offset: number; size: number; data: Uint8Array<ArrayBuffer> }>();
+  for (const b of uniqueBlocks) {
+    cursor = (cursor + 3) & ~3;
+    blockLayout.set(b.key, { offset: cursor, size: b.data.byteLength, data: b.data });
+    cursor += b.data.byteLength;
+  }
+  const totalSize = (cursor + 3) & ~3;
+
+  const out = allocBytes(totalSize);
+  const dv = new DataView(out.buffer);
+
+  // 128-byte ICC v2.1.0 header
+  dv.setUint32(0, totalSize, false); // Profile size
+  dv.setUint32(8, 0x02100000, false); // Version 2.1.0
+  writeAscii4(out, 12, "mntr"); // Display device class
+  writeAscii4(out, 16, "RGB "); // Data color space
+  writeAscii4(out, 20, "XYZ "); // PCS
+  dv.setUint16(24, 2026, false); // Year
+  dv.setUint16(26, 1, false); // Month
+  dv.setUint16(28, 1, false); // Day
+  writeAscii4(out, 36, "acsp"); // Profile file signature
+  dv.setUint32(64, 0, false); // Rendering intent: Perceptual
+  dv.setInt32(68, ICC_D50_XYZ_FIXED[0], false); // PCS illuminant X
+  dv.setInt32(72, ICC_D50_XYZ_FIXED[1], false); // PCS illuminant Y
+  dv.setInt32(76, ICC_D50_XYZ_FIXED[2], false); // PCS illuminant Z
+  writeAscii4(out, 80, "DKNT"); // Creator
+
+  // Tag table
+  dv.setUint32(128, tagEntries.length, false);
+  let tablePos = 132;
+  for (const entry of tagEntries) {
+    const info = blockLayout.get(entry.blockKey)!;
+    writeAscii4(out, tablePos, entry.sig);
+    dv.setUint32(tablePos + 4, info.offset, false);
+    dv.setUint32(tablePos + 8, info.size, false);
+    tablePos += 12;
+  }
+
+  for (const info of blockLayout.values()) {
+    out.set(info.data, info.offset);
+  }
+
+  return out;
+}
+
+let cachedSrgbIcc: Uint8Array<ArrayBuffer> | null = null;
+let cachedDisplayP3Icc: Uint8Array<ArrayBuffer> | null = null;
+let cachedAdobeRgbIcc: Uint8Array<ArrayBuffer> | null = null;
+
+/**
+ * Builds a compact, standards-compliant ICC v2.1.0 sRGB (IEC 61966-2.1) RGB matrix profile
+ * with exact D50-adapted primaries (`rXYZ + gXYZ + bXYZ == D50`) and 256-entry sRGB TRC.
+ */
+export function buildCanonicalSrgbIccProfile(): Uint8Array<ArrayBuffer> {
+  if (!cachedSrgbIcc) {
+    cachedSrgbIcc = buildCanonicalRgbMatrixIccProfile({
+      description: "sRGB IEC61966-2.1",
+      rXyz: [28576, 14581, 912],
+      gXyz: [25240, 46983, 6361],
+      bXyz: [9374, 3972, 46788],
+      trcTag: makeIccSrgbCurvTag(),
+    });
+  }
+  return copySlice(cachedSrgbIcc, 0, cachedSrgbIcc.byteLength);
+}
+
+/**
+ * Builds a compact, standards-compliant ICC v2.1.0 Display P3 RGB matrix profile
+ * with exact D50-adapted P3 primaries and 256-entry sRGB TRC.
+ */
+export function buildCanonicalDisplayP3IccProfile(): Uint8Array<ArrayBuffer> {
+  if (!cachedDisplayP3Icc) {
+    cachedDisplayP3Icc = buildCanonicalRgbMatrixIccProfile({
+      description: "Display P3",
+      rXyz: [33759, 15807, -69],
+      gXyz: [19135, 45367, 2745],
+      bXyz: [10296, 4362, 51385],
+      trcTag: makeIccSrgbCurvTag(),
+    });
+  }
+  return copySlice(cachedDisplayP3Icc, 0, cachedDisplayP3Icc.byteLength);
+}
+
+/**
+ * Builds a compact, standards-compliant ICC v2.1.0 Adobe RGB (1998) RGB matrix profile
+ * with exact D50-adapted Adobe RGB primaries and gamma 2.19921875 (`563/256`) TRC.
+ */
+export function buildCanonicalAdobeRgbIccProfile(): Uint8Array<ArrayBuffer> {
+  if (!cachedAdobeRgbIcc) {
+    cachedAdobeRgbIcc = buildCanonicalRgbMatrixIccProfile({
+      description: "Adobe RGB (1998)",
+      rXyz: [39960, 20389, 1276],
+      gXyz: [13453, 41004, 3989],
+      bXyz: [9777, 4143, 48796],
+      trcTag: makeIccGammaCurvTag(0x0233), // 563 / 256 = 2.19921875
+    });
+  }
+  return copySlice(cachedAdobeRgbIcc, 0, cachedAdobeRgbIcc.byteLength);
+}
+
+// ============================================================================
+// Pure-TS Synchronous RFC-1950/1951 Zlib Inflate (for PNG iCCP & compressed iTXt)
+// ============================================================================
+
+interface HuffmanTable {
+  counts: Uint16Array;
+  symbols: Uint16Array;
+}
+
+const DEFLATE_CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+const DEFLATE_LEN_BASE = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+  35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+];
+const DEFLATE_LEN_EXTRA = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+  3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DEFLATE_DIST_BASE = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+  257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DEFLATE_DIST_EXTRA = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+  7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+];
+const MAX_ZLIB_INFLATE_BYTES = 4 * 1024 * 1024;
+
+function buildHuffmanTable(lengths: Uint8Array, numSymbols: number): HuffmanTable | null {
+  const counts = new Uint16Array(16);
+  for (let i = 0; i < numSymbols; i += 1) {
+    const len = lengths[i];
+    if (len > 15) return null;
+    counts[len] += 1;
+  }
+  let left = 1;
+  for (let len = 1; len <= 15; len += 1) {
+    left = (left << 1) - counts[len];
+    if (left < 0) return null; // oversubscribed tree
+  }
+  const offsets = new Uint16Array(16);
+  for (let len = 1; len < 15; len += 1) {
+    offsets[len + 1] = offsets[len] + counts[len];
+  }
+  const totalCoded = offsets[15] + counts[15];
+  const symbols = new Uint16Array(totalCoded);
+  for (let sym = 0; sym < numSymbols; sym += 1) {
+    const len = lengths[sym];
+    if (len !== 0) {
+      symbols[offsets[len]] = sym;
+      offsets[len] += 1;
+    }
+  }
+  return { counts, symbols };
+}
+
+let fixedLitLenTable: HuffmanTable | null = null;
+let fixedDistTable: HuffmanTable | null = null;
+
+function getFixedHuffmanTables(): { litLen: HuffmanTable; dist: HuffmanTable } {
+  if (!fixedLitLenTable || !fixedDistTable) {
+    const litLens = new Uint8Array(288);
+    litLens.fill(8, 0, 144);
+    litLens.fill(9, 144, 256);
+    litLens.fill(7, 256, 280);
+    litLens.fill(8, 280, 288);
+    fixedLitLenTable = buildHuffmanTable(litLens, 288)!;
+
+    const distLens = new Uint8Array(32);
+    distLens.fill(5, 0, 32);
+    fixedDistTable = buildHuffmanTable(distLens, 32)!;
+  }
+  return { litLen: fixedLitLenTable, dist: fixedDistTable };
+}
+
+function inflateZlib(input: Uint8Array): Uint8Array<ArrayBuffer> | null {
+  if (input.byteLength < 6) return null;
+  const cmf = input[0];
+  const flg = input[1];
+  if (((cmf << 8) | flg) % 31 !== 0) return null;
+  if ((cmf & 0x0f) !== 8 || ((cmf >> 4) & 0x0f) > 7) return null;
+  if ((flg & 0x20) !== 0) return null; // preset dictionary not supported
+
+  let bytePos = 2;
+  let bitBuf = 0;
+  let bitCount = 0;
+  let eof = false;
+
+  const readBits = (n: number): number => {
+    if (n === 0) return 0;
+    while (bitCount < n) {
+      if (bytePos >= input.byteLength) {
+        eof = true;
+        return 0;
+      }
+      bitBuf |= input[bytePos++] << bitCount;
+      bitCount += 8;
+    }
+    const val = bitBuf & ((1 << n) - 1);
+    bitBuf >>>= n;
+    bitCount -= n;
+    return val;
+  };
+
+  const decodeSym = (table: HuffmanTable): number => {
+    let code = 0;
+    let first = 0;
+    let index = 0;
+    for (let len = 1; len <= 15; len += 1) {
+      code |= readBits(1);
+      if (eof) return -1;
+      const count = table.counts[len];
+      if (code - count < first) {
+        return table.symbols[index + (code - first)];
+      }
+      index += count;
+      first = (first + count) << 1;
+      code <<= 1;
+    }
+    return -1;
+  };
+
+  let out = allocBytes(Math.min(Math.max(256, input.byteLength * 4), MAX_ZLIB_INFLATE_BYTES));
+  let outPos = 0;
+
+  const ensureCap = (extra: number): boolean => {
+    const needed = outPos + extra;
+    if (needed > MAX_ZLIB_INFLATE_BYTES) return false;
+    if (needed <= out.byteLength) return true;
+    let nextCap = out.byteLength * 2;
+    while (nextCap < needed) nextCap *= 2;
+    if (nextCap > MAX_ZLIB_INFLATE_BYTES) nextCap = MAX_ZLIB_INFLATE_BYTES;
+    const grown = allocBytes(nextCap);
+    grown.set(out.subarray(0, outPos));
+    out = grown;
+    return true;
+  };
+
+  let bfinal = 0;
+  while (bfinal === 0) {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+    if (eof) return null;
+
+    if (btype === 0) {
+      // Stored block: rewind any unused buffered whole bytes back into bytePos
+      bytePos -= bitCount >> 3;
+      bitBuf = 0;
+      bitCount = 0;
+      if (bytePos + 4 > input.byteLength) return null;
+      const len = input[bytePos] | (input[bytePos + 1] << 8);
+      const nlen = input[bytePos + 2] | (input[bytePos + 3] << 8);
+      bytePos += 4;
+      if ((len ^ nlen) !== 0xffff || bytePos + len > input.byteLength) return null;
+      if (!ensureCap(len)) return null;
+      out.set(input.subarray(bytePos, bytePos + len), outPos);
+      outPos += len;
+      bytePos += len;
+    } else if (btype === 1 || btype === 2) {
+      let litLenTable: HuffmanTable;
+      let distTable: HuffmanTable;
+
+      if (btype === 1) {
+        const fixed = getFixedHuffmanTables();
+        litLenTable = fixed.litLen;
+        distTable = fixed.dist;
+      } else {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        if (eof || hlit > 286 || hdist > 30) return null;
+
+        const clLens = new Uint8Array(19);
+        for (let i = 0; i < hclen; i += 1) {
+          clLens[DEFLATE_CL_ORDER[i]] = readBits(3);
+        }
+        if (eof) return null;
+        const clTable = buildHuffmanTable(clLens, 19);
+        if (!clTable) return null;
+
+        const totalCodes = hlit + hdist;
+        const lens = new Uint8Array(totalCodes);
+        let idx = 0;
+        while (idx < totalCodes) {
+          const sym = decodeSym(clTable);
+          if (sym < 0) return null;
+          if (sym < 16) {
+            lens[idx++] = sym;
+          } else {
+            let repeatVal = 0;
+            let repeatCount = 0;
+            if (sym === 16) {
+              if (idx === 0) return null;
+              repeatVal = lens[idx - 1];
+              repeatCount = 3 + readBits(2);
+            } else if (sym === 17) {
+              repeatCount = 3 + readBits(3);
+            } else {
+              repeatCount = 11 + readBits(7);
+            }
+            if (eof || idx + repeatCount > totalCodes) return null;
+            for (let r = 0; r < repeatCount; r += 1) {
+              lens[idx++] = repeatVal;
+            }
+          }
+        }
+
+        const builtLit = buildHuffmanTable(lens.subarray(0, hlit), hlit);
+        const builtDist = buildHuffmanTable(lens.subarray(hlit, totalCodes), hdist);
+        if (!builtLit || !builtDist) return null;
+        litLenTable = builtLit;
+        distTable = builtDist;
+      }
+
+      while (true) {
+        const sym = decodeSym(litLenTable);
+        if (sym < 0) return null;
+        if (sym < 256) {
+          if (!ensureCap(1)) return null;
+          out[outPos++] = sym;
+        } else if (sym === 256) {
+          break;
+        } else if (sym <= 285) {
+          const lenIdx = sym - 257;
+          const length = DEFLATE_LEN_BASE[lenIdx] + readBits(DEFLATE_LEN_EXTRA[lenIdx]);
+          if (eof) return null;
+          const distSym = decodeSym(distTable);
+          if (distSym < 0 || distSym > 29) return null;
+          const dist = DEFLATE_DIST_BASE[distSym] + readBits(DEFLATE_DIST_EXTRA[distSym]);
+          if (eof || dist <= 0 || dist > outPos) return null;
+          if (!ensureCap(length)) return null;
+          for (let i = 0; i < length; i += 1) {
+            out[outPos] = out[outPos - dist];
+            outPos += 1;
+          }
+        } else {
+          return null;
+        }
+      }
+    } else {
+      return null;
+    }
+  }
+
+  return copySlice(out, 0, outPos);
 }
 
 // ============================================================================
@@ -286,7 +764,7 @@ function readSingleIfdEntries(
         : tiffStart + view.getUint32(entryPos + 8, le);
     if (valPos < tiffStart || valPos + totalBytes > tiffEnd) continue;
 
-    if (tag === 0x02bc || tag === 0x8773 || tag === 0x83bb) {
+    if (tag === 0x02bc || tag === 0x8773 || tag === 0x83bb || tag === 0x8649) {
       rawTagSlices.set(tag, copySlice(bytes, valPos, valPos + totalBytes));
     }
 
@@ -519,18 +997,30 @@ function serializeTiffIfds(
   return out;
 }
 
+function readTrimmedAsciiEntry(entry: RawTiffEntry): string {
+  let out = "";
+  for (let i = 0; i < entry.valueBytes.byteLength; i += 1) {
+    const c = entry.valueBytes[i];
+    if (c === 0) break;
+    out += String.fromCharCode(c);
+  }
+  return out.trim();
+}
+
 // ============================================================================
-// Canon CR3 CMT1 + CMT2 + CMT4 Merger
+// Canon CR3 CMT1 + CMT2 + CMT3 (LensModel fallback) + CMT4 Merger
 // ============================================================================
 
 /**
- * Merges Canon CR3 standalone TIFF boxes `CMT1` (IFD0), `CMT2` (ExifIFD), and
- * `CMT4` (GPSInfoIFD) into ONE standards-compliant little-endian (`II*\0`) TIFF block.
+ * Merges Canon CR3 standalone TIFF boxes `CMT1` (IFD0), `CMT2` (ExifIFD),
+ * `CMT4` (GPSInfoIFD), and optional `CMT3` (Canon MakerNote IFD for `0x0095` LensModel fallback)
+ * into ONE standards-compliant little-endian (`II*\0`) TIFF block.
  */
 export function mergeCr3CmtBlocksToTiff(
   cmt1: Uint8Array | null,
   cmt2: Uint8Array | null,
-  cmt4: Uint8Array | null = null
+  cmt4: Uint8Array | null = null,
+  cmt3: Uint8Array | null = null
 ): Uint8Array | null {
   const ifd0: RawTiffEntry[] = [];
   const exifIfd: RawTiffEntry[] = [];
@@ -550,6 +1040,22 @@ export function mergeCr3CmtBlocksToTiff(
     if (parsed2) {
       exifIfd.push(...parsed2.ifd0);
       if (parsed2.exifIfd.length > 0) exifIfd.push(...parsed2.exifIfd);
+    }
+  }
+
+  const hasLensModel = exifIfd.some(
+    (e) => e.tag === 0xa434 && readTrimmedAsciiEntry(e).length > 0
+  );
+  if (!hasLensModel && cmt3 && cmt3.byteLength >= 10) {
+    const parsed3 = parseTiffTree(cmt3);
+    if (parsed3) {
+      const tag95 = parsed3.ifd0.find((e) => e.tag === 0x0095);
+      if (tag95) {
+        const lensStr = readTrimmedAsciiEntry(tag95);
+        if (lensStr.length > 0) {
+          exifIfd.push(makeAsciiEntry(0xa434, lensStr));
+        }
+      }
     }
   }
 
@@ -681,8 +1187,12 @@ function extractFromJpeg(bytes: Uint8Array): OriginalMetadataPacket {
         const seq = bytes[payloadStart + ICC_PREFIX.length];
         const total = bytes[payloadStart + ICC_PREFIX.length + 1];
         if (seq >= 1 && total >= 1 && seq <= total) {
-          iccTotal = total;
-          iccChunks.set(seq, bytes.subarray(payloadStart + ICC_PREFIX.length + 2, payloadEnd));
+          if (iccTotal === 0) {
+            iccTotal = total;
+          }
+          if (total === iccTotal && !iccChunks.has(seq)) {
+            iccChunks.set(seq, bytes.subarray(payloadStart + ICC_PREFIX.length + 2, payloadEnd));
+          }
         }
       }
     } else if (marker === 0xed) {
@@ -800,6 +1310,7 @@ function extractFromCr3(bytes: Uint8Array, view: DataView): OriginalMetadataPack
   const packet = emptyPacket();
   let cmt1: Uint8Array | null = null;
   let cmt2: Uint8Array | null = null;
+  let cmt3: Uint8Array | null = null;
   let cmt4: Uint8Array | null = null;
   let moovStart = -1;
   let moovEnd = -1;
@@ -846,6 +1357,8 @@ function extractFromCr3(bytes: Uint8Array, view: DataView): OriginalMetadataPack
               cmt1 = bytes.subarray(child.payloadStart, child.end);
             } else if (child.type === "CMT2" && !cmt2) {
               cmt2 = bytes.subarray(child.payloadStart, child.end);
+            } else if (child.type === "CMT3" && !cmt3) {
+              cmt3 = bytes.subarray(child.payloadStart, child.end);
             } else if (child.type === "CMT4" && !cmt4) {
               cmt4 = bytes.subarray(child.payloadStart, child.end);
             }
@@ -870,7 +1383,7 @@ function extractFromCr3(bytes: Uint8Array, view: DataView): OriginalMetadataPack
     pos = rawEnd;
   }
 
-  packet.exifTiff = mergeCr3CmtBlocksToTiff(cmt1, cmt2, cmt4);
+  packet.exifTiff = mergeCr3CmtBlocksToTiff(cmt1, cmt2, cmt4, cmt3);
   if (moovStart >= 0 && moovEnd > moovStart) {
     packet.iccProfile = extractCr3Track0Icc(bytes, view, moovStart, moovEnd);
   }
@@ -886,10 +1399,27 @@ function isStrippedTiffRawTag(tag: number): boolean {
   if (tag >= 0x0142 && tag <= 0x0145) return true; // TileWidth, TileLength, TileOffsets, TileByteCounts
   if (tag === 0x014a) return true; // SubIFDs
   if (tag === 0x0201 || tag === 0x0202) return true; // JPEGInterchangeFormat / Length
-  if (tag === 0x02bc || tag === 0x8773 || tag === 0x83bb) return true; // XMP, ICC, IPTC (extracted separately)
+  if (tag === 0x02bc || tag === 0x8773 || tag === 0x83bb || tag === 0x8649) return true; // XMP, ICC, IPTC, Photoshop 8BIM (extracted separately)
   if (tag === 0x828d || tag === 0x828e) return true; // CFARepeatPatternDim, CFAPattern
   if (tag >= 0xc612 && tag <= 0xc7ff) return true; // DNG tags
   return false;
+}
+
+function wrapRawIptcIn8Bim(rawIptc: Uint8Array): Uint8Array<ArrayBuffer> {
+  const len = rawIptc.byteLength;
+  const pad = len % 2;
+  const out = allocBytes(12 + len + pad);
+  out[0] = 0x38; // '8'
+  out[1] = 0x42; // 'B'
+  out[2] = 0x49; // 'I'
+  out[3] = 0x4d; // 'M'
+  out[4] = 0x04;
+  out[5] = 0x04; // IPTC-NAA resource ID
+  out[6] = 0x00;
+  out[7] = 0x00; // empty Pascal string name (padded to even)
+  new DataView(out.buffer).setUint32(8, len >>> 0, false);
+  out.set(rawIptc, 12);
+  return out;
 }
 
 function trimTrailingNulls(bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> | null {
@@ -912,9 +1442,14 @@ function extractFromTiffRaw(bytes: Uint8Array): OriginalMetadataPacket {
   if (rawIcc && rawIcc.byteLength > 0) {
     packet.iccProfile = rawIcc;
   }
-  const rawIptc = tree.rawIfd0Blobs.get(0x83bb);
-  if (rawIptc && rawIptc.byteLength > 0) {
-    packet.iptcBlock = rawIptc;
+  const rawPhotoshop8Bim = tree.rawIfd0Blobs.get(0x8649);
+  if (rawPhotoshop8Bim && rawPhotoshop8Bim.byteLength > 0) {
+    packet.iptcBlock = rawPhotoshop8Bim;
+  } else {
+    const rawIptc = tree.rawIfd0Blobs.get(0x83bb);
+    if (rawIptc && rawIptc.byteLength > 0) {
+      packet.iptcBlock = wrapRawIptcIn8Bim(rawIptc);
+    }
   }
 
   const cleanIfd0 = tree.ifd0.filter((e) => !isStrippedTiffRawTag(e.tag));
@@ -1069,14 +1604,25 @@ function extractFromHeif(bytes: Uint8Array, view: DataView): OriginalMetadataPac
       } else if (mBox.type === "idat") {
         idatPayloadStart = mBox.payloadStart;
       } else if (mBox.type === "iprp") {
+        let hasEmbeddedIcc = false;
         walkIsoBoxes(bytes, view, mBox.payloadStart, mBox.end, (iprpChild) => {
           if (iprpChild.type !== "ipco") return;
           walkIsoBoxes(bytes, view, iprpChild.payloadStart, iprpChild.end, (prop) => {
-            if (prop.type !== "colr" || packet.iccProfile) return;
+            if (prop.type !== "colr") return;
             if (prop.payloadStart + 4 >= prop.end) return;
             const colourType = readAscii(bytes, prop.payloadStart, 4);
-            if (colourType === "prof" || colourType === "rICC") {
+            if ((colourType === "prof" || colourType === "rICC") && !hasEmbeddedIcc) {
               packet.iccProfile = copySlice(bytes, prop.payloadStart + 4, prop.end);
+              hasEmbeddedIcc = true;
+            } else if (
+              colourType === "nclx" &&
+              !packet.iccProfile &&
+              prop.payloadStart + 6 <= prop.end
+            ) {
+              const colourPrimaries = view.getUint16(prop.payloadStart + 4, false);
+              if (colourPrimaries === 12) {
+                packet.iccProfile = buildCanonicalDisplayP3IccProfile();
+              }
             }
           });
         });
@@ -1149,16 +1695,32 @@ function extractFromPng(bytes: Uint8Array, view: DataView): OriginalMetadataPack
         start += 6;
       }
       packet.exifTiff = copySlice(bytes, start, dataEnd);
+    } else if (type === "iCCP" && !packet.iccProfile && len > 8) {
+      const nameRes = readNullTerminatedAscii(bytes, dataStart, dataEnd);
+      if (nameRes.nextPos + 1 < dataEnd) {
+        const compressionMethod = bytes[nameRes.nextPos];
+        if (compressionMethod === 0) {
+          const inflated = inflateZlib(bytes.subarray(nameRes.nextPos + 1, dataEnd));
+          if (inflated && inflated.byteLength > 0) {
+            packet.iccProfile = inflated;
+          }
+        }
+      }
     } else if (type === "iTXt" && !packet.xmpXml && len > 20) {
       const kw = readNullTerminatedAscii(bytes, dataStart, dataEnd);
       if (kw.text === "XML:com.adobe.xmp" && kw.nextPos + 2 <= dataEnd) {
         const compressionFlag = bytes[kw.nextPos];
-        // Only uncompressed iTXt (compressionFlag === 0) without external zlib dependency
-        if (compressionFlag === 0) {
-          const lang = readNullTerminatedAscii(bytes, kw.nextPos + 2, dataEnd);
-          const trans = readNullTerminatedAscii(bytes, lang.nextPos, dataEnd);
-          if (trans.nextPos < dataEnd) {
+        const compressionMethod = bytes[kw.nextPos + 1];
+        const lang = readNullTerminatedAscii(bytes, kw.nextPos + 2, dataEnd);
+        const trans = readNullTerminatedAscii(bytes, lang.nextPos, dataEnd);
+        if (trans.nextPos < dataEnd) {
+          if (compressionFlag === 0) {
             packet.xmpXml = trimTrailingNulls(copySlice(bytes, trans.nextPos, dataEnd));
+          } else if (compressionFlag === 1 && compressionMethod === 0) {
+            const inflated = inflateZlib(bytes.subarray(trans.nextPos, dataEnd));
+            if (inflated && inflated.byteLength > 0) {
+              packet.xmpXml = trimTrailingNulls(inflated);
+            }
           }
         }
       }
@@ -1323,6 +1885,9 @@ export function normalizeExifTiffForJpegExport(
 
   const ifd0Map = new Map<number, RawTiffEntry>();
   for (const e of tree.ifd0) {
+    // Strip dangling raw/TIFF geometry tags (including stale pre-crop 0x0100/0x0101, 0x014A, 0x0111, 0x0201/0x0202)
+    // and unconditionally drop 0x927C MakerNote (internal offsets break upon re-serialization / MM->II conversion)
+    if (isStrippedTiffRawTag(e.tag) || e.tag === 0x927c) continue;
     ifd0Map.set(e.tag, e);
   }
 
@@ -1336,7 +1901,15 @@ export function normalizeExifTiffForJpegExport(
 
   const exifMap = new Map<number, RawTiffEntry>();
   for (const e of tree.exifIfd) {
+    // Unconditionally delete 0x927C MakerNote so corrupt internal offsets are never written
+    if (e.tag === 0x927c) continue;
     exifMap.set(e.tag, e);
+  }
+
+  if (opts.colorSpacePolicy === "srgb") {
+    exifMap.set(0xa001, makeShortEntry(0xa001, 1));
+  } else if (opts.colorSpacePolicy === "displayP3" || opts.colorSpacePolicy === "adobeRgb") {
+    exifMap.set(0xa001, makeShortEntry(0xa001, 65535));
   }
 
   if (
@@ -1358,19 +1931,7 @@ export function normalizeExifTiffForJpegExport(
   );
   if (!serialized) return null;
 
-  // Step 1: Enforce 64 KB APP1 ceiling by dropping MakerNote (0x927C) first
-  if (serialized.byteLength > MAX_APP1_TIFF_BYTES) {
-    exifMap.delete(0x927c);
-    ifd0Map.delete(0x927c);
-    serialized = serializeTiffIfds(
-      Array.from(ifd0Map.values()),
-      Array.from(exifMap.values()),
-      gpsEntries
-    );
-    if (!serialized) return null;
-  }
-
-  // Step 2: If still > 65,525 bytes, drop largest non-essential tags while NEVER touching
+  // Enforce 64 KB APP1 ceiling: drop largest non-essential tags while NEVER touching
   // GPS, Camera, Lens, Exposure, or Date/Offset/SubSec tags.
   while (serialized.byteLength > MAX_APP1_TIFF_BYTES) {
     let victim: { map: Map<number, RawTiffEntry>; tag: number; size: number } | null = null;
@@ -1480,6 +2041,9 @@ export async function splicePreservedMetadataIntoJpegBlob(
     return jpegBlob;
   }
 
+  const colorSpacePolicy: ExportColorSpacePolicy =
+    opts.colorSpacePolicy ?? (opts.forceOrientation1 === false ? "preserve_source" : "srgb");
+
   // 1. Build new APP1 Exif segment (normalized original TIFF or upgraded minimal fallback)
   let exifApp1: Uint8Array<ArrayBuffer> | null = null;
   if (packet?.exifTiff) {
@@ -1489,15 +2053,27 @@ export async function splicePreservedMetadataIntoJpegBlob(
       forceOrientation1: opts.forceOrientation1,
       software: opts.software,
       fallbackPhoto: opts.photo,
+      colorSpacePolicy,
     });
     if (normalized) {
       exifApp1 = buildJpegSegment(0xe1, EXIF_HEADER, normalized);
     }
   }
   if (!exifApp1 && opts.photo) {
-    const fallback = buildMinimalExifApp1(opts.photo);
+    const fallbackOri = opts.forceOrientation1 === false ? (opts.fallbackOrientation ?? 1) : 1;
+    const fallback = buildMinimalExifApp1(opts.photo, fallbackOri);
     if (fallback) {
-      exifApp1 = copySlice(fallback, 0, fallback.byteLength);
+      const normalizedFallback = normalizeExifTiffForJpegExport(fallback.subarray(10), {
+        outWidth: opts.outWidth,
+        outHeight: opts.outHeight,
+        forceOrientation1: opts.forceOrientation1,
+        software: opts.software,
+        fallbackPhoto: opts.photo,
+        colorSpacePolicy,
+      });
+      exifApp1 = normalizedFallback
+        ? buildJpegSegment(0xe1, EXIF_HEADER, normalizedFallback)
+        : copySlice(fallback, 0, fallback.byteLength);
     }
   }
 
@@ -1511,11 +2087,23 @@ export async function splicePreservedMetadataIntoJpegBlob(
     xmpApp1 = buildJpegSegment(0xe1, XMP_PREFIX, packet.xmpXml);
   }
 
-  // 3. Build APP2 ICC_PROFILE segments (chunked at <= 65,519 bytes per chunk)
-  const iccApp2Segments =
-    packet?.iccProfile && packet.iccProfile.byteLength > 0
-      ? buildIccApp2Segments(packet.iccProfile)
-      : [];
+  // 3. Build APP2 ICC_PROFILE segments strictly aligned with pixel colorSpacePolicy
+  let iccApp2Segments: Uint8Array<ArrayBuffer>[] = [];
+  let stripExistingIcc = false;
+  if (colorSpacePolicy === "srgb") {
+    iccApp2Segments = buildIccApp2Segments(buildCanonicalSrgbIccProfile());
+    stripExistingIcc = true;
+  } else if (colorSpacePolicy === "displayP3") {
+    iccApp2Segments = buildIccApp2Segments(buildCanonicalDisplayP3IccProfile());
+    stripExistingIcc = true;
+  } else if (colorSpacePolicy === "adobeRgb") {
+    iccApp2Segments = buildIccApp2Segments(buildCanonicalAdobeRgbIccProfile());
+    stripExistingIcc = true;
+  } else if (packet?.iccProfile && packet.iccProfile.byteLength > 0) {
+    // "preserve_source": splice original source ICC verbatim (e.g., unedited passthrough)
+    iccApp2Segments = buildIccApp2Segments(packet.iccProfile);
+    stripExistingIcc = true;
+  }
 
   // 4. Build APP13 IPTC segment
   let iptcApp13: Uint8Array<ArrayBuffer> | null = null;
@@ -1581,8 +2169,7 @@ export async function splicePreservedMetadataIntoJpegBlob(
         strip = true;
       }
     } else if (marker === 0xe2) {
-      // Strip canvas's synthetic APP2 ICC ONLY when source packet provides an ICC profile
-      if (iccApp2Segments.length > 0 && startsWithBytes(bytes, payloadStart, ICC_PREFIX)) {
+      if (stripExistingIcc && startsWithBytes(bytes, payloadStart, ICC_PREFIX)) {
         strip = true;
       }
     } else if (marker === 0xed) {

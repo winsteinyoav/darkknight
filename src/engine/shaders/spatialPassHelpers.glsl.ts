@@ -68,8 +68,7 @@ float samplePass1Lum(vec2 uv, float minTapX) {
 }
 
 float computeStarEdgeProtect(vec2 uv, float lumC, vec2 step1, float detailN, float minTapX) {
-  vec2 fboSize = vec2(1.0) / max(u_fboTexelSize, vec2(1e-6));
-  float starRingPx = clamp(floor(0.0008 * max(fboSize.x, fboSize.y) + 0.5), 2.0, 5.0);
+  float starRingPx = clamp(floor(0.0008 * max(u_outputSize.x, u_outputSize.y) + 0.5), 2.0, 5.0);
   vec2 starRing = starRingPx * u_fboTexelSize;
   // Resolution-scaled outer ring (8 taps, r=2..5px) for Faint & Bright Point-Star protection
   float rL = samplePass1Lum(uv + vec2(-starRing.x, 0.0), minTapX), rR = samplePass1Lum(uv + vec2(starRing.x, 0.0), minTapX);
@@ -129,8 +128,7 @@ vec3 applyHalationStage(vec3 rgb, vec2 uv, vec2 texelSize, float minTapX, float 
   float amt = clamp(amount / 100.0, 0.0, 1.0);
   float thresh = clamp(threshold / 100.0, 0.50, 0.98);
   float spread = clamp(spreadVal / 100.0, 0.10, 1.0);
-  vec2 fboSize = vec2(1.0) / max(texelSize, vec2(1e-6));
-  float r1 = clamp(floor(0.003 * spread * max(fboSize.x, fboSize.y) + 0.5), 1.0, 8.0);
+  float r1 = clamp(floor(0.003 * spread * max(u_outputSize.x, u_outputSize.y) + 0.5), 1.0, 8.0);
   float r2 = 2.0 * r1;
   float d2 = 0.707 * r2;
   vec2 s1 = r1 * texelSize, s2 = r2 * texelSize, sd = d2 * texelSize;
