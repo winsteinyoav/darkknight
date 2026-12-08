@@ -2,13 +2,11 @@ import { useEffect, useRef } from "react";
 
 export interface UseInboxKeybindingsOptions {
   hasActivePhoto: boolean;
-  isBurstItem: boolean;
   canUndo: boolean;
   onKeep: () => void;
   onDiscard: () => void;
   onUndo: () => void;
   onNavigate: (delta: -1 | 1) => void;
-  onToggleCompare: () => void;
   onToggleBlinkies?: () => void;
   onToggleAuto: () => void;
   onAutoLevel: () => void;
@@ -75,10 +73,6 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         cur.onNavigate(-1);
-      } else if (key === "c" && cur.isBurstItem) {
-        if (e.repeat) return;
-        e.preventDefault();
-        cur.onToggleCompare();
       } else if (key === "j" && cur.hasActivePhoto && cur.onToggleBlinkies) {
         if (e.repeat) return;
         e.preventDefault();

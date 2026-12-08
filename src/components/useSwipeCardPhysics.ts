@@ -29,8 +29,6 @@ interface SwipeExitState {
 
 export interface UseSwipeCardPhysicsOptions {
   activePhotoId: string;
-  compareMode: boolean;
-  showTwoUp: boolean;
   zoom: StageZoomLevel;
   nextKeepPhoto: PhotoRecord | null;
   nextDiscardPhoto: PhotoRecord | null;
@@ -45,8 +43,6 @@ export interface UseSwipeCardPhysicsOptions {
 export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
   const {
     activePhotoId,
-    compareMode,
-    showTwoUp,
     zoom,
     nextKeepPhoto,
     nextDiscardPhoto,
@@ -212,7 +208,7 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
         setEnteringPhotoId((cur) => (cur === activePhotoId ? null : cur));
       }, SWIPE_ENTER_DURATION_MS + 20);
     }
-  }, [activePhotoId, compareMode]);
+  }, [activePhotoId]);
 
   useEffect(() => {
     return () => {
@@ -223,7 +219,7 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
   }, []);
 
   const onMousePointerDown = (e: React.PointerEvent<HTMLElement>): boolean => {
-    if (zoom !== "fit" || e.button !== 0 || showTwoUp) return false;
+    if (zoom !== "fit" || e.button !== 0) return false;
     mouseSwipeRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -345,7 +341,6 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
             : undefined;
 
   const showUnderlay =
-    !showTwoUp &&
     zoom === "fit" &&
     (isExitingCurrent || (swipeDrag.active && Math.abs(swipeDrag.dx) > 6));
   const underlayPhoto = showUnderlay

@@ -44,7 +44,7 @@ test.describe("DarkKnight v0.66.0 — Sprint 1 Chronological Inbox Triage (Mobil
     await expect(page.getByTestId("library-grid")).toBeVisible();
   });
 
-  test("iPhone SE (375x667) & iPhone 15 Pro (390x844): full-bleed Inbox triage, burst grouping, 2-Up compare, Hold-to-Compare & zero overflow", async ({
+  test("iPhone SE (375x667) & iPhone 15 Pro (390x844): full-bleed Inbox triage, burst grouping, Hold-to-Compare & zero overflow", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 375, height: 667 });
@@ -65,24 +65,19 @@ test.describe("DarkKnight v0.66.0 — Sprint 1 Chronological Inbox Triage (Mobil
       { name: "burst_b.png", mimeType: "image/png", buffer: buf },
     ]);
 
-    // Filter to Bursts -> verify burst cluster detected on mobile PWA & 2-Up compare works!
+    // Filter to Bursts -> verify burst cluster detected on mobile PWA without 2-Up button
     await expect(page.getByTestId("inbox-filter-bursts")).toContainText("1", {
       timeout: 15_000,
     });
     await page.getByTestId("inbox-filter-bursts").click();
     await expect(page.getByTestId("inbox-burst-strip")).toBeVisible();
-    await expect(page.getByTestId("btn-inbox-two-up")).toBeVisible();
+    await expect(page.getByTestId("btn-inbox-two-up")).toHaveCount(0);
 
     // Zero horizontal overflow on 375px iPhone SE
     const seOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 1
     );
     expect(seOverflow).toBe(false);
-
-    // Toggle 2-Up burst compare on phone
-    await page.getByTestId("btn-inbox-two-up").click();
-    await expect(page.getByTestId("inbox-two-up-grid")).toBeVisible();
-    await page.getByTestId("btn-inbox-two-up").click();
 
     // Press-and-hold on mobile Inbox stage shows ORIGINAL (BEFORE AUTO) & releases cleanly
     const vp = page.getByTestId("inbox-stage-viewport");

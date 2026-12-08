@@ -92,12 +92,8 @@ describe("InboxStageCanvas swipe fly-out & spring-back animation", () => {
         activePhoto={p1}
         nextKeepPhoto={p2}
         nextDiscardPhoto={p2}
-        comparePartnerPhoto={null}
-        compareMode={false}
         showBeforeExternal={false}
         activeAssessment={null}
-        isBestPick={false}
-        partnerIsBestPick={false}
         hasPrev={false}
         hasNext={true}
         ensurePreview={() => {}}
@@ -137,12 +133,8 @@ describe("InboxStageCanvas swipe fly-out & spring-back animation", () => {
         activePhoto={p2}
         nextKeepPhoto={null}
         nextDiscardPhoto={null}
-        comparePartnerPhoto={null}
-        compareMode={false}
         showBeforeExternal={false}
         activeAssessment={null}
-        isBestPick={false}
-        partnerIsBestPick={false}
         hasPrev={true}
         hasNext={false}
         ensurePreview={() => {}}
@@ -164,12 +156,8 @@ describe("InboxStageCanvas swipe fly-out & spring-back animation", () => {
     render(
       <InboxStageCanvas
         activePhoto={p1}
-        comparePartnerPhoto={null}
-        compareMode={false}
         showBeforeExternal={false}
         activeAssessment={null}
-        isBestPick={false}
-        partnerIsBestPick={false}
         hasPrev={false}
         hasNext={true}
         ensurePreview={() => {}}

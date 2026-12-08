@@ -2,7 +2,6 @@ import React, { useEffect, useRef } from "react";
 import {
   Check,
   CheckCircle2,
-  Columns2,
   Compass,
   FolderPlus,
   RefreshCw,
@@ -196,13 +195,9 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
 
 export interface InboxActionDockProps {
   activeFlag: string;
-  isBurstItem: boolean;
-  compareMode: boolean;
-  isAutoEnhanced: boolean;
   lookOpen: boolean;
   busy: boolean;
   onDiscard: () => void;
-  onToggleCompare: () => void;
   onToggleLook: () => void;
   onKeep: () => void;
   onOpenEdit: () => void;
@@ -210,13 +205,9 @@ export interface InboxActionDockProps {
 
 export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
   activeFlag,
-  isBurstItem,
-  compareMode,
-  isAutoEnhanced,
   lookOpen,
   busy,
   onDiscard,
-  onToggleCompare,
   onToggleLook,
   onKeep,
   onOpenEdit,
@@ -241,20 +232,6 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
       <span>Delete</span>
     </button>
 
-    {isBurstItem && (
-      <button
-        type="button"
-        className={`inbox-dock-btn ${compareMode ? "is-active" : ""}`}
-        data-testid="btn-inbox-two-up"
-        aria-pressed={compareMode}
-        onClick={onToggleCompare}
-        title="Compare Best Pick side-by-side (C)"
-      >
-        <Columns2 size={16} />
-        <span>2-Up</span>
-      </button>
-    )}
-
     <button
       type="button"
       className={`inbox-dock-btn ${lookOpen ? "is-active" : ""}`}
@@ -266,9 +243,6 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
     >
       <Sparkles size={16} />
       <span>Look</span>
-      {isAutoEnhanced && !lookOpen && (
-        <span className="dock-applied-dot" aria-hidden="true" />
-      )}
     </button>
 
     <button

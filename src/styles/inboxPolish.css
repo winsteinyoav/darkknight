@@ -129,13 +129,11 @@
   pointer-events: none;
   will-change: transform, opacity;
 }
-.inbox-single-pane,
-.inbox-two-up-grid {
+.inbox-single-pane {
   position: relative;
   z-index: 2;
 }
-.inbox-single-pane.is-card-entering,
-.inbox-two-up-grid.is-card-entering {
+.inbox-single-pane.is-card-entering {
   animation: dk-inbox-card-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @keyframes dk-inbox-card-enter {

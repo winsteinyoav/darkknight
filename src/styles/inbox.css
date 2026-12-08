@@ -309,43 +309,6 @@
   z-index: 14;
 }
 
-.inbox-two-up-grid {
-  width: 100%;
-  height: 100%;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.inbox-two-up-pane {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: 8px;
-  background: #0a0a0d;
-}
-
-.inbox-pane-badge {
-  position: absolute;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 10;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(14, 14, 18, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #f0f0f5;
-  font-size: 11px;
-  font-weight: 600;
-  backdrop-filter: blur(8px);
-  pointer-events: none;
-}
-
 .inbox-before-pill {
   position: absolute;
   top: 46px;
@@ -363,11 +326,6 @@
   backdrop-filter: blur(8px);
   pointer-events: none;
   white-space: nowrap;
-}
-
-.inbox-pane-badge.is-best {
-  border-color: rgba(76, 175, 110, 0.5);
-  color: #82e0a3;
 }
 
 .inbox-hud-pills {
@@ -513,18 +471,6 @@
   white-space: nowrap;
 }
 
-.dock-applied-dot {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: #60a5fa;
-  box-shadow: 0 0 6px rgba(96, 165, 250, 0.75);
-  pointer-events: none;
-}
-
 .inbox-dock-btn:disabled { opacity: 0.45; }
 .inbox-dock-btn.is-active {
   background: rgba(76, 139, 245, 0.2);
@@ -635,7 +581,6 @@
   .inbox-progress-track { display: none; }
   .inbox-filter-pills { order: 3; width: 100%; }
   .inbox-stage-viewport { padding: 6px; }
-  .inbox-two-up-grid { grid-template-columns: 1fr; grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .inbox-action-dock {
     justify-content: space-between;
     gap: 5px;
@@ -658,11 +603,10 @@
   }
 }
 
-/* Landscape coarse phone: single-row header & side-by-side 2-Up so photos aren't crushed */
+/* Landscape coarse phone: single-row header so photos aren't crushed */
 @media (max-height: 500px) and (pointer: coarse) {
   .inbox-top-strip { flex-wrap: nowrap; min-height: 36px; padding-top: 4px; padding-bottom: 4px; }
   .inbox-filter-pills { order: 0; width: auto; flex: 1; }
-  .inbox-two-up-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 1fr; }
   .inbox-burst-strip { padding: 4px 8px; }
   .inbox-burst-thumb { width: 48px; height: 34px; }
   .inbox-dock-btn { min-height: 38px; flex-direction: row; gap: 4px; font-size: 11px; }
@@ -674,8 +618,7 @@
     box-shadow: none;
   }
   .inbox-hud-pill,
-  .inbox-before-pill,
-  .inbox-pane-badge {
+  .inbox-before-pill {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: rgba(12, 14, 18, 0.88);

@@ -382,12 +382,8 @@ describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => 
     const { rerender } = render(
       React.createElement(InboxStageCanvas, {
         activePhoto: p1,
-        comparePartnerPhoto: null,
-        compareMode: false,
         showBeforeExternal: false,
         activeAssessment: null,
-        isBestPick: false,
-        partnerIsBestPick: false,
         hasPrev: true,
         hasNext: true,
         ensurePreview: () => {},
@@ -428,12 +424,8 @@ describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => 
     rerender(
       React.createElement(InboxStageCanvas, {
         activePhoto: p2,
-        comparePartnerPhoto: null,
-        compareMode: false,
         showBeforeExternal: false,
         activeAssessment: null,
-        isBestPick: false,
-        partnerIsBestPick: false,
         hasPrev: true,
         hasNext: false,
         ensurePreview: () => {},

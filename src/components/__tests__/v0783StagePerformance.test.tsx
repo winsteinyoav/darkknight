@@ -139,13 +139,9 @@ describe("v0.78.3 S3-1 & S3-2: Stage Blinkies, Layout Reflow Elimination & Retin
       <Profiler id="inbox-stage" onRender={onRender}>
         <InboxStageCanvas
           activePhoto={photo}
-          comparePartnerPhoto={null}
-          compareMode={false}
           showBeforeExternal={false}
           highlightBlinkies={true}
           activeAssessment={null}
-          isBestPick={false}
-          partnerIsBestPick={false}
           hasPrev={false}
           hasNext={true}
           ensurePreview={() => {}}
@@ -203,13 +199,9 @@ describe("v0.78.3 S3-1 & S3-2: Stage Blinkies, Layout Reflow Elimination & Retin
       <Profiler id="inbox-stage" onRender={onRender}>
         <InboxStageCanvas
           activePhoto={photo}
-          comparePartnerPhoto={null}
-          compareMode={false}
           showBeforeExternal={false}
           highlightBlinkies={false}
           activeAssessment={null}
-          isBestPick={false}
-          partnerIsBestPick={false}
           hasPrev={false}
           hasNext={true}
           ensurePreview={() => {}}
@@ -248,13 +240,9 @@ describe("v0.78.3 S3-1 & S3-2: Stage Blinkies, Layout Reflow Elimination & Retin
     const { rerender } = render(
       <InboxStageCanvas
         activePhoto={p1}
-        comparePartnerPhoto={null}
-        compareMode={false}
         showBeforeExternal={false}
         highlightBlinkies={true}
         activeAssessment={null}
-        isBestPick={false}
-        partnerIsBestPick={false}
         hasPrev={false}
         hasNext={true}
         ensurePreview={() => {}}
@@ -282,13 +270,9 @@ describe("v0.78.3 S3-1 & S3-2: Stage Blinkies, Layout Reflow Elimination & Retin
     rerender(
       <InboxStageCanvas
         activePhoto={p2}
-        comparePartnerPhoto={null}
-        compareMode={false}
         showBeforeExternal={false}
         highlightBlinkies={true}
         activeAssessment={null}
-        isBestPick={true}
-        partnerIsBestPick={false}
         hasPrev={true}
         hasNext={false}
         ensurePreview={() => {}}
@@ -445,13 +429,9 @@ describe("v0.78.3 S3-1 & S3-2: Stage Blinkies, Layout Reflow Elimination & Retin
     render(
       <InboxStageCanvas
         activePhoto={photo}
-        comparePartnerPhoto={null}
-        compareMode={false}
         showBeforeExternal={false}
         highlightBlinkies={true}
         activeAssessment={null}
-        isBestPick={false}
-        partnerIsBestPick={false}
         hasPrev={false}
         hasNext={true}
         ensurePreview={() => {}}
@@ -561,13 +541,9 @@ describe("v0.78.3 S3-1 & S3-2: Stage Blinkies, Layout Reflow Elimination & Retin
       render(
         <InboxStageCanvas
           activePhoto={rotatedPhoto}
-          comparePartnerPhoto={null}
-          compareMode={false}
           showBeforeExternal={false}
           highlightBlinkies={true}
           activeAssessment={null}
-          isBestPick={false}
-          partnerIsBestPick={false}
           hasPrev={false}
           hasNext={true}
           ensurePreview={() => {}}

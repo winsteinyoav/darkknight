@@ -18,7 +18,6 @@ const SHORTCUT_SECTIONS: ReadonlyArray<{
       { keys: "Space / P / Y", desc: "Keep photo (stages similar burst shots for Delete)" },
       { keys: "X / Delete", desc: "Stage photo for Delete (Recycle Bin / Drive Trash)" },
       { keys: "← / →", desc: "Browse burst siblings & adjacent cards" },
-      { keys: "C", desc: "Toggle 2-Up Burst Compare" },
       { keys: "A", desc: "Toggle Auto-Polish On / Off" },
       { keys: "H", desc: "Auto-Level Horizon" },
       { keys: "\\", desc: "Hold for Before / After Original" },

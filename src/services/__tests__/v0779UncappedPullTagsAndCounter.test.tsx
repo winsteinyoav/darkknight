@@ -215,12 +215,8 @@ describe("v0.77.9: Uncapped Drive pulls, quality tags & HUD pills", () => {
     render(
       <InboxStageCanvas
         activePhoto={blurryPhoto}
-        comparePartnerPhoto={null}
-        compareMode={false}
         showBeforeExternal={false}
         activeAssessment={blurAssessment}
-        isBestPick={false}
-        partnerIsBestPick={false}
         hasPrev={false}
         hasNext={true}
         ensurePreview={async () => ""}

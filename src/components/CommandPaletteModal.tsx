@@ -89,7 +89,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         id: "shortcuts",
         testId: "btn-shortcuts-help",
         label: "Keyboard Shortcuts",
-        subtitle: "Swipe Review, Burst Compare, Output & Quick Edit hotkeys",
+        subtitle: "Swipe Review, Output & Quick Edit hotkeys",
         shortcut: "?",
         keywords: "shortcuts keys hotkeys help cheat sheet",
         icon: <HelpCircle size={14} />,

@@ -43,7 +43,6 @@ interface LivePhotoCanvasProps {
   suppressBlink?: boolean;
   isZoomed?: boolean;
   fullResUrl?: string | null;
-  maxDimCap?: number;
   ensurePreview: (photoId: string) => void;
   style?: React.CSSProperties;
   testId?: string;
@@ -58,7 +57,6 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
   suppressBlink = false,
   isZoomed = false,
   fullResUrl = null,
-  maxDimCap,
   ensurePreview,
   style,
   testId,
@@ -168,9 +166,7 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
     let cancelled = false;
     const uploadMaxDim = isZoomed
       ? computeFullResUploadMaxDim()
-      : maxDimCap
-        ? Math.min(maxDimCap, computeHiDpiUploadMaxDim(dpr))
-        : computeHiDpiUploadMaxDim(dpr);
+      : computeHiDpiUploadMaxDim(dpr);
     const key = `${photo.id}|${url}|${uploadMaxDim}`;
 
     const draw = async () => {
@@ -201,7 +197,7 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
     return () => {
       cancelled = true;
     };
-  }, [dpr, fullResUrl, isZoomed, maxDimCap, photo.edits, photo.id, preview?.dataUrl, showBefore]);
+  }, [dpr, fullResUrl, isZoomed, photo.edits, photo.id, preview?.dataUrl, showBefore]);
 
   const initialBlinkOn = Boolean(
     blinkActive &&
@@ -227,20 +223,15 @@ export interface InboxStageCanvasProps {
   activePhoto: PhotoRecord;
   nextKeepPhoto?: PhotoRecord | null;
   nextDiscardPhoto?: PhotoRecord | null;
-  comparePartnerPhoto: PhotoRecord | null;
-  compareMode: boolean;
   lookOpen?: boolean;
   showBeforeExternal: boolean;
   highlightBlinkies?: boolean;
   activeAssessment: DuplicatePhotoAssessment | null;
-  isBestPick: boolean;
-  partnerIsBestPick: boolean;
   hasPrev: boolean;
   hasNext: boolean;
   ensurePreview: (photoId: string) => void;
   backend?: BackendService | null;
   onNavigate: (delta: -1 | 1) => void;
-  onSelectComparePartner?: (photoId: string) => void;
   onSwipeKeep: () => void;
   onSwipeDiscard: () => void;
 }
@@ -249,20 +240,15 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   activePhoto,
   nextKeepPhoto = null,
   nextDiscardPhoto = null,
-  comparePartnerPhoto,
-  compareMode,
   lookOpen = false,
   showBeforeExternal,
   highlightBlinkies = false,
   activeAssessment,
-  isBestPick,
-  partnerIsBestPick,
   hasPrev,
   hasNext,
   ensurePreview,
   backend = null,
   onNavigate,
-  onSelectComparePartner,
   onSwipeKeep,
   onSwipeDiscard,
 }) {
@@ -282,10 +268,6 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   const resetGesturesRef = useRef<() => void>(() => {});
 
   const activePreview = usePhotoPreview(activePhoto.id, cache);
-  const showTwoUp = Boolean(
-    compareMode && comparePartnerPhoto && comparePartnerPhoto.id !== activePhoto.id
-  );
-  const twoUpCap = showTwoUp && isMobile ? 1280 : undefined;
 
   // Read ResizeObserver-cached viewport dimensions with a lazy fallback ONLY when still null.
   // Never call this during render (especially in Fit mode) to avoid forced layout reflows.
@@ -343,7 +325,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   }, []);
 
   const computeFittedBoxForViewport = (vp: ViewportBox | null): ViewportBox | null => {
-    if (showTwoUp || !vp) return null;
+    if (!vp) return null;
     const padX = isMobile ? 12 : 36;
     const padY = isMobile ? 12 : 82;
     const availW = Math.max(40, vp.width - padX);
@@ -403,8 +385,6 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
 
   const swipe = useSwipeCardPhysics({
     activePhotoId: activePhoto.id,
-    compareMode,
-    showTwoUp,
     zoom,
     nextKeepPhoto,
     nextDiscardPhoto,
@@ -485,8 +465,10 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   if (!blinkBusRef.current) {
     blinkBusRef.current = createHighlightBlinkBus(blinkActiveNow);
   }
-  const retinaTileEligibleEdits =
-    !showTwoUp && canUseRetinaTileForEdits(activePhoto.edits, effectiveShowBefore);
+  const retinaTileEligibleEdits = canUseRetinaTileForEdits(
+    activePhoto.edits,
+    effectiveShowBefore
+  );
   const tileCoveringStage = Boolean(
     zoom !== "fit" && tileSourceUrl && retinaTileEligibleEdits && !isInteracting
   );
@@ -518,11 +500,10 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   return (
     <div
       ref={viewportRef}
-      className={`inbox-stage-viewport ${showTwoUp ? "is-two-up" : ""}`}
+      className="inbox-stage-viewport"
       data-testid="inbox-stage-viewport"
       data-hold-before={effectiveShowBefore ? "true" : "false"}
       data-highlight-blinkies={highlightBlinkies ? "on" : "off"}
-      data-compare-mode={showTwoUp ? "true" : "false"}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement)?.closest("button")) return;
         swipe.flushPendingExitCommit();
@@ -693,20 +674,18 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
         );
       })()}
 
-      {!showTwoUp && (
-        <ZoomRetinaTileOverlay
-          photo={activePhoto}
-          fullResUrl={tileSourceUrl}
-          showBefore={effectiveShowBefore}
-          blinkBus={blinkBusRef.current}
-          blinkActive={blinkActiveNow}
-          zoom={zoom}
-          pan={pan}
-          isInteracting={isInteracting}
-          viewportBox={currentViewportBox}
-          fittedBox={fittedCanvasBox}
-        />
-      )}
+      <ZoomRetinaTileOverlay
+        photo={activePhoto}
+        fullResUrl={tileSourceUrl}
+        showBefore={effectiveShowBefore}
+        blinkBus={blinkBusRef.current}
+        blinkActive={blinkActiveNow}
+        zoom={zoom}
+        pan={pan}
+        isInteracting={isInteracting}
+        viewportBox={currentViewportBox}
+        fittedBox={fittedCanvasBox}
+      />
 
       {!isMobile && hasPrev && (
         <button
@@ -739,10 +718,9 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
         </div>
       )}
 
-      {/* Keep primary canvas in a stable slot across 1-Up <-> 2-Up so WebGL2 never recompiles */}
       <div
-        className={`${showTwoUp ? "inbox-two-up-grid" : "inbox-single-pane"}${swipe.isCardEntering ? " is-card-entering" : ""}`}
-        data-testid={showTwoUp ? "inbox-two-up-grid" : "inbox-single-pane"}
+        className={`inbox-single-pane${swipe.isCardEntering ? " is-card-entering" : ""}`}
+        data-testid="inbox-single-pane"
         data-swipe-state={swipe.swipeState}
         style={swipe.swipeCardStyle}
       >
@@ -766,56 +744,18 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
             DELETE
           </div>
         )}
-        <div className={showTwoUp ? "inbox-two-up-pane is-active-pane" : "inbox-single-pane"}>
-          {showTwoUp && (
-            <div className={`inbox-pane-badge ${isBestPick ? "is-best" : ""}`}>
-              {isBestPick ? "Sharpest · Selected" : "Selected"}
-            </div>
-          )}
-          <LivePhotoCanvas
-            photo={activePhoto}
-            showBefore={effectiveShowBefore}
-            blinkBus={blinkBusRef.current}
-            blinkActive={blinkActiveNow}
-            suppressBlink={tileCoveringStage}
-            isZoomed={zoom !== "fit" && !retinaTileEligibleEdits}
-            fullResUrl={retinaTileEligibleEdits ? null : fullResUrl}
-            maxDimCap={twoUpCap}
-            ensurePreview={ensurePreview}
-            style={transformStyle}
-            testId="inbox-canvas"
-          />
-        </div>
-
-        {showTwoUp && comparePartnerPhoto && (
-          <div
-            className="inbox-two-up-pane is-selectable-pane"
-            role="button"
-            tabIndex={0}
-            aria-label={`Select ${comparePartnerPhoto.fileName}`}
-            onClick={() => onSelectComparePartner?.(comparePartnerPhoto.id)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onSelectComparePartner?.(comparePartnerPhoto.id);
-              }
-            }}
-          >
-            <div className={`inbox-pane-badge ${partnerIsBestPick ? "is-best" : ""}`}>
-              {partnerIsBestPick ? "Sharpest · Tap to pick" : "Tap to pick"}
-            </div>
-            <LivePhotoCanvas
-              photo={comparePartnerPhoto}
-              showBefore={effectiveShowBefore}
-              blinkBus={blinkBusRef.current}
-              blinkActive={blinkActiveNow}
-              maxDimCap={twoUpCap}
-              ensurePreview={ensurePreview}
-              style={transformStyle}
-              testId="inbox-canvas-partner"
-            />
-          </div>
-        )}
+        <LivePhotoCanvas
+          photo={activePhoto}
+          showBefore={effectiveShowBefore}
+          blinkBus={blinkBusRef.current}
+          blinkActive={blinkActiveNow}
+          suppressBlink={tileCoveringStage}
+          isZoomed={zoom !== "fit" && !retinaTileEligibleEdits}
+          fullResUrl={retinaTileEligibleEdits ? null : fullResUrl}
+          ensurePreview={ensurePreview}
+          style={transformStyle}
+          testId="inbox-canvas"
+        />
       </div>
 
       {!isMobile && hasNext && (

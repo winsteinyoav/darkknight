@@ -100,7 +100,6 @@ export const InboxView: React.FC = () => {
   // merges solo photos into bursts, re-ranks burst siblings, or renumbers dup_group IDs.
   const [pinnedPhotoId, setPinnedPhotoId] = useState<string | null>(() => readInboxResumePhotoId());
   const lastValidItemIdxRef = useRef<number>(0);
-  const [compareMode, setCompareMode] = useState(false);
   const highlightBlinkies = useHighlightBlinkies();
   const [lookOpen, setLookOpen] = useState(false);
   const [showBeforeKey, setShowBeforeKey] = useState(false);
@@ -218,20 +217,12 @@ export const InboxView: React.FC = () => {
   useEffect(() => {
     if (activePhotoId && activePhotoId !== pinnedPhotoId) {
       setPinnedPhotoId(activePhotoId);
-      setCompareMode(false);
       setLookOpen(false);
     }
     if (activePhotoId) {
       saveInboxResumePhotoId(activePhotoId);
     }
   }, [activePhotoId, pinnedPhotoId]);
-
-  const comparePartnerId = useMemo(() => {
-    if (!activeItem || !activePhotoId || activeItem.photoIds.length < 2) return null;
-    if (activePhotoId !== activeItem.bestPhotoId) return activeItem.bestPhotoId;
-    return activeItem.photoIds.find((id) => id !== activePhotoId) ?? null;
-  }, [activeItem, activePhotoId]);
-  const comparePartnerPhoto = comparePartnerId ? photoById.get(comparePartnerId) ?? null : null;
 
   const { nextKeepPhoto, nextDiscardPhoto } = useMemo(() => {
     if (!activeItem || activeItemIdx < 0) {
@@ -304,12 +295,9 @@ export const InboxView: React.FC = () => {
       const target = stepCyclicTriagePhoto(visibleItems, activePhotoId, delta, rejectedBurstPhotoIds);
       if (!target) return;
       pinPhoto(target.photoId);
-      if (activeItem && target.itemId !== activeItem.id) {
-        setCompareMode(false);
-      }
       setLookOpen(false);
     },
-    [activeItem, activePhotoId, pinPhoto, rejectedBurstPhotoIds, visibleItems]
+    [activePhotoId, pinPhoto, rejectedBurstPhotoIds, visibleItems]
   );
 
   const destShortLabel =
@@ -509,7 +497,7 @@ export const InboxView: React.FC = () => {
     setActiveModule("develop");
   }, [activePhoto, selectPhoto, setActiveModule]);
 
-  const handleSelectComparePartner = useCallback((pid: string) => {
+  const handleSelectBurstSibling = useCallback((pid: string) => {
     pinPhoto(pid);
   }, [pinPhoto]);
   const handleSwipeKeep = useCallback(() => {
@@ -518,9 +506,6 @@ export const InboxView: React.FC = () => {
   const handleSwipeDiscard = useCallback(() => {
     void handleDiscard();
   }, [handleDiscard]);
-  const handleToggleCompare = useCallback(() => {
-    setCompareMode((prev) => !prev);
-  }, []);
   const handleToggleLook = useCallback(() => {
     setLookOpen((prev) => !prev);
   }, []);
@@ -553,13 +538,11 @@ export const InboxView: React.FC = () => {
 
   useInboxKeybindings({
     hasActivePhoto: Boolean(activePhoto),
-    isBurstItem: Boolean(activeItem && activeItem.photoIds.length > 1),
     canUndo: Boolean(lastUndo),
     onKeep: handleSwipeKeep,
     onDiscard: handleSwipeDiscard,
     onUndo: () => void handleUndoLast(),
     onNavigate: advanceToNext,
-    onToggleCompare: handleToggleCompare,
     onToggleBlinkies: toggleHighlightBlinkies,
     onToggleAuto: handleToggleAutoVoid,
     onAutoLevel: handleAutoLevelVoid,
@@ -597,7 +580,6 @@ export const InboxView: React.FC = () => {
   }
 
   const isBurstItem = Boolean(activeItem && activeItem.photoIds.length > 1);
-  const isActiveBestPick = Boolean(isBurstItem && activePhoto && activeItem && activePhoto.id === activeItem.bestPhotoId);
   const totalPhotosCount = Math.max(stats.totalPhotos, allOrderedPhotoIds.length);
   const remainingPhotosCount = stats.pendingPhotos;
   const activeOrderedPhotoIdx = activePhotoId ? allOrderedPhotoIds.indexOf(activePhotoId) : -1;
@@ -673,20 +655,15 @@ export const InboxView: React.FC = () => {
               activePhoto={activePhoto}
               nextKeepPhoto={nextKeepPhoto}
               nextDiscardPhoto={nextDiscardPhoto}
-              comparePartnerPhoto={comparePartnerPhoto}
-              compareMode={compareMode}
               lookOpen={lookOpen}
               showBeforeExternal={showBeforeKey}
               highlightBlinkies={highlightBlinkies}
               activeAssessment={activeQualityAssessment}
-              isBestPick={isActiveBestPick}
-              partnerIsBestPick={Boolean(comparePartnerPhoto && comparePartnerPhoto.id === activeItem.bestPhotoId)}
               hasPrev={visiblePhotoCount > 1}
               hasNext={visiblePhotoCount > 1}
               ensurePreview={ensurePreview}
               backend={backend}
               onNavigate={advanceToNext}
-              onSelectComparePartner={handleSelectComparePartner}
               onSwipeKeep={handleSwipeKeep}
               onSwipeDiscard={handleSwipeDiscard}
             />
@@ -705,7 +682,7 @@ export const InboxView: React.FC = () => {
                       isBest={pid === activeItem.bestPhotoId}
                       flag={p.flag}
                       ensureThumbnail={ensureThumbnail}
-                      onClick={handleSelectComparePartner}
+                      onClick={handleSelectBurstSibling}
                     />
                   );
                 })}
@@ -727,13 +704,9 @@ export const InboxView: React.FC = () => {
               )}
               <InboxActionDock
                 activeFlag={activePhoto.flag}
-                isBurstItem={isBurstItem}
-                compareMode={compareMode}
-                isAutoEnhanced={isActiveAutoEnhanced}
                 lookOpen={lookOpen}
                 busy={busy}
                 onDiscard={handleSwipeDiscard}
-                onToggleCompare={handleToggleCompare}
                 onToggleLook={handleToggleLook}
                 onKeep={handleSwipeKeep}
                 onOpenEdit={handleOpenEdit}
