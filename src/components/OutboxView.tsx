@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ClipboardCopy,
@@ -62,9 +62,91 @@ export const OutboxView: React.FC = () => {
     null
   );
   const [trashConfirmOpen, setTrashConfirmOpen] = useState(false);
+  const [resumeTick, setResumeTick] = useState(0);
   const sharingRef = useRef(false);
   const reconnectingRef = useRef(false);
   const pendingPhotoActionsRef = useRef<Set<string>>(new Set());
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const visibilityCallbacksRef = useRef(new WeakMap<Element, (visible: boolean) => void>());
+  const pendingObserveRef = useRef<Set<Element>>(new Set());
+  const filterRef = useRef<OutboxTabKind>(filter);
+  const outboxByPhotoIdRef = useRef(outbox.byPhotoId);
+  const destinationRef = useRef(config.destination);
+  filterRef.current = filter;
+  outboxByPhotoIdRef.current = outbox.byPhotoId;
+  destinationRef.current = config.destination;
+
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const callbacks = visibilityCallbacksRef.current;
+        for (const entry of entries) {
+          const cb = callbacks.get(entry.target);
+          if (cb) cb(entry.isIntersecting);
+        }
+      },
+      {
+        root: scrollContainerRef.current,
+        rootMargin: "320px 0px",
+        threshold: 0,
+      }
+    );
+    observerRef.current = observer;
+    for (const el of pendingObserveRef.current) {
+      observer.observe(el);
+    }
+    pendingObserveRef.current.clear();
+    return () => {
+      observer.disconnect();
+      if (observerRef.current === observer) {
+        observerRef.current = null;
+      }
+    };
+  }, []);
+
+  const registerCardVisibility = useCallback(
+    (el: HTMLElement, onVisibleChange: (visible: boolean) => void): (() => void) => {
+      if (typeof IntersectionObserver === "undefined") {
+        onVisibleChange(true);
+        return () => {};
+      }
+      visibilityCallbacksRef.current.set(el, onVisibleChange);
+      const observer = observerRef.current;
+      if (observer) {
+        observer.observe(el);
+      } else {
+        pendingObserveRef.current.add(el);
+      }
+      return () => {
+        visibilityCallbacksRef.current.delete(el);
+        pendingObserveRef.current.delete(el);
+        observerRef.current?.unobserve(el);
+      };
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        setResumeTick((t) => t + 1);
+      }
+    };
+    const onPageShow = () => {
+      if (document.visibilityState !== "hidden") {
+        setResumeTick((t) => t + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, []);
 
   const photoById = useMemo(
     () => new Map(allPhotos.map((p) => [p.id, p])),
@@ -198,55 +280,64 @@ export const OutboxView: React.FC = () => {
     }
   };
 
-  const handleEdit = (photoId: string) => {
-    setPendingOutboxTab(filter);
-    selectPhoto(photoId);
-    setActiveModule("develop");
-  };
+  const handleEdit = useCallback(
+    (photoId: string) => {
+      setPendingOutboxTab(filterRef.current);
+      selectPhoto(photoId);
+      setActiveModule("develop");
+    },
+    [selectPhoto, setActiveModule]
+  );
 
-  const handleUndo = async (photo: PhotoRecord) => {
-    if (pendingPhotoActionsRef.current.has(photo.id)) return;
-    pendingPhotoActionsRef.current.add(photo.id);
-    try {
-      await setFlag("none", photo.id);
-      if (outbox.byPhotoId.get(photo.id)?.status !== "delivered") {
-        removeOutboxItem(photo.id);
+  const handleUndo = useCallback(
+    async (photo: PhotoRecord) => {
+      if (pendingPhotoActionsRef.current.has(photo.id)) return;
+      pendingPhotoActionsRef.current.add(photo.id);
+      try {
+        await setFlag("none", photo.id);
+        if (outboxByPhotoIdRef.current.get(photo.id)?.status !== "delivered") {
+          removeOutboxItem(photo.id);
+        }
+        unstageFromCleanupTrash([photo.id]);
+        forgetDiscardedPhoto(photo);
+        showToast("Returned to Review", photo.fileName, "info");
+      } catch (err) {
+        showToast("Undo failed", err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        pendingPhotoActionsRef.current.delete(photo.id);
       }
-      unstageFromCleanupTrash([photo.id]);
-      forgetDiscardedPhoto(photo);
-      showToast("Returned to Review", photo.fileName, "info");
-    } catch (err) {
-      showToast("Undo failed", err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      pendingPhotoActionsRef.current.delete(photo.id);
-    }
-  };
+    },
+    [setFlag, showToast]
+  );
 
-  const handleRetry = (photo: PhotoRecord) => {
-    const existing = outbox.byPhotoId.get(photo.id);
+  const handleRetry = useCallback((photo: PhotoRecord) => {
+    const existing = outboxByPhotoIdRef.current.get(photo.id);
     if (existing && (existing.status === "rendering" || existing.status === "uploading")) return;
     if (existing && existing.status === "failed") {
       retryOutboxItem(photo.id);
     } else {
-      enqueueApprovedPhoto(photo, config.destination, { skipGrace: true });
+      enqueueApprovedPhoto(photo, destinationRef.current, { skipGrace: true });
     }
-  };
+  }, []);
 
-  const handleRestoreApprove = async (photo: PhotoRecord) => {
-    if (pendingPhotoActionsRef.current.has(photo.id)) return;
-    pendingPhotoActionsRef.current.add(photo.id);
-    try {
-      await setFlag("pick", photo.id);
-      unstageFromCleanupTrash([photo.id]);
-      forgetDiscardedPhoto(photo);
-      enqueueApprovedPhoto(photo, config.destination);
-      showToast("Approved → Output", photo.fileName, "success");
-    } catch (err) {
-      showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      pendingPhotoActionsRef.current.delete(photo.id);
-    }
-  };
+  const handleRestoreApprove = useCallback(
+    async (photo: PhotoRecord) => {
+      if (pendingPhotoActionsRef.current.has(photo.id)) return;
+      pendingPhotoActionsRef.current.add(photo.id);
+      try {
+        await setFlag("pick", photo.id);
+        unstageFromCleanupTrash([photo.id]);
+        forgetDiscardedPhoto(photo);
+        enqueueApprovedPhoto(photo, destinationRef.current);
+        showToast("Approved → Output", photo.fileName, "success");
+      } catch (err) {
+        showToast("Approve failed", err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        pendingPhotoActionsRef.current.delete(photo.id);
+      }
+    },
+    [setFlag, showToast]
+  );
 
   const handleCopyDeleteChecklist = async () => {
     if (trashPlan.browserLocalPhotos.length === 0) return;
@@ -437,7 +528,7 @@ export const OutboxView: React.FC = () => {
         </div>
       </div>
 
-      <div className="outbox-grid-scroll">
+      <div className="outbox-grid-scroll" ref={scrollContainerRef}>
         {filter === "ready" && readyPhotos.length === 0 && (
           <div className="outbox-empty">
             <CheckCircle2 size={28} className="outbox-empty-icon" />
@@ -481,6 +572,8 @@ export const OutboxView: React.FC = () => {
                   key={photo.id}
                   photo={photo}
                   outboxItem={item}
+                  resumeTick={resumeTick}
+                  registerVisibility={registerCardVisibility}
                   onEdit={handleEdit}
                   onUndo={handleUndo}
                   onRetry={handleRetry}
@@ -493,6 +586,8 @@ export const OutboxView: React.FC = () => {
                   photo={photo}
                   isSkipped
                   isStagedDelete={stagedTrashIds.has(photo.id)}
+                  resumeTick={resumeTick}
+                  registerVisibility={registerCardVisibility}
                   onEdit={handleEdit}
                   onUndo={handleUndo}
                   onRetry={handleRetry}

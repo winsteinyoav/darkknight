@@ -806,8 +806,21 @@ export function createBrowserCatalogMethods(
           };
         }
       } else {
-        // Preview LRU is already full: load thumbnail directly from IDB into the dedicated
-        // 64-entry thumbnail LRU so burst strip reads NEVER evict active/upcoming full previews!
+        // Preview LRU is already full: check RAM LRU synchronously first, then load thumbnail
+        // directly from IDB into the dedicated 64-entry thumbnail LRU so burst strip reads
+        // NEVER evict active/upcoming full previews or redundantly hit IDB twice on a miss!
+        const ramHit =
+          state.importedMedia[photo.id] ??
+          (photo.parentPhotoId ? state.importedMedia[photo.parentPhotoId] : undefined);
+        if (ramHit) {
+          return {
+            photoId: photo.id,
+            dataUrl: ramHit.thumbnailDataUrl,
+            width: ramHit.width,
+            height: ramHit.height,
+            mimeType: ramHit.mimeType,
+          };
+        }
         const directIdb = await loadImportedMediaByIdFromIdb(photo.id);
         const idbKey = directIdb ? photo.id : photo.parentPhotoId;
         const fromIdb =
@@ -830,12 +843,17 @@ export function createBrowserCatalogMethods(
             mimeType: fromIdb.mimeType,
           };
         }
-        const imported = await resolveImportedMediaAsync(state, photo);
-        if (imported) {
-          return {
-            photoId: photo.id, dataUrl: imported.thumbnailDataUrl,
-            width: imported.width, height: imported.height, mimeType: imported.mimeType,
-          };
+        if (typeof indexedDB === "undefined") {
+          const imported = await resolveImportedMediaAsync(state, photo);
+          if (imported) {
+            return {
+              photoId: photo.id,
+              dataUrl: imported.thumbnailDataUrl,
+              width: imported.width,
+              height: imported.height,
+              mimeType: imported.mimeType,
+            };
+          }
         }
       }
       if (photo.filePath.startsWith("browser://")) {

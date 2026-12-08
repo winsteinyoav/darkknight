@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -16,7 +16,7 @@ import {
 import type { EditSettings, PhotoRecord } from "../types/darkknight";
 import type { OutboxItem } from "../types/pipeline";
 import { useCatalog, useMediaCache } from "../store/useDarkKnightStore";
-import { usePhotoThumbnail } from "../services/mediaCache";
+import { usePhotoPreview, usePhotoThumbnail } from "../services/mediaCache";
 import { computeOutboxEditHash } from "../services/outboxStore";
 import { SafeImage } from "./SafeImage";
 
@@ -46,17 +46,24 @@ export interface OutboxPhotoCardProps {
   outboxItem?: OutboxItem;
   isSkipped?: boolean;
   isStagedDelete?: boolean;
+  resumeTick?: number;
+  registerVisibility?: (
+    el: HTMLElement,
+    onVisibleChange: (visible: boolean) => void
+  ) => () => void;
   onEdit: (photoId: string) => void;
   onUndo: (photo: PhotoRecord) => void;
   onRetry: (photo: PhotoRecord) => void;
   onRestoreApprove: (photo: PhotoRecord) => void;
 }
 
-export const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
+export const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = React.memo(({
   photo,
   outboxItem,
   isSkipped,
   isStagedDelete,
+  resumeTick = 0,
+  registerVisibility,
   onEdit,
   onUndo,
   onRetry,
@@ -65,10 +72,42 @@ export const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
   const { ensureThumbnail } = useCatalog();
   const cache = useMediaCache();
   const thumb = usePhotoThumbnail(photo.id, cache);
+  const preview = usePhotoPreview(photo.id, cache);
+  const displaySrc = thumb?.dataUrl ?? preview?.dataUrl;
+
+  const cardRef = useRef<HTMLElement | null>(null);
+  const [isNearViewport, setIsNearViewport] = useState<boolean>(
+    () => !registerVisibility || typeof IntersectionObserver === "undefined"
+  );
 
   useEffect(() => {
-    ensureThumbnail(photo.id);
-  }, [ensureThumbnail, photo.id]);
+    const el = cardRef.current;
+    if (!registerVisibility || !el) {
+      setIsNearViewport(true);
+      return;
+    }
+    return registerVisibility(el, setIsNearViewport);
+  }, [registerVisibility]);
+
+  useEffect(() => {
+    if (!isNearViewport) {
+      cache.cancelQueuedThumbnail(photo.id);
+      return;
+    }
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    if (!thumb && !preview) {
+      ensureThumbnail(photo.id);
+    }
+  }, [isNearViewport, thumb, preview, cache, ensureThumbnail, photo.id, resumeTick]);
+
+  useEffect(
+    () => () => {
+      cache.cancelQueuedThumbnail(photo.id);
+    },
+    [cache, photo.id]
+  );
 
   const currentHash = computeOutboxEditHash(photo.edits);
   const editedAfterDelivery =
@@ -110,12 +149,13 @@ export const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
 
   return (
     <article
+      ref={cardRef}
       className={`outbox-card is-tone-${badge.tone}`}
       data-testid={`outbox-card-${photo.id}`}
     >
       <div className="outbox-card-media" onClick={() => onEdit(photo.id)}>
         <SafeImage
-          src={thumb?.dataUrl}
+          src={displaySrc}
           alt={photo.fileName}
           className="outbox-card-img"
           style={{ filter: buildOutboxThumbFilter(photo.edits) }}
@@ -222,4 +262,6 @@ export const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
       </div>
     </article>
   );
-};
+});
+
+OutboxPhotoCard.displayName = "OutboxPhotoCard";

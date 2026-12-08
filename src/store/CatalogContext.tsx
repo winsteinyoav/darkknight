@@ -604,7 +604,11 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       if (cache.touchThumbnail(photoId)) return;
       void cache
         .requestThumbnail(photoId, (id) => backend.getPhotoThumbnail(id))
-        .catch((err) => console.error("Thumbnail load failed:", err));
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/photo not found/i.test(msg)) return;
+          console.error("Thumbnail load failed:", err);
+        });
     },
     [backend, cache]
   );

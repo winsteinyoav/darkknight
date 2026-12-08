@@ -1,4 +1,13 @@
-import { IDB_OUTBOX_BLOBS_STORE, openMediaIdb } from "./browserIdbCache";
+import {
+  IDB_OUTBOX_BLOBS_STORE,
+  invalidateSharedMediaIdb,
+  openMediaIdb,
+} from "./browserIdbCache";
+
+function isInvalidStateError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  return (err as { name?: unknown }).name === "InvalidStateError";
+}
 
 const MAX_RAM_OUTBOX_BLOBS = 10;
 const ramBlobLru = new Map<string, Blob>();
@@ -37,61 +46,82 @@ export async function prewarmOutboxBlobs(keys: readonly string[]): Promise<numbe
 /** Persists a pre-rendered edited JPEG Blob for Outbox delivery / 1-tap iPhone Share Sheet. */
 export async function saveOutboxBlobToIdb(key: string, blob: Blob): Promise<boolean> {
   setRamLru(key, blob);
-  const db = await openMediaIdb();
-  if (!db || !db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) return false;
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    const done = (ok: boolean) => {
-      if (!settled) {
-        settled = true;
-        resolve(ok);
-      }
-    };
-    try {
-      const tx = db.transaction(IDB_OUTBOX_BLOBS_STORE, "readwrite");
-      tx.objectStore(IDB_OUTBOX_BLOBS_STORE).put(blob, key);
-      tx.oncomplete = () => done(true);
-      tx.onerror = () => done(false);
-      tx.onabort = () => done(false);
-    } catch {
-      done(false);
+  const attemptWrite = async (): Promise<{ ok: boolean; invalidState: boolean }> => {
+    const db = await openMediaIdb();
+    if (!db || !db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) {
+      return { ok: false, invalidState: false };
     }
-  });
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok: boolean, invalidState = false) => {
+        if (!settled) {
+          settled = true;
+          resolve({ ok, invalidState });
+        }
+      };
+      try {
+        const tx = db.transaction(IDB_OUTBOX_BLOBS_STORE, "readwrite");
+        tx.objectStore(IDB_OUTBOX_BLOBS_STORE).put(blob, key);
+        tx.oncomplete = () => done(true);
+        tx.onerror = () => done(false, isInvalidStateError(tx.error));
+        tx.onabort = () => done(false, isInvalidStateError(tx.error));
+      } catch (err) {
+        done(false, isInvalidStateError(err));
+      }
+    });
+  };
+
+  const first = await attemptWrite();
+  if (first.ok || !first.invalidState) return first.ok;
+  invalidateSharedMediaIdb();
+  const retry = await attemptWrite();
+  return retry.ok;
 }
 
 /** Loads a pre-rendered Outbox JPEG Blob from bounded RAM LRU or IndexedDB v3. */
 export async function loadOutboxBlobFromIdb(key: string): Promise<Blob | null> {
   const ram = getCachedOutboxBlobSync(key);
   if (ram) return ram;
-  const db = await openMediaIdb();
-  if (!db || !db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) return null;
-  return new Promise<Blob | null>((resolve) => {
-    let settled = false;
-    const done = (val: Blob | null) => {
-      if (!settled) {
-        settled = true;
-        resolve(val);
-      }
-    };
-    try {
-      const tx = db.transaction(IDB_OUTBOX_BLOBS_STORE, "readonly");
-      const req = tx.objectStore(IDB_OUTBOX_BLOBS_STORE).get(key);
-      req.onsuccess = () => {
-        const res = req.result;
-        if (res instanceof Blob) {
-          setRamLru(key, res);
-          done(res);
-        } else {
-          done(null);
+
+  const attemptRead = async (): Promise<{ blob: Blob | null; invalidState: boolean }> => {
+    const db = await openMediaIdb();
+    if (!db || !db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) {
+      return { blob: null, invalidState: false };
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (blob: Blob | null, invalidState = false) => {
+        if (!settled) {
+          settled = true;
+          resolve({ blob, invalidState });
         }
       };
-      req.onerror = () => done(null);
-      tx.onerror = () => done(null);
-      tx.onabort = () => done(null);
-    } catch {
-      done(null);
-    }
-  });
+      try {
+        const tx = db.transaction(IDB_OUTBOX_BLOBS_STORE, "readonly");
+        const req = tx.objectStore(IDB_OUTBOX_BLOBS_STORE).get(key);
+        req.onsuccess = () => {
+          const res = req.result;
+          if (res instanceof Blob) {
+            setRamLru(key, res);
+            done(res);
+          } else {
+            done(null);
+          }
+        };
+        req.onerror = () => done(null, isInvalidStateError(req.error ?? tx.error));
+        tx.onerror = () => done(null, isInvalidStateError(tx.error ?? req.error));
+        tx.onabort = () => done(null, isInvalidStateError(tx.error ?? req.error));
+      } catch (err) {
+        done(null, isInvalidStateError(err));
+      }
+    });
+  };
+
+  const first = await attemptRead();
+  if (first.blob || !first.invalidState) return first.blob;
+  invalidateSharedMediaIdb();
+  const retry = await attemptRead();
+  return retry.blob;
 }
 
 /** Deletes a delivered or cancelled Outbox Blob from RAM and IndexedDB immediately. */

@@ -322,10 +322,19 @@ export function openMediaIdb(): Promise<IDBDatabase | null> {
   return sharedDbPromise;
 }
 
+export function invalidateSharedMediaIdb(): void {
+  sharedDbPromise = null;
+}
+
 export function resetSharedMediaIdbForTests(): void {
   sharedDbPromise = null;
   sharedDbFactory = null;
   fallbackLastRaw = null;
+}
+
+function isInvalidStateError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  return (err as { name?: unknown }).name === "InvalidStateError";
 }
 
 function handleIdbWriteError(
@@ -355,74 +364,115 @@ export async function saveImportedMediaToIdb(
   entry: ImportedMediaEntry,
   onQuotaExceeded?: (info: StorageQuotaErrorInfo) => void
 ): Promise<void> {
-  const db = await openMediaIdb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    try {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      const req = tx.objectStore(IDB_STORE).put(entry, photoId);
-      req.onerror = () => {
-        handleIdbWriteError(photoId, entry, req.error ?? tx.error, onQuotaExceeded);
-        finish();
+  const attemptWrite = async (): Promise<{
+    ok: boolean;
+    invalidState: boolean;
+    quota: boolean;
+    error: unknown;
+  }> => {
+    const db = await openMediaIdb();
+    if (!db) return { ok: false, invalidState: false, quota: false, error: null };
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (
+        ok: boolean,
+        invalidState: boolean,
+        quota: boolean,
+        error: unknown
+      ) => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok, invalidState, quota, error });
       };
-      tx.oncomplete = () => finish();
-      tx.onerror = () => {
-        handleIdbWriteError(photoId, entry, tx.error ?? req.error, onQuotaExceeded);
-        finish();
-      };
-      tx.onabort = () => {
-        handleIdbWriteError(photoId, entry, tx.error ?? req.error, onQuotaExceeded);
-        finish();
-      };
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "InvalidStateError") {
-        sharedDbPromise = null;
+      try {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        const req = tx.objectStore(IDB_STORE).put(entry, photoId);
+        req.onerror = () => {
+          const err = req.error ?? tx.error;
+          finish(false, isInvalidStateError(err), isQuotaExceededError(err), err);
+        };
+        tx.oncomplete = () => finish(true, false, false, null);
+        tx.onerror = () => {
+          const err = tx.error ?? req.error;
+          finish(false, isInvalidStateError(err), isQuotaExceededError(err), err);
+        };
+        tx.onabort = () => {
+          const err = tx.error ?? req.error;
+          finish(false, isInvalidStateError(err), isQuotaExceededError(err), err);
+        };
+      } catch (err) {
+        finish(false, isInvalidStateError(err), isQuotaExceededError(err), err);
       }
-      handleIdbWriteError(photoId, entry, err, onQuotaExceeded);
-      finish();
-    }
-  });
+    });
+  };
+
+  let res = await attemptWrite();
+  if (res.ok) return;
+
+  if (res.invalidState) {
+    sharedDbPromise = null;
+    res = await attemptWrite();
+    if (res.ok) return;
+  }
+
+  if (res.quota) {
+    const targetBytes = Math.max(
+      4 * 1024 * 1024,
+      entry.previewDataUrl.length + entry.thumbnailDataUrl.length
+    );
+    await evictOldestRawOriginalsFromIdb(targetBytes);
+    res = await attemptWrite();
+    if (res.ok) return;
+  }
+
+  if (res.error) {
+    handleIdbWriteError(photoId, entry, res.error, onQuotaExceeded);
+  }
 }
 
 /** Lazily loads a single imported photo's preview/thumbnail from IndexedDB by `photoId`. */
 export async function loadImportedMediaByIdFromIdb(
   photoId: string
 ): Promise<ImportedMediaEntry | null> {
-  const db = await openMediaIdb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: ImportedMediaEntry | null) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    try {
-      const tx = db.transaction(IDB_STORE, "readonly");
-      const req = tx.objectStore(IDB_STORE).get(photoId);
-      req.onsuccess = () => {
-        finish(
-          normalizeIdbMediaEntry(
-            req.result as Partial<ImportedMediaEntry> | null | undefined
-          )
-        );
+  const attemptRead = async (): Promise<{
+    entry: ImportedMediaEntry | null;
+    invalidState: boolean;
+  }> => {
+    const db = await openMediaIdb();
+    if (!db) return { entry: null, invalidState: false };
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (entry: ImportedMediaEntry | null, invalidState = false) => {
+        if (settled) return;
+        settled = true;
+        resolve({ entry, invalidState });
       };
-      req.onerror = () => finish(null);
-      tx.onerror = () => finish(null);
-      tx.onabort = () => finish(null);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "InvalidStateError") {
-        sharedDbPromise = null;
+      try {
+        const tx = db.transaction(IDB_STORE, "readonly");
+        const req = tx.objectStore(IDB_STORE).get(photoId);
+        req.onsuccess = () => {
+          finish(
+            normalizeIdbMediaEntry(
+              req.result as Partial<ImportedMediaEntry> | null | undefined
+            )
+          );
+        };
+        req.onerror = () => finish(null, isInvalidStateError(req.error ?? tx.error));
+        tx.onerror = () => finish(null, isInvalidStateError(tx.error ?? req.error));
+        tx.onabort = () => finish(null, isInvalidStateError(tx.error ?? req.error));
+      } catch (err) {
+        finish(null, isInvalidStateError(err));
       }
-      finish(null);
-    }
-  });
+    });
+  };
+
+  const first = await attemptRead();
+  if (first.entry || !first.invalidState) {
+    return first.entry;
+  }
+  sharedDbPromise = null;
+  const retry = await attemptRead();
+  return retry.entry;
 }
 
 export async function deleteImportedMediaFromIdb(

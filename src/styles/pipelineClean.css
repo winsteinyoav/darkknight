@@ -183,8 +183,8 @@
 .outbox-grid-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; }
 .outbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
 .outbox-card { display: flex; flex-direction: column; border-radius: 12px; overflow: hidden; background: #12141a; border: 1px solid rgba(255, 255, 255, 0.08); content-visibility: auto; contain-intrinsic-size: 220px 210px; }
-.outbox-card-media { position: relative; aspect-ratio: 4 / 3; background: #090a0d; cursor: pointer; overflow: hidden; }
-.outbox-card-img, .outbox-card-fallback { width: 100%; height: 100%; object-fit: cover; background: #171a22; }
+.outbox-card-media { position: relative; flex-shrink: 0; width: 100%; aspect-ratio: 4 / 3; background: #090a0d; cursor: pointer; overflow: hidden; }
+.outbox-card-img, .outbox-card-fallback { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #171a22; }
 .outbox-status-pill {
   position: absolute; top: 8px; left: 8px; display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
