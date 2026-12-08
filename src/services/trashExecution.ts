@@ -112,8 +112,9 @@ export async function executeSafePhotoTrash(opts: {
   photos: readonly PhotoRecord[];
   backend: BackendService;
   refreshCatalog: () => Promise<void>;
+  onProgress?: (completed: number, total: number) => void;
 }): Promise<ExecuteTrashOutcome> {
-  const { photos, backend, refreshCatalog } = opts;
+  const { photos, backend, refreshCatalog, onProgress } = opts;
   if (photos.length === 0 || !backend.trashPhotos) {
     return { ok: false, reason: "unavailable" };
   }
@@ -133,7 +134,10 @@ export async function executeSafePhotoTrash(opts: {
     if (outboxByPhoto.has(id)) removeOutboxItem(id);
   }
 
-  const result = await backend.trashPhotos(targetIds);
+  const result = await backend.trashPhotos(
+    targetIds,
+    onProgress ? { onProgress } : undefined
+  );
   if (result.trashedIds.length > 0) {
     unstageFromCleanupTrash(result.trashedIds);
     await refreshCatalog();

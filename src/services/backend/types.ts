@@ -48,6 +48,10 @@ import {
 } from "../../types/darkknight";
 import type { StorageQuotaErrorInfo } from "../../store/storageGuard";
 
+export interface TrashPhotosOptions {
+  onProgress?: (completed: number, total: number) => void;
+}
+
 export interface BackendService {
   isDesktopRuntime(): boolean;
   importFolder(folderPath: string): Promise<ImportFolderResult>;
@@ -64,7 +68,10 @@ export interface BackendService {
   deletePhotoFromCatalog(photoId: string): Promise<boolean>;
   restorePhotoToCatalog?(photoId: string): Promise<PhotoRecord | null>;
   /** Moves confirmed photos to OS Recycle Bin / Trash (Desktop) or Google Drive Trash (30-day recoverable). */
-  trashPhotos?(photoIds: string[]): Promise<import("../../types/ipc").TrashPhotosResult>;
+  trashPhotos?(
+    photoIds: string[],
+    options?: TrashPhotosOptions
+  ): Promise<import("../../types/ipc").TrashPhotosResult>;
   pickImportFolder(): Promise<string | null>;
   pickExportPath(defaultFileName: string, format: ExportFormat): Promise<string | null>;
   pickExportDirectory(): Promise<string | null>;

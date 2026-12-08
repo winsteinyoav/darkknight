@@ -23,6 +23,7 @@ import {
   BackendService,
   BrowserBackendOptions,
   TauriImageDataResponse,
+  TrashPhotosOptions,
   clonePreset,
   cloneRecord,
   cloneSnapshot,
@@ -261,7 +262,8 @@ export function createTauriClient(
     },
 
     async trashPhotos(
-      photoIds: string[]
+      photoIds: string[],
+      options?: TrashPhotosOptions
     ): Promise<import("../../types/ipc").TrashPhotosResult> {
       if (!Array.isArray(photoIds) || photoIds.length === 0) {
         return { trashedIds: [], failed: [], freedBytes: 0 };
@@ -276,6 +278,7 @@ export function createTauriClient(
       const trashedIds: string[] = [];
       const failed: import("../../types/ipc").TrashPhotoFailure[] = [];
       let freedBytes = 0;
+      const total = diskIds.length + fallbackIds.length;
 
       if (diskIds.length > 0) {
         const res = await invokeCmd<import("../../types/ipc").TrashPhotosResult>(
@@ -285,9 +288,16 @@ export function createTauriClient(
         trashedIds.push(...res.trashedIds);
         failed.push(...res.failed);
         freedBytes += res.freedBytes;
+        options?.onProgress?.(diskIds.length, total);
       }
       if (fallbackIds.length > 0 && demoFallback.trashPhotos) {
-        const res = await demoFallback.trashPhotos(fallbackIds);
+        const fallbackOpts: TrashPhotosOptions | undefined = options?.onProgress
+          ? {
+              onProgress: (done) =>
+                options.onProgress?.(diskIds.length + done, total),
+            }
+          : options;
+        const res = await demoFallback.trashPhotos(fallbackIds, fallbackOpts);
         for (const id of res.trashedIds) demoCopyIds.delete(id);
         trashedIds.push(...res.trashedIds);
         failed.push(...res.failed);

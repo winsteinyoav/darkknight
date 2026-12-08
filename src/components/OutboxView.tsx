@@ -58,6 +58,9 @@ export const OutboxView: React.FC = () => {
   const [sharing, setSharing] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [trashing, setTrashing] = useState(false);
+  const [trashProgress, setTrashProgress] = useState<{ completed: number; total: number } | null>(
+    null
+  );
   const [trashConfirmOpen, setTrashConfirmOpen] = useState(false);
   const sharingRef = useRef(false);
   const reconnectingRef = useRef(false);
@@ -263,11 +266,13 @@ export const OutboxView: React.FC = () => {
     if (trashing || trashPlan.deletablePhotos.length === 0) return;
     setTrashConfirmOpen(false);
     setTrashing(true);
+    setTrashProgress({ completed: 0, total: trashPlan.deletablePhotos.length });
     try {
       const outcome = await executeSafePhotoTrash({
         photos: trashPlan.deletablePhotos,
         backend,
         refreshCatalog: () => bridgeRef.current.refreshCatalog(),
+        onProgress: (completed, total) => setTrashProgress({ completed, total }),
       });
       if (!outcome.ok) {
         if (outcome.reason === "missing_google_client_id") {
@@ -299,6 +304,7 @@ export const OutboxView: React.FC = () => {
       showToast("Delete failed", err instanceof Error ? err.message : String(err), "error");
     } finally {
       setTrashing(false);
+      setTrashProgress(null);
     }
   };
 
@@ -356,9 +362,13 @@ export const OutboxView: React.FC = () => {
             >
               {trashing ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
               <span>
-                Delete {trashPlan.deletablePhotos.length} Source{" "}
-                {trashPlan.deletablePhotos.length === 1 ? "File" : "Files"} (
-                {formatFileSize(trashPlan.deletableBytes)})
+                {trashing
+                  ? trashProgress && trashProgress.total > 0
+                    ? `Deleting ${trashProgress.completed} / ${trashProgress.total}…`
+                    : "Deleting…"
+                  : `Delete ${trashPlan.deletablePhotos.length} Source ${
+                      trashPlan.deletablePhotos.length === 1 ? "File" : "Files"
+                    } (${formatFileSize(trashPlan.deletableBytes)})`}
               </span>
             </button>
           )}
