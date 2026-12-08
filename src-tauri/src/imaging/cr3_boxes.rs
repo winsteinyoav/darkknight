@@ -13,8 +13,14 @@ pub const CANON_PRVW_UUID: [u8; 16] = [
     0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16,
 ];
 
+/// Adobe XMP UUID in ISOBMFF / Canon CR3 (`be7acfcb-97a9-42e8-9c71-999491e3afac`).
+pub const XMP_UUID: [u8; 16] = [
+    0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac,
+];
+
 pub(crate) const MAX_FTYP_BYTES: u64 = 4 * 1024;
 pub(crate) const MAX_CMT_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_XMP_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_THMB_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const MAX_PRVW_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -26,6 +32,8 @@ pub struct Cr3Metadata {
     pub orientation: u16,
     pub exif: ExifData,
     pub captured_at: Option<String>,
+    pub cmt4_gps: Option<Vec<u8>>,
+    pub xmp_xml: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -296,7 +304,20 @@ pub(crate) fn parse_tiff_ifd(
                 meta.exif.aperture =
                     rat_v().map(|(a, b)| ((a as f64 / b as f64) * 100.0).round() / 100.0);
             }
-            0x8827 => meta.exif.iso = int_v(),
+            0x8827 => {
+                if let Some(v) = int_v().filter(|&v| v > 0) {
+                    if v != 65_535 || meta.exif.iso.is_none() {
+                        meta.exif.iso = Some(v);
+                    }
+                }
+            }
+            0x8832 => {
+                if let Some(rei) = int_v().filter(|&v| v > 0) {
+                    if meta.exif.iso.is_none() || meta.exif.iso == Some(65_535) {
+                        meta.exif.iso = Some(rei);
+                    }
+                }
+            }
             0x9003 => dts[0] = ascii(),
             0x9004 => dts[1] = ascii(),
             0x9011 => dts[3] = ascii(),
@@ -311,6 +332,48 @@ pub(crate) fn parse_tiff_ifd(
         }
     }
     Some(())
+}
+
+/// Reads Canon `CMT3` MakerNote tag `0x0095` (`LensModel` ASCII fallback).
+pub(crate) fn parse_cmt3_lens_model(tiff: &[u8]) -> Option<String> {
+    let be = match tiff.get(0..2)? {
+        b"II" => false,
+        b"MM" => true,
+        _ => return None,
+    };
+    if u16_at(tiff, 2, be) != Some(42) {
+        return None;
+    }
+    let ifd = u32_at(tiff, 4, be)? as usize;
+    let entry_count = u16_at(tiff, ifd, be)? as usize;
+    for idx in 0..entry_count.min(4096) {
+        let e = ifd.checked_add(2)?.checked_add(idx.checked_mul(12)?)?;
+        if e.checked_add(12)? > tiff.len() {
+            break;
+        }
+        let tag = u16_at(tiff, e, be)?;
+        if tag != 0x0095 {
+            continue;
+        }
+        let ty = u16_at(tiff, e + 2, be)?;
+        if ty != 2 {
+            continue;
+        }
+        let n = u32_at(tiff, e + 4, be)? as usize;
+        let val = if n <= 4 {
+            tiff.get(e + 8..e + 8 + n)?
+        } else {
+            let start = u32_at(tiff, e + 8, be)? as usize;
+            tiff.get(start..start.checked_add(n)?)?
+        };
+        let trimmed = std::str::from_utf8(val)
+            .ok()?
+            .trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
 }
 
 pub(crate) fn wrap_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {

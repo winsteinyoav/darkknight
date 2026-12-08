@@ -2152,3 +2152,461 @@ fn test_v058_portable_mode_and_auto_xmp_sidecar_import() {
     assert!((imported.edits.exposure - 1.25).abs() < 0.05);
     assert!(imported.keywords.iter().any(|k| k == "landscape"));
 }
+
+#[test]
+fn test_v0804_q6_unedited_jpeg_passthrough_and_full_metadata_preservation() {
+    use darkknight_lib::imaging::{
+        build_icc_profile, extract_exif, extract_original_metadata_packet,
+        splice_preserved_metadata_into_jpeg, ColorSpacePolicy, OriginalMetadataPacket,
+        SpliceMetadataOptions,
+    };
+    use darkknight_lib::models::{IptcMetadata, ShiftCaptureTimeInput};
+
+    use crate::common::{encode_test_jpeg, parse_le_tiff_ifd0_tags, tiff_ifd0_tag_bytes};
+
+    // Helper: slice JPEG from SOS (`FF DA`) to end (`EOI`)
+    fn find_sos_tail(jpg: &[u8]) -> &[u8] {
+        let mut pos = 2usize;
+        while pos + 1 < jpg.len() {
+            if jpg[pos] != 0xFF {
+                pos += 1;
+                continue;
+            }
+            let start = pos;
+            while pos < jpg.len() && jpg[pos] == 0xFF {
+                pos += 1;
+            }
+            if pos >= jpg.len() {
+                break;
+            }
+            let marker = jpg[pos];
+            pos += 1;
+            if marker == 0xDA {
+                return &jpg[start..];
+            }
+            if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD9) {
+                continue;
+            }
+            let len = u16::from_be_bytes([jpg[pos], jpg[pos + 1]]) as usize;
+            pos += len;
+        }
+        panic!("SOS marker not found in JPEG");
+    }
+
+    // Build a rich camera JPEG with EXIF (ISO 102400, OffsetTime, SubSec, Lens, MakerNote) + GPS + XMP + P3 ICC + IPTC 8BIM
+    let asc = |t: u16, s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        (t, 2u16, b.len() as u32, b)
+    };
+    let rat = |t: u16, n: u32, d: u32| (t, 5u16, 1u32, [n.to_le_bytes(), d.to_le_bytes()].concat());
+    let build_tiff = |ifd0_in: Vec<(u16, u16, u32, Vec<u8>)>,
+                      exif_in: Vec<(u16, u16, u32, Vec<u8>)>,
+                      gps_in: Vec<(u16, u16, u32, Vec<u8>)>|
+     -> Vec<u8> {
+        let mut ifd0 = ifd0_in;
+        ifd0.push((0x8769, 4, 1, vec![0; 4]));
+        ifd0.push((0x8825, 4, 1, vec![0; 4]));
+        ifd0.sort_by_key(|e| e.0);
+        let mut ex = exif_in;
+        ex.sort_by_key(|e| e.0);
+        let mut gp = gps_in;
+        gp.sort_by_key(|e| e.0);
+
+        let mut out = b"II\x2A\x00\x08\x00\x00\x00".to_vec();
+        let write_ifd = |buf: &mut Vec<u8>, entries: &[(u16, u16, u32, Vec<u8>)]| -> usize {
+            buf.resize((buf.len() + 1) & !1, 0);
+            let s = buf.len();
+            buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            buf.resize(s + 2 + entries.len() * 12 + 4, 0);
+            for (i, (tag, ty, cnt, val)) in entries.iter().enumerate() {
+                let p = s + 2 + i * 12;
+                buf[p..p + 2].copy_from_slice(&tag.to_le_bytes());
+                buf[p + 2..p + 4].copy_from_slice(&ty.to_le_bytes());
+                buf[p + 4..p + 8].copy_from_slice(&cnt.to_le_bytes());
+                if val.len() <= 4 {
+                    buf[p + 8..p + 8 + val.len()].copy_from_slice(val);
+                } else {
+                    buf.resize((buf.len() + 1) & !1, 0);
+                    let off = buf.len() as u32;
+                    buf.extend_from_slice(val);
+                    buf[p + 8..p + 12].copy_from_slice(&off.to_le_bytes());
+                }
+            }
+            s
+        };
+        let i0 = write_ifd(&mut out, &ifd0);
+        let ex_off = write_ifd(&mut out, &ex) as u32;
+        let gp_off = write_ifd(&mut out, &gp) as u32;
+        let ex_idx = ifd0.iter().position(|e| e.0 == 0x8769).unwrap();
+        let gp_idx = ifd0.iter().position(|e| e.0 == 0x8825).unwrap();
+        out[i0 + 2 + ex_idx * 12 + 8..i0 + 2 + ex_idx * 12 + 12]
+            .copy_from_slice(&ex_off.to_le_bytes());
+        out[i0 + 2 + gp_idx * 12 + 8..i0 + 2 + gp_idx * 12 + 12]
+            .copy_from_slice(&gp_off.to_le_bytes());
+        out
+    };
+
+    let rich_tiff = build_tiff(
+        vec![
+            asc(0x010F, "Canon"),
+            asc(0x0110, "Canon EOS R5"),
+            (0x0112, 3, 1, 1u16.to_le_bytes().to_vec()),
+            asc(0x0132, "2026:06:15 14:30:22"),
+        ],
+        vec![
+            rat(0x829A, 1, 500),
+            rat(0x829D, 28, 10),
+            (0x8827, 3, 1, 65_535u16.to_le_bytes().to_vec()),
+            (0x8832, 4, 1, 102_400u32.to_le_bytes().to_vec()),
+            (0x9000, 7, 4, b"0232".to_vec()),
+            asc(0x9003, "2026:06:15 14:30:22"),
+            asc(0x9004, "2026:06:15 14:30:22"),
+            asc(0x9011, "+02:00"),
+            (0x927C, 7, 64, vec![0xDE; 64]), // MakerNote (must be stripped on normalized exports!)
+            asc(0x9291, "456"),
+            rat(0x920A, 50, 1),
+            asc(0xA433, "Canon"),
+            asc(0xA434, "RF 50mm F1.2 L USM"),
+        ],
+        vec![
+            (0x0000, 1, 4, vec![2, 3, 0, 0]),
+            asc(0x0001, "S"),
+            asc(0x0003, "W"),
+            (0x0005, 1, 1, vec![1]),
+            rat(0x0006, 4305, 10),
+        ],
+    );
+    let src_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">Q6-SOURCE-XMP</x:xmpmeta>"#;
+    let src_iptc_8bim = [b"8BIM\x04\x04\x00\x00\x00\x00\x00\x06".as_slice(), b"DKIPTC"].concat();
+    let src_icc = build_icc_profile(ExportColorSpace::DisplayP3);
+
+    let base_img = create_colorful_rgb_image(64, 48);
+    let raw_jpg = encode_test_jpeg(&base_img, 95);
+    let rich_jpg = splice_preserved_metadata_into_jpeg(
+        &raw_jpg,
+        Some(&OriginalMetadataPacket {
+            exif_tiff: Some(rich_tiff),
+            xmp_xml: Some(src_xmp.to_string()),
+            icc_profile: Some(src_icc.clone()),
+            iptc_block: Some(src_iptc_8bim.clone()),
+        }),
+        &SpliceMetadataOptions {
+            include_exif: true,
+            include_xmp: true,
+            force_orientation_1: false,
+            color_space_policy: ColorSpacePolicy::PreserveSource,
+            ..Default::default()
+        },
+    );
+
+    let (_tmp, service) = setup_service();
+    let media_dir = TempDir::new().unwrap();
+    let out_dir = TempDir::new().unwrap();
+    let src_path = media_dir.path().join("rich_eos_r5.jpg");
+    fs::write(&src_path, &rich_jpg).unwrap();
+    let src_sha = sha256_file(&src_path);
+    let src_sos = find_sos_tail(&rich_jpg);
+
+    let imported = service
+        .import_folder(&media_dir.path().to_string_lossy())
+        .unwrap();
+    let photo_id = imported.photos[0].id.clone();
+    assert_eq!(imported.photos[0].exif.iso, Some(102_400));
+    assert_eq!(
+        imported.photos[0].captured_at.as_deref(),
+        Some("2026-06-15T14:30:22+02:00")
+    );
+
+    // --- 1. Unedited JPEG Path A: 100% Byte-for-Byte SHA-256 Passthrough! ---
+    let path_a_out = out_dir.path().join("path_a_passthrough.jpg");
+    let res_a = service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 80,
+                output_path: path_a_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_eq!((res_a.width, res_a.height), (64, 48));
+    assert_eq!(
+        sha256_file(&path_a_out),
+        src_sha,
+        "Path A unedited JPEG export MUST be 100% byte-for-byte identical (SHA-256) to source!"
+    );
+
+    // --- 2. Unedited JPEG Path B (Privacy Strip): exact SOS..EOI preserved, EXIF/XMP/IPTC stripped, ICC kept! ---
+    let path_b_strip = out_dir.path().join("path_b_privacy.jpg");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 80,
+                output_path: path_b_strip.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: false,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let strip_bytes = fs::read(&path_b_strip).unwrap();
+    assert_eq!(
+        find_sos_tail(&strip_bytes),
+        src_sos,
+        "Path B privacy strip MUST preserve original JPEG SOS..EOI entropy scan byte-for-byte"
+    );
+    let strip_pkt = extract_original_metadata_packet(&strip_bytes);
+    assert!(strip_pkt.exif_tiff.is_none());
+    assert!(strip_pkt.xmp_xml.is_none());
+    assert!(strip_pkt.iptc_block.is_none());
+    assert_eq!(strip_pkt.icc_profile.as_deref(), Some(src_icc.as_slice()));
+
+    // --- 3. Unedited JPEG Path B (Shifted captured_at): exact SOS..EOI preserved + new timestamp + GPS intact! ---
+    service
+        .shift_capture_time_batch(ShiftCaptureTimeInput {
+            photo_ids: vec![photo_id.clone()],
+            offset_seconds: 3600,
+        })
+        .unwrap();
+    let path_b_shift = out_dir.path().join("path_b_shifted.jpg");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 80,
+                output_path: path_b_shift.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let shift_bytes = fs::read(&path_b_shift).unwrap();
+    assert_eq!(
+        find_sos_tail(&shift_bytes),
+        src_sos,
+        "Path B shifted-timestamp splice MUST preserve original JPEG SOS..EOI entropy scan byte-for-byte"
+    );
+    let (shift_exif, shift_dt) = extract_exif(&path_b_shift);
+    assert_eq!(shift_dt.as_deref(), Some("2026-06-15T15:30:22+02:00"));
+    assert_eq!(shift_exif.iso, Some(102_400));
+    let shift_pkt = extract_original_metadata_packet(&shift_bytes);
+    assert_eq!(shift_pkt.xmp_xml.as_deref(), Some(src_xmp));
+    assert_eq!(shift_pkt.iptc_block.as_deref(), Some(src_iptc_8bim.as_slice()));
+
+    // --- 4. Passthrough Bypass checks (resize / watermark / DisplayP3 / edits) ---
+    let resize_out = out_dir.path().join("bypass_resize.jpg");
+    let res_rz = service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 92,
+                output_path: resize_out.to_string_lossy().to_string(),
+                max_edge: Some(32),
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(res_rz.width, 32);
+    assert_ne!(find_sos_tail(&fs::read(&resize_out).unwrap()), src_sos);
+
+    let wm_out = out_dir.path().join("bypass_wm.jpg");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 92,
+                output_path: wm_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: Some(ExportWatermark {
+                    enabled: true,
+                    text: "DK Studio".to_string(),
+                    ..Default::default()
+                }),
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_ne!(find_sos_tail(&fs::read(&wm_out).unwrap()), src_sos);
+
+    let p3_out = out_dir.path().join("bypass_p3.jpg");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 92,
+                output_path: p3_out.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::DisplayP3,
+                border: None,
+            },
+        )
+        .unwrap();
+    assert_ne!(find_sos_tail(&fs::read(&p3_out).unwrap()), src_sos);
+
+    // --- 5. Edited exports across JPEG, PNG, TIFF16, and UltraHDR JPEG preserve GPS + XMP + 8BIM + ISO 102400 ---
+    service
+        .update_photo_edits(
+            &photo_id,
+            EditSettings {
+                exposure: 0.35,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    service
+        .update_photo_iptc_batch(
+            vec![photo_id.clone()],
+            IptcMetadata {
+                title: Some("Night City".to_string()),
+                caption: None,
+                creator: Some("Alice".to_string()),
+                copyright: Some("2026 Alice".to_string()),
+            },
+        )
+        .unwrap();
+
+    // 5a. Edited JPEG
+    let ed_jpg = out_dir.path().join("edited_full.jpg");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Jpeg,
+                quality: 95,
+                output_path: ed_jpg.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let ed_jpg_bytes = fs::read(&ed_jpg).unwrap();
+    assert_ne!(find_sos_tail(&ed_jpg_bytes), src_sos);
+    let ed_jpg_pkt = extract_original_metadata_packet(&ed_jpg_bytes);
+    assert_eq!(ed_jpg_pkt.xmp_xml.as_deref(), Some(src_xmp));
+    assert_eq!(ed_jpg_pkt.iptc_block.as_deref(), Some(src_iptc_8bim.as_slice()));
+    let (ed_exif, ed_dt) = extract_exif(&ed_jpg);
+    assert_eq!(ed_exif.iso, Some(102_400));
+    assert_eq!(ed_exif.lens.as_deref(), Some("RF 50mm F1.2 L USM"));
+    assert_eq!(ed_dt.as_deref(), Some("2026-06-15T15:30:22+02:00"));
+    assert!(ed_jpg_bytes.windows(10).any(|w| w == b"2026 Alice"));
+
+    // 5b. Edited PNG (eXIf + iTXt XMP + iCCP + tEXt)
+    let ed_png = out_dir.path().join("edited_full.png");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Png,
+                quality: 100,
+                output_path: ed_png.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let ed_png_bytes = fs::read(&ed_png).unwrap();
+    let ed_png_pkt = extract_original_metadata_packet(&ed_png_bytes);
+    assert_eq!(ed_png_pkt.xmp_xml.as_deref(), Some(src_xmp));
+    assert!(ed_png_pkt.exif_tiff.is_some());
+    assert!(ed_png_pkt.icc_profile.is_some());
+
+    // 5c. Edited TIFF16 (IFD0 + ExifIFD 34665 + GPSInfoIFD 34853 + XMP 700 + 8BIM 34377)
+    let ed_tif = out_dir.path().join("edited_full.tif");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::Tiff16,
+                quality: 100,
+                output_path: ed_tif.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let ed_tif_bytes = fs::read(&ed_tif).unwrap();
+    let tif_tags = parse_le_tiff_ifd0_tags(&ed_tif_bytes);
+    assert!(tif_tags.contains_key(&34_665), "TIFF16 must embed ExifIFD 34665");
+    assert!(tif_tags.contains_key(&34_853), "TIFF16 must embed GPSInfoIFD 34853");
+    assert_eq!(
+        tiff_ifd0_tag_bytes(&ed_tif_bytes, &tif_tags, 700),
+        Some(src_xmp.as_bytes())
+    );
+    assert_eq!(
+        tiff_ifd0_tag_bytes(&ed_tif_bytes, &tif_tags, 34_377),
+        Some(src_iptc_8bim.as_slice())
+    );
+
+    // 5d. Edited UltraHDR JPEG (preserves EXIF/GPS without duplicating XMP!)
+    let ed_uhdr = out_dir.path().join("edited_uhdr.jpg");
+    service
+        .export_photo(
+            &photo_id,
+            ExportOptions {
+                format: ExportFormat::UltraHdrJpeg,
+                quality: 92,
+                output_path: ed_uhdr.to_string_lossy().to_string(),
+                max_edge: None,
+                watermark: None,
+                include_exif: true,
+                output_sharpening: None,
+                color_space: ExportColorSpace::Srgb,
+                border: None,
+            },
+        )
+        .unwrap();
+    let uhdr_bytes = fs::read(&ed_uhdr).unwrap();
+    assert!(uhdr_bytes.windows(5).any(|w| w == b"hdrgm"));
+    assert!(
+        !uhdr_bytes.windows(13).any(|w| w == b"Q6-SOURCE-XMP"),
+        "UltraHDR base JPEG must NOT duplicate source XMP alongside hdrgm XMP"
+    );
+    let (uhdr_exif, _) = extract_exif(&ed_uhdr);
+    assert_eq!(uhdr_exif.iso, Some(102_400));
+    assert_eq!(uhdr_exif.lens.as_deref(), Some("RF 50mm F1.2 L USM"));
+
+    // Source file remains 100% untouched!
+    assert_eq!(sha256_file(&src_path), src_sha);
+}

@@ -2,6 +2,11 @@
 //! EXIF TIFF IFD encoder, Baseline 16-bit RGB TIFF writer, and JPEG/PNG metadata/ICC injector
 //! (zero extra crates).
 
+use crate::imaging::metadata_preserve::{
+    build_icc_app2_segments, extract_iso_timezone_offset, format_iso_to_exif_datetime,
+    normalize_exif_ifds_for_export, normalize_exif_tiff_for_export, ColorSpacePolicy,
+    NormalizeExifOptions, OriginalMetadataPacket,
+};
 use crate::models::{ExifData, ExportColorSpace, IptcMetadata};
 
 pub const SOFTWARE_TAG: &str = concat!("DarkKnight ", env!("CARGO_PKG_VERSION"));
@@ -176,13 +181,7 @@ fn patch_u32(out: &mut [u8], ifd_off: usize, entries: &[Entry], tag: u16, val: u
     }
 }
 fn fmt_exif_dt(cap: Option<&str>) -> Option<String> {
-    let d: String = cap?.chars().filter(|c| c.is_ascii_digit()).collect();
-    if d.len() < 8 {
-        return None;
-    }
-    let hms = (d.len() >= 14).then(|| format!("{}:{}:{}", &d[8..10], &d[10..12], &d[12..14]));
-    let tail = hms.as_deref().unwrap_or("00:00:00");
-    Some(format!("{}:{}:{} {tail}", &d[0..4], &d[4..6], &d[6..8]))
+    cap.and_then(format_iso_to_exif_datetime)
 }
 fn parse_shutter(s: &str) -> Option<(u32, u32)> {
     let c = s.trim().trim_end_matches(['s', 'S', '"']).trim();
@@ -193,16 +192,34 @@ fn parse_shutter(s: &str) -> Option<(u32, u32)> {
     let secs: f64 = c.parse().ok()?;
     (secs.is_finite() && secs > 0.0).then(|| ((secs * 1000.0).round().max(1.0) as u32, 1000))
 }
-fn collect_exif(e: &ExifData, cap: Option<&str>, ifd0: &mut Vec<Entry>, ex: &mut Vec<Entry>) {
+fn collect_exif_full(
+    e: &ExifData,
+    cap: Option<&str>,
+    dims: Option<(u32, u32)>,
+    color_space: ExportColorSpace,
+    software: Option<&str>,
+    force_orientation_1: bool,
+    ifd0: &mut Vec<Entry>,
+    ex: &mut Vec<Entry>,
+) {
     for (tag, val) in [(271, &e.camera_make), (272, &e.camera_model)] {
         if let Some(s) = val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             ifd0.push(e_ascii(tag, s));
         }
     }
-    ifd0.push(e_ascii(305, SOFTWARE_TAG));
+    if force_orientation_1 {
+        ifd0.push((0x0112, 3, 1, 1u16.to_le_bytes().into()));
+    }
+    if let Some(sw) = software.map(str::trim).filter(|s| !s.is_empty()) {
+        ifd0.push(e_ascii(305, sw));
+    }
     if let Some(dt) = fmt_exif_dt(cap) {
         ifd0.push(e_ascii(306, &dt));
         ex.push(e_ascii(36_867, &dt));
+        ex.push(e_ascii(36_868, &dt));
+    }
+    if let Some(tz) = cap.and_then(extract_iso_timezone_offset) {
+        ex.push(e_ascii(0x9011, tz));
     }
     if let Some((n, d)) = e.shutter_speed.as_deref().and_then(parse_shutter) {
         ex.push(e_rat(33_434, n, d));
@@ -214,8 +231,20 @@ fn collect_exif(e: &ExifData, cap: Option<&str>, ifd0: &mut Vec<Entry>, ex: &mut
     }
     if let Some(iso) = e.iso.filter(|&v| v > 0) {
         ex.push((34_855, 3, 1, (iso.min(65_535) as u16).to_le_bytes().into()));
+        if iso > 65_535 {
+            ex.push((0x8832, 4, 1, iso.to_le_bytes().into()));
+        }
     }
     ex.push((36_864, 7, 4, b"0232".to_vec()));
+    let cs_tag: u16 = match color_space {
+        ExportColorSpace::Srgb => 1,
+        ExportColorSpace::DisplayP3 | ExportColorSpace::AdobeRgb => 65_535,
+    };
+    ex.push((0xA001, 3, 1, cs_tag.to_le_bytes().into()));
+    if let Some((w, h)) = dims.filter(|&(w, h)| w > 0 && h > 0) {
+        ex.push((0xA002, 4, 1, w.to_le_bytes().into()));
+        ex.push((0xA003, 4, 1, h.to_le_bytes().into()));
+    }
     if let Some(s) = e.lens.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         ex.push(e_ascii(42_036, s));
     }
@@ -236,7 +265,12 @@ fn collect_iptc_ifd0(iptc: Option<&IptcMetadata>, ifd0: &mut Vec<Entry>) {
     }
 }
 
-fn build_tiff(ifd0: &mut [Entry], ex: &mut [Entry], cap: usize) -> (Vec<u8>, usize) {
+fn build_tiff_3ifd(
+    ifd0: &mut [Entry],
+    ex: &mut [Entry],
+    gps: &mut [Entry],
+    cap: usize,
+) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(cap);
     out.extend_from_slice(&[b'I', b'I', 0x2A, 0x00, 8, 0, 0, 0]);
     let i0 = write_ifd(&mut out, ifd0);
@@ -244,7 +278,43 @@ fn build_tiff(ifd0: &mut [Entry], ex: &mut [Entry], cap: usize) -> (Vec<u8>, usi
         let ex_off = write_ifd(&mut out, ex);
         patch_u32(&mut out, i0, ifd0, 34_665, ex_off as u32);
     }
+    if !gps.is_empty() {
+        let gps_off = write_ifd(&mut out, gps);
+        patch_u32(&mut out, i0, ifd0, 34_853, gps_off as u32);
+    }
     (out, i0)
+}
+
+fn build_tiff(ifd0: &mut [Entry], ex: &mut [Entry], cap: usize) -> (Vec<u8>, usize) {
+    build_tiff_3ifd(ifd0, ex, &mut [], cap)
+}
+
+/// Builds a valid Little-Endian EXIF TIFF payload (`II\x2A\x00` + IFD0 + ExifIFD) with full
+/// EXIF 2.32 fallback tags (`Orientation`, `DateTimeDigitized`, `OffsetTimeOriginal`,
+/// `RecommendedExposureIndex` for ISO > 65535, `ColorSpace`, `PixelX/YDimension`).
+pub fn build_exif_tiff_block_full(
+    exif: &ExifData,
+    captured_at: Option<&str>,
+    iptc: Option<&IptcMetadata>,
+    dims: Option<(u32, u32)>,
+    color_space: ExportColorSpace,
+    software: Option<&str>,
+    force_orientation_1: bool,
+) -> Vec<u8> {
+    let (mut ifd0, mut ex) = (Vec::with_capacity(10), Vec::with_capacity(14));
+    collect_exif_full(
+        exif,
+        captured_at,
+        dims,
+        color_space,
+        software,
+        force_orientation_1,
+        &mut ifd0,
+        &mut ex,
+    );
+    collect_iptc_ifd0(iptc, &mut ifd0);
+    ifd0.push((34_665, 4, 1, vec![0; 4]));
+    build_tiff(&mut ifd0, &mut ex, 512).0
 }
 
 /// Builds a valid Little-Endian EXIF TIFF payload (`II\x2A\x00` + IFD0 + ExifIFD).
@@ -259,21 +329,35 @@ pub fn build_exif_tiff_block_with_iptc(
     captured_at: Option<&str>,
     iptc: Option<&IptcMetadata>,
 ) -> Vec<u8> {
-    let (mut ifd0, mut ex) = (Vec::with_capacity(9), Vec::with_capacity(8));
-    collect_exif(exif, captured_at, &mut ifd0, &mut ex);
-    collect_iptc_ifd0(iptc, &mut ifd0);
-    ifd0.push((34_665, 4, 1, vec![0; 4]));
-    build_tiff(&mut ifd0, &mut ex, 320).0
+    build_exif_tiff_block_full(
+        exif,
+        captured_at,
+        iptc,
+        None,
+        ExportColorSpace::Srgb,
+        Some(SOFTWARE_TAG),
+        true,
+    )
 }
 
-fn exif_block_opt(
+fn exif_block_opt_cs(
     exif: Option<&ExifData>,
     cap: Option<&str>,
     iptc: Option<&IptcMetadata>,
     include: bool,
+    color_space: ExportColorSpace,
 ) -> Option<Vec<u8>> {
-    include
-        .then(|| build_exif_tiff_block_with_iptc(exif.unwrap_or(&ExifData::default()), cap, iptc))
+    include.then(|| {
+        build_exif_tiff_block_full(
+            exif.unwrap_or(&ExifData::default()),
+            cap,
+            iptc,
+            None,
+            color_space,
+            Some(SOFTWARE_TAG),
+            true,
+        )
+    })
 }
 
 /// Pure-Rust Baseline 16-bit RGB TIFF writer (`II\x2A\x00`, `BitsPerSample = [16,16,16]`)
@@ -332,6 +416,33 @@ pub fn encode_tiff16_bytes_with_metadata(
     include_exif: bool,
     color_space: ExportColorSpace,
 ) -> Result<Vec<u8>, String> {
+    encode_tiff16_bytes_with_preserved_metadata(
+        rgb16,
+        width,
+        height,
+        None,
+        exif,
+        captured_at,
+        iptc,
+        include_exif,
+        color_space,
+    )
+}
+
+/// Pure-Rust Baseline 16-bit RGB TIFF writer embedding ICC v2.1 (`34675`) + full preserved
+/// IFD0 + ExifIFD (`34665`) + **GPSInfoIFD (`34853`)** + XMP (`700`) + Photoshop 8BIM (`34377`).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_tiff16_bytes_with_preserved_metadata(
+    rgb16: &[u16],
+    width: u32,
+    height: u32,
+    packet: Option<&OriginalMetadataPacket>,
+    exif: Option<&ExifData>,
+    captured_at: Option<&str>,
+    iptc: Option<&IptcMetadata>,
+    include_exif: bool,
+    color_space: ExportColorSpace,
+) -> Result<Vec<u8>, String> {
     let exp = (width as usize)
         .checked_mul(height as usize)
         .and_then(|p| p.checked_mul(3));
@@ -353,14 +464,90 @@ pub fn encode_tiff16_bytes_with_metadata(
     for (t, v) in [(259, 1u16), (262, 2), (277, 3), (284, 1), (296, 2)] {
         ifd0.push((t, 3, 1, v.to_le_bytes().into()));
     }
-    let mut ex = Vec::new();
+
+    let mut ex: Vec<Entry> = Vec::new();
+    let mut gps: Vec<Entry> = Vec::new();
+
     if include_exif {
-        let def = ExifData::default();
-        collect_exif(exif.unwrap_or(&def), captured_at, &mut ifd0, &mut ex);
-        collect_iptc_ifd0(iptc, &mut ifd0);
-        ifd0.push((34_665, 4, 1, vec![0; 4]));
+        let mut used_preserved = false;
+        if let Some(raw_tiff) = packet.and_then(|p| p.exif_tiff.as_deref()) {
+            let norm_opts = NormalizeExifOptions {
+                out_width: Some(w),
+                out_height: Some(h),
+                force_orientation_1: true,
+                software: Some(SOFTWARE_TAG),
+                exif_fallback: exif,
+                captured_at,
+                iptc,
+                color_space_policy: ColorSpacePolicy::from(color_space),
+            };
+            if let Some(norm) = normalize_exif_ifds_for_export(raw_tiff, &norm_opts) {
+                used_preserved = true;
+                let owned_raster = |tag: u16| {
+                    matches!(
+                        tag,
+                        256..=259
+                            | 262
+                            | 273
+                            | 277..=279
+                            | 282..=284
+                            | 296
+                            | 700
+                            | 34_377
+                            | 34_665
+                            | 34_675
+                            | 34_853
+                    )
+                };
+                for e in norm.ifd0 {
+                    if !owned_raster(e.tag) {
+                        ifd0.push((e.tag, e.ty, e.count, e.value_bytes));
+                    }
+                }
+                for e in norm.exif_ifd {
+                    ex.push((e.tag, e.ty, e.count, e.value_bytes));
+                }
+                for e in norm.gps_ifd {
+                    gps.push((e.tag, e.ty, e.count, e.value_bytes));
+                }
+            }
+        }
+        if !used_preserved {
+            let def = ExifData::default();
+            collect_exif_full(
+                exif.unwrap_or(&def),
+                captured_at,
+                Some((w, h)),
+                color_space,
+                Some(SOFTWARE_TAG),
+                true,
+                &mut ifd0,
+                &mut ex,
+            );
+            collect_iptc_ifd0(iptc, &mut ifd0);
+        }
+        if !ex.is_empty() {
+            ifd0.push((34_665, 4, 1, vec![0; 4]));
+        }
+        if !gps.is_empty() {
+            ifd0.push((34_853, 4, 1, vec![0; 4]));
+        }
+        if let Some(xmp) = packet
+            .and_then(|p| p.xmp_xml.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            let b = xmp.as_bytes().to_vec();
+            ifd0.push((700, 1, b.len() as u32, b));
+        }
+        if let Some(bim) = packet
+            .and_then(|p| p.iptc_block.as_deref())
+            .filter(|b| !b.is_empty())
+        {
+            ifd0.push((34_377, 1, bim.len() as u32, bim.to_vec()));
+        }
     }
-    let (mut out, i0) = build_tiff(&mut ifd0, &mut ex, sbytes as usize + 2048);
+
+    let (mut out, i0) = build_tiff_3ifd(&mut ifd0, &mut ex, &mut gps, sbytes as usize + 4096);
     out.resize((out.len() + 3) & !3, 0);
     let off = u32::try_from(out.len()).map_err(|_| "TIFF16 strip offset overflow".to_string())?;
     patch_u32(&mut out, i0, &ifd0, 273, off);
@@ -413,17 +600,18 @@ pub fn inject_jpeg_metadata_with_iptc(
         return jpeg.to_vec();
     }
     let icc = build_icc_profile(color_space);
+    let icc_segments = build_icc_app2_segments(&icc);
     let mut out = Vec::with_capacity(jpeg.len() + icc.len() + 512);
     out.extend_from_slice(&[0xFF, 0xD8]);
-    let mut push_app = |m: u8, pfx: &[u8], body: &[u8]| {
-        let len = (2 + pfx.len() + body.len()) as u16;
-        out.extend_from_slice(&[0xFF, m, (len >> 8) as u8, len as u8]);
-        out.extend_from_slice(pfx);
-        out.extend_from_slice(body);
-    };
-    push_app(0xE2, b"ICC_PROFILE\0\x01\x01", &icc);
-    if let Some(ex) = exif_block_opt(exif, captured_at, iptc, include_exif) {
-        push_app(0xE1, b"Exif\0\0", &ex);
+    for seg in icc_segments {
+        out.extend_from_slice(&seg);
+    }
+    if let Some(ex) = exif_block_opt_cs(exif, captured_at, iptc, include_exif, color_space) {
+        if let Ok(len) = u16::try_from(2 + 6 + ex.len()) {
+            out.extend_from_slice(&[0xFF, 0xE1, (len >> 8) as u8, len as u8]);
+            out.extend_from_slice(b"Exif\0\0");
+            out.extend_from_slice(&ex);
+        }
     }
     let mut pos = 2usize;
     while pos < jpeg.len() {
@@ -501,12 +689,77 @@ pub fn inject_png_metadata_with_iptc(
     include_exif: bool,
     color_space: ExportColorSpace,
 ) -> Vec<u8> {
+    inject_png_metadata_with_preserved_metadata(
+        png,
+        None,
+        exif,
+        captured_at,
+        iptc,
+        include_exif,
+        color_space,
+        0,
+        0,
+    )
+}
+
+/// Injects PNG `iCCP` right after `IHDR`, plus full preserved `eXIf` (including GPS/Lens/Offset/SubSec),
+/// uncompressed `iTXt` (`XML:com.adobe.xmp`), and `tEXt` IPTC chunks ONLY when `include_exif == true`.
+#[allow(clippy::too_many_arguments)]
+pub fn inject_png_metadata_with_preserved_metadata(
+    png: &[u8],
+    packet: Option<&OriginalMetadataPacket>,
+    exif: Option<&ExifData>,
+    captured_at: Option<&str>,
+    iptc: Option<&IptcMetadata>,
+    include_exif: bool,
+    color_space: ExportColorSpace,
+    out_width: u32,
+    out_height: u32,
+) -> Vec<u8> {
     if !png.starts_with(&PNG_SIG) {
         return png.to_vec();
     }
     let z = zlib_store_compress(&build_icc_profile(color_space));
     let iccp = [icc_png_profile_name(color_space), b"\0\x00", &z].concat();
-    let ex = exif_block_opt(exif, captured_at, iptc, include_exif);
+    let ex = if include_exif {
+        let dims = (out_width > 0 && out_height > 0).then_some((out_width, out_height));
+        let preserved = packet.and_then(|p| p.exif_tiff.as_deref()).and_then(|raw| {
+            normalize_exif_tiff_for_export(
+                raw,
+                &NormalizeExifOptions {
+                    out_width: dims.map(|d| d.0),
+                    out_height: dims.map(|d| d.1),
+                    force_orientation_1: true,
+                    software: Some(SOFTWARE_TAG),
+                    exif_fallback: exif,
+                    captured_at,
+                    iptc,
+                    color_space_policy: ColorSpacePolicy::from(color_space),
+                },
+            )
+        });
+        Some(preserved.unwrap_or_else(|| {
+            build_exif_tiff_block_full(
+                exif.unwrap_or(&ExifData::default()),
+                captured_at,
+                iptc,
+                dims,
+                color_space,
+                Some(SOFTWARE_TAG),
+                true,
+            )
+        }))
+    } else {
+        None
+    };
+    let xmp_itxt: Option<Vec<u8>> = if include_exif {
+        packet
+            .and_then(|p| p.xmp_xml.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(|xml| [b"XML:com.adobe.xmp\0\x00\x00\0\0".as_slice(), xml.as_bytes()].concat())
+    } else {
+        None
+    };
     let clean_iptc = include_exif
         .then(|| iptc.map(IptcMetadata::sanitized))
         .flatten();
@@ -517,7 +770,7 @@ pub fn inject_png_metadata_with_iptc(
         out.extend_from_slice(d);
         out.extend_from_slice(&crc32_ieee(&out[s..]).to_be_bytes());
     };
-    let mut out = Vec::with_capacity(png.len() + iccp.len() + 768);
+    let mut out = Vec::with_capacity(png.len() + iccp.len() + 1024);
     out.extend_from_slice(&PNG_SIG);
     let mut pos = 8usize;
     while pos + 12 <= png.len() {
@@ -528,11 +781,16 @@ pub fn inject_png_metadata_with_iptc(
             out.extend_from_slice(&png[pos..]);
             break;
         }
+        let is_existing_xmp_itxt =
+            &ctype == b"iTXt" && png[pos + 8..pos + 8 + len].starts_with(b"XML:com.adobe.xmp\0");
         if ctype == *b"IHDR" {
             out.extend_from_slice(&png[pos..end]);
             emit(&mut out, *b"iCCP", &iccp);
             if let Some(ref b) = ex {
                 emit(&mut out, *b"eXIf", b);
+            }
+            if let Some(ref xmp) = xmp_itxt {
+                emit(&mut out, *b"iTXt", xmp);
             }
             if let Some(ref meta) = clean_iptc {
                 for (key, val) in [
@@ -547,7 +805,7 @@ pub fn inject_png_metadata_with_iptc(
                     }
                 }
             }
-        } else if !matches!(&ctype, b"iCCP" | b"sRGB" | b"eXIf") {
+        } else if !matches!(&ctype, b"iCCP" | b"sRGB" | b"eXIf") && !is_existing_xmp_itxt {
             out.extend_from_slice(&png[pos..end]);
         }
         pos = end;

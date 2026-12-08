@@ -141,13 +141,26 @@ fn parse_exif_fields(exif_data: &exif::Exif) -> (ExifData, Option<String>) {
         })
         .or_else(|| extract_lens_specification(exif_data, camera_model.as_deref()));
 
-    let iso = exif_data
+    let ps_iso = exif_data
         .get_field(Tag::PhotographicSensitivity, In::PRIMARY)
         .and_then(|f| match &f.value {
             ExifValue::Short(v) => v.first().map(|&n| n as u32),
             ExifValue::Long(v) => v.first().copied(),
             _ => None,
         });
+    let rei_iso = exif_data
+        .get_field(Tag::RecommendedExposureIndex, In::PRIMARY)
+        .and_then(|f| match &f.value {
+            ExifValue::Short(v) => v.first().map(|&n| n as u32),
+            ExifValue::Long(v) => v.first().copied(),
+            _ => None,
+        });
+    let iso = match (ps_iso, rei_iso) {
+        (Some(65_535), Some(rei)) if rei > 0 => Some(rei),
+        (None, Some(rei)) if rei > 0 => Some(rei),
+        (Some(v), _) if v > 0 => Some(v),
+        _ => None,
+    };
 
     let shutter_speed = exif_data
         .get_field(Tag::ExposureTime, In::PRIMARY)

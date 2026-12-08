@@ -742,8 +742,10 @@ fn test_d14_ac1_wide_gamut_color_spaces_and_icc_v21_profiles() {
             )
             .unwrap();
         let jpg_bytes = fs::read(&jpg_path).unwrap();
-        assert_eq!(&jpg_bytes[0..4], &[0xFF, 0xD8, 0xFF, 0xE2]);
-        assert!(jpg_bytes.windows(12).any(|w| w == b"ICC_PROFILE\0"));
+        assert_eq!(&jpg_bytes[0..2], &[0xFF, 0xD8]);
+        assert!(jpg_bytes
+            .windows(16)
+            .any(|w| w[0..2] == [0xFF, 0xE2] && &w[4..16] == b"ICC_PROFILE\0"));
         assert!(jpg_bytes
             .windows(desc_text.len())
             .any(|w| w == desc_text.as_bytes()));

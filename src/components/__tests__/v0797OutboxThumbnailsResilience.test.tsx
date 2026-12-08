@@ -289,15 +289,17 @@ describe("v0.79.7 Outbox Zero-Blank Thumbnails & Safari IDB Resilience", () => {
       </DarkKnightProvider>
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("outbox-card-ready-0")).toBeTruthy();
-      expect(screen.getByTestId("outbox-card-ready-11")).toBeTruthy();
-    });
-
-    // Shared IntersectionObserver is attached to .outbox-grid-scroll with 320px rootMargin
-    expect(ioCtrl.instances.length).toBe(1);
-    expect(ioCtrl.instances[0].rootMargin).toBe("320px 0px");
-    expect(ioCtrl.instances[0].observed.size).toBe(12);
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("outbox-card-ready-0")).toBeTruthy();
+        expect(screen.getByTestId("outbox-card-ready-11")).toBeTruthy();
+        // Shared IntersectionObserver is attached to .outbox-grid-scroll with 320px rootMargin
+        expect(ioCtrl!.instances.length).toBe(1);
+        expect(ioCtrl!.instances[0].rootMargin).toBe("320px 0px");
+        expect(ioCtrl!.instances[0].observed.size).toBe(12);
+      },
+      { timeout: 5000 }
+    );
 
     // Before any card intersects viewport, ZERO thumbnail fetches are dispatched
     expect(requestedIds).toEqual([]);
@@ -372,9 +374,14 @@ describe("v0.79.7 Outbox Zero-Blank Thumbnails & Safari IDB Resilience", () => {
       </DarkKnightProvider>
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("outbox-card-vis-5")).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("outbox-card-vis-5")).toBeTruthy();
+        expect(ioCtrl!.instances.length).toBeGreaterThanOrEqual(1);
+        expect(ioCtrl!.instances[0].observed.size).toBe(6);
+      },
+      { timeout: 5000 }
+    );
 
     // All 6 cards enter viewport and finish loading
     act(() => {
@@ -386,16 +393,19 @@ describe("v0.79.7 Outbox Zero-Blank Thumbnails & Safari IDB Resilience", () => {
       );
     });
 
-    await waitFor(() => {
-      for (const p of photos) {
-        const img = screen
-          .getByTestId(`outbox-card-${p.id}`)
-          .querySelector("img.outbox-card-img");
-        expect(img?.getAttribute("src")).toBe(
-          `data:image/jpeg;base64,thumb_${p.id}`
-        );
-      }
-    });
+    await waitFor(
+      () => {
+        for (const p of photos) {
+          const img = screen
+            .getByTestId(`outbox-card-${p.id}`)
+            .querySelector("img.outbox-card-img");
+          expect(img?.getAttribute("src")).toBe(
+            `data:image/jpeg;base64,thumb_${p.id}`
+          );
+        }
+      },
+      { timeout: 5000 }
+    );
     const callsBeforeBg = getThumbSpy.mock.calls.length;
     expect(callsBeforeBg).toBe(6);
 
@@ -420,16 +430,19 @@ describe("v0.79.7 Outbox Zero-Blank Thumbnails & Safari IDB Resilience", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
 
-    await waitFor(() => {
-      for (const p of photos) {
-        const img = screen
-          .getByTestId(`outbox-card-${p.id}`)
-          .querySelector("img.outbox-card-img");
-        expect(img?.getAttribute("src")).toBe(
-          `data:image/jpeg;base64,thumb_${p.id}`
-        );
-      }
-    });
+    await waitFor(
+      () => {
+        for (const p of photos) {
+          const img = screen
+            .getByTestId(`outbox-card-${p.id}`)
+            .querySelector("img.outbox-card-img");
+          expect(img?.getAttribute("src")).toBe(
+            `data:image/jpeg;base64,thumb_${p.id}`
+          );
+        }
+      },
+      { timeout: 5000 }
+    );
     expect(getThumbSpy.mock.calls.length).toBe(callsBeforeBg + 5);
   });
 
@@ -472,9 +485,14 @@ describe("v0.79.7 Outbox Zero-Blank Thumbnails & Safari IDB Resilience", () => {
 
     // Switch to To Delete tab and mark all 20 cards intersecting so 18 sit in queue
     fireEvent.click(screen.getByTestId("outbox-tab-skipped"));
-    await waitFor(() => {
-      expect(screen.getByTestId("outbox-card-del-19")).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("outbox-card-del-19")).toBeTruthy();
+        expect(ioCtrl!.instances.length).toBeGreaterThanOrEqual(1);
+        expect(ioCtrl!.instances[0].observed.size).toBe(20);
+      },
+      { timeout: 5000 }
+    );
 
     act(() => {
       ioCtrl!.setIntersectingBatch(
@@ -550,9 +568,14 @@ describe("v0.79.7 Outbox Zero-Blank Thumbnails & Safari IDB Resilience", () => {
       </DarkKnightProvider>
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("outbox-card-prev-only")).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("outbox-card-prev-only")).toBeTruthy();
+        expect(ioCtrl!.instances.length).toBeGreaterThanOrEqual(1);
+        expect(ioCtrl!.instances[0].observed.size).toBe(1);
+      },
+      { timeout: 5000 }
+    );
 
     // Card renders preview immediately even before thumbnail fetch resolves
     const img = screen

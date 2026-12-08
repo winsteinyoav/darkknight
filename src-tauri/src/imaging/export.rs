@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use image::imageops::FilterType;
@@ -17,15 +18,20 @@ pub use crate::imaging::export_sharpen::{
 };
 use crate::imaging::frame_border::{apply_frame_border_dynamic, apply_frame_border_u16};
 use crate::imaging::metadata_inject::{
-    encode_tiff16_bytes_with_metadata, inject_jpeg_metadata_with_iptc,
-    inject_png_metadata_with_iptc,
+    encode_tiff16_bytes_with_preserved_metadata, inject_png_metadata_with_preserved_metadata,
+    SOFTWARE_TAG,
+};
+use crate::imaging::metadata_preserve::{
+    extract_original_metadata_packet, extract_original_metadata_packet_from_path,
+    is_captured_at_shifted, splice_preserved_metadata_into_jpeg, ColorSpacePolicy,
+    OriginalMetadataPacket, SpliceMetadataOptions,
 };
 use crate::imaging::pipeline::apply_edits_to_image_owned;
 use crate::imaging::pipeline_hdr16::{apply_edits_to_dynamic_image_u16, rgb16_to_rgb8_dithered};
 use crate::imaging::watermark::apply_watermark_in_place;
 use crate::imaging::{
     encode_avif_bytes, encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes, normalize_path,
-    open_dynamic_image_hdr, resize_down_only_owned,
+    open_dynamic_image_hdr, read_image_dimensions, resize_down_only_owned,
 };
 use crate::models::{
     BatchExportItemResult, BatchExportOptions, BatchExportResult, ExportBorderOptions,
@@ -44,12 +50,117 @@ struct RenderExportParams<'a> {
     border: Option<&'a ExportBorderOptions>,
 }
 
+/// Attempts zero-recompression passthrough for an unedited JPEG source.
+/// - Path A (100% byte-for-byte SHA-256 passthrough): `include_exif == true`, no catalog IPTC,
+///   and `photo.captured_at` was not shifted relative to source EXIF.
+/// - Path B (lossless header-only splice): updates/strips APP segments onto the untouched
+///   original JPEG entropy scan (`SOS..EOI`) with `force_orientation_1 = false` and
+///   `ColorSpacePolicy::PreserveSource`.
+fn try_unedited_jpeg_passthrough(
+    photo: &PhotoRecord,
+    source_path: &Path,
+    params: &RenderExportParams<'_>,
+) -> Option<Result<(Vec<u8>, u32, u32), String>> {
+    if params.format != ExportFormat::Jpeg
+        || !photo.edits.is_identity()
+        || params.color_space != ExportColorSpace::Srgb
+        || params
+            .watermark
+            .is_some_and(|w| w.enabled && !w.text.trim().is_empty())
+        || params.output_sharpening.is_some_and(|s| s.enabled)
+        || params.border.is_some_and(|b| b.is_active())
+    {
+        return None;
+    }
+
+    // Verify real JPEG magic (`FF D8 FF`) before committing to passthrough
+    let mut magic = [0u8; 3];
+    if File::open(source_path)
+        .ok()?
+        .read_exact(&mut magic)
+        .is_err()
+        || magic != [0xFF, 0xD8, 0xFF]
+    {
+        return None;
+    }
+
+    let (upright_w, upright_h) = read_image_dimensions(source_path).ok()?;
+    if let Some(edge) = params.max_edge {
+        if edge > 0 && upright_w.max(upright_h) > edge {
+            return None;
+        }
+    }
+
+    let raw_bytes = match fs::read(source_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return Some(Err(format!(
+                "Failed to read source JPEG '{}': {}",
+                source_path.display(),
+                e
+            )))
+        }
+    };
+    if raw_bytes.len() < 4 || raw_bytes[0] != 0xFF || raw_bytes[1] != 0xD8 || raw_bytes[2] != 0xFF {
+        return None;
+    }
+
+    let packet = extract_original_metadata_packet(&raw_bytes);
+    let has_catalog_iptc = photo
+        .iptc
+        .as_ref()
+        .is_some_and(|m| !m.sanitized().is_empty());
+    let captured_at_shifted =
+        is_captured_at_shifted(packet.exif_tiff.as_deref(), photo.captured_at.as_deref());
+
+    // Path A: 100% Byte-for-Byte SHA-256 Passthrough (ZERO generation loss!)
+    if params.include_exif && !has_catalog_iptc && !captured_at_shifted {
+        return Some(Ok((raw_bytes, upright_w, upright_h)));
+    }
+
+    // Path B: Lossless Header-Only Splice (entropy scan `SOS..EOI` untouched!)
+    let spliced = splice_preserved_metadata_into_jpeg(
+        &raw_bytes,
+        Some(&packet),
+        &SpliceMetadataOptions {
+            include_exif: params.include_exif,
+            include_xmp: params.include_exif,
+            out_width: None,
+            out_height: None,
+            force_orientation_1: false,
+            software: None,
+            exif_fallback: Some(&photo.exif),
+            captured_at: photo.captured_at.as_deref(),
+            iptc: photo.iptc.as_ref(),
+            color_space_policy: ColorSpacePolicy::PreserveSource,
+        },
+    );
+    Some(Ok((spliced, upright_w, upright_h)))
+}
+
 fn render_and_encode_photo(
     photo: &PhotoRecord,
     source_path: &Path,
     params: &RenderExportParams<'_>,
 ) -> Result<(Vec<u8>, u32, u32), String> {
+    if let Some(passthrough) = try_unedited_jpeg_passthrough(photo, source_path, params) {
+        return passthrough;
+    }
+
     let original = open_dynamic_image_hdr(source_path)?;
+
+    let source_packet: Option<OriginalMetadataPacket> = if params.include_exif
+        && matches!(
+            params.format,
+            ExportFormat::Jpeg
+                | ExportFormat::UltraHdrJpeg
+                | ExportFormat::Png
+                | ExportFormat::Tiff16
+        ) {
+        Some(extract_original_metadata_packet_from_path(source_path))
+    } else {
+        None
+    };
 
     // Next-Gen Linear Rec.2020 HDR Export path (v0.52.0 / hardened v0.55.0):
     // Edits & crop run BEFORE `max_edge` downscale, and Ultra HDR preserves EXIF/IPTC + sharpening + watermark!
@@ -97,16 +208,22 @@ fn render_and_encode_photo(
                     &DynamicImage::ImageRgb8(sdr_rgb8.clone()),
                     params.quality.clamp(1, 100),
                 )?;
-                if params.include_exif {
-                    base_jpeg = inject_jpeg_metadata_with_iptc(
-                        &base_jpeg,
-                        Some(&photo.exif),
-                        photo.captured_at.as_deref(),
-                        photo.iptc.as_ref(),
-                        true,
-                        ExportColorSpace::Srgb,
-                    );
-                }
+                base_jpeg = splice_preserved_metadata_into_jpeg(
+                    &base_jpeg,
+                    source_packet.as_ref(),
+                    &SpliceMetadataOptions {
+                        include_exif: params.include_exif,
+                        include_xmp: false, // Ultra HDR writes its own hdrgm + GContainer XMP
+                        out_width: Some(width),
+                        out_height: Some(height),
+                        force_orientation_1: true,
+                        software: Some(SOFTWARE_TAG),
+                        exif_fallback: Some(&photo.exif),
+                        captured_at: photo.captured_at.as_deref(),
+                        iptc: photo.iptc.as_ref(),
+                        color_space_policy: ColorSpacePolicy::Srgb,
+                    },
+                );
                 crate::imaging::hdr_export::encode_ultrahdr_jpeg_bytes_with_base(
                     &hdr_rec2020,
                     &sdr_rgb8,
@@ -172,10 +289,11 @@ fn render_and_encode_photo(
         }
         convert_rgb16_color_space(&mut rgb16, params.color_space);
         if params.format == ExportFormat::Tiff16 {
-            let encoded = encode_tiff16_bytes_with_metadata(
+            let encoded = encode_tiff16_bytes_with_preserved_metadata(
                 &rgb16,
                 width,
                 height,
+                source_packet.as_ref(),
                 Some(&photo.exif),
                 photo.captured_at.as_deref(),
                 photo.iptc.as_ref(),
@@ -188,7 +306,8 @@ fn render_and_encode_photo(
         // Final-stage TPDF-dithered quantization to 8-bit ONLY at final JPEG/PNG/WebP encode!
         let final_8bit = DynamicImage::ImageRgb8(rgb16_to_rgb8_dithered(&rgb16, width, height));
         drop(rgb16);
-        let encoded_bytes = encode_8bit_with_metadata(&final_8bit, photo, params)?;
+        let encoded_bytes =
+            encode_8bit_with_metadata(&final_8bit, photo, source_packet.as_ref(), params)?;
         return Ok((encoded_bytes, width, height));
     }
 
@@ -211,7 +330,7 @@ fn render_and_encode_photo(
     let width = edited.width();
     let height = edited.height();
 
-    let encoded_bytes = encode_8bit_with_metadata(&edited, photo, params)?;
+    let encoded_bytes = encode_8bit_with_metadata(&edited, photo, source_packet.as_ref(), params)?;
     drop(edited);
     Ok((encoded_bytes, width, height))
 }
@@ -219,29 +338,41 @@ fn render_and_encode_photo(
 fn encode_8bit_with_metadata(
     img: &DynamicImage,
     photo: &PhotoRecord,
+    packet: Option<&OriginalMetadataPacket>,
     params: &RenderExportParams<'_>,
 ) -> Result<Vec<u8>, String> {
     match params.format {
         ExportFormat::Jpeg => {
             let raw = encode_jpeg_bytes(img, params.quality.clamp(1, 100))?;
-            Ok(inject_jpeg_metadata_with_iptc(
+            Ok(splice_preserved_metadata_into_jpeg(
                 &raw,
-                Some(&photo.exif),
-                photo.captured_at.as_deref(),
-                photo.iptc.as_ref(),
-                params.include_exif,
-                params.color_space,
+                packet,
+                &SpliceMetadataOptions {
+                    include_exif: params.include_exif,
+                    include_xmp: true,
+                    out_width: Some(img.width()),
+                    out_height: Some(img.height()),
+                    force_orientation_1: true,
+                    software: Some(SOFTWARE_TAG),
+                    exif_fallback: Some(&photo.exif),
+                    captured_at: photo.captured_at.as_deref(),
+                    iptc: photo.iptc.as_ref(),
+                    color_space_policy: ColorSpacePolicy::from(params.color_space),
+                },
             ))
         }
         ExportFormat::Png => {
             let raw = encode_png_bytes(img)?;
-            Ok(inject_png_metadata_with_iptc(
+            Ok(inject_png_metadata_with_preserved_metadata(
                 &raw,
+                packet,
                 Some(&photo.exif),
                 photo.captured_at.as_deref(),
                 photo.iptc.as_ref(),
                 params.include_exif,
                 params.color_space,
+                img.width(),
+                img.height(),
             ))
         }
         ExportFormat::Webp => encode_webp_bytes(img),

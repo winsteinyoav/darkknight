@@ -4,6 +4,7 @@ import type {
   ContactSheetPaper,
   ContactSheetTheme,
 } from "../types/darkknight";
+import { canvasToBlob } from "./blobExporter";
 import { isJsdomEnv } from "./previewImageCache";
 
 /** Browser Contact Sheet / Client Proof Sheet Renderer (`ARCH-072`, Spec §3.3). */
@@ -229,7 +230,7 @@ export async function exportContactSheetCanvasToBlob(
   const mime = format === "png" ? "image/png" : "image/jpeg";
   const q = format === "png" ? undefined : Math.min(1, Math.max(0.1, quality / 100));
   if (!isJsdomEnv() && typeof canvas.toBlob === "function") {
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), mime, q));
+    const blob = await canvasToBlob(canvas, mime, q);
     if (blob) return blob;
   }
   return new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: mime });

@@ -34,6 +34,7 @@ pub mod masks;
 pub mod masks_apply;
 pub mod mastery;
 pub mod metadata_inject;
+pub mod metadata_preserve;
 pub mod perceptual_hash;
 pub mod photo_metrics;
 pub mod pipeline;
@@ -90,7 +91,7 @@ pub use cr3::{
     extract_cr3_preview_jpeg, extract_cr3_preview_jpeg_from_path, extract_cr3_thumbnail_jpeg,
     extract_cr3_thumbnail_jpeg_from_path, is_cr3_bytes, parse_cr3_metadata,
     parse_cr3_metadata_from_path, parse_cr3_metadata_reader, read_cr3_metadata_dimensions,
-    Cr3Metadata, CANON_META_UUID, CANON_PRVW_UUID,
+    Cr3Metadata, CANON_META_UUID, CANON_PRVW_UUID, XMP_UUID,
 };
 pub use dehaze_dcp::{
     apply_dcp_dehaze_f32, apply_dcp_dehaze_px, apply_dcp_dehaze_u8, dcp_dehaze_radius_px,
@@ -147,11 +148,20 @@ pub use mastery::{
     build_point_curve_luts, evaluate_monotonic_spline, PointCurveLuts, POINT_CURVE_LUT_LEN,
 };
 pub use metadata_inject::{
-    build_exif_tiff_block, build_exif_tiff_block_with_iptc, build_icc_profile,
-    build_srgb_icc_profile, crc32_ieee, encode_tiff16_bytes, encode_tiff16_bytes_with_color_space,
-    encode_tiff16_bytes_with_metadata, inject_jpeg_metadata, inject_jpeg_metadata_with_color_space,
-    inject_jpeg_metadata_with_iptc, inject_png_metadata, inject_png_metadata_with_color_space,
-    inject_png_metadata_with_iptc, zlib_store_compress, SOFTWARE_TAG,
+    build_exif_tiff_block, build_exif_tiff_block_full, build_exif_tiff_block_with_iptc,
+    build_icc_profile, build_srgb_icc_profile, crc32_ieee, encode_tiff16_bytes,
+    encode_tiff16_bytes_with_color_space, encode_tiff16_bytes_with_metadata,
+    encode_tiff16_bytes_with_preserved_metadata, inject_jpeg_metadata,
+    inject_jpeg_metadata_with_color_space, inject_jpeg_metadata_with_iptc, inject_png_metadata,
+    inject_png_metadata_with_color_space, inject_png_metadata_with_iptc,
+    inject_png_metadata_with_preserved_metadata, zlib_store_compress, SOFTWARE_TAG,
+};
+pub use metadata_preserve::{
+    extract_cr3_metadata_packet_reader, extract_original_metadata_packet,
+    extract_original_metadata_packet_from_path, extract_source_captured_at_iso, inflate_zlib,
+    is_captured_at_shifted, merge_cr3_cmt_blocks_to_tiff, normalize_exif_tiff_for_export,
+    splice_preserved_metadata_into_jpeg, ColorSpacePolicy, NormalizeExifOptions,
+    OriginalMetadataPacket, SpliceMetadataOptions,
 };
 pub use perceptual_hash::{
     cluster_dhashes, compute_dhash_image, compute_dhash_rgb8, compute_dhash_rgba8,
