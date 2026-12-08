@@ -359,7 +359,9 @@ export class DevelopRenderer {
   }
 
   private computeBackingSize(outW: number, outH: number, dpr: number): { width: number; height: number } {
-    if (dpr <= 1) return { width: outW, height: outH };
+    // Offscreen export canvases (detached from DOM) must render at exact pixel dimensions —
+    // never scale up by window.devicePixelRatio (which would 2x upscale crops or blow past iOS Safari's 16.7 MP limit).
+    if (this.canvas.isConnected === false || dpr <= 1) return { width: outW, height: outH };
     if (!this.hasMeasuredCssSize && typeof this.canvas.getBoundingClientRect === "function") {
       const rect = this.canvas.getBoundingClientRect();
       this.cachedCssWidth = rect.width;

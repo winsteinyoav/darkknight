@@ -17,7 +17,7 @@ export function defaultDestinationForPlatform(
     albumTitle: "DarkKnight",
     outputDir: null,
     format: isDesktop ? "ultraHdrJpeg" : "jpeg",
-    quality: 92,
+    quality: 98,
     writeXmpSidecar: isDesktop,
     autoDeliverOnApprove: true,
     ...overrides,

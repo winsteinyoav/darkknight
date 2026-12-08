@@ -27,6 +27,7 @@ import {
 } from "./outboxShareDelivery";
 
 const OUTBOX_STORAGE_KEY = "dk_pipeline_outbox_v1";
+export const OUTBOX_FULLRES_MIGRATION_KEY = "dk_outbox_fullres_q98_v1";
 const OUTBOX_PENDING_TAB_KEY = "dk_outbox_open_tab";
 /** Strictly longer than the 5000ms Undo pill so Undo always cancels before upload begins! */
 const GRACE_UNDO_MS = 5200;
@@ -162,6 +163,7 @@ function persist(): void {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(items));
+      localStorage.setItem(OUTBOX_FULLRES_MIGRATION_KEY, "1");
     }
   } catch {
     // Ignore quota errors
@@ -171,8 +173,11 @@ function persist(): void {
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
+  let migratedReadyItems = false;
   try {
     if (typeof localStorage !== "undefined") {
+      const needsFullResMigration =
+        localStorage.getItem(OUTBOX_FULLRES_MIGRATION_KEY) !== "1";
       const raw = localStorage.getItem(OUTBOX_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -184,13 +189,35 @@ function ensureLoaded(): void {
               if (x.status === "rendering" || x.status === "uploading" || x.status === "grace_undo") {
                 return { ...x, status: "queued", graceUntilMs: null };
               }
+              // One-time v0.79.9 migration: re-queue pre-v0.79.9 2048px ready_to_share blobs
+              // so they automatically re-render at full resolution + quality 98 (never touch delivered receipts!)
+              if (needsFullResMigration && x.status === "ready_to_share") {
+                migratedReadyItems = true;
+                if (x.renderedBlobKey) {
+                  void deleteOutboxBlobFromIdb(x.renderedBlobKey);
+                }
+                return {
+                  ...x,
+                  status: "queued",
+                  waitingReason: null,
+                  renderedBlobKey: null,
+                  lastError: null,
+                  updatedAt: new Date().toISOString(),
+                };
+              }
               return x;
             });
         }
       }
+      if (needsFullResMigration) {
+        localStorage.setItem(OUTBOX_FULLRES_MIGRATION_KEY, "1");
+      }
     }
   } catch {
     items = [];
+  }
+  if (migratedReadyItems) {
+    persist();
   }
   snapshotCache = buildSnapshot(items);
 }
@@ -572,7 +599,7 @@ export function useOutbox(): OutboxSnapshot {
   );
 }
 
-export function resetOutboxForTests(): void {
+export function resetOutboxForTests(options?: { clearMigrationFlag?: boolean }): void {
   for (const t of graceTimers.values()) clearTimeout(t);
   graceTimers.clear();
   for (const ctrl of activeAbortControllers.values()) {
@@ -590,6 +617,11 @@ export function resetOutboxForTests(): void {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(OUTBOX_STORAGE_KEY);
+      if (options?.clearMigrationFlag) {
+        localStorage.removeItem(OUTBOX_FULLRES_MIGRATION_KEY);
+      } else {
+        localStorage.setItem(OUTBOX_FULLRES_MIGRATION_KEY, "1");
+      }
     }
   } catch {
     // ignore

@@ -2,11 +2,44 @@ import {
   EditSettings,
   ExportFormat,
   WatermarkOptions,
+  hasCropEdits,
   normalizeEditSettings,
 } from "../types/darkknight";
 import { getOutputDimensions } from "./colorPipeline";
+import { isMobileMemoryConstrained } from "./deviceProfile";
 import { isJsdomEnv, loadImageFromDataUrl } from "./previewImageCache";
 import { DevelopRenderer } from "./webglRenderer";
+
+/**
+ * Safe pixel area ceiling for mobile `<canvas>` allocations (inside iOS Safari's
+ * 16,777,216-pixel hard canvas ceiling: ~4883x3255 for 3:2 = 15.9 MP).
+ */
+export const MAX_MOBILE_EXPORT_PIXELS = 15_900_000;
+
+/**
+ * Computes safe export pixel dimensions preserving exact aspect ratio and never upscaling.
+ * - Desktop (`!isMobile`): preserves full native resolution up to `maxEdge` (if provided).
+ * - Mobile (`isMobile`): additionally clamps total pixel area `w * h <= MAX_MOBILE_EXPORT_PIXELS`.
+ */
+export function computeSafeExportDimensions(
+  srcW: number,
+  srcH: number,
+  isMobile: boolean,
+  maxEdge?: number | null
+): { width: number; height: number } {
+  const safeW = Math.max(1, Math.round(Number.isFinite(srcW) && srcW > 0 ? srcW : 1));
+  const safeH = Math.max(1, Math.round(Number.isFinite(srcH) && srcH > 0 ? srcH : 1));
+  let { width, height } = computeResizedDims(safeW, safeH, maxEdge);
+  if (isMobile) {
+    const area = width * height;
+    if (area > MAX_MOBILE_EXPORT_PIXELS) {
+      const scale = Math.sqrt(MAX_MOBILE_EXPORT_PIXELS / area);
+      width = Math.max(1, Math.floor(width * scale));
+      height = Math.max(1, Math.floor(height * scale));
+    }
+  }
+  return { width, height };
+}
 
 /**
  * Stamps a crisp text watermark onto a 2D export canvas (Sprint 6 Section 4.2).
@@ -134,11 +167,13 @@ export async function renderEditedBlob(
         : "image/jpeg";
   const clampedQuality = Math.min(1, Math.max(0.01, quality / 100));
 
+  const mobile = isMobileMemoryConstrained();
+
   if (!canRenderOffscreenCanvas()) {
     const natW = fallbackNaturalSize?.width ?? 1200;
     const natH = fallbackNaturalSize?.height ?? 800;
     const dims = getOutputDimensions(natW, natH, edits, true);
-    const resized = computeResizedDims(dims.width, dims.height, maxEdge);
+    const resized = computeSafeExportDimensions(dims.width, dims.height, mobile, maxEdge);
     const dummy = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], {
       type: mime,
     });
@@ -148,15 +183,20 @@ export async function renderEditedBlob(
   const img = await loadImageFromDataUrl(sourceDataUrl);
   const srcW = img.naturalWidth || 1200;
   const srcH = img.naturalHeight || 800;
+  // Clamp source allocation BEFORE creating the WebGL canvas so mobile Safari never exceeds 16.7 MP.
+  // When cropped, defer `maxEdge` until post-crop sizing so cropped regions retain full detail.
+  const preCropMaxEdge = hasCropEdits(edits) ? null : maxEdge;
+  const safeSrc = computeSafeExportDimensions(srcW, srcH, mobile, preCropMaxEdge);
 
   const canvas = document.createElement("canvas");
-  canvas.width = srcW;
-  canvas.height = srcH;
+  canvas.width = safeSrc.width;
+  canvas.height = safeSrc.height;
   const renderer = new DevelopRenderer(canvas);
+  let outputCanvas: HTMLCanvasElement | null = null;
 
   try {
     // Pass null for cachedSourceHistogram to skip unnecessary 512px source histogram during export
-    renderer.setImage(img, Math.max(srcW, srcH), null);
+    renderer.setImage(img, Math.max(safeSrc.width, safeSrc.height), null);
     renderer.render(edits, false, -1, {
       applyCrop: true,
       showShadowClipping: false,
@@ -166,7 +206,7 @@ export async function renderEditedBlob(
       activeMaskId: null,
     });
 
-    const resized = computeResizedDims(canvas.width, canvas.height, maxEdge);
+    const resized = computeSafeExportDimensions(canvas.width, canvas.height, mobile, maxEdge);
     const needsWatermark = Boolean(
       watermark?.enabled &&
         typeof watermark.text === "string" &&
@@ -178,7 +218,7 @@ export async function renderEditedBlob(
       resized.height !== canvas.height ||
       needsWatermark
     ) {
-      const outputCanvas = document.createElement("canvas");
+      outputCanvas = document.createElement("canvas");
       outputCanvas.width = resized.width;
       outputCanvas.height = resized.height;
       const outCtx = outputCanvas.getContext("2d");
@@ -198,12 +238,38 @@ export async function renderEditedBlob(
       }
     }
 
-    const outWidth = targetCanvas.width;
-    const outHeight = targetCanvas.height;
+    let outWidth = targetCanvas.width;
+    let outHeight = targetCanvas.height;
     const qualityArg = format === "png" ? undefined : clampedQuality;
     let blob = await encodeCanvasBlob(targetCanvas, mime, qualityArg);
     if (!blob && format === "webp") {
       blob = await encodeCanvasBlob(targetCanvas, "image/jpeg", clampedQuality);
+    }
+    if (!blob && mobile && Math.max(outWidth, outHeight) > 3072) {
+      // Defensive mobile OOM retry: downscale once to 3072px so low-RAM phones never silently fail
+      const retryDims = computeResizedDims(outWidth, outHeight, 3072);
+      const retryCanvas = document.createElement("canvas");
+      retryCanvas.width = retryDims.width;
+      retryCanvas.height = retryDims.height;
+      try {
+        const retryCtx = retryCanvas.getContext("2d");
+        if (retryCtx) {
+          retryCtx.imageSmoothingEnabled = true;
+          retryCtx.imageSmoothingQuality = "high";
+          retryCtx.drawImage(targetCanvas, 0, 0, retryDims.width, retryDims.height);
+          blob = await encodeCanvasBlob(retryCanvas, mime, qualityArg);
+          if (!blob && format === "webp") {
+            blob = await encodeCanvasBlob(retryCanvas, "image/jpeg", clampedQuality);
+          }
+          if (blob) {
+            outWidth = retryDims.width;
+            outHeight = retryDims.height;
+          }
+        }
+      } finally {
+        retryCanvas.width = 0;
+        retryCanvas.height = 0;
+      }
     }
     if (!blob) {
       throw new Error("Failed to encode exported image blob");
@@ -215,5 +281,9 @@ export async function renderEditedBlob(
     renderer.dispose(true);
     canvas.width = 0;
     canvas.height = 0;
+    if (outputCanvas) {
+      outputCanvas.width = 0;
+      outputCanvas.height = 0;
+    }
   }
 }

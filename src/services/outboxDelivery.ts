@@ -1,4 +1,4 @@
-import type { PhotoRecord } from "../types/darkknight";
+import { hasEdits, type EditSettings, type PhotoRecord } from "../types/darkknight";
 import type { OutboxItem, PipelineDestinationKind } from "../types/pipeline";
 import { renderEditedBlob } from "../engine/blobExporter";
 import { injectMinimalExifIntoJpegBlob } from "../engine/jpegExifSplice";
@@ -21,20 +21,115 @@ export interface OutboxWorkerContext {
   onNotify?: (title: string, detail?: string, tone?: "info" | "success" | "error") => void;
 }
 
+export const FULL_QUALITY_OUTBOX_JPEG = 98;
+
+/**
+ * Returns `true` when `edits` contains any visual tone/color/crop/geometry/lens/denoise/bw/lut/mask/spot
+ * change compared to `DEFAULT_EDIT_SETTINGS`. Returns `false` ONLY when completely unedited so
+ * unedited full-resolution JPEGs can pass through untouched with zero recompression loss.
+ */
+export function hasVisualEditsForExport(edits?: Partial<EditSettings> | null): boolean {
+  if (!edits) return false;
+  return hasEdits(edits);
+}
+
+async function resolveOriginalUrlToBlob(url: string, fallbackMime: string): Promise<Blob | null> {
+  if (url.startsWith("data:")) {
+    const comma = url.indexOf(",");
+    if (comma < 0) return null;
+    const header = url.slice(5, comma);
+    const body = url.slice(comma + 1);
+    const mimeMatch = header.match(/^([^;]+)/);
+    const mime = mimeMatch?.[1] || fallbackMime;
+    const isBase64 = /;base64$/i.test(header);
+    try {
+      if (isBase64) {
+        const bin = atob(body);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        return new Blob([bytes], { type: mime });
+      }
+      const decoded = decodeURIComponent(body);
+      const bytes = new Uint8Array(decoded.length);
+      for (let i = 0; i < decoded.length; i += 1) {
+        bytes[i] = decoded.charCodeAt(i) & 0xff;
+      }
+      return new Blob([bytes], { type: mime });
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    return await resp.blob();
+  } catch {
+    return null;
+  }
+}
+
 export async function renderBrowserEditedJpeg(
   photo: PhotoRecord,
   backend: BackendService,
-  quality: number
+  quality: number = FULL_QUALITY_OUTBOX_JPEG
 ): Promise<Blob> {
-  const prev = await backend.getPhotoPreview(photo.id);
-  if (!prev?.dataUrl || prev.dataUrl.startsWith("data:image/svg+xml")) {
-    throw new Error("Preview image unavailable for export");
+  // 1. Prefer full-resolution original/hydrated source over the 2048px preview
+  const fullRes = backend.getPhotoFullResPreview
+    ? await backend.getPhotoFullResPreview(photo.id)
+    : null;
+
+  // 2. Auth-hold guard: online Google Drive photos must never silently downgrade to 2048px
+  //    when the OAuth token expired.
+  const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+  if (fullRes?.fullResStatus === "needs_google_auth" && isOnline) {
+    throw new Error("Google sign-in expired — tap Reconnect Google & Retry for full-res export");
   }
+
+  const hasValidFullRes = Boolean(
+    fullRes?.dataUrl && !fullRes.dataUrl.startsWith("data:image/svg+xml")
+  );
+
+  // 3. Zero-recompression passthrough for completely unedited full-resolution JPEGs:
+  //    returns exact original camera JPEG bytes + original full EXIF with zero canvas decode!
+  if (
+    hasValidFullRes &&
+    fullRes!.mimeType === "image/jpeg" &&
+    !hasVisualEditsForExport(photo.edits)
+  ) {
+    const rawBlob = await resolveOriginalUrlToBlob(fullRes!.dataUrl, "image/jpeg");
+    if (rawBlob && rawBlob.size > 0) {
+      return rawBlob.type === "image/jpeg"
+        ? rawBlob
+        : new Blob([rawBlob], { type: "image/jpeg" });
+    }
+  }
+
+  // 4. Full-res full-quality WebGL2 render for edited photos (or RAW/HEIC/PNG),
+  //    falling back to getPhotoPreview only when no full-res source is available.
+  let sourceUrl = hasValidFullRes ? fullRes!.dataUrl : "";
+  let fallbackW = (hasValidFullRes ? fullRes?.width : undefined) || photo.width || 1200;
+  let fallbackH = (hasValidFullRes ? fullRes?.height : undefined) || photo.height || 800;
+
+  if (!sourceUrl) {
+    const prev = await backend.getPhotoPreview(photo.id);
+    if (!prev?.dataUrl || prev.dataUrl.startsWith("data:image/svg+xml")) {
+      throw new Error("Preview image unavailable for export");
+    }
+    sourceUrl = prev.dataUrl;
+    fallbackW = prev.width || fallbackW;
+    fallbackH = prev.height || fallbackH;
+  }
+
+  const clampedQuality = Math.max(60, Math.min(100, quality || FULL_QUALITY_OUTBOX_JPEG));
   const rendered = await renderEditedBlob(
-    prev.dataUrl,
+    sourceUrl,
     photo.edits,
     "jpeg",
-    Math.max(60, Math.min(100, quality || 92))
+    clampedQuality,
+    null,
+    { width: fallbackW, height: fallbackH }
   );
   return injectMinimalExifIntoJpegBlob(rendered.blob, photo);
 }
@@ -94,7 +189,10 @@ export async function executeOutboxDelivery(
   const cfg = loadPipelineConfig(ctx.isDesktop);
   const destKind: PipelineDestinationKind = cfg.destination?.kind ?? item.destinationKind;
   const destAlbum = cfg.destination?.albumTitle ?? "DarkKnight";
-  const destQuality = cfg.destination?.quality ?? 92;
+  const destQuality =
+    !cfg.destination?.quality || cfg.destination.quality === 92
+      ? FULL_QUALITY_OUTBOX_JPEG
+      : cfg.destination.quality;
 
   // Hold cloud deliveries cleanly offline / on metered cellular / when Google auth expired —
   // never burn battery rendering JPEGs or turn offline travel keepers into red failures!
@@ -289,12 +387,15 @@ export async function executeOutboxDelivery(
     if (isAbort && (opts?.signal?.aborted || !isStillActive(item.photoId, runId))) return;
     if (!isStillActive(item.photoId, runId)) return;
     const message = isAbort ? "Upload interrupted — will retry on Wi-Fi" : err instanceof Error ? err.message : String(err);
+    const classified = classifyTransientOutboxError(message);
     const transient =
       destKind === "google_photos"
         ? isAbort
           ? "offline"
-          : classifyTransientOutboxError(message)
-        : null;
+          : classified
+        : classified === "auth"
+          ? "auth"
+          : null;
     if (transient === "auth") {
       invalidateGoogleAccessTokenInRam("Google session expired — tap Reconnect", getValidGoogleAccessToken() ?? undefined);
     }
