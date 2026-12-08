@@ -19,9 +19,25 @@ export interface PwaInstallSnapshot {
   swRegistered: boolean;
 }
 
+export const SW_UPDATE_CHECK_COOLDOWN_MS = 30_000;
+
+export interface RegisterPwaServiceWorkerOptions {
+  reloadPage?: () => void;
+  forceRegisterForTests?: boolean;
+}
+
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
 let installed = false;
 let swRegistered = false;
+let swListenersAttached = false;
+let reloadingForSwUpdate = false;
+let lastSwUpdateCheckAt = 0;
+let swRegistration: ServiceWorkerRegistration | null = null;
+let swLoadHandler: (() => void) | null = null;
+let swControllerChangeTarget: ServiceWorkerContainer | null = null;
+let swControllerChangeHandler: (() => void) | null = null;
+let swVisibilityChangeHandler: (() => void) | null = null;
+let swOnlineHandler: (() => void) | null = null;
 let listenersInitialized = false;
 const subscribers = new Set<() => void>();
 
@@ -166,30 +182,112 @@ export function canRegisterServiceWorker(): boolean {
   return protocol === "https:" || isLocal;
 }
 
-export function registerPwaServiceWorker(): void {
-  if (!canRegisterServiceWorker()) return;
+export function registerPwaServiceWorker(opts?: RegisterPwaServiceWorkerOptions): void {
+  if (!opts?.forceRegisterForTests && !canRegisterServiceWorker()) return;
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator) || !navigator.serviceWorker) {
+    return;
+  }
+  if (swListenersAttached) return;
+  swListenersAttached = true;
+
+  const onReload = opts?.reloadPage ?? (() => window.location.reload());
+
   const doRegister = () => {
-    navigator.serviceWorker
-      .register("/sw.js", { scope: "/" })
-      .then(() => {
+    swLoadHandler = null;
+    const swContainer = navigator.serviceWorker;
+    const hadController = Boolean(swContainer.controller);
+
+    const handleControllerChange = () => {
+      if (!hadController || reloadingForSwUpdate) return;
+      reloadingForSwUpdate = true;
+      onReload();
+    };
+    swContainer.addEventListener("controllerchange", handleControllerChange);
+    swControllerChangeTarget = swContainer;
+    swControllerChangeHandler = handleControllerChange;
+
+    const triggerSwUpdateCheck = () => {
+      if (!swRegistration) return;
+      const now = Date.now();
+      if (now - lastSwUpdateCheckAt < SW_UPDATE_CHECK_COOLDOWN_MS) return;
+      lastSwUpdateCheckAt = now;
+      try {
+        void Promise.resolve(swRegistration.update()).catch(() => {});
+      } catch {
+        // Non-fatal: SW update check will retry later
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        triggerSwUpdateCheck();
+      }
+    };
+    const handleOnline = () => {
+      triggerSwUpdateCheck();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("online", handleOnline);
+    swVisibilityChangeHandler = handleVisibilityChange;
+    swOnlineHandler = handleOnline;
+
+    swContainer
+      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .then((reg) => {
+        if (!swListenersAttached) return;
+        swRegistration = reg;
         swRegistered = true;
         notify();
+        if (reg.waiting) {
+          reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        }
       })
       .catch(() => {
         // Non-fatal: app remains fully functional online without SW
       });
   };
+
   if (document.readyState === "complete") {
     doRegister();
   } else {
+    swLoadHandler = doRegister;
     window.addEventListener("load", doRegister, { once: true });
   }
 }
 
 export function resetPwaInstallStateForTests(): void {
+  if (swLoadHandler && typeof window !== "undefined") {
+    window.removeEventListener("load", swLoadHandler);
+  }
+  swLoadHandler = null;
+
+  if (swControllerChangeTarget && swControllerChangeHandler) {
+    swControllerChangeTarget.removeEventListener(
+      "controllerchange",
+      swControllerChangeHandler
+    );
+  }
+  swControllerChangeTarget = null;
+  swControllerChangeHandler = null;
+
+  if (swVisibilityChangeHandler && typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", swVisibilityChangeHandler);
+  }
+  swVisibilityChangeHandler = null;
+
+  if (swOnlineHandler && typeof window !== "undefined") {
+    window.removeEventListener("online", swOnlineHandler);
+  }
+  swOnlineHandler = null;
+
   deferredPrompt = null;
   installed = false;
   swRegistered = false;
+  swListenersAttached = false;
+  reloadingForSwUpdate = false;
+  lastSwUpdateCheckAt = 0;
+  swRegistration = null;
   listenersInitialized = false;
   cachedSnapshot = computeSnapshot();
 }

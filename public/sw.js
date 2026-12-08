@@ -1,8 +1,8 @@
-// DarkKnight PWA Offline Service Worker (v0.79.3)
+// DarkKnight PWA Offline Service Worker (v0.79.4)
 // Network-first for HTML navigation; cache-first for immutable Vite hashed assets & WASM decoder.
 // Never registered inside Tauri Desktop or Vitest/jsdom.
 
-const CACHE_VERSION = "v0.79.3";
+const CACHE_VERSION = "v0.79.4";
 const SHELL_CACHE = `dk-shell-${CACHE_VERSION}`;
 const ASSET_CACHE = `dk-assets-${CACHE_VERSION}`;
 const PRECACHE_URLS = [
@@ -73,10 +73,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests: network-first with offline index.html fallback
+  // Navigation requests: network-first (bypassing HTTP cache) with offline index.html fallback
   if (req.mode === "navigate" || (req.headers.get("accept") || "").includes("text/html")) {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-cache" })
         .then((res) => {
           if (
             res.ok &&
@@ -93,10 +93,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Manifest: network-first so PWA metadata updates propagate immediately
+  // Manifest: network-first (bypassing HTTP cache) so PWA metadata updates propagate immediately
   if (url.pathname === "/manifest.webmanifest") {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-cache" })
         .then((res) => {
           if (res.ok && res.type === "basic") {
             const copy = res.clone();
