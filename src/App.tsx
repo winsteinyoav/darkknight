@@ -274,7 +274,10 @@ const DarkKnightWorkspace: React.FC = () => {
       backend,
       isDesktop,
       isCatalogReady: () => !isLoadingRef.current,
-      getPhoto: (id) => allPhotosRef.current.find((p) => p.id === id) ?? null,
+      getPhoto: (id) =>
+        bridgeRef.current.findPhotoById?.(id) ??
+        allPhotosRef.current.find((p) => p.id === id) ??
+        null,
       onNotify: (msg, detail, type) => showToast(msg, detail, type ?? "info"),
     });
   }, [backend, isDesktop, showToast]);

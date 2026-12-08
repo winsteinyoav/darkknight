@@ -505,8 +505,15 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
           ? preferSelectedId
           : selectedPhotoIdRef.current;
       const filteredIdSet = new Set(filteredList.map((p) => p.id));
+      // Audit P1-8: In Review ("inbox"), preserve selectedPhotoId whenever it still exists in
+      // unfiltered allPhotos (even if residual Library filters hide it from filteredList).
+      const inboxAllIdSet =
+        activeModuleRef.current === "inbox"
+          ? new Set(fullList.map((p) => p.id))
+          : null;
+      const validSelectionIdSet = inboxAllIdSet ?? filteredIdSet;
       const nextSelected =
-        candidateId && filteredIdSet.has(candidateId)
+        candidateId && validSelectionIdSet.has(candidateId)
           ? candidateId
           : (filteredList[0]?.id ?? null);
 
@@ -516,7 +523,9 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       const survivingMulti =
         preferSelectedId !== undefined && nextSelected
           ? [nextSelected]
-          : selectedPhotoIdsRef.current.filter((id) => filteredIdSet.has(id));
+          : selectedPhotoIdsRef.current.filter((id) =>
+              validSelectionIdSet.has(id)
+            );
       const nextMulti =
         nextSelected === null
           ? []
@@ -529,7 +538,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       setSelectedPhotoIds(nextMulti);
       if (
         !selectionAnchorIdRef.current ||
-        !filteredIdSet.has(selectionAnchorIdRef.current)
+        !validSelectionIdSet.has(selectionAnchorIdRef.current)
       ) {
         selectionAnchorIdRef.current = nextSelected;
       }

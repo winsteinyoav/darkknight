@@ -13,7 +13,8 @@ import { useCloudPublish } from "../store/CloudPublishContext";
 import { useCloudflareProxyUrl } from "../services/cloudflareBridge";
 import { useGoogleWebAuth } from "../services/googleWebAuth";
 import { usePwaInstall, triggerPwaInstall } from "../services/pwaInstall";
-import { useOutbox, reconcileOutboxPhotoEdits } from "../services/outboxStore";
+import { useOutbox } from "../services/outboxStore";
+import { reconcileAndLeaveDevelop } from "./shortcutActions";
 import { useCleanupTrashIds } from "../services/cleanupTrashStore";
 import {
   evaluatePipelineHealth,
@@ -230,12 +231,13 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
     if (doneBusyRef.current) return;
     doneBusyRef.current = true;
     try {
-      if (selectedPhotoId) {
-        await bridgeRef.current.flushPendingEdits(selectedPhotoId);
-        const fresh = bridgeRef.current.findPhotoById(selectedPhotoId) ?? selectedPhoto;
-        if (fresh) reconcileOutboxPhotoEdits(fresh);
-      }
-      setActiveModule(returnModule);
+      await reconcileAndLeaveDevelop(returnModule, {
+        selectedPhotoId,
+        selectedPhoto,
+        flushPendingEdits: (id) => bridgeRef.current.flushPendingEdits(id),
+        findPhotoById: (id) => bridgeRef.current.findPhotoById(id),
+        setActiveModule,
+      });
     } finally {
       doneBusyRef.current = false;
     }
@@ -268,8 +270,25 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
             const files = e.target.files ? Array.from(e.target.files) : [];
             e.target.value = "";
             if (files.length > 0) {
-              void importBrowserFiles(files).then((res) => {
-                if (res && res.importedCount > 0) setActiveModule("inbox");
+              const inDevelop = activeModule === "develop";
+              const importFiles = importBrowserFiles as (
+                list: File[] | FileList,
+                opts?: { preserveSelection?: boolean }
+              ) => Promise<{ importedCount: number } | null>;
+              void importFiles(
+                files,
+                inDevelop ? { preserveSelection: true } : undefined
+              ).then((res) => {
+                if (!res || res.importedCount <= 0) return;
+                if (inDevelop) {
+                  showToast(
+                    `Imported ${res.importedCount} photo${res.importedCount === 1 ? "" : "s"} to Review`,
+                    "Staying in Edit — new photos are queued in Review",
+                    "success"
+                  );
+                } else {
+                  setActiveModule("inbox");
+                }
               });
             }
           }}

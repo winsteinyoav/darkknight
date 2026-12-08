@@ -1,12 +1,102 @@
 import type { DarkKnightContextValue } from "../store/useDarkKnightStore";
-import type { EditSettings } from "../types/darkknight";
+import type { EditSettings, PhotoRecord } from "../types/darkknight";
 import {
   peekGlobalRedo,
   peekGlobalUndo,
   redoGlobal,
   undoGlobal,
 } from "../engine/globalUndoStack";
+import { parsePhotoTimestampMs } from "../engine/triageQueue";
+import {
+  enqueueApprovedPhoto,
+  getOutboxSnapshot,
+  reconcileOutboxPhotoEdits,
+  removeOutboxItem,
+} from "../services/outboxStore";
+import {
+  stageForCleanupTrash,
+  unstageFromCleanupTrash,
+} from "../services/cleanupTrashStore";
 import { isBrushMask, stepBrushRadius } from "./brushPaintHelper";
+import { saveInboxResumePhotoId } from "./useInboxBackgroundCache";
+
+const INBOX_RESUME_ANCHOR_KEY = "dk_inbox_resume_anchor_v1";
+
+/**
+ * Strict chronological ASC comparator matching Review (`triageQueue.ts`):
+ * capture timestamp ascending (unknown timestamp 0 last), then filename (lowercase), then photo ID.
+ */
+export function comparePhotosChronologicalAsc(a: PhotoRecord, b: PhotoRecord): number {
+  const tsA = parsePhotoTimestampMs(a);
+  const tsB = parsePhotoTimestampMs(b);
+  if (tsA !== tsB) {
+    if (tsA === 0) return 1;
+    if (tsB === 0) return -1;
+    return tsA - tsB;
+  }
+  const nameCmp = a.fileName.toLowerCase().localeCompare(b.fileName.toLowerCase());
+  if (nameCmp !== 0) return nameCmp;
+  return a.id.localeCompare(b.id);
+}
+
+/** Returns a new array sorted in Review's strict chronological ASC order. */
+export function sortPhotosChronologicalAsc(photos: readonly PhotoRecord[]): PhotoRecord[] {
+  return [...photos].sort(comparePhotosChronologicalAsc);
+}
+
+/** Keeps Review's resume photo ID and chronological anchor in sync when returning from Develop. */
+export function syncInboxResumeForPhoto(
+  photoId: string,
+  photo?: PhotoRecord | null
+): void {
+  saveInboxResumePhotoId(photoId);
+  try {
+    if (photo && typeof localStorage !== "undefined") {
+      localStorage.setItem(
+        INBOX_RESUME_ANCHOR_KEY,
+        JSON.stringify({
+          photoId: photo.id,
+          sortTimestampMs: parsePhotoTimestampMs(photo),
+          sortKey: photo.fileName.toLowerCase(),
+        })
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Flushes pending Develop edits, reconciles Outbox for kept picks, updates Inbox resume
+ * position when returning to Review, and transitions to `targetModule`.
+ */
+export async function reconcileAndLeaveDevelop(
+  targetModule: "inbox" | "library" | "pipeline",
+  opts: {
+    selectedPhotoId: string | null;
+    selectedPhoto: PhotoRecord | null;
+    flushPendingEdits?: (photoId?: string) => Promise<void>;
+    findPhotoById?: (photoId: string | null) => PhotoRecord | null;
+    setActiveModule: (mod: "inbox" | "library" | "pipeline") => void;
+  }
+): Promise<void> {
+  const { selectedPhotoId, selectedPhoto, flushPendingEdits, findPhotoById, setActiveModule } = opts;
+  if (selectedPhotoId) {
+    try {
+      await flushPendingEdits?.(selectedPhotoId);
+    } catch {
+      // Best-effort flush; never trap the user inside Develop
+    }
+    const fresh = findPhotoById?.(selectedPhotoId) ?? selectedPhoto;
+    if (fresh && fresh.flag === "pick") {
+      reconcileOutboxPhotoEdits(fresh);
+    }
+    if (targetModule === "inbox") {
+      syncInboxResumeForPhoto(selectedPhotoId, fresh);
+    }
+  }
+  setActiveModule(targetModule);
+}
 
 const RANGE_PASSTHROUGH_KEYS = new Set([
   "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
@@ -50,7 +140,11 @@ export type ShortcutDispatchContext = Pick<
   | "toggleClippingOverlays" | "toggleSoftProofMode" | "selectRelativePhoto"
   | "openExportModal" | "openCopySettingsModal" | "openSyncSettingsModal"
   | "openEnhanceModal" | "applyAutoEnhance" | "pasteSettings" | "undo" | "redo"
-> & Partial<Pick<DarkKnightContextValue, "canUndo" | "canRedo" | "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected" | "showToast" | "spotToolDefaults" | "setSpotToolDefaults">>;
+> & Partial<Pick<DarkKnightContextValue, "photos" | "selectPhoto" | "canUndo" | "canRedo" | "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected" | "showToast" | "spotToolDefaults" | "setSpotToolDefaults">> & {
+  flushPendingEdits?: (photoId?: string) => Promise<void>;
+  findPhotoById?: (photoId: string | null) => PhotoRecord | null;
+  onLeaveDevelop?: (targetModule: "inbox" | "library") => void | Promise<void>;
+};
 
 function isBrushMaskActive(ctx: ShortcutDispatchContext): boolean {
   const masks = ctx.selectedPhoto?.edits?.masks;
@@ -146,17 +240,38 @@ export function handleSingleKeyShortcut(
   e: KeyboardEvent,
   ctx: ShortcutDispatchContext
 ): void {
+  // Output (library), Pipeline, and Inbox do not accept Develop/legacy-grid single-key shortcuts
+  if (
+    ctx.activeModule === "library" ||
+    ctx.activeModule === "pipeline" ||
+    ctx.activeModule === "inbox"
+  ) {
+    return;
+  }
+
   const key = e.key;
   const lower = key.toLowerCase();
-  const isCompareView = ctx.activeModule === "library" && ctx.libraryView === "compare";
-  const cullTargetId = isCompareView
-    ? (ctx.compareCandidateId ?? ctx.selectedPhotoId)
-    : ctx.selectedPhotoId;
+  const cullTargetId = ctx.selectedPhotoId;
+
+  const stepDevelopPhoto = (delta: number) => {
+    if (ctx.photos && ctx.selectPhoto) {
+      const ordered = sortPhotosChronologicalAsc(ctx.photos);
+      if (ordered.length === 0) return;
+      const curIdx = ordered.findIndex((p) => p.id === ctx.selectedPhotoId);
+      if (curIdx === -1) {
+        ctx.selectPhoto(ordered[0].id);
+        return;
+      }
+      const nextIdx = Math.max(0, Math.min(ordered.length - 1, curIdx + delta));
+      if (nextIdx !== curIdx) ctx.selectPhoto(ordered[nextIdx].id);
+      return;
+    }
+    ctx.selectRelativePhoto(delta);
+  };
 
   const triggerAutoAdvance = () => {
     if (!ctx.autoAdvance) return;
-    if (isCompareView) ctx.cycleCompareCandidate(1);
-    else ctx.selectRelativePhoto(1);
+    stepDevelopPhoto(1);
   };
 
   if (key === "CapsLock") { e.preventDefault(); ctx.toggleAutoAdvance(); return; }
@@ -178,20 +293,80 @@ export function handleSingleKeyShortcut(
     case "a":
       if (e.shiftKey && inDevelopNoCrop) { e.preventDefault(); ctx.applyAutoEnhance(); }
       break;
-    case "g": e.preventDefault(); ctx.setLibraryView("grid"); break;
+    case "g":
+      e.preventDefault();
+      if (ctx.activeModule === "develop" && ctx.onLeaveDevelop) {
+        void ctx.onLeaveDevelop("library");
+      } else {
+        ctx.setLibraryView("grid");
+      }
+      break;
     case "e": e.preventDefault(); ctx.setLibraryView("loupe"); break;
     case "c": e.preventDefault(); ctx.enterCompareView(); break;
     case "n": e.preventDefault(); ctx.enterSurveyView(); break;
     case "d": e.preventDefault(); ctx.setActiveModule("develop"); break;
     case "l": e.preventDefault(); ctx.cycleLightsOut?.(e.shiftKey ? -1 : 1); break;
     case "p":
-      if (cullTargetId) { e.preventDefault(); void ctx.setFlag("pick", cullTargetId); triggerAutoAdvance(); }
+      if (cullTargetId) {
+        e.preventDefault();
+        const targetId = cullTargetId;
+        const targetPhoto =
+          (ctx.selectedPhoto?.id === targetId ? ctx.selectedPhoto : null) ??
+          ctx.findPhotoById?.(targetId) ??
+          ctx.photos?.find((p) => p.id === targetId) ??
+          null;
+        const wasPick = targetPhoto?.flag === "pick";
+        void Promise.resolve(ctx.setFlag("pick", targetId))
+          .then(async () => {
+            if (ctx.activeModule !== "develop" || wasPick) return;
+            try {
+              await ctx.flushPendingEdits?.(targetId);
+            } catch {
+              // best-effort flush before enqueueing to Outbox
+            }
+            const fresh = ctx.findPhotoById?.(targetId) ?? targetPhoto;
+            unstageFromCleanupTrash([targetId]);
+            if (fresh) {
+              enqueueApprovedPhoto({ ...fresh, flag: "pick" });
+            }
+          })
+          .catch(() => {});
+        triggerAutoAdvance();
+      }
       break;
     case "x":
-      if (cullTargetId) { e.preventDefault(); void ctx.setFlag("reject", cullTargetId); triggerAutoAdvance(); }
+      if (cullTargetId) {
+        e.preventDefault();
+        const targetId = cullTargetId;
+        void Promise.resolve(ctx.setFlag("reject", targetId))
+          .then(() => {
+            if (ctx.activeModule !== "develop") return;
+            const existing = getOutboxSnapshot().byPhotoId.get(targetId);
+            if (existing && existing.status !== "delivered") {
+              removeOutboxItem(targetId);
+            }
+            stageForCleanupTrash([targetId]);
+          })
+          .catch(() => {});
+        triggerAutoAdvance();
+      }
       break;
     case "u":
-      if (cullTargetId) { e.preventDefault(); void ctx.setFlag("none", cullTargetId); triggerAutoAdvance(); }
+      if (cullTargetId) {
+        e.preventDefault();
+        const targetId = cullTargetId;
+        void Promise.resolve(ctx.setFlag("none", targetId))
+          .then(() => {
+            if (ctx.activeModule !== "develop") return;
+            const existing = getOutboxSnapshot().byPhotoId.get(targetId);
+            if (existing && existing.status !== "delivered") {
+              removeOutboxItem(targetId);
+            }
+            unstageFromCleanupTrash([targetId]);
+          })
+          .catch(() => {});
+        triggerAutoAdvance();
+      }
       break;
     case "0": case "1": case "2": case "3": case "4": case "5":
       if (cullTargetId) { e.preventDefault(); void ctx.setRating(Number(lower), cullTargetId); triggerAutoAdvance(); }
@@ -268,25 +443,11 @@ export function handleSingleKeyShortcut(
       break;
     case "arrowright":
       e.preventDefault();
-      if (isCompareView) ctx.cycleCompareCandidate(1);
-      else ctx.selectRelativePhoto(1);
+      stepDevelopPhoto(1);
       break;
     case "arrowleft":
       e.preventDefault();
-      if (isCompareView) ctx.cycleCompareCandidate(-1);
-      else ctx.selectRelativePhoto(-1);
-      break;
-    case "arrowdown":
-      if (ctx.activeModule === "library" && ctx.libraryView === "grid") {
-        e.preventDefault();
-        ctx.selectRelativePhoto(Math.max(1, ctx.gridColumnCount));
-      }
-      break;
-    case "arrowup":
-      if (ctx.activeModule === "library" && ctx.libraryView === "grid") {
-        e.preventDefault();
-        ctx.selectRelativePhoto(-Math.max(1, ctx.gridColumnCount));
-      }
+      stepDevelopPhoto(-1);
       break;
     default:
       break;

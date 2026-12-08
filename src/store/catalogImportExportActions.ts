@@ -19,6 +19,20 @@ import {
 export const catalogActionErrMsg = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
+let developImportSelectionGuardDepth = 0;
+
+/** Marks DevelopView as active so file/background imports preserve the active selection. */
+export function setDevelopImportSelectionGuard(active: boolean): void {
+  developImportSelectionGuardDepth = Math.max(
+    0,
+    developImportSelectionGuardDepth + (active ? 1 : -1)
+  );
+}
+
+export function isDevelopImportSelectionGuarded(): boolean {
+  return developImportSelectionGuardDepth > 0;
+}
+
 export interface CatalogImportExportActionDeps {
   backend: BackendService;
   bridgeRef: React.MutableRefObject<StoreBridge>;
@@ -73,8 +87,12 @@ export function createCatalogImportExportActions(
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("dk-cache-poll"));
       }
+      const preferFolderSelectedId =
+        isDevelopImportSelectionGuarded() && selectedPhotoIdRef.current
+          ? selectedPhotoIdRef.current
+          : res.photos[0]?.id;
       await Promise.all([
-        refreshCatalog(filtersRef.current, res.photos[0]?.id),
+        refreshCatalog(filtersRef.current, preferFolderSelectedId),
         refreshKeywords(),
         refreshSmartCollections(),
       ]);
@@ -97,12 +115,20 @@ export function createCatalogImportExportActions(
   };
 
   const importBrowserFiles = async (
-    files: File[] | FileList
+    files: File[] | FileList,
+    options?: { preserveSelection?: boolean }
   ): Promise<ImportFolderResult | null> => {
     try {
       const res = await backend.importBrowserFiles(files);
+      const shouldPreserveSelection = Boolean(
+        options?.preserveSelection || isDevelopImportSelectionGuarded()
+      );
+      const preferSelectedId =
+        shouldPreserveSelection && selectedPhotoIdRef.current
+          ? selectedPhotoIdRef.current
+          : res.photos[0]?.id;
       await Promise.all([
-        refreshCatalog(filtersRef.current, res.photos[0]?.id),
+        refreshCatalog(filtersRef.current, preferSelectedId),
         refreshKeywords(),
         refreshSmartCollections(),
       ]);

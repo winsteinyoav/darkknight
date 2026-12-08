@@ -50,12 +50,13 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
 
       if (e.key === " ") {
         if (!cur.hasActivePhoto) return;
+        const targetEl = e.target instanceof Element ? e.target : null;
         const inReviewControls = Boolean(
-          target?.closest(
+          targetEl?.closest(
             '[data-testid="inbox-action-dock"], [data-testid="inbox-burst-strip"], [data-testid="inbox-polish-strip"]'
           )
         );
-        if (!inReviewControls && target?.closest('a[href], [role="dialog"]')) return;
+        if (!inReviewControls && targetEl?.closest('a[href], [role="dialog"]')) return;
         e.preventDefault();
         if (e.repeat) return;
         cur.onKeep();

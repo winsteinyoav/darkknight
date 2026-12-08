@@ -556,8 +556,6 @@ export function createBrowserCatalogMethods(
         }
 
         const effectiveExt = detectEffectiveExtensionFromBytes(bytes, ext);
-        const id = generateUuid();
-        const importedAt = new Date().toISOString();
         const format = effectiveExt === "jpg" ? "jpeg" : effectiveExt;
 
         const isRawFile = RAW_BROWSER_IMPORT_EXTS.has(effectiveExt);
@@ -641,6 +639,10 @@ export function createBrowserCatalogMethods(
             fileSize: effectiveFileSize,
           });
         const rememberedDelivered = ledgerHit?.disposition === "delivered";
+        // BUG-12: Preserve the existing photo's UUID & importedAt when upgrading a JPEG/HEIC
+        // in-place to its matching RAW so active Review selection / pinnedPhotoId never jumps.
+        const id = upgradedTarget ? upgradedTarget.id : generateUuid();
+        const importedAt = upgradedTarget ? upgradedTarget.importedAt : new Date().toISOString();
         const isSmartPreviewOnly = Boolean(driveMeta?.isSmartPreview);
         const folderPath = driveMeta?.sourceUid?.startsWith("gphotos:")
           ? "Google Photos"
@@ -659,15 +661,15 @@ export function createBrowserCatalogMethods(
           capturedAt,
           capturedAtSource,
           importedAt,
-          rating: 0,
+          rating: upgradedTarget ? upgradedTarget.rating : 0,
           flag: rememberedDiscard ? "reject" : rememberedDelivered ? "pick" : "none",
-          colorLabel: "none",
+          colorLabel: upgradedTarget ? upgradedTarget.colorLabel : "none",
           exif,
           edits: createDefaultEditSettings(),
           isVirtualCopy: false,
           parentPhotoId: null,
           copyName: null,
-          keywords: [],
+          keywords: upgradedTarget?.keywords ? [...upgradedTarget.keywords] : [],
           sourceUid: driveMeta?.sourceUid ?? null,
           contentHash,
           remoteRawPending: isSmartPreviewOnly || undefined,
@@ -691,18 +693,22 @@ export function createBrowserCatalogMethods(
             state.catalog.push(record);
           }
           unindexCatalogStem(upgradedTarget);
-          let colChanged = false;
-          for (const colId of Object.keys(state.collectionPhotos)) {
-            const list = state.collectionPhotos[colId];
-            const pos = list.indexOf(upgradedTarget.id);
-            if (pos >= 0) {
-              list[pos] = record.id;
-              colChanged = true;
-            }
+          // Notify active previews & quality assessments to refresh under the preserved photoId.
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("dk-wasm-preview-ready", {
+                detail: {
+                  photoId: id,
+                  dataUrl: previewDataUrl,
+                  width,
+                  height,
+                  mimeType,
+                  previewSource: isRawFile ? "embedded-jpeg" : undefined,
+                  upgradeThumbnail: true,
+                },
+              })
+            );
           }
-          if (colChanged) state.persistCollections();
-          void state.deleteImportedMediaAsync(upgradedTarget.id).catch(() => {});
-          void deleteRawOriginalFromIdb(upgradedTarget.id).catch(() => {});
         } else {
           state.catalog.push(record);
         }
@@ -714,13 +720,13 @@ export function createBrowserCatalogMethods(
         if (effectiveFileSize > 0) existingByNameSize.add(`${lowerName}|${Math.round(effectiveFileSize)}`);
         if (capturedAt) existingByNameCapture.add(`${lowerName}|${capturedAt}`);
 
-        if (
+        const shouldSaveRawOriginal =
           !isSmartPreviewOnly &&
           !isJsdomEnv() &&
           typeof Worker !== "undefined" &&
           bytes.byteLength > 0 &&
-          typeof Blob !== "undefined"
-        ) {
+          typeof Blob !== "undefined";
+        if (shouldSaveRawOriginal) {
           // Persist the disk-backed full-resolution File/Blob for BOTH RAW and standard
           // photos so zooming in can display true native quality (0 extra RAM in Fit mode).
           const rawBlob: Blob = file instanceof Blob ? file : new Blob([bytes.slice()]);
@@ -732,6 +738,8 @@ export function createBrowserCatalogMethods(
           if (isRawFile && isRawWasmSupported()) {
             scheduleWasmRawUpgrade(state, id, fallbackOrientation, "normal");
           }
+        } else if (upgradedTarget) {
+          void deleteRawOriginalFromIdb(upgradedTarget.id).catch(() => {});
         }
         if (fileList.length > 1 && !isJsdomEnv()) {
           await new Promise<void>((r) => setTimeout(r, 16));

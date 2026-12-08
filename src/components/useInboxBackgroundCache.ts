@@ -1,6 +1,10 @@
 import { MutableRefObject, useEffect, useRef } from "react";
-import type { ImageDataResponse, PhotoRecord } from "../types/darkknight";
-import type { TriageItem } from "../engine/triageQueue";
+import type { Flag, ImageDataResponse, PhotoRecord } from "../types/darkknight";
+import {
+  pickFirstActionablePhotoId,
+  type PhotoFlagLookup,
+  type TriageItem,
+} from "../engine/triageQueue";
 import { isMobileMemoryConstrained } from "../engine/deviceProfile";
 import type { BackendService } from "../services/backend/types";
 import { enqueuePreFiltrationAutoEnhance } from "../services/triageAutoEnhance";
@@ -30,8 +34,13 @@ export function saveInboxResumePhotoId(photoId: string | null): void {
 
 /**
  * Computes bounded lookahead photo IDs for Swipe Review background preview prefetch.
+ * Prioritizes:
+ * 1. Next pending (`flag === "none"`) forward siblings inside the active burst,
+ * 2. `pickFirstActionablePhotoId(item, photoFlags)` for upcoming items (`item + 1`, `item + 2`),
+ * 3. Previous pending siblings/items, and on non-constrained desktop caches only, already-reviewed
+ *    siblings/neighbors if slots remain.
  * Caps mobile / small-LRU prefetch count to `Math.max(1, Math.min(2, maxPreviews - 1))`
- * so a 3-slot mobile LRU never evicts the active photo or immediate next swipe card.
+ * and never wastes 3-slot mobile LRU capacity prefetching already-kept/rejected photos.
  */
 export function computeInboxPrefetchLookaheadIds(params: {
   visibleItems: readonly Pick<TriageItem, "photoIds">[];
@@ -40,35 +49,83 @@ export function computeInboxPrefetchLookaheadIds(params: {
   activePhotoId: string | null;
   maxPreviews: number;
   isMobile?: boolean;
+  photoFlags?: PhotoFlagLookup;
 }): string[] {
-  const { visibleItems, activeItemIdx, clampedPhotoIdx, activePhotoId, maxPreviews } = params;
+  const { visibleItems, activeItemIdx, clampedPhotoIdx, activePhotoId, maxPreviews, photoFlags } =
+    params;
   const mobile = params.isMobile ?? isMobileMemoryConstrained();
-  if (visibleItems.length === 0 || activeItemIdx < 0) return [];
+  if (visibleItems.length === 0 || activeItemIdx < 0 || activeItemIdx >= visibleItems.length) {
+    return [];
+  }
+
+  const safeMax = Math.max(1, maxPreviews);
+  const constrainedLru = mobile || safeMax <= 4;
+  const cap = constrainedLru
+    ? Math.max(1, Math.min(2, safeMax - 1))
+    : Math.max(1, safeMax - 1);
+
+  const isPending = (id: string): boolean => {
+    if (!photoFlags) return true;
+    const flag =
+      typeof photoFlags === "function" ? photoFlags(id) : (photoFlags.get(id) ?? "none");
+    return flag === "none";
+  };
 
   const seen = new Set<string>();
   if (activePhotoId) seen.add(activePhotoId);
   const candidates: string[] = [];
-  const pushId = (id: string | null | undefined) => {
+  const pushId = (id: string | null | undefined, requirePending = false) => {
     if (!id || seen.has(id)) return;
+    if (requirePending && !isPending(id)) return;
     seen.add(id);
     candidates.push(id);
   };
 
   const cur = visibleItems[activeItemIdx];
+  const safePhotoIdx =
+    cur && cur.photoIds.length > 0
+      ? Math.max(0, Math.min(cur.photoIds.length - 1, Math.floor(clampedPhotoIdx)))
+      : 0;
+
+  // 1. Next pending forward siblings inside the active burst
   if (cur) {
-    pushId(cur.photoIds[clampedPhotoIdx + 1]);
-    pushId(cur.photoIds[clampedPhotoIdx - 1]);
-  }
-  for (const off of [1, 2, -1]) {
-    const item = visibleItems[activeItemIdx + off];
-    pushId(item?.photoIds[0]);
+    for (let i = safePhotoIdx + 1; i < cur.photoIds.length; i++) {
+      pushId(cur.photoIds[i], true);
+    }
   }
 
-  const safeMax = Math.max(1, maxPreviews);
-  const cap =
-    mobile || safeMax <= 4
-      ? Math.max(1, Math.min(2, safeMax - 1))
-      : Math.max(1, safeMax - 1);
+  // 2. First actionable (pending) photo of upcoming items (item + 1, item + 2)
+  for (const off of [1, 2]) {
+    const item = visibleItems[activeItemIdx + off];
+    if (!item) continue;
+    const actionableId = pickFirstActionablePhotoId(item as TriageItem, photoFlags, false);
+    pushId(actionableId, true);
+  }
+
+  // 3. Fallback: earlier pending siblings in current burst & pending actionable photo in item - 1
+  if (cur) {
+    for (let i = safePhotoIdx - 1; i >= 0; i--) {
+      pushId(cur.photoIds[i], true);
+    }
+  }
+  const prevItem = visibleItems[activeItemIdx - 1];
+  if (prevItem) {
+    const prevActionable = pickFirstActionablePhotoId(prevItem as TriageItem, photoFlags, false);
+    pushId(prevActionable, true);
+  }
+
+  // 4. Only on non-constrained desktop caches, fall back to already-reviewed siblings if slots remain
+  if (!constrainedLru && candidates.length < cap) {
+    if (cur) {
+      pushId(cur.photoIds[safePhotoIdx + 1], false);
+      pushId(cur.photoIds[safePhotoIdx - 1], false);
+    }
+    for (const off of [1, 2, -1]) {
+      const item = visibleItems[activeItemIdx + off];
+      if (!item) continue;
+      pushId(pickFirstActionablePhotoId(item as TriageItem, photoFlags, true), false);
+    }
+  }
 
   return candidates.slice(0, cap);
 }
@@ -140,11 +197,32 @@ export function useInboxBackgroundCache(params: {
     const items = visibleItemsRef.current;
     if (items.length === 0 || activeItemIdx < 0) return;
     const timer = window.setTimeout(() => {
-      // Promote active photo to MRU BEFORE enqueueing background prefetches so it is never evicted
-      if (activePhotoId) {
-        cache.touchPreview?.(activePhotoId);
+      // Promote live active photo to MRU BEFORE enqueueing background prefetches so it is never evicted
+      const liveActivePhotoId = activePhotoIdRef.current;
+      if (liveActivePhotoId) {
+        cache.touchPreview?.(liveActivePhotoId);
       }
       const liveItems = visibleItemsRef.current;
+      if (liveItems.length === 0) return;
+      // Re-resolve activeItemIdx & clampedPhotoIdx LIVE against visibleItemsRef.current
+      // so background imports/mutations during the 65ms debounce never pair stale indices with new items.
+      let liveItemIdx = -1;
+      let livePhotoIdx = 0;
+      if (liveActivePhotoId) {
+        for (let i = 0; i < liveItems.length; i++) {
+          const pIdx = liveItems[i].photoIds.indexOf(liveActivePhotoId);
+          if (pIdx >= 0) {
+            liveItemIdx = i;
+            livePhotoIdx = pIdx;
+            break;
+          }
+        }
+      }
+      if (liveItemIdx < 0) return;
+      const photoFlags = new Map<string, Flag>();
+      for (const p of allPhotosRef.current) {
+        photoFlags.set(p.id, p.flag);
+      }
       const maxPreviews =
         typeof cache.getMaxPreviews === "function"
           ? cache.getMaxPreviews()
@@ -153,10 +231,11 @@ export function useInboxBackgroundCache(params: {
             : 8;
       const ids = computeInboxPrefetchLookaheadIds({
         visibleItems: liveItems,
-        activeItemIdx,
-        clampedPhotoIdx,
-        activePhotoId,
+        activeItemIdx: liveItemIdx,
+        clampedPhotoIdx: livePhotoIdx,
+        activePhotoId: liveActivePhotoId,
         maxPreviews,
+        photoFlags,
       });
       for (const id of ids) {
         if (typeof cache.requestPreview === "function") {
@@ -179,7 +258,16 @@ export function useInboxBackgroundCache(params: {
       }
     }, 65);
     return () => window.clearTimeout(timer);
-  }, [activePhotoId, activeItemIdx, clampedPhotoIdx, catalogIdsKey, backend, cache, ensurePreview]);
+  }, [
+    activePhotoId,
+    activeItemIdx,
+    clampedPhotoIdx,
+    catalogIdsKey,
+    allPhotosRef,
+    backend,
+    cache,
+    ensurePreview,
+  ]);
 
   // Sliding-window active-first Auto-Polish: only processes the active card + next 12 upcoming
   // items instead of hammering CPU/IDB/localStorage across all 300+ photos at once!

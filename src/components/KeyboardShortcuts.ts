@@ -5,10 +5,12 @@ import {
   useUi,
   useViewport,
 } from "../store/useDarkKnightStore";
+import { useStoreInternals } from "../store/UiContext";
 import { useCloudPublish } from "../store/CloudPublishContext";
 import {
   handleModifiedShortcut,
   handleSingleKeyShortcut,
+  reconcileAndLeaveDevelop,
   shouldIgnoreShortcut,
 } from "./shortcutActions";
 
@@ -21,7 +23,9 @@ export function useKeyboardShortcuts(): void {
   const viewport = useViewport();
   const catalog = useCatalog();
   const develop = useDevelop();
+  const { bridgeRef } = useStoreInternals();
   const { publishModalOpen } = useCloudPublish();
+  const leavingDevelopRef = useRef(false);
   const storeRef = useRef({
     ...ui,
     ...viewport,
@@ -159,20 +163,11 @@ export function useKeyboardShortcuts(): void {
 
       const mod = e.ctrlKey || e.metaKey;
 
-      // Enter confirms & exits Crop Mode, or develops winner in Survey View
+      // Enter confirms & exits Crop Mode
       if (e.key === "Enter" && !mod && !e.altKey) {
         if (ctx.cropMode) {
           e.preventDefault();
           ctx.exitCropMode();
-          return;
-        }
-        if (
-          ctx.activeModule === "library" &&
-          ctx.libraryView === "survey" &&
-          ctx.selectedPhotoId
-        ) {
-          e.preventDefault();
-          ctx.setActiveModule("develop");
           return;
         }
       }
@@ -207,13 +202,59 @@ export function useKeyboardShortcuts(): void {
         return;
       }
 
-      if (e.key.toLowerCase() === "i" && !ctx.cropMode) {
-        e.preventDefault();
-        ctx.setActiveModule("inbox");
+      // In Output (library) mode, OutboxView is mounted; never allow ghost photo-mutating
+      // or navigation shortcuts (x, p, u, 0-9, arrows, d, c, n, etc.) to fire silently.
+      // Keep only safe non-mutating global shortcuts (I -> Review, L -> Lights Out, plus ? / Esc / Ctrl+K above).
+      if (ctx.activeModule === "library") {
+        const lower = e.key.toLowerCase();
+        if (lower === "i") {
+          e.preventDefault();
+          ctx.setActiveModule("inbox");
+        } else if (lower === "l") {
+          e.preventDefault();
+          ctx.cycleLightsOut(e.shiftKey ? -1 : 1);
+        }
         return;
       }
 
-      handleSingleKeyShortcut(e, ctx);
+      const leaveDevelop = (targetModule: "inbox" | "library") => {
+        if (leavingDevelopRef.current) return;
+        leavingDevelopRef.current = true;
+        const latest = storeRef.current;
+        void reconcileAndLeaveDevelop(targetModule, {
+          selectedPhotoId: latest.selectedPhotoId,
+          selectedPhoto: latest.selectedPhoto,
+          flushPendingEdits: (id) => bridgeRef.current.flushPendingEdits(id),
+          findPhotoById: (id) => bridgeRef.current.findPhotoById(id),
+          setActiveModule: latest.setActiveModule,
+        }).finally(() => {
+          leavingDevelopRef.current = false;
+        });
+      };
+
+      const lowerKey = e.key.toLowerCase();
+      if (lowerKey === "i" && !ctx.cropMode) {
+        e.preventDefault();
+        if (ctx.activeModule === "develop") {
+          leaveDevelop("inbox");
+        } else {
+          ctx.setActiveModule("inbox");
+        }
+        return;
+      }
+
+      if (lowerKey === "g" && ctx.activeModule === "develop") {
+        e.preventDefault();
+        leaveDevelop("library");
+        return;
+      }
+
+      handleSingleKeyShortcut(e, {
+        ...ctx,
+        flushPendingEdits: (id) => bridgeRef.current.flushPendingEdits(id),
+        findPhotoById: (id) => bridgeRef.current.findPhotoById(id),
+        onLeaveDevelop: leaveDevelop,
+      });
     };
 
     window.addEventListener("keydown", onKeyDown);

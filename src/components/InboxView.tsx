@@ -68,11 +68,19 @@ const MAX_INBOX_UNDO_STACK = 20;
 const UNDO_PILL_VISIBLE_MS = 6000;
 const SCAN_REPORT_CACHE_MAX = 8;
 const INBOX_RESUME_ANCHOR_KEY = "dk_inbox_resume_anchor_v1";
+const INBOX_SHOW_ALL_REVIEWED_KEY = "dk_inbox_show_all_reviewed_v1";
 
 const scanReportCache = new Map<string, CatalogScanReport>();
 
 export function clearInboxScanReportCacheForTests(): void {
   scanReportCache.clear();
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.removeItem(INBOX_SHOW_ALL_REVIEWED_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 interface InboxResumeAnchor {
@@ -182,6 +190,7 @@ export const InboxView: React.FC = () => {
   const {
     isLoading,
     allPhotos,
+    selectedPhotoId,
     selectPhoto,
     setFlag,
     ensureThumbnail,
@@ -202,7 +211,27 @@ export const InboxView: React.FC = () => {
   const [scanReport, setScanReport] = useState<CatalogScanReport | null>(() =>
     initialScanKey ? scanReportCache.get(initialScanKey) ?? null : null
   );
-  const [showAllReviewed, setShowAllReviewed] = useState(false);
+  const [showAllReviewed, setShowAllReviewedState] = useState<boolean>(() => {
+    try {
+      return (
+        typeof sessionStorage !== "undefined" &&
+        sessionStorage.getItem(INBOX_SHOW_ALL_REVIEWED_KEY) === "1"
+      );
+    } catch {
+      return false;
+    }
+  });
+  const setShowAllReviewed = useCallback((next: boolean) => {
+    setShowAllReviewedState(next);
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        if (next) sessionStorage.setItem(INBOX_SHOW_ALL_REVIEWED_KEY, "1");
+        else sessionStorage.removeItem(INBOX_SHOW_ALL_REVIEWED_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   // Single atomic source of truth for which photo the user is viewing:
   // anchoring directly on photoId prevents teleports when live sync inserts earlier photos,
   // merges solo photos into bursts, re-ranks burst siblings, or renumbers dup_group IDs.
@@ -583,8 +612,11 @@ export const InboxView: React.FC = () => {
   });
 
   useEffect(() => {
-    if (activePhotoId) selectPhoto(activePhotoId);
-  }, [activePhotoId, selectPhoto]);
+    const targetId = activePhotoId ?? null;
+    if (selectedPhotoId !== targetId) {
+      selectPhoto(targetId);
+    }
+  }, [activePhotoId, selectedPhotoId, selectPhoto]);
 
   useInboxBackgroundCache({
     catalogIdsKey,
@@ -815,7 +847,12 @@ export const InboxView: React.FC = () => {
         try {
           await setFlag("pick", targetPhoto.id, { skipGlobalUndo: true });
           unstageFromCleanupTrash([targetPhoto.id]);
-          enqueueApprovedPhoto(targetPhoto, config.destination);
+          const latestTarget =
+            bridgeRef.current.findPhotoById?.(targetPhoto.id) ?? {
+              ...targetPhoto,
+              flag: "pick" as const,
+            };
+          enqueueApprovedPhoto(latestTarget, config.destination);
         } catch (err) {
           removeUndoEntry(undoEntry);
           setOptimisticFlag(targetPhoto.id, previousFlag);

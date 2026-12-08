@@ -30,6 +30,7 @@ import {
   prewarmReadyOutboxBlobs,
   removeOutboxItem,
   retryOutboxItem,
+  setPendingOutboxTab,
   useOutbox,
 } from "../services/outboxStore";
 import { usePipelineConfig } from "../services/pipelineConfig";
@@ -195,6 +196,7 @@ export const OutboxView: React.FC = () => {
   };
 
   const handleEdit = (photoId: string) => {
+    setPendingOutboxTab(filter);
     selectPhoto(photoId);
     setActiveModule("develop");
   };

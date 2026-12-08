@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import {
@@ -13,6 +13,8 @@ import { clearSourceAnalysisProvider, registerSourceAnalysisProvider } from "../
 import { publishCursorRgb } from "../store/histogramChannel";
 import { useCatalog, useDevelop, useMediaCache, useUi, useViewport } from "../store/useDarkKnightStore";
 import { useStoreInternals } from "../store/UiContext";
+import { setDevelopImportSelectionGuard } from "../store/catalogImportExportActions";
+import { sortPhotosChronologicalAsc } from "./shortcutActions";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useTouchPinchPan } from "./useTouchPinchPan";
 import { useFullResZoomUrl } from "./useFullResZoomUrl";
@@ -37,7 +39,7 @@ const MASK_PICK_FLASH_MS = 700;
 
 const DevelopStageInner: React.FC = () => {
   const { selectedPhoto, previewEdits, applyWbEyedropperSample, updateMask, updateEditPatch } = useDevelop();
-  const { photos, ensurePreview, selectRelativePhoto } = useCatalog();
+  const { photos, ensurePreview, selectPhoto } = useCatalog();
   const { isMobile } = useViewportMode();
   const vp = useViewport();
   const cache = useMediaCache();
@@ -131,9 +133,20 @@ const DevelopStageInner: React.FC = () => {
   const cancelPendingRenderWork = useCallback(() => { schedulerRef.current?.cancelAll(); }, []);
 
   useEffect(() => {
+    setDevelopImportSelectionGuard(true);
+    return () => setDevelopImportSelectionGuard(false);
+  }, []);
+
+  useEffect(() => {
     clearMaskFlashTimer();
     tatDragCleanupRef.current?.();
     tatDragCleanupRef.current = null;
+    cancelPendingRenderWork();
+    clearSourceAnalysisProvider();
+    loadedPhotoIdRef.current = null;
+    loadedDataUrlRef.current = null;
+    loadedUploadMaxDimRef.current = 0;
+    setImageReady(false);
     setAspectPreset("free");
     setPreviewError(null);
     setWbLoupe(null);
@@ -141,7 +154,7 @@ const DevelopStageInner: React.FC = () => {
     setHoldBeforePreview(false);
     setPrefetchCount(0);
     publishCursorRgb(null);
-  }, [clearMaskFlashTimer, selectedPhoto?.id]);
+  }, [cancelPendingRenderWork, clearMaskFlashTimer, selectedPhoto?.id]);
 
   useEffect(() => { if (vp.cropMode) setHoldBeforePreview(false); }, [vp.cropMode]);
 
@@ -281,17 +294,22 @@ const DevelopStageInner: React.FC = () => {
     return () => observer.disconnect();
   }, [dpr, imageReady, vp.zoomLevel, vp.panOffset.x, vp.panOffset.y]);
 
+  const chronologicalPhotos = useMemo(
+    () => sortPhotosChronologicalAsc(photos),
+    [photos]
+  );
+
   // Cancellable +/-1 adjacent-photo idle prefetch (strictly bounded by 8-slot MediaCache LRU)
   useEffect(() => {
     if (!imageReady || !selectedPhoto) return;
     return scheduleAdjacentPhotoPrefetch({
       photoId: selectedPhoto.id,
-      photos,
+      photos: chronologicalPhotos,
       cache,
       ensurePreview,
       onWarmedCountChange: setPrefetchCount,
     });
-  }, [imageReady, selectedPhoto?.id, photos, cache, ensurePreview]);
+  }, [imageReady, selectedPhoto?.id, chronologicalPhotos, cache, ensurePreview]);
 
   // rAF-coalesced 2-pass WebGL2 update + deferred Histogram FBO readback (0 stalls on overlays/drags!)
   useEffect(() => {
@@ -348,11 +366,16 @@ const DevelopStageInner: React.FC = () => {
     effectiveMaskOverlay, activeMask?.id, effectiveSoftProof, vp.isMaskDragging, imageReady, setHistogram,
   ]);
 
-  const canSampleWb = vp.wbPickerMode && Boolean(selectedPhoto) && imageReady && !vp.cropMode;
+  const isPhotoPixelsReady = Boolean(
+    selectedPhoto &&
+      imageReady &&
+      loadedPhotoIdRef.current === selectedPhoto.id &&
+      preview?.dataUrl?.trim()
+  );
+  const canSampleWb = vp.wbPickerMode && isPhotoPixelsReady && !vp.cropMode;
   const canSampleMaskColor =
     vp.maskColorPickerActive &&
-    Boolean(selectedPhoto) &&
-    imageReady &&
+    isPhotoPixelsReady &&
     !vp.cropMode &&
     activeMask?.type === "colorRange";
 
@@ -362,7 +385,7 @@ const DevelopStageInner: React.FC = () => {
 
   const handleCanvasPointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (imageReady && selectedPhoto && rendererRef.current) {
+      if (isPhotoPixelsReady && rendererRef.current) {
         if (!canvasRectRef.current && canvasRef.current) {
           canvasRectRef.current = canvasRef.current.getBoundingClientRect();
         }
@@ -375,7 +398,7 @@ const DevelopStageInner: React.FC = () => {
       const sample = sampleWbLoupeAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
       if (sample) setWbLoupe(sample);
     },
-    [canSampleWb, imageReady, selectedPhoto]
+    [canSampleWb, isPhotoPixelsReady]
   );
 
   const handleCanvasPointerLeave = useCallback(() => {
@@ -424,7 +447,7 @@ const DevelopStageInner: React.FC = () => {
 
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (e.button !== 0 || vp.tatMode === "off" || !selectedPhoto || !imageReady || vp.cropMode) return;
+      if (e.button !== 0 || vp.tatMode === "off" || !selectedPhoto || !isPhotoPixelsReady || vp.cropMode) return;
       const hit = sampleTatRgbAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
       if (!hit) return;
       e.preventDefault();
@@ -444,7 +467,7 @@ const DevelopStageInner: React.FC = () => {
         onFinish: () => { tatDragCleanupRef.current = null; },
       });
     },
-    [vp.tatMode, vp.tatHslChannel, vp.cropMode, selectedPhoto, imageReady, updateEditPatch]
+    [vp.tatMode, vp.tatHslChannel, vp.cropMode, selectedPhoto, isPhotoPixelsReady, updateEditPatch]
   );
 
   const touchZoomScale = vp.zoomLevel === "fit" ? 0 : Number(vp.zoomLevel);
@@ -459,6 +482,31 @@ const DevelopStageInner: React.FC = () => {
     },
     [touchZoomCss.cssWidth, touchZoomCss.cssHeight]
   );
+  const currentPhotoIndex = selectedPhoto
+    ? chronologicalPhotos.findIndex((p) => p.id === selectedPhoto.id)
+    : -1;
+  const hasPrevPhoto = currentPhotoIndex > 0;
+  const hasNextPhoto =
+    currentPhotoIndex >= 0 && currentPhotoIndex < chronologicalPhotos.length - 1;
+
+  const selectChronologicalRelativePhoto = useCallback(
+    (delta: number) => {
+      if (chronologicalPhotos.length === 0) return;
+      if (currentPhotoIndex === -1) {
+        selectPhoto(chronologicalPhotos[0].id);
+        return;
+      }
+      const nextIdx = Math.max(
+        0,
+        Math.min(chronologicalPhotos.length - 1, currentPhotoIndex + delta)
+      );
+      if (nextIdx !== currentPhotoIndex) {
+        selectPhoto(chronologicalPhotos[nextIdx].id);
+      }
+    },
+    [chronologicalPhotos, currentPhotoIndex, selectPhoto]
+  );
+
   const touchGestures = useTouchPinchPan({
     enabled: Boolean(
       selectedPhoto &&
@@ -486,7 +534,7 @@ const DevelopStageInner: React.FC = () => {
     },
     toggleZoomFit100,
     onInteractingChange: setIsPanning,
-    onSwipeNavigate: photos.length > 1 ? selectRelativePhoto : undefined,
+    onSwipeNavigate: chronologicalPhotos.length > 1 ? selectChronologicalRelativePhoto : undefined,
     onHoldPreviewChange: setHoldBeforePreview,
   });
 
@@ -536,12 +584,6 @@ const DevelopStageInner: React.FC = () => {
     void ensurePreview(selectedPhoto.id);
   }, [cache, ensurePreview, selectedPhoto]);
 
-  const currentPhotoIndex = selectedPhoto
-    ? photos.findIndex((p) => p.id === selectedPhoto.id)
-    : -1;
-  const hasPrevPhoto = currentPhotoIndex > 0;
-  const hasNextPhoto = currentPhotoIndex >= 0 && currentPhotoIndex < photos.length - 1;
-
   const { dims, frameStyle, viewportCursorClass } = computeDevelopFrameLayout({
     hasSelectedPhoto: Boolean(selectedPhoto), effectiveEdits, sourceDims, dpr,
     cropMode: vp.cropMode, zoomLevel: vp.zoomLevel, panOffset: vp.panOffset, isZoomed, isPanning,
@@ -585,11 +627,11 @@ const DevelopStageInner: React.FC = () => {
             }}
           >
             <MobileDevelopStageControls
-              visible={isMobile && photos.length > 1 && !vp.cropMode}
-              onPrev={() => selectRelativePhoto(-1)}
-              onNext={() => selectRelativePhoto(1)}
+              visible={isMobile && chronologicalPhotos.length > 1 && !vp.cropMode}
+              onPrev={() => selectChronologicalRelativePhoto(-1)}
+              onNext={() => selectChronologicalRelativePhoto(1)}
             />
-            {!isMobile && photos.length > 1 && !vp.cropMode && (
+            {!isMobile && chronologicalPhotos.length > 1 && !vp.cropMode && (
               <>
                 <button
                   type="button"
@@ -599,7 +641,7 @@ const DevelopStageInner: React.FC = () => {
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    selectRelativePhoto(-1);
+                    selectChronologicalRelativePhoto(-1);
                   }}
                   aria-label="Previous Photo"
                   title="Previous Photo (←)"
@@ -614,7 +656,7 @@ const DevelopStageInner: React.FC = () => {
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    selectRelativePhoto(1);
+                    selectChronologicalRelativePhoto(1);
                   }}
                   aria-label="Next Photo"
                   title="Next Photo (→)"
@@ -631,6 +673,7 @@ const DevelopStageInner: React.FC = () => {
                 data-renderer={rendererMode}
                 data-hdr-fbo={hdrFboMode}
                 data-photo-id={selectedPhoto?.id ?? ""}
+                data-image-ready={isPhotoPixelsReady ? "true" : "false"}
                 data-before-after={vp.beforeAfterMode}
                 data-split-orientation={vp.splitOrientation}
                 data-clipping={showClipping ? "true" : "false"}
@@ -645,6 +688,7 @@ const DevelopStageInner: React.FC = () => {
                 data-mask-overlay-auto={isAutoMaskOverlay ? "true" : "false"}
                 data-active-mask-id={activeMask?.id ?? ""}
                 data-rotation={String(effectiveEdits?.rotation ?? 0)}
+                style={isPhotoPixelsReady ? undefined : { opacity: 0 }}
                 className={`stage-canvas develop-canvas ${vp.maskColorPickerActive ? "is-mask-color-picker" : ""} ${vp.tatMode !== "off" ? "is-tat-active" : ""}`.trim()}
                 onPointerDown={handleCanvasPointerDown}
                 onPointerEnter={handleCanvasPointerEnter}
@@ -653,7 +697,7 @@ const DevelopStageInner: React.FC = () => {
                 onClick={handleCanvasClick}
               />
               <DevelopCanvasOverlays
-                selectedPhoto={selectedPhoto} imageReady={imageReady}
+                selectedPhoto={selectedPhoto} imageReady={isPhotoPixelsReady}
                 wbPickerMode={vp.wbPickerMode} wbLoupe={wbLoupe} tatHud={tatHud}
                 cropMode={vp.cropMode} maskMode={vp.maskMode}
                 maskColorPickerActive={vp.maskColorPickerActive} spotMode={vp.spotMode}
