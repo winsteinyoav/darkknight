@@ -11,11 +11,21 @@ import { BW_MIX_FUNCTIONS_GLSL } from "./bwMixGlsl";
  */
 export const COLOR_PASS_HELPERS_GLSL = `const float PI = 3.141592653589793;
 
-vec2 mapOutputToSourceUv(vec2 outUv) {
-  vec2 uv = (u_applyCrop == 1)
-    ? (u_cropRect.xy + outUv * u_cropRect.zw)
-    : outUv;
+// Sprint Q5 (v0.80.3): Pass 1 Tiled Export & Generalized Source-Rect Slicing Uniforms.
+// Default to (0, 0, 0, 0) in full-frame render() so full-frame behavior stays 100% identical.
+uniform vec4 u_p1TileRect;    // (p1NormX, p1NormY, p1NormW, p1NormH) in full post-crop [0..1]
+uniform vec4 u_fullCropRect;  // full-image (cropX, cropY, cropW, cropH) when u_p1TileRect.z > 0.0
+uniform vec4 u_srcRect;       // (sx/srcW, sy/srcH, sw/srcW, sh/srcH) in full source [0..1]
+uniform vec2 u_srcFullSize;   // (srcW, srcH) full source dimensions in px when sliced
 
+vec2 toSourceTexUv(vec2 fullSrcUv) {
+  if (u_srcRect.z > 0.0 && u_srcRect.w > 0.0) {
+    return clamp((fullSrcUv - u_srcRect.xy) / u_srcRect.zw, 0.0, 1.0);
+  }
+  return fullSrcUv;
+}
+
+vec2 mapPreCropToSourceUv(vec2 uv) {
   // Optical Perspective / Upright Keystone Homography (ARCH-040)
   if (abs(u_perspectiveVertical) > 0.0001 || abs(u_perspectiveHorizontal) > 0.0001) {
     float kv = (u_perspectiveVertical / 100.0) * 0.45;
@@ -51,6 +61,19 @@ vec2 mapOutputToSourceUv(vec2 outUv) {
   }
 
   return clamp(srcUv, 0.0, 1.0);
+}
+
+vec2 mapOutputToSourceUv(vec2 outUv) {
+  vec2 uv;
+  if (u_p1TileRect.z > 0.0 && u_p1TileRect.w > 0.0) {
+    vec2 fullPostCropUv = u_p1TileRect.xy + outUv * u_p1TileRect.zw;
+    uv = u_fullCropRect.xy + fullPostCropUv * u_fullCropRect.zw;
+  } else {
+    uv = (u_applyCrop == 1)
+      ? (u_cropRect.xy + outUv * u_cropRect.zw)
+      : outUv;
+  }
+  return mapPreCropToSourceUv(uv);
 }
 
 float evalCurveChannel(float x) {
@@ -201,10 +224,9 @@ vec3 applyLensVignetteOptical(vec3 rgb, vec2 uv, float aspect, float lensVignett
   return clamp(c * gain, 0.0, 1.0);
 }
 
-vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
-  vec2 sUv = mapOutputToSourceUv(outUv);
+vec3 sampleStageAForSourceUv(vec2 sUv, bool hasLens) {
   if (!hasLens) {
-    return clamp(texture(u_image, sUv).rgb, 0.0, 1.0);
+    return clamp(texture(u_image, toSourceTexUv(sUv)).rgb, 0.0, 1.0);
   }
   vec2 uvWarped = sUv;
   if (abs(u_lensDistortion) > 0.0001 || abs(u_lensDistortionK2) > 0.0001) {
@@ -224,12 +246,12 @@ vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
     vec2 uvR = clamp((uvWarped - 0.5) * (1.0 + ca) + 0.5, 0.0, 1.0);
     vec2 uvB = clamp((uvWarped - 0.5) * (1.0 - ca) + 0.5, 0.0, 1.0);
     c = vec3(
-      texture(u_image, uvR).r,
-      texture(u_image, uvWarped).g,
-      texture(u_image, uvB).b
+      texture(u_image, toSourceTexUv(uvR)).r,
+      texture(u_image, toSourceTexUv(uvWarped)).g,
+      texture(u_image, toSourceTexUv(uvB)).b
     );
   } else {
-    c = texture(u_image, uvWarped).rgb;
+    c = texture(u_image, toSourceTexUv(uvWarped)).rgb;
   }
   c = clamp(c, 0.0, 1.0);
 
@@ -256,12 +278,14 @@ vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
         c = mix(c, vec3(dot(c, LUMA_W)), desatAmt);
       }
     } else {
-      vec2 texSz = vec2(textureSize(u_image, 0));
+      vec2 texSz = (u_srcFullSize.x > 0.0 && u_srcFullSize.y > 0.0)
+        ? u_srcFullSize
+        : vec2(textureSize(u_image, 0));
       vec2 dStep = vec2(max(1.0, floor(0.0015 * max(texSz.x, texSz.y) + 0.5))) / max(texSz, vec2(1.0));
-      vec3 cE = texture(u_image, clamp(uvWarped + vec2(dStep.x, 0.0), 0.0, 1.0)).rgb;
-      vec3 cW = texture(u_image, clamp(uvWarped - vec2(dStep.x, 0.0), 0.0, 1.0)).rgb;
-      vec3 cN = texture(u_image, clamp(uvWarped + vec2(0.0, dStep.y), 0.0, 1.0)).rgb;
-      vec3 cS = texture(u_image, clamp(uvWarped - vec2(0.0, dStep.y), 0.0, 1.0)).rgb;
+      vec3 cE = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(dStep.x, 0.0), 0.0, 1.0))).rgb;
+      vec3 cW = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(dStep.x, 0.0), 0.0, 1.0))).rgb;
+      vec3 cN = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(0.0, dStep.y), 0.0, 1.0))).rgb;
+      vec3 cS = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(0.0, dStep.y), 0.0, 1.0))).rgb;
       float edgeContrast = max(abs(dot(cE - cW, LUMA_W)), abs(dot(cN - cS, LUMA_W)));
       float edgeGate = smoothstep(0.08, 0.28, edgeContrast);
       float fringe = max(clamp(min(c.r, c.b) - c.g, 0.0, 1.0), clamp(c.g - max(c.r, c.b), 0.0, 1.0) * 0.85);
@@ -274,9 +298,17 @@ vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
   return c;
 }
 
+vec3 sampleStageAForOutUv(vec2 outUv, bool hasLens) {
+  return sampleStageAForSourceUv(mapOutputToSourceUv(outUv), hasLens);
+}
+
 #ifdef ENABLE_SPOTS
 vec3 samplePostCrop(vec2 pcUv, bool hasLens) {
   vec2 clampedPc = clamp(pcUv, 0.0, 1.0);
+  if (u_p1TileRect.z > 0.0 && u_p1TileRect.w > 0.0) {
+    vec2 preCropUv = u_fullCropRect.xy + clampedPc * u_fullCropRect.zw;
+    return sampleStageAForSourceUv(mapPreCropToSourceUv(preCropUv), hasLens);
+  }
   vec2 outUv = (u_applyCrop == 1)
     ? clampedPc
     : (u_cropRect.xy + clampedPc * u_cropRect.zw);

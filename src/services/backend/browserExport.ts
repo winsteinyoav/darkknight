@@ -4,6 +4,7 @@ import {
   ExportFormat, ExportOptions, ExportResult, ImageDataResponse, OutputSharpeningOptions, PhotoRecord,
   WatermarkOptions, sanitizeExportBorderOptions, sanitizeExportColorSpace,
 } from "../../types/darkknight";
+import { canvasToBlob } from "../../engine/blobExporter";
 import { applyExportColorSpaceRgba } from "../../engine/colorSpaceExport";
 import {
   ContactSheetCanvasItem, exportContactSheetCanvasToBlob, getContactSheetGridDims,
@@ -229,10 +230,7 @@ async function encodeRgbaWithWatermark(
           : "image/jpeg";
   const clampedQuality = Math.min(1, Math.max(0.01, quality / 100));
   const qualityArg = format === "png" ? undefined : clampedQuality;
-  const encode = (m: string, q?: number) =>
-    new Promise<Blob | null>((resolve) =>
-      finalCanvas.toBlob((b) => resolve(b), m, q)
-    );
+  const encode = (m: string, q?: number) => canvasToBlob(finalCanvas, m, q);
 
   let blob = await encode(mime, qualityArg);
   if (!blob && (format === "webp" || format === "avif")) {

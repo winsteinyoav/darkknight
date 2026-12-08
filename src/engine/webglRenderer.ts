@@ -1,4 +1,4 @@
-import { EditSettings, HdrFboMode, hasLut3dEdits, normalizeEditSettings } from "../types/darkknight";
+import { EditSettings, HdrFboMode, SpotRemoval, hasLut3dEdits, normalizeEditSettings } from "../types/darkknight";
 import {
   HistogramData,
   computeHistogramFromRgba,
@@ -7,7 +7,9 @@ import {
   getDenoiseRadius,
   getOutputDimensions,
   getTextureRadii,
+  mapOutputUvToSourceUv,
 } from "./colorPipeline";
+import { warpLensUvOptical } from "./lensWatermarkMath";
 import { resolveLut3dData } from "./lut3dEngine";
 import { computeHiDpiBackingSize, getEffectiveDpr } from "./hidpi";
 import { computePass1Signature } from "./pass1Signature";
@@ -60,6 +62,13 @@ export interface TileSourceSubRect {
   sy: number;
   sw: number;
   sh: number;
+  /** Normalized full-source sub-rect `(sx/srcW, sy/srcH, sw/srcW, sh/srcH)` for Pass 1 `u_srcRect`. */
+  srcRectX: number;
+  srcRectY: number;
+  srcRectW: number;
+  srcRectH: number;
+  /** True when computed via generalized non-affine / lens / spot-expanded inverse mapping. */
+  isNonAffine: boolean;
   subCropX: number;
   subCropY: number;
   subCropW: number;
@@ -78,7 +87,28 @@ export interface RenderTileOptions {
   destByteOffset?: number;
 }
 
-export function canSliceSourceTextureForTile(edits: EditSettings): boolean {
+const MAX_TILE_SLICE_CANVAS_PIXELS = 15_900_000;
+
+const SPOT_RIM_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [Math.SQRT1_2, Math.SQRT1_2],
+  [0, 1],
+  [-Math.SQRT1_2, Math.SQRT1_2],
+  [-1, 0],
+  [-Math.SQRT1_2, -Math.SQRT1_2],
+  [0, -1],
+  [Math.SQRT1_2, -Math.SQRT1_2],
+];
+
+function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+/**
+ * Returns true strictly when Pass 1 Stage A is a pure axis-aligned affine transform
+ * (crop + 90-degree rotation + flip, with zero straighten, perspective, optical lens, or spots).
+ */
+export function isPureAffineTilePass1(edits: EditSettings): boolean {
   return (
     Math.abs(edits.straighten) <= 1e-4 &&
     Math.abs(edits.perspectiveVertical) <= 1e-4 &&
@@ -90,6 +120,131 @@ export function canSliceSourceTextureForTile(edits: EditSettings): boolean {
     Math.abs(edits.lensVignette) <= 1e-4 &&
     edits.spots.length === 0
   );
+}
+
+/**
+ * Sprint Q5 (v0.80.3): Generalized conservative source-rect slicing supports BOTH pure affine
+ * edits AND non-affine transforms (straighten, perspective H/V, Brown-Conrady lens distortion,
+ * chromatic aberration, defringe, lens vignette) AND cross-tile heal/clone/remove/eye spots,
+ * eliminating full 54 MP texture uploads and 8192px GPU downscaling during tiled export.
+ */
+export function canSliceSourceTextureForTile(_edits: EditSettings): boolean {
+  return true;
+}
+
+/**
+ * Computes the extra source-pixel sample radius required by v2 edge-gated axial defringe
+ * (`0.0015 * max(srcW, srcH)` in `colorPassHelpers.glsl.ts`).
+ */
+export function getDefringeSourcePadPx(
+  srcW: number,
+  srcH: number,
+  edits: EditSettings
+): number {
+  if (edits.lensDefringe <= 1e-4 || edits.processVersion <= 1) return 0;
+  return Math.max(1, Math.floor(0.0015 * Math.max(srcW, srcH) + 0.5));
+}
+
+/**
+ * Pure TypeScript mirror of Pass 1 GLSL Stage A.1 + A.2 inverse coordinate mapping:
+ * maps a full-image post-crop UV `(pcU, pcV)` through crop -> perspective -> straighten ->
+ * flip -> rotation -> Brown-Conrady lens distortion -> radial chromatic aberration,
+ * returning every normalized full-source UV `(u, v) in [0, 1]^2` that the shader samples.
+ */
+export function mapPostCropUvToShaderSourceSamples(
+  pcU: number,
+  pcV: number,
+  srcW: number,
+  srcH: number,
+  edits: EditSettings
+): Array<[number, number]> {
+  const [sU, sV] = mapOutputUvToSourceUv(clamp01(pcU), clamp01(pcV), srcW, srcH, edits, true);
+  let wU = sU;
+  let wV = sV;
+  if (Math.abs(edits.lensDistortion) > 1e-4 || Math.abs(edits.lensDistortionK2) > 1e-4) {
+    const imageAspect = srcH > 0 ? Math.max(srcW / srcH, 0.01) : 1.0;
+    [wU, wV] = warpLensUvOptical(
+      sU,
+      sV,
+      imageAspect,
+      edits.lensDistortion,
+      edits.lensDistortionK2,
+      edits.lensConstrainCrop
+    );
+  }
+  if (Math.abs(edits.lensChromaticAberration) > 1e-4) {
+    const ca = (edits.lensChromaticAberration / 100.0) * 0.006;
+    const rU = clamp01((wU - 0.5) * (1.0 + ca) + 0.5);
+    const rV = clamp01((wV - 0.5) * (1.0 + ca) + 0.5);
+    const bU = clamp01((wU - 0.5) * (1.0 - ca) + 0.5);
+    const bV = clamp01((wV - 0.5) * (1.0 - ca) + 0.5);
+    return [
+      [wU, wV],
+      [rU, rV],
+      [bU, bV],
+    ];
+  }
+  return [[wU, wV]];
+}
+
+/**
+ * Exact circle-vs-AABB intersection test in aspect-corrected full post-crop UV space.
+ * Matches the shader's `sqrt((dx * aspect)^2 + dy^2) < radius` gate in `colorPass.frag.ts`.
+ */
+export function doesSpotIntersectTile(
+  spot: SpotRemoval,
+  p1NormX: number,
+  p1NormY: number,
+  p1NormW: number,
+  p1NormH: number,
+  fullOutAspect: number
+): boolean {
+  if (!Number.isFinite(spot.radius) || spot.radius <= 0) return false;
+  const cx = Math.max(p1NormX, Math.min(p1NormX + p1NormW, spot.targetX));
+  const cy = Math.max(p1NormY, Math.min(p1NormY + p1NormH, spot.targetY));
+  const dx = (cx - spot.targetX) * Math.max(fullOutAspect, 1e-4);
+  const dy = cy - spot.targetY;
+  return Math.hypot(dx, dy) < spot.radius + 1e-5;
+}
+
+/**
+ * Pure TypeScript mirror of GLSL `toSourceTexUv`: converts a full-source normalized UV
+ * into the sliced sub-texture's `[0, 1] x [0, 1]` UV coordinate space.
+ */
+export function mapFullSourceUvToSliceUv(
+  fullSrcU: number,
+  fullSrcV: number,
+  sub: Pick<TileSourceSubRect, "srcRectX" | "srcRectY" | "srcRectW" | "srcRectH">
+): [number, number] {
+  if (sub.srcRectW <= 0 || sub.srcRectH <= 0) {
+    return [fullSrcU, fullSrcV];
+  }
+  return [
+    (fullSrcU - sub.srcRectX) / sub.srcRectW,
+    (fullSrcV - sub.srcRectY) / sub.srcRectH,
+  ];
+}
+
+/**
+ * Computes the synthetic `u_cropRect` values passed with `u_applyCrop = 0` in tiled Pass 1 so
+ * `colorPass.frag.ts`'s unchanged `postCropUv = (v_texCoord - u_cropRect.xy) / u_cropRect.zw`
+ * evaluates to exact full-image post-crop UVs `p1NormXY + v_texCoord * p1NormWH`, preventing
+ * cross-tile Heal/Clone/Remove spots from clamping to tile boundaries.
+ */
+export function computePass1TileCropRemap(
+  p1NormX: number,
+  p1NormY: number,
+  p1NormW: number,
+  p1NormH: number
+): { cropX: number; cropY: number; cropW: number; cropH: number } {
+  const safeW = Math.max(p1NormW, 1e-6);
+  const safeH = Math.max(p1NormH, 1e-6);
+  return {
+    cropX: -p1NormX / safeW,
+    cropY: -p1NormY / safeH,
+    cropW: 1.0 / safeW,
+    cropH: 1.0 / safeH,
+  };
 }
 
 export function computeTileHaloPx(
@@ -148,76 +303,199 @@ export function computeTileSourceSubRect(
   p1Y: number,
   p1W: number,
   p1H: number,
-  edits: EditSettings
+  edits: EditSettings,
+  activeSpotsOverride?: readonly SpotRemoval[]
 ): TileSourceSubRect {
-  const u0 = p1X / Math.max(1, fullOutW);
-  const u1 = (p1X + p1W) / Math.max(1, fullOutW);
-  const v0 = p1Y / Math.max(1, fullOutH);
-  const v1 = (p1Y + p1H) / Math.max(1, fullOutH);
+  const safeSrcW = Math.max(1, srcW);
+  const safeSrcH = Math.max(1, srcH);
+  const safeOutW = Math.max(1, fullOutW);
+  const safeOutH = Math.max(1, fullOutH);
 
-  const cU0 = edits.cropX + u0 * edits.cropW;
-  const cU1 = edits.cropX + u1 * edits.cropW;
-  const cV0 = edits.cropY + v0 * edits.cropH;
-  const cV1 = edits.cropY + v1 * edits.cropH;
+  const u0 = p1X / safeOutW;
+  const u1 = (p1X + p1W) / safeOutW;
+  const v0 = p1Y / safeOutH;
+  const v1 = (p1Y + p1H) / safeOutH;
+  const isSwap = edits.rotation === 90 || edits.rotation === 270;
 
-  const invFlipRot = (rx: number, ry: number): [number, number] => {
-    const fx = edits.flipH ? 1.0 - rx : rx;
-    const fy = edits.flipV ? 1.0 - ry : ry;
-    if (edits.rotation === 90) return [fy, 1.0 - fx];
-    if (edits.rotation === 180) return [1.0 - fx, 1.0 - fy];
-    if (edits.rotation === 270) return [1.0 - fy, fx];
-    return [fx, fy];
+  const spotsToCheck = activeSpotsOverride ?? edits.spots;
+  const pureAffine = isPureAffineTilePass1(edits) && spotsToCheck.length === 0;
+
+  if (pureAffine) {
+    const cU0 = edits.cropX + u0 * edits.cropW;
+    const cU1 = edits.cropX + u1 * edits.cropW;
+    const cV0 = edits.cropY + v0 * edits.cropH;
+    const cV1 = edits.cropY + v1 * edits.cropH;
+
+    const invFlipRot = (rx: number, ry: number): [number, number] => {
+      const fx = edits.flipH ? 1.0 - rx : rx;
+      const fy = edits.flipV ? 1.0 - ry : ry;
+      if (edits.rotation === 90) return [fy, 1.0 - fx];
+      if (edits.rotation === 180) return [1.0 - fx, 1.0 - fy];
+      if (edits.rotation === 270) return [1.0 - fy, fx];
+      return [fx, fy];
+    };
+
+    const [sU0, sV0] = invFlipRot(cU0, cV0);
+    const [sU1, sV1] = invFlipRot(cU1, cV1);
+
+    const minSrcU = Math.min(sU0, sU1);
+    const maxSrcU = Math.max(sU0, sU1);
+    const minSrcV = Math.min(sV0, sV1);
+    const maxSrcV = Math.max(sV0, sV1);
+
+    const sx = Math.max(0, Math.floor(minSrcU * safeSrcW) - 2);
+    const sy = Math.max(0, Math.floor(minSrcV * safeSrcH) - 2);
+    const sx2 = Math.min(safeSrcW, Math.ceil(maxSrcU * safeSrcW) + 2);
+    const sy2 = Math.min(safeSrcH, Math.ceil(maxSrcV * safeSrcH) + 2);
+    const sw = Math.max(1, sx2 - sx);
+    const sh = Math.max(1, sy2 - sy);
+
+    const subU0 = (sU0 * safeSrcW - sx) / sw;
+    const subV0 = (sV0 * safeSrcH - sy) / sh;
+    const subU1 = (sU1 * safeSrcW - sx) / sw;
+    const subV1 = (sV1 * safeSrcH - sy) / sh;
+
+    const fwdRotFlip = (su: number, sv: number): [number, number] => {
+      let fx = su;
+      let fy = sv;
+      if (edits.rotation === 90) {
+        fx = 1.0 - sv;
+        fy = su;
+      } else if (edits.rotation === 180) {
+        fx = 1.0 - su;
+        fy = 1.0 - sv;
+      } else if (edits.rotation === 270) {
+        fx = sv;
+        fy = 1.0 - su;
+      }
+      return [edits.flipH ? 1.0 - fx : fx, edits.flipV ? 1.0 - fy : fy];
+    };
+
+    const [rx0, ry0] = fwdRotFlip(subU0, subV0);
+    const [rx1, ry1] = fwdRotFlip(subU1, subV1);
+
+    return {
+      sx,
+      sy,
+      sw,
+      sh,
+      srcRectX: sx / safeSrcW,
+      srcRectY: sy / safeSrcH,
+      srcRectW: sw / safeSrcW,
+      srcRectH: sh / safeSrcH,
+      isNonAffine: false,
+      subCropX: rx0,
+      subCropY: ry0,
+      subCropW: rx1 - rx0,
+      subCropH: ry1 - ry0,
+      subRotW: isSwap ? sh : sw,
+      subRotH: isSwap ? sw : sh,
+    };
+  }
+
+  // Generalized conservative inverse-mapping bounding box for non-affine Stage A geometry,
+  // optical lens distortion/CA/defringe, and cross-tile spot source/rim sampling.
+  let minSrcU = 1.0;
+  let maxSrcU = 0.0;
+  let minSrcV = 1.0;
+  let maxSrcV = 0.0;
+
+  const includePostCropPoint = (pcU: number, pcV: number): void => {
+    const samples = mapPostCropUvToShaderSourceSamples(pcU, pcV, safeSrcW, safeSrcH, edits);
+    for (let k = 0; k < samples.length; k++) {
+      const [su, sv] = samples[k];
+      if (su < minSrcU) minSrcU = su;
+      if (su > maxSrcU) maxSrcU = su;
+      if (sv < minSrcV) minSrcV = sv;
+      if (sv > maxSrcV) maxSrcV = sv;
+    }
   };
 
-  const [sU0, sV0] = invFlipRot(cU0, cV0);
-  const [sU1, sV1] = invFlipRot(cU1, cV1);
+  // 17x17 dense perimeter + interior grid guarantees curvature sagitta < 1px even at +/-100
+  // Brown-Conrady k1+k2 distortion, +/-100 perspective, and +/-45 deg straighten.
+  const GRID_STEPS = 16;
+  const p1NormW = u1 - u0;
+  const p1NormH = v1 - v0;
+  for (let iy = 0; iy <= GRID_STEPS; iy++) {
+    const pcV = v0 + (p1NormH * iy) / GRID_STEPS;
+    for (let ix = 0; ix <= GRID_STEPS; ix++) {
+      const pcU = u0 + (p1NormW * ix) / GRID_STEPS;
+      includePostCropPoint(pcU, pcV);
+    }
+  }
 
-  const minSrcU = Math.min(sU0, sU1);
-  const maxSrcU = Math.max(sU0, sU1);
-  const minSrcV = Math.min(sV0, sV1);
-  const maxSrcV = Math.max(sV0, sV1);
+  // Expand source bbox for every active spot whose target circle intersects this tile
+  if (spotsToCheck.length > 0) {
+    const fullOutAspect = safeOutW / safeOutH;
+    const includePostCropPatch = (cx: number, cy: number, halfW: number, halfH: number): void => {
+      const pu0 = clamp01(cx - halfW);
+      const pu1 = clamp01(cx + halfW);
+      const pv0 = clamp01(cy - halfH);
+      const pv1 = clamp01(cy + halfH);
+      for (let iy = 0; iy <= 4; iy++) {
+        const pv = pv0 + ((pv1 - pv0) * iy) / 4;
+        for (let ix = 0; ix <= 4; ix++) {
+          const pu = pu0 + ((pu1 - pu0) * ix) / 4;
+          includePostCropPoint(pu, pv);
+        }
+      }
+      for (let d = 0; d < SPOT_RIM_DIRS.length; d++) {
+        const [dx, dy] = SPOT_RIM_DIRS[d];
+        includePostCropPoint(clamp01(cx + dx * halfW), clamp01(cy + dy * halfH));
+      }
+    };
 
-  const sx = Math.max(0, Math.floor(minSrcU * srcW) - 2);
-  const sy = Math.max(0, Math.floor(minSrcV * srcH) - 2);
-  const sx2 = Math.min(srcW, Math.ceil(maxSrcU * srcW) + 2);
-  const sy2 = Math.min(srcH, Math.ceil(maxSrcV * srcH) + 2);
+    for (let i = 0; i < spotsToCheck.length; i++) {
+      const spot = spotsToCheck[i];
+      if (!doesSpotIntersectTile(spot, u0, v0, p1NormW, p1NormH, fullOutAspect)) {
+        continue;
+      }
+      const rx = spot.radius / Math.max(fullOutAspect, 1e-4);
+      const ry = spot.radius;
+      if (spot.mode === "clone") {
+        includePostCropPatch(spot.sourceX, spot.sourceY, rx, ry);
+      } else if (spot.mode === "heal") {
+        // Heal samples both source patch + 8-point rim at 1.05x radius around BOTH target and source
+        includePostCropPatch(spot.sourceX, spot.sourceY, rx * 1.06, ry * 1.06);
+        includePostCropPatch(spot.targetX, spot.targetY, rx * 1.06, ry * 1.06);
+      } else if (spot.mode === "remove") {
+        // GLSL fallback for remove samples 8-point surround rim at 1.18x radius around target
+        includePostCropPatch(spot.targetX, spot.targetY, rx * 1.2, ry * 1.2);
+      }
+    }
+  }
+
+  if (minSrcU > maxSrcU) {
+    minSrcU = 0;
+    maxSrcU = 1;
+  }
+  if (minSrcV > maxSrcV) {
+    minSrcV = 0;
+    maxSrcV = 1;
+  }
+
+  const padPx = 6 + getDefringeSourcePadPx(safeSrcW, safeSrcH, edits);
+  const sx = Math.max(0, Math.floor(minSrcU * safeSrcW) - padPx);
+  const sy = Math.max(0, Math.floor(minSrcV * safeSrcH) - padPx);
+  const sx2 = Math.min(safeSrcW, Math.ceil(maxSrcU * safeSrcW) + padPx);
+  const sy2 = Math.min(safeSrcH, Math.ceil(maxSrcV * safeSrcH) + padPx);
   const sw = Math.max(1, sx2 - sx);
   const sh = Math.max(1, sy2 - sy);
 
-  const subU0 = (sU0 * srcW - sx) / sw;
-  const subV0 = (sV0 * srcH - sy) / sh;
-  const subU1 = (sU1 * srcW - sx) / sw;
-  const subV1 = (sV1 * srcH - sy) / sh;
-
-  const fwdRotFlip = (su: number, sv: number): [number, number] => {
-    let fx = su;
-    let fy = sv;
-    if (edits.rotation === 90) {
-      fx = 1.0 - sv;
-      fy = su;
-    } else if (edits.rotation === 180) {
-      fx = 1.0 - su;
-      fy = 1.0 - sv;
-    } else if (edits.rotation === 270) {
-      fx = sv;
-      fy = 1.0 - su;
-    }
-    return [edits.flipH ? 1.0 - fx : fx, edits.flipV ? 1.0 - fy : fy];
-  };
-
-  const [rx0, ry0] = fwdRotFlip(subU0, subV0);
-  const [rx1, ry1] = fwdRotFlip(subU1, subV1);
-
-  const isSwap = edits.rotation === 90 || edits.rotation === 270;
   return {
     sx,
     sy,
     sw,
     sh,
-    subCropX: rx0,
-    subCropY: ry0,
-    subCropW: rx1 - rx0,
-    subCropH: ry1 - ry0,
+    srcRectX: sx / safeSrcW,
+    srcRectY: sy / safeSrcH,
+    srcRectW: sw / safeSrcW,
+    srcRectH: sh / safeSrcH,
+    isNonAffine: true,
+    subCropX: 0,
+    subCropY: 0,
+    subCropW: 1,
+    subCropH: 1,
     subRotW: isSwap ? sh : sw,
     subRotH: isSwap ? sw : sh,
   };
@@ -237,6 +515,15 @@ export class DevelopRenderer {
   private readonly tileUniformLocCache = new WeakMap<
     WebGLProgram,
     { fboRect: WebGLUniformLocation | null; outRect: WebGLUniformLocation | null }
+  >();
+  private readonly pass1TileUniformLocCache = new WeakMap<
+    WebGLProgram,
+    {
+      p1TileRect: WebGLUniformLocation | null;
+      fullCropRect: WebGLUniformLocation | null;
+      srcRect: WebGLUniformLocation | null;
+      srcFullSize: WebGLUniformLocation | null;
+    }
   >();
   private tileReadbackBuf: Uint8Array | null = null;
 
@@ -431,6 +718,28 @@ export class DevelopRenderer {
         outRect: gl.getUniformLocation(program, "u_tileOutRect"),
       };
       this.tileUniformLocCache.set(program, entry);
+    }
+    return entry;
+  }
+
+  private getPass1TileUniformLocations(
+    gl: WebGL2RenderingContext,
+    program: WebGLProgram
+  ): {
+    p1TileRect: WebGLUniformLocation | null;
+    fullCropRect: WebGLUniformLocation | null;
+    srcRect: WebGLUniformLocation | null;
+    srcFullSize: WebGLUniformLocation | null;
+  } {
+    let entry = this.pass1TileUniformLocCache.get(program);
+    if (!entry) {
+      entry = {
+        p1TileRect: gl.getUniformLocation(program, "u_p1TileRect"),
+        fullCropRect: gl.getUniformLocation(program, "u_fullCropRect"),
+        srcRect: gl.getUniformLocation(program, "u_srcRect"),
+        srcFullSize: gl.getUniformLocation(program, "u_srcFullSize"),
+      };
+      this.pass1TileUniformLocCache.set(program, entry);
     }
     return entry;
   }
@@ -822,26 +1131,74 @@ export class DevelopRenderer {
       true
     );
 
-    let pass1Edits: EditSettings;
-    let pass1RotW = fullRotW;
-    let pass1RotH = fullRotH;
+    const p1NormX = p1X / fullOutW;
+    const p1NormY = p1Y / fullOutH;
+    const p1NormW = p1W / fullOutW;
+    const p1NormH = p1H / fullOutH;
+    const fullOutAspect = fullOutW / Math.max(fullOutH, 1);
+
+    let activeSpots: SpotRemoval[] = edits.spots;
+    let sliceSrcRect: [number, number, number, number] = [0, 0, 0, 0];
+    let sliceSrcFullSize: [number, number] = [0, 0];
 
     if (useSubSlice && srcImg) {
-      const sub = computeTileSourceSubRect(srcW, srcH, fullOutW, fullOutH, p1X, p1Y, p1W, p1H, edits);
+      const hasRemoveSpot = edits.spots.some((s) => s.mode === "remove");
+      const prebakedRemove = hasRemoveSpot
+        ? this.retouchCache.prepareRemoveSpotRois(
+            srcImg,
+            srcW,
+            srcH,
+            this.sourceVersion,
+            edits,
+            false
+          )
+        : false;
+      activeSpots = prebakedRemove
+        ? edits.spots.filter((s) => s.mode !== "remove")
+        : edits.spots;
+      const tileIntersectingSpots = activeSpots.filter((s) =>
+        doesSpotIntersectTile(s, p1NormX, p1NormY, p1NormW, p1NormH, fullOutAspect)
+      );
+      activeSpots = tileIntersectingSpots;
+
+      const sub = computeTileSourceSubRect(
+        srcW,
+        srcH,
+        fullOutW,
+        fullOutH,
+        p1X,
+        p1Y,
+        p1W,
+        p1H,
+        edits,
+        tileIntersectingSpots
+      );
       const maxTex = this.getMaxTextureSize();
       const isSwap = edits.rotation === 90 || edits.rotation === 270;
-      const targetSrcW = isSwap ? p1H : p1W;
-      const targetSrcH = isSwap ? p1W : p1H;
+      const srcCropSpanW = srcW * (isSwap ? edits.cropH : edits.cropW);
+      const srcCropSpanH = srcH * (isSwap ? edits.cropW : edits.cropH);
+      const outSpanW = isSwap ? fullOutH : fullOutW;
+      const outSpanH = isSwap ? fullOutW : fullOutH;
+      const exportDownscaleX = srcCropSpanW / Math.max(1, outSpanW);
+      const exportDownscaleY = srcCropSpanH / Math.max(1, outSpanH);
+
       let drawW = sub.sw;
       let drawH = sub.sh;
-      if (sub.sw > targetSrcW * 2 || sub.sh > targetSrcH * 2) {
-        drawW = Math.min(drawW, Math.max(targetSrcW * 2, 1));
-        drawH = Math.min(drawH, Math.max(targetSrcH * 2, 1));
+      if (exportDownscaleX > 2.0) {
+        drawW = Math.max(1, Math.round(sub.sw * (2.0 / exportDownscaleX)));
+      }
+      if (exportDownscaleY > 2.0) {
+        drawH = Math.max(1, Math.round(sub.sh * (2.0 / exportDownscaleY)));
       }
       if (maxTex && Math.max(drawW, drawH) > maxTex) {
         const s = maxTex / Math.max(drawW, drawH);
         drawW = Math.max(1, Math.round(drawW * s));
         drawH = Math.max(1, Math.round(drawH * s));
+      }
+      if (drawW * drawH > MAX_TILE_SLICE_CANVAS_PIXELS) {
+        const s = Math.sqrt(MAX_TILE_SLICE_CANVAS_PIXELS / (drawW * drawH));
+        drawW = Math.max(1, Math.floor(drawW * s));
+        drawH = Math.max(1, Math.floor(drawH * s));
       }
       const surface = ensureResizeSurface2d(this.resizeSurface, drawW, drawH);
       if (!surface) return false;
@@ -849,19 +1206,23 @@ export class DevelopRenderer {
       surface.ctx.imageSmoothingEnabled = true;
       surface.ctx.imageSmoothingQuality = "high";
       surface.ctx.drawImage(srcImg, sub.sx, sub.sy, sub.sw, sub.sh, 0, 0, drawW, drawH);
+      if (prebakedRemove) {
+        this.retouchCache.compositePreparedRoisOntoSlice(
+          surface.ctx,
+          sub.sx,
+          sub.sy,
+          sub.sw,
+          sub.sh,
+          drawW,
+          drawH
+        );
+      }
       gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, surface.canvas);
 
-      pass1Edits = {
-        ...edits,
-        cropX: sub.subCropX,
-        cropY: sub.subCropY,
-        cropW: sub.subCropW,
-        cropH: sub.subCropH,
-      };
-      pass1RotW = sub.subRotW;
-      pass1RotH = sub.subRotH;
+      sliceSrcRect = [sub.srcRectX, sub.srcRectY, sub.srcRectW, sub.srcRectH];
+      sliceSrcFullSize = [srcW, srcH];
     } else {
       const { prebakedRemove } = this.retouchCache.syncSourceTexture(
         gl,
@@ -873,34 +1234,29 @@ export class DevelopRenderer {
         edits,
         false
       );
-      const p1NormX = p1X / fullOutW;
-      const p1NormY = p1Y / fullOutH;
-      const p1NormW = p1W / fullOutW;
-      const p1NormH = p1H / fullOutH;
-      const activeSpots =
+      const nonRemoveSpots =
         prebakedRemove && edits.spots.some((s) => s.mode === "remove")
           ? edits.spots.filter((s) => s.mode !== "remove")
           : edits.spots;
-      const tileSpots =
-        activeSpots.length > 0
-          ? activeSpots.map((s) => ({
-              ...s,
-              targetX: (s.targetX - p1NormX) / p1NormW,
-              targetY: (s.targetY - p1NormY) / p1NormH,
-              sourceX: (s.sourceX - p1NormX) / p1NormW,
-              sourceY: (s.sourceY - p1NormY) / p1NormH,
-              radius: s.radius / p1NormH,
-            }))
-          : activeSpots;
-      pass1Edits = {
-        ...edits,
-        cropX: edits.cropX + p1NormX * edits.cropW,
-        cropY: edits.cropY + p1NormY * edits.cropH,
-        cropW: p1NormW * edits.cropW,
-        cropH: p1NormH * edits.cropH,
-        spots: tileSpots,
-      };
+      activeSpots = nonRemoveSpots.filter((s) =>
+        doesSpotIntersectTile(s, p1NormX, p1NormY, p1NormW, p1NormH, fullOutAspect)
+      );
     }
+
+    // Unified Pass 1 tile coordinate mapping:
+    // Pass `applyCrop = false` with `u_cropRect = computePass1TileCropRemap(...)` so
+    // `colorPass.frag.ts` evaluates `postCropUv` in exact full-image [0, 1] coordinates
+    // (eliminating cross-tile spot clamping), while `u_p1TileRect`, `u_fullCropRect`, and
+    // `u_srcRect` map both primary pixels and cross-tile spot samples cleanly into the slice.
+    const tileCropRemap = computePass1TileCropRemap(p1NormX, p1NormY, p1NormW, p1NormH);
+    const pass1Edits: EditSettings = {
+      ...edits,
+      cropX: tileCropRemap.cropX,
+      cropY: tileCropRemap.cropY,
+      cropW: tileCropRemap.cropW,
+      cropH: tileCropRemap.cropH,
+      spots: activeSpots,
+    };
 
     const vao = this.fboManager.getVao();
     const activePass1 = this.programCache.getPass1Variant(gl, pass1Edits.spots.length > 0) ?? pass1Base;
@@ -916,13 +1272,37 @@ export class DevelopRenderer {
       scratch: this.uniformScratch,
       edits: pass1Edits,
       showBefore: false,
-      applyCrop: true,
+      applyCrop: false,
       outW: p1W,
       outH: p1H,
-      rotWidth: pass1RotW,
-      rotHeight: pass1RotH,
+      rotWidth: fullRotW,
+      rotHeight: fullRotH,
     });
+    const p1TileLocs = this.getPass1TileUniformLocations(gl, activePass1.program);
+    if (p1TileLocs.p1TileRect) {
+      gl.uniform4f(p1TileLocs.p1TileRect, p1NormX, p1NormY, p1NormW, p1NormH);
+    }
+    if (p1TileLocs.fullCropRect) {
+      gl.uniform4f(p1TileLocs.fullCropRect, edits.cropX, edits.cropY, edits.cropW, edits.cropH);
+    }
+    if (p1TileLocs.srcRect) {
+      gl.uniform4f(
+        p1TileLocs.srcRect,
+        sliceSrcRect[0],
+        sliceSrcRect[1],
+        sliceSrcRect[2],
+        sliceSrcRect[3]
+      );
+    }
+    if (p1TileLocs.srcFullSize) {
+      gl.uniform2f(p1TileLocs.srcFullSize, sliceSrcFullSize[0], sliceSrcFullSize[1]);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // Reset Pass 1 tile uniforms so any subsequent full-frame render() stays pristine
+    if (p1TileLocs.p1TileRect) gl.uniform4f(p1TileLocs.p1TileRect, 0, 0, 0, 0);
+    if (p1TileLocs.fullCropRect) gl.uniform4f(p1TileLocs.fullCropRect, 0, 0, 1, 1);
+    if (p1TileLocs.srcRect) gl.uniform4f(p1TileLocs.srcRect, 0, 0, 0, 0);
+    if (p1TileLocs.srcFullSize) gl.uniform2f(p1TileLocs.srcFullSize, 0, 0);
     this.fboManager.invalidatePass1();
     this.lastPass1Signature = "";
     this.pass1RenderCount += 1;
@@ -1032,6 +1412,7 @@ export class DevelopRenderer {
     if (gl && glAlive && releaseContext) gl.getExtension("WEBGL_lose_context")?.loseContext();
 
     this.clearGlHandleRefs(false);
+    this.retouchCache.dispose();
     unmountSiblingFallbackCanvas2d(this.fallbackCanvas);
     if (this.canvas.style) this.canvas.style.opacity = "";
     this.fallbackCanvas = this.fallbackCtx2d = this.ctx2d = null;

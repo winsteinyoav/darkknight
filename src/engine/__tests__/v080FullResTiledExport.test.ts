@@ -1,7 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_EDIT_SETTINGS } from "../../types/darkknight";
-import { renderEditedBlobTiled, shouldUseTiledExport } from "../blobExporter";
-import { applyExportColorSpaceRgba } from "../colorSpaceExport";
+import {
+  bandIntersectsWatermark,
+  canvasToBlob,
+  renderEditedBlobTiled,
+  shouldUseTiledExport,
+} from "../blobExporter";
+import {
+  ADOBE_RGB_INV_GAMMA,
+  LINEAR_SRGB_TO_ADOBE_RGB,
+  LINEAR_SRGB_TO_DISPLAY_P3,
+  applyExportColorSpaceRgba,
+  convertSrgbPixelToExportColorSpace,
+  linearToSrgbExact,
+  srgbToLinearExact,
+} from "../colorSpaceExport";
+import {
+  buildCanonicalAdobeRgbIccProfile,
+  buildCanonicalDisplayP3IccProfile,
+  buildCanonicalSrgbIccProfile,
+} from "../metadataPreservation";
 import { mapOutputUvToSourceUv } from "../colorPipeline";
 import { SPATIAL_PASS_HELPER_FUNCTIONS_GLSL } from "../shaders/spatialPassHelpers.glsl";
 import { StreamingJpegEncoder } from "../streamingJpegEncoder";
@@ -10,6 +28,7 @@ import {
   canSliceSourceTextureForTile,
   computeTileHaloPx,
   computeTileSourceSubRect,
+  isPureAffineTilePass1,
 } from "../webglRenderer";
 
 interface ParsedJpegInfo {
@@ -710,7 +729,8 @@ describe("v0.80.0 Full-Resolution Tiled WebGL2 Export & StreamingJpegEncoder", (
     // Verify halo calculation: 0 for pure tone edits, >= 34 for texture at 9000x6000
     expect(computeTileHaloPx({ ...DEFAULT_EDIT_SETTINGS, exposure: 0.5 }, 9000, 6000)).toBe(0);
     expect(computeTileHaloPx({ ...DEFAULT_EDIT_SETTINGS, texture: 25 }, 9000, 6000)).toBeGreaterThanOrEqual(34);
-    expect(canSliceSourceTextureForTile({ ...DEFAULT_EDIT_SETTINGS, straighten: 2.5 })).toBe(false);
+    expect(canSliceSourceTextureForTile({ ...DEFAULT_EDIT_SETTINGS, straighten: 2.5 })).toBe(true);
+    expect(isPureAffineTilePass1({ ...DEFAULT_EDIT_SETTINGS, straighten: 2.5 })).toBe(false);
   });
 
   it("Test 6 (v0.80.1): writes SOF0 4:4:4 (0x11, 0x11, 0x11) at Q90+ and 4:2:0 (0x22, 0x11, 0x11) at Q<90 with explicit override and bit-identical strip carry", () => {
@@ -1021,5 +1041,548 @@ describe("v0.80.0 Full-Resolution Tiled WebGL2 Export & StreamingJpegEncoder", (
     expect(decoded.rgba[centerOff + 1]).toBeLessThanOrEqual(56);
     expect(decoded.rgba[centerOff + 2]).toBeGreaterThanOrEqual(30);
     expect(decoded.rgba[centerOff + 2]).toBeLessThanOrEqual(42);
+  });
+
+  it("Test 10 (v0.80.3): single-canvas canvasToBlob encodes Q90+ JPEG as 4:4:4 via 256px strips (2D & WebGL2), keeps Q82/PNG/WebP on native toBlob, and falls back cleanly on SecurityError", async () => {
+    // 1. 2D canvas with 1px alternating Red/Green bars @ Q98 (0.98 and 98 scale) -> 4:4:4 SOF0
+    const w = 64;
+    const h = 600; // > 256px to verify multi-strip 256px streaming (256 + 256 + 88)
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        const isRed = (x & 1) === 0;
+        rgba[off] = isRed ? 255 : 0;
+        rgba[off + 1] = isRed ? 0 : 255;
+        rgba[off + 2] = 0;
+        rgba[off + 3] = 255;
+      }
+    }
+
+    const stripReads: Array<{ y: number; rows: number }> = [];
+    const nativeToBlobSpy = vi.fn(
+      (cb: BlobCallback, mime?: string, q?: number) => {
+        cb(
+          new Blob([new Uint8Array([0x01, Math.round((q ?? 0.92) * 100)])], {
+            type: mime ?? "image/jpeg",
+          })
+        );
+      }
+    );
+
+    const mock2dCanvas = {
+      width: w,
+      height: h,
+      getContext: vi.fn((type: string) => {
+        if (type !== "2d") return null;
+        return {
+          getImageData: vi.fn((_sx: number, sy: number, sw: number, sh: number) => {
+            stripReads.push({ y: sy, rows: sh });
+            return {
+              width: sw,
+              height: sh,
+              data: rgba.subarray(sy * w * 4, (sy + sh) * w * 4),
+            };
+          }),
+        };
+      }),
+      toBlob: nativeToBlobSpy,
+    } as unknown as HTMLCanvasElement;
+
+    const blob98 = await canvasToBlob(mock2dCanvas, "image/jpeg", 0.98);
+    expect(blob98).not.toBeNull();
+    expect(blob98!.type).toBe("image/jpeg");
+    expect(nativeToBlobSpy).not.toHaveBeenCalled();
+    // Verified strip-by-strip 256px reads (never one monolithic 600px ImageData!)
+    expect(stripReads).toEqual([
+      { y: 0, rows: 256 },
+      { y: 256, rows: 256 },
+      { y: 512, rows: 88 },
+    ]);
+
+    const bytes98 = new Uint8Array(await blob98!.arrayBuffer());
+    const info98 = parseAndValidateJpeg(bytes98);
+    expect(info98.width).toBe(w);
+    expect(info98.height).toBe(h);
+    expect(info98.samplingFactors).toEqual([0x11, 0x11, 0x11]);
+    expect(info98.unstuffedFfCount).toBe(0);
+    expect(info98.hasValidEoi).toBe(true);
+
+    const dec98 = decodeBaselineJpeg(bytes98);
+    const metrics98 = computeRgbPsnrAndMaxErr(
+      new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength),
+      dec98.rgba
+    );
+    expect(metrics98.psnrDb).toBeGreaterThan(45);
+    expect(metrics98.maxErr).toBeLessThanOrEqual(4);
+
+    // 2. 0..100 quality scale normalization (98 -> 0.98 -> 4:4:4; 90 -> 0.9 -> 4:4:4)
+    const blobScale100 = await canvasToBlob(mock2dCanvas, "image/jpeg", 98);
+    expect(blobScale100).not.toBeNull();
+    expect(
+      parseAndValidateJpeg(new Uint8Array(await blobScale100!.arrayBuffer()))
+        .samplingFactors
+    ).toEqual([0x11, 0x11, 0x11]);
+    expect(nativeToBlobSpy).not.toHaveBeenCalled();
+
+    const blobBoundary90 = await canvasToBlob(mock2dCanvas, "image/jpeg", 0.9);
+    expect(
+      parseAndValidateJpeg(new Uint8Array(await blobBoundary90!.arrayBuffer()))
+        .samplingFactors
+    ).toEqual([0x11, 0x11, 0x11]);
+
+    // 3. Q82 thumbnail (both 0.82 and 82) and PNG/WebP MUST stay on fast native canvas.toBlob
+    await canvasToBlob(mock2dCanvas, "image/jpeg", 0.82);
+    expect(nativeToBlobSpy).toHaveBeenCalledTimes(1);
+    expect(nativeToBlobSpy).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      "image/jpeg",
+      0.82
+    );
+
+    await canvasToBlob(mock2dCanvas, "image/jpeg", 82);
+    expect(nativeToBlobSpy).toHaveBeenCalledTimes(2);
+    expect(nativeToBlobSpy).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      "image/jpeg",
+      0.82
+    );
+
+    await canvasToBlob(mock2dCanvas, "image/png");
+    expect(nativeToBlobSpy).toHaveBeenCalledTimes(3);
+    expect(nativeToBlobSpy).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      "image/png",
+      undefined
+    );
+
+    await canvasToBlob(mock2dCanvas, "image/webp", 0.98);
+    expect(nativeToBlobSpy).toHaveBeenCalledTimes(4);
+    expect(nativeToBlobSpy).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      "image/webp",
+      0.98
+    );
+
+    // 4. WebGL2 canvas (getContext("2d") === null): reads bottom-up strips via gl.readPixels and flips top-down!
+    const glW = 32;
+    const glH = 48;
+    // Top half (y < 24): pure Red (255,0,0); Bottom half (y >= 24): pure Green (0,255,0)
+    const expectedTopDown = new Uint8Array(glW * glH * 4);
+    for (let y = 0; y < glH; y++) {
+      for (let x = 0; x < glW; x++) {
+        const off = (y * glW + x) * 4;
+        expectedTopDown[off] = y < 24 ? 255 : 0;
+        expectedTopDown[off + 1] = y < 24 ? 0 : 255;
+        expectedTopDown[off + 2] = 0;
+        expectedTopDown[off + 3] = 255;
+      }
+    }
+    const glNativeSpy = vi.fn((cb: BlobCallback) => cb(null));
+    const mockGlCanvas = {
+      width: glW,
+      height: glH,
+      getContext: vi.fn((type: string) => {
+        if (type !== "webgl2") return null;
+        return {
+          FRAMEBUFFER: 0x8d40,
+          PACK_ALIGNMENT: 0x0d05,
+          RGBA: 0x1908,
+          UNSIGNED_BYTE: 0x1401,
+          drawingBufferWidth: glW,
+          drawingBufferHeight: glH,
+          isContextLost: () => false,
+          getContextAttributes: () => ({ preserveDrawingBuffer: true }),
+          bindFramebuffer: vi.fn(),
+          pixelStorei: vi.fn(),
+          readPixels: vi.fn(
+            (
+              _x: number,
+              glY: number,
+              rw: number,
+              rh: number,
+              _fmt: number,
+              _type: number,
+              dst: Uint8Array
+            ) => {
+              // WebGL framebuffer row `r` from bottom corresponds to top-down row `glH - 1 - (glY + r)`
+              for (let r = 0; r < rh; r++) {
+                const topDownRow = glH - 1 - (glY + r);
+                const srcOff = topDownRow * glW * 4;
+                dst.set(
+                  expectedTopDown.subarray(srcOff, srcOff + rw * 4),
+                  r * rw * 4
+                );
+              }
+            }
+          ),
+        };
+      }),
+      toBlob: glNativeSpy,
+    } as unknown as HTMLCanvasElement;
+
+    const glBlob = await canvasToBlob(mockGlCanvas, "image/jpeg", 0.98);
+    expect(glBlob).not.toBeNull();
+    expect(glNativeSpy).not.toHaveBeenCalled();
+    const glDec = decodeBaselineJpeg(new Uint8Array(await glBlob!.arrayBuffer()));
+    expect(glDec.samplingFactors).toEqual([0x11, 0x11, 0x11]);
+    // Verify top row is Red and bottom row is Green (exact top-down orientation!)
+    const topPx = (4 * glW + 16) * 4;
+    const botPx = (40 * glW + 16) * 4;
+    expect(glDec.rgba[topPx]).toBeGreaterThanOrEqual(250);
+    expect(glDec.rgba[topPx + 1]).toBeLessThanOrEqual(5);
+    expect(glDec.rgba[botPx]).toBeLessThanOrEqual(5);
+    expect(glDec.rgba[botPx + 1]).toBeGreaterThanOrEqual(250);
+
+    // 5. SecurityError tainted canvas falls back cleanly to native canvas.toBlob
+    const fallbackSentinel = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], {
+      type: "image/jpeg",
+    });
+    const taintedToBlob = vi.fn((cb: BlobCallback) => cb(fallbackSentinel));
+    const taintedCanvas = {
+      width: 32,
+      height: 32,
+      getContext: vi.fn(() => ({
+        getImageData: () => {
+          throw new Error("SecurityError: The canvas has been tainted by cross-origin data.");
+        },
+      })),
+      toBlob: taintedToBlob,
+    } as unknown as HTMLCanvasElement;
+
+    const taintedRes = await canvasToBlob(taintedCanvas, "image/jpeg", 0.98);
+    expect(taintedRes).toBe(fallbackSentinel);
+    expect(taintedToBlob).toHaveBeenCalledTimes(1);
+  });
+
+  it("Test 11 (v0.80.3): applyExportColorSpaceRgba Display P3 & Adobe RGB matrices and TRCs match canonical ICC profiles in metadataPreservation.ts", () => {
+    const parseIccMatrixAndTrc = (icc: Uint8Array) => {
+      const dv = new DataView(icc.buffer, icc.byteOffset, icc.byteLength);
+      const tagCount = dv.getUint32(128, false);
+      const tags = new Map<string, { offset: number; size: number }>();
+      for (let i = 0; i < tagCount; i++) {
+        const base = 132 + i * 12;
+        const sig = String.fromCharCode(
+          icc[base],
+          icc[base + 1],
+          icc[base + 2],
+          icc[base + 3]
+        );
+        tags.set(sig, {
+          offset: dv.getUint32(base + 4, false),
+          size: dv.getUint32(base + 8, false),
+        });
+      }
+      const readXyz = (sig: string): [number, number, number] => {
+        const t = tags.get(sig)!;
+        return [
+          dv.getInt32(t.offset + 8, false) / 65536,
+          dv.getInt32(t.offset + 12, false) / 65536,
+          dv.getInt32(t.offset + 16, false) / 65536,
+        ];
+      };
+      const r = readXyz("rXYZ");
+      const g = readXyz("gXYZ");
+      const b = readXyz("bXYZ");
+      const matrix = [
+        r[0], g[0], b[0],
+        r[1], g[1], b[1],
+        r[2], g[2], b[2],
+      ];
+      const trc = tags.get("rTRC")!;
+      const trcCount = dv.getUint32(trc.offset + 8, false);
+      let trcEval: (x: number) => number;
+      let gammaValue: number | null = null;
+      if (trcCount === 1) {
+        gammaValue = dv.getUint16(trc.offset + 12, false) / 256;
+        const gExp = gammaValue;
+        trcEval = (x: number) => Math.pow(Math.max(0, Math.min(1, x)), gExp);
+      } else {
+        const lut = new Float64Array(trcCount);
+        for (let i = 0; i < trcCount; i++) {
+          lut[i] = dv.getUint16(trc.offset + 12 + i * 2, false) / 65535;
+        }
+        trcEval = (x: number) => {
+          const idx = Math.max(0, Math.min(1, x)) * (trcCount - 1);
+          const lo = Math.floor(idx);
+          const hi = Math.min(trcCount - 1, lo + 1);
+          const f = idx - lo;
+          return lut[lo] * (1 - f) + lut[hi] * f;
+        };
+      }
+      return { matrix, trcCount, gammaValue, trcEval };
+    };
+
+    const inv3 = (m: number[]): number[] => {
+      const [a, b, c, d, e, f, g, h, i] = m;
+      const A = e * i - f * h;
+      const B = -(d * i - f * g);
+      const C = d * h - e * g;
+      const D = -(b * i - c * h);
+      const E = a * i - c * g;
+      const F = -(a * h - b * g);
+      const G = b * f - c * e;
+      const H = -(a * f - c * d);
+      const I = a * e - b * d;
+      const det = a * A + b * B + c * C;
+      return [
+        A / det, D / det, G / det,
+        B / det, E / det, H / det,
+        C / det, F / det, I / det,
+      ];
+    };
+    const mul3 = (a: number[], b: number[]): number[] => {
+      const out = new Array<number>(9).fill(0);
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) {
+          for (let k = 0; k < 3; k++) out[r * 3 + c] += a[r * 3 + k] * b[k * 3 + c];
+        }
+      }
+      return out;
+    };
+
+    const srgbIcc = parseIccMatrixAndTrc(buildCanonicalSrgbIccProfile());
+    const p3Icc = parseIccMatrixAndTrc(buildCanonicalDisplayP3IccProfile());
+    const adobeIcc = parseIccMatrixAndTrc(buildCanonicalAdobeRgbIccProfile());
+
+    // 1. Verify ICC-derived matrices match LINEAR_SRGB_TO_DISPLAY_P3 & LINEAR_SRGB_TO_ADOBE_RGB within s15Fixed16 quantization (< 1e-4)
+    const iccSrgbToP3 = mul3(inv3(p3Icc.matrix), srgbIcc.matrix);
+    const iccSrgbToAdobe = mul3(inv3(adobeIcc.matrix), srgbIcc.matrix);
+    for (let i = 0; i < 9; i++) {
+      expect(Math.abs(iccSrgbToP3[i] - LINEAR_SRGB_TO_DISPLAY_P3[i])).toBeLessThan(1e-4);
+      expect(Math.abs(iccSrgbToAdobe[i] - LINEAR_SRGB_TO_ADOBE_RGB[i])).toBeLessThan(1e-4);
+    }
+
+    // 2. Verify TRC transfer functions match exactly
+    expect(p3Icc.trcCount).toBe(256);
+    for (const x of [0, 0.02, 0.04045, 0.25, 0.5, 0.85, 1]) {
+      expect(Math.abs(p3Icc.trcEval(x) - srgbToLinearExact(x))).toBeLessThan(1e-4);
+    }
+    expect(adobeIcc.trcCount).toBe(1);
+    expect(adobeIcc.gammaValue).toBeCloseTo(1 / ADOBE_RGB_INV_GAMMA, 6); // 563/256 = 2.19921875
+
+    // 3. End-to-end round-trip: sRGB -> colorSpaceExport -> ICC PCS XYZ -> sRGB
+    const testColors = new Uint8ClampedArray([
+      255, 0, 0, 255,       // pure sRGB red
+      0, 255, 0, 255,       // pure sRGB green
+      0, 0, 255, 255,       // pure sRGB blue
+      224, 168, 132, 255,   // skin tone
+      128, 128, 128, 255,   // mid neutral gray
+      255, 255, 255, 255,   // D65 white
+      0, 0, 0, 255,         // black
+    ]);
+    const invSrgb = inv3(srgbIcc.matrix);
+
+    for (const [space, icc] of [
+      ["displayP3", p3Icc],
+      ["adobeRgb", adobeIcc],
+    ] as const) {
+      // 3a. Exact floating-point round-trip matches ICC primaries + TRC to < 1e-3 in linear light
+      for (let i = 0; i < testColors.length; i += 4) {
+        const [er, eg, eb] = convertSrgbPixelToExportColorSpace(
+          testColors[i] / 255,
+          testColors[i + 1] / 255,
+          testColors[i + 2] / 255,
+          space
+        );
+        const lr = icc.trcEval(er);
+        const lg = icc.trcEval(eg);
+        const lb = icc.trcEval(eb);
+        const X = icc.matrix[0] * lr + icc.matrix[1] * lg + icc.matrix[2] * lb;
+        const Y = icc.matrix[3] * lr + icc.matrix[4] * lg + icc.matrix[5] * lb;
+        const Z = icc.matrix[6] * lr + icc.matrix[7] * lg + icc.matrix[8] * lb;
+        const backLinR = invSrgb[0] * X + invSrgb[1] * Y + invSrgb[2] * Z;
+        const backLinG = invSrgb[3] * X + invSrgb[4] * Y + invSrgb[5] * Z;
+        const backLinB = invSrgb[6] * X + invSrgb[7] * Y + invSrgb[8] * Z;
+        expect(Math.abs(backLinR - srgbToLinearExact(testColors[i] / 255))).toBeLessThan(1e-3);
+        expect(Math.abs(backLinG - srgbToLinearExact(testColors[i + 1] / 255))).toBeLessThan(1e-3);
+        expect(Math.abs(backLinB - srgbToLinearExact(testColors[i + 2] / 255))).toBeLessThan(1e-3);
+      }
+
+      // 3b. 8-bit RGBA round-trip: <= 1 LSB on midtones/neutrals, <= 3 LSB max at 12.92x sRGB toe slope
+      const encoded = applyExportColorSpaceRgba(testColors, space);
+      for (let i = 0; i < testColors.length; i += 4) {
+        const lr = icc.trcEval(encoded[i] / 255);
+        const lg = icc.trcEval(encoded[i + 1] / 255);
+        const lb = icc.trcEval(encoded[i + 2] / 255);
+        const X = icc.matrix[0] * lr + icc.matrix[1] * lg + icc.matrix[2] * lb;
+        const Y = icc.matrix[3] * lr + icc.matrix[4] * lg + icc.matrix[5] * lb;
+        const Z = icc.matrix[6] * lr + icc.matrix[7] * lg + icc.matrix[8] * lb;
+        const sr = Math.round(linearToSrgbExact(invSrgb[0] * X + invSrgb[1] * Y + invSrgb[2] * Z) * 255);
+        const sg = Math.round(linearToSrgbExact(invSrgb[3] * X + invSrgb[4] * Y + invSrgb[5] * Z) * 255);
+        const sb = Math.round(linearToSrgbExact(invSrgb[6] * X + invSrgb[7] * Y + invSrgb[8] * Z) * 255);
+        const tol = i >= 12 ? 1 : 3; // skin/gray/white/black <= 1 LSB; 0-channel saturated primary toe <= 3 LSB
+        expect(Math.abs(sr - testColors[i])).toBeLessThanOrEqual(tol);
+        expect(Math.abs(sg - testColors[i + 1])).toBeLessThanOrEqual(tol);
+        expect(Math.abs(sb - testColors[i + 2])).toBeLessThanOrEqual(tol);
+      }
+      // Neutral gray (128,128,128) MUST preserve exact R===G===B neutrality
+      const grayOff = 4 * 4;
+      expect(encoded[grayOff]).toBe(encoded[grayOff + 1]);
+      expect(encoded[grayOff + 1]).toBe(encoded[grayOff + 2]);
+    }
+  });
+
+  it("Test 12 (v0.80.3): tiled JPEG export stamps watermarks cleanly across intersecting 256px bands without clipping or seams", async () => {
+    // 1. Verify bandIntersectsWatermark covers top, center, and bottom positions on 54 MP (9000x6000) even at max 96pt font
+    const largeWm = {
+      enabled: true,
+      text: "© DarkKnight Studio gypq",
+      opacity: 75,
+      fontSize: 96,
+      position: "bottom-right" as const,
+    };
+    // Bottom watermark at 9000x6000: margin=210, y=5790, scaledFontPx=450 -> intersects last bands (5120..6000), skips top band (0..256)
+    expect(bandIntersectsWatermark(0, 256, 9000, 6000, largeWm)).toBe(false);
+    expect(bandIntersectsWatermark(5632, 256, 9000, 6000, largeWm)).toBe(true);
+    expect(bandIntersectsWatermark(5888, 112, 9000, 6000, largeWm)).toBe(true);
+
+    expect(
+      bandIntersectsWatermark(0, 256, 9000, 6000, { ...largeWm, position: "top-left" })
+    ).toBe(true);
+    expect(
+      bandIntersectsWatermark(5632, 256, 9000, 6000, { ...largeWm, position: "top-left" })
+    ).toBe(false);
+
+    expect(
+      bandIntersectsWatermark(2816, 256, 9000, 6000, { ...largeWm, position: "center" })
+    ).toBe(true);
+    expect(
+      bandIntersectsWatermark(0, 256, 9000, 6000, { ...largeWm, position: "center" })
+    ).toBe(false);
+
+    // 2. End-to-end renderEditedBlobTiled with watermark across 2 bands (height = 320 -> bands [0..256) and [256..320))
+    const w = 128;
+    const h = 320;
+    const translatedYs: number[] = [];
+    const filledTexts: string[] = [];
+
+    const mockWmCanvas = (() => {
+      let curW = 0;
+      let curH = 0;
+      let buf = new Uint8ClampedArray(0);
+      const ctx = {
+        createImageData: (cw: number, ch: number) => ({
+          width: cw,
+          height: ch,
+          data: new Uint8ClampedArray(cw * ch * 4),
+        }),
+        putImageData: (imgData: { data: Uint8ClampedArray }) => {
+          buf = new Uint8ClampedArray(imgData.data);
+        },
+        save: vi.fn(),
+        restore: vi.fn(),
+        translate: vi.fn((_tx: number, ty: number) => {
+          translatedYs.push(ty);
+        }),
+        fillText: vi.fn((txt: string) => {
+          filledTexts.push(txt);
+          // Paint white watermark signature into the first 4 pixels of the band so we can verify it reaches the JPEG!
+          for (let i = 0; i < Math.min(16, buf.length); i += 4) {
+            buf[i] = 255;
+            buf[i + 1] = 255;
+            buf[i + 2] = 255;
+            buf[i + 3] = 255;
+          }
+        }),
+        getImageData: (_sx: number, _sy: number, sw: number, sh: number) => ({
+          width: sw,
+          height: sh,
+          data: buf.subarray(0, sw * sh * 4),
+        }),
+      };
+      return {
+        get width() {
+          return curW;
+        },
+        set width(v: number) {
+          curW = v;
+        },
+        get height() {
+          return curH;
+        },
+        set height(v: number) {
+          curH = v;
+        },
+        getContext: () => ctx,
+      } as unknown as HTMLCanvasElement;
+    })();
+
+    const origDocument = globalThis.document;
+    (globalThis as unknown as { document: { createElement: (tag: string) => HTMLCanvasElement } }).document = {
+      createElement: () => mockWmCanvas,
+    };
+
+    try {
+      const mockRenderer = {
+        setImage: vi.fn(),
+        renderTile: vi.fn(
+          (
+            _edits: unknown,
+            _fullW: number,
+            _fullH: number,
+            _tileX: number,
+            _tileY: number,
+            tw: number,
+            th: number,
+            opts?: {
+              destTopDownRgba?: Uint8Array | Uint8ClampedArray;
+              destRowStrideBytes?: number;
+              destByteOffset?: number;
+            }
+          ) => {
+            const dst = opts?.destTopDownRgba;
+            if (!dst) return false;
+            const stride = opts?.destRowStrideBytes ?? tw * 4;
+            const base = opts?.destByteOffset ?? 0;
+            for (let y = 0; y < th; y++) {
+              const rowOff = base + y * stride;
+              for (let x = 0; x < tw; x++) {
+                dst[rowOff + x * 4] = 20;
+                dst[rowOff + x * 4 + 1] = 30;
+                dst[rowOff + x * 4 + 2] = 40;
+                dst[rowOff + x * 4 + 3] = 255;
+              }
+            }
+            return true;
+          }
+        ),
+      } as unknown as DevelopRenderer;
+
+      const fakeImg = { naturalWidth: w, naturalHeight: h } as HTMLImageElement;
+      const res = await renderEditedBlobTiled(
+        mockRenderer,
+        fakeImg,
+        w,
+        h,
+        { ...DEFAULT_EDIT_SETTINGS },
+        w,
+        h,
+        98,
+        false,
+        {
+          enabled: true,
+          text: "© DarkKnight",
+          opacity: 80,
+          fontSize: 28,
+          position: "bottom-right",
+        }
+      );
+
+      // Only the bottom band (bandY = 256) intersects the bottom-right watermark; top band (0..256) is skipped!
+      expect(translatedYs).toEqual([-256]);
+      expect(filledTexts).toEqual(["© DarkKnight", "© DarkKnight"]); // drop shadow + foreground text
+
+      const decoded = decodeBaselineJpeg(new Uint8Array(await res.blob.arrayBuffer()));
+      expect(decoded.samplingFactors).toEqual([0x11, 0x11, 0x11]);
+      // Band 0 pixel (0,0) remains dark background (20,30,40), while Band 1 pixel (0,256) received white watermark!
+      expect(decoded.rgba[0]).toBeLessThan(30);
+      const band1Px0 = 256 * w * 4;
+      expect(decoded.rgba[band1Px0]).toBeGreaterThan(245);
+      expect(decoded.rgba[band1Px0 + 1]).toBeGreaterThan(245);
+      expect(decoded.rgba[band1Px0 + 2]).toBeGreaterThan(245);
+    } finally {
+      (globalThis as unknown as { document: Document }).document = origDocument;
+    }
   });
 });

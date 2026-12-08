@@ -24,6 +24,7 @@ export const MAX_MOBILE_EXPORT_PIXELS = 15_900_000;
 export const MAX_DESKTOP_SINGLE_CANVAS_PIXELS = 32_000_000;
 
 const TILED_BAND_HEIGHT = 256; // Exact multiple of 16 for JPEG 4:2:0 MCUs
+const SINGLE_CANVAS_STRIP_HEIGHT = 256; // Multiple of 8 (4:4:4 MCU) & 16 (4:2:0 MCU)
 const TILED_WIDTH_MOBILE = 1024; // 1024x256 = 0.26 MP (64x under iOS Safari's 16.7 MP cap)
 const TILED_WIDTH_DESKTOP = 2048; // 2048x256 = 0.52 MP
 
@@ -174,17 +175,228 @@ function canRenderOffscreenCanvas(): boolean {
   }
 }
 
-function encodeCanvasBlob(
+function normalizeBlobQuality(quality?: number): {
+  normalized01: number | undefined;
+  quality100: number | null;
+} {
+  if (quality === undefined || !Number.isFinite(quality)) {
+    return { normalized01: undefined, quality100: null };
+  }
+  if (quality > 1) {
+    const q100 = Math.round(Math.min(100, Math.max(1, quality)));
+    return { normalized01: q100 / 100, quality100: q100 };
+  }
+  const q01 = Math.min(1, Math.max(0.01, quality));
+  return { normalized01: q01, quality100: Math.round(q01 * 100) };
+}
+
+async function encodeCanvasToStreamingJpeg444(
+  canvas: HTMLCanvasElement,
+  quality100: number
+): Promise<Blob | null> {
+  const width = Math.round(canvas.width);
+  const height = Math.round(canvas.height);
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width < 1 ||
+    height < 1 ||
+    width > 65535 ||
+    height > 65535
+  ) {
+    return null;
+  }
+
+  const stripHeight = Math.min(SINGLE_CANVAS_STRIP_HEIGHT, height);
+  const getCtx =
+    typeof canvas.getContext === "function"
+      ? canvas.getContext.bind(canvas)
+      : null;
+
+  // Path 1: 2D canvas — read horizontal 256px strips directly (low peak RAM, zero double color-conversion)
+  let ctx2d: CanvasRenderingContext2D | null = null;
+  if (getCtx) {
+    try {
+      ctx2d = getCtx("2d") as CanvasRenderingContext2D | null;
+    } catch {
+      ctx2d = null;
+    }
+  }
+  if (ctx2d && typeof ctx2d.getImageData === "function") {
+    try {
+      const encoder = new StreamingJpegEncoder(width, height, quality100, "444");
+      let bandIdx = 0;
+      for (let y = 0; y < height; y += stripHeight) {
+        const rows = Math.min(stripHeight, height - y);
+        const imgData = ctx2d.getImageData(0, y, width, rows);
+        if (!imgData?.data || imgData.data.length < width * rows * 4) {
+          return null;
+        }
+        encoder.appendRgbaBand(imgData.data, rows);
+        bandIdx += 1;
+        if (bandIdx % 4 === 0 && y + rows < height) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+      return encoder.finishBlob();
+    } catch {
+      return null;
+    }
+  }
+
+  // Path 2: WebGL2 / WebGL canvas — read horizontal 256px strips directly from default drawing buffer
+  let gl: WebGL2RenderingContext | WebGLRenderingContext | null = null;
+  if (getCtx) {
+    try {
+      gl =
+        (getCtx("webgl2") as WebGL2RenderingContext | null) ??
+        (getCtx("webgl") as WebGLRenderingContext | null);
+    } catch {
+      gl = null;
+    }
+  }
+  if (
+    gl &&
+    typeof gl.readPixels === "function" &&
+    (!gl.isContextLost || !gl.isContextLost()) &&
+    gl.drawingBufferWidth === width &&
+    gl.drawingBufferHeight === height
+  ) {
+    try {
+      if (typeof gl.bindFramebuffer === "function") {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+      if (typeof gl.pixelStorei === "function") {
+        gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+      }
+      const canYield =
+        gl.getContextAttributes?.()?.preserveDrawingBuffer !== false;
+      const encoder = new StreamingJpegEncoder(width, height, quality100, "444");
+      const rowStride = width * 4;
+      const rawStrip = new Uint8Array(rowStride * stripHeight);
+      const topDownStrip = new Uint8Array(rowStride * stripHeight);
+      let bandIdx = 0;
+      for (let y = 0; y < height; y += stripHeight) {
+        const rows = Math.min(stripHeight, height - y);
+        const stripBytes = rowStride * rows;
+        const rawSlice = rawStrip.subarray(0, stripBytes);
+        // WebGL origin is bottom-left: top-down [y, y + rows) maps to bottom-up glY = height - y - rows
+        const glY = height - y - rows;
+        gl.readPixels(0, glY, width, rows, gl.RGBA, gl.UNSIGNED_BYTE, rawSlice);
+        for (let r = 0; r < rows; r++) {
+          const srcOff = (rows - 1 - r) * rowStride;
+          topDownStrip.set(
+            rawSlice.subarray(srcOff, srcOff + rowStride),
+            r * rowStride
+          );
+        }
+        encoder.appendRgbaBand(topDownStrip.subarray(0, stripBytes), rows);
+        bandIdx += 1;
+        if (canYield && bandIdx % 4 === 0 && y + rows < height) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+      return encoder.finishBlob();
+    } catch {
+      // Fall through to 2D scratch strip copy
+    }
+  }
+
+  // Path 3: Reusable width x 256 2D scratch canvas fallback for any other drawable canvas
+  if (
+    typeof document !== "undefined" &&
+    typeof document.createElement === "function"
+  ) {
+    let scratchCanvas: HTMLCanvasElement | null = null;
+    try {
+      scratchCanvas = document.createElement("canvas");
+      scratchCanvas.width = width;
+      scratchCanvas.height = stripHeight;
+      const scratchCtx = scratchCanvas.getContext("2d", {
+        willReadFrequently: true,
+      });
+      if (
+        scratchCtx &&
+        typeof scratchCtx.drawImage === "function" &&
+        typeof scratchCtx.getImageData === "function"
+      ) {
+        const encoder = new StreamingJpegEncoder(
+          width,
+          height,
+          quality100,
+          "444"
+        );
+        let bandIdx = 0;
+        for (let y = 0; y < height; y += stripHeight) {
+          const rows = Math.min(stripHeight, height - y);
+          scratchCtx.clearRect(0, 0, width, rows);
+          scratchCtx.drawImage(canvas, 0, y, width, rows, 0, 0, width, rows);
+          const imgData = scratchCtx.getImageData(0, 0, width, rows);
+          if (!imgData?.data || imgData.data.length < width * rows * 4) {
+            return null;
+          }
+          encoder.appendRgbaBand(imgData.data, rows);
+          bandIdx += 1;
+          if (bandIdx % 4 === 0 && y + rows < height) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          }
+        }
+        return encoder.finishBlob();
+      }
+    } catch {
+      return null;
+    } finally {
+      if (scratchCanvas) {
+        scratchCanvas.width = 0;
+        scratchCanvas.height = 0;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Encodes a single `<canvas>` (2D or WebGL2) into an image Blob.
+ *
+ * For high-quality JPEG exports (`mime === "image/jpeg"` and `quality >= 0.9`,
+ * accepting either 0..1 or 1..100 quality scales), streams 256px horizontal strips
+ * through `StreamingJpegEncoder` in full-chroma `4:4:4` mode so single-canvas
+ * exports never suffer browser `canvas.toBlob()` 4:2:0 chroma subsampling bleed.
+ * Falls back cleanly to native `canvas.toBlob()` for lower-quality JPEGs, PNG/WebP,
+ * or non-readable/mocked test canvases.
+ */
+export async function canvasToBlob(
   canvas: HTMLCanvasElement,
   mime: string,
   quality?: number
 ): Promise<Blob | null> {
+  const { normalized01, quality100 } = normalizeBlobQuality(quality);
+  const isHighQualityJpeg =
+    mime.toLowerCase() === "image/jpeg" &&
+    normalized01 !== undefined &&
+    normalized01 >= 0.9 &&
+    quality100 !== null;
+
+  if (isHighQualityJpeg) {
+    const encoded = await encodeCanvasToStreamingJpeg444(
+      canvas,
+      Math.max(90, Math.min(100, quality100))
+    );
+    if (encoded) {
+      return encoded;
+    }
+  }
+
+  if (typeof canvas.toBlob !== "function") {
+    return null;
+  }
   return new Promise<Blob | null>((resolve) => {
-    canvas.toBlob((blob) => resolve(blob), mime, quality);
+    canvas.toBlob((blob) => resolve(blob), mime, normalized01);
   });
 }
 
-function bandIntersectsWatermark(
+export function bandIntersectsWatermark(
   bandY: number,
   stripH: number,
   fullW: number,
@@ -203,11 +415,12 @@ function bandIntersectsWatermark(
     Math.round(baseFontSize * (Math.max(fullW, fullH) / 1920.0))
   );
   const pad = Math.ceil(scaledFontPx * 1.6) + 8;
+  const descenderPad = Math.ceil(scaledFontPx * 0.4) + 12;
   const pos = watermark.position ?? "bottom-right";
   let wmTop = fullH - margin - pad;
-  let wmBottom = fullH - margin + 8;
+  let wmBottom = fullH - margin + descenderPad;
   if (pos.startsWith("top-")) {
-    wmTop = margin - 8;
+    wmTop = margin - descenderPad;
     wmBottom = margin + pad;
   } else if (pos.startsWith("middle-") || pos === "center") {
     const mid = fullH / 2;
@@ -626,28 +839,40 @@ export async function renderEditedBlob(
           outputCanvas.width = resized.width;
           outputCanvas.height = resized.height;
           const outCtx = outputCanvas.getContext("2d", {
-            willReadFrequently: Boolean(bandTransform),
+            willReadFrequently:
+              Boolean(bandTransform) ||
+              (format === "jpeg" && clampedQuality >= 0.9),
           });
           if (outCtx) {
             outCtx.imageSmoothingEnabled = true;
             outCtx.imageSmoothingQuality = "high";
             outCtx.drawImage(canvas, 0, 0, resized.width, resized.height);
             if (bandTransform) {
-              const imgData = outCtx.getImageData(
-                0,
-                0,
-                resized.width,
-                resized.height
-              );
-              const transformed = bandTransform(
-                imgData.data,
-                resized.width,
-                resized.height
-              );
-              if (transformed && transformed !== imgData.data) {
-                imgData.data.set(transformed);
+              for (
+                let bandY = 0;
+                bandY < resized.height;
+                bandY += TILED_BAND_HEIGHT
+              ) {
+                const stripH = Math.min(
+                  TILED_BAND_HEIGHT,
+                  resized.height - bandY
+                );
+                const imgData = outCtx.getImageData(
+                  0,
+                  bandY,
+                  resized.width,
+                  stripH
+                );
+                const transformed = bandTransform(
+                  imgData.data,
+                  resized.width,
+                  stripH
+                );
+                if (transformed && transformed !== imgData.data) {
+                  imgData.data.set(transformed);
+                }
+                outCtx.putImageData(imgData, 0, bandY);
               }
-              outCtx.putImageData(imgData, 0, 0);
             }
             if (needsWatermark) {
               stampWatermarkOnCanvas(
@@ -666,9 +891,9 @@ export async function renderEditedBlob(
     let outWidth = targetCanvas.width;
     let outHeight = targetCanvas.height;
     const qualityArg = format === "png" ? undefined : clampedQuality;
-    let blob = await encodeCanvasBlob(targetCanvas, mime, qualityArg);
+    let blob = await canvasToBlob(targetCanvas, mime, qualityArg);
     if (!blob && format === "webp") {
-      blob = await encodeCanvasBlob(targetCanvas, "image/jpeg", clampedQuality);
+      blob = await canvasToBlob(targetCanvas, "image/jpeg", clampedQuality);
     }
     if (!blob && mobile && Math.max(outWidth, outHeight) > 3072) {
       // Defensive mobile OOM retry: downscale once to 3072px so low-RAM phones never silently fail
@@ -677,14 +902,16 @@ export async function renderEditedBlob(
       retryCanvas.width = retryDims.width;
       retryCanvas.height = retryDims.height;
       try {
-        const retryCtx = retryCanvas.getContext("2d");
+        const retryCtx = retryCanvas.getContext("2d", {
+          willReadFrequently: format === "jpeg" && clampedQuality >= 0.9,
+        });
         if (retryCtx) {
           retryCtx.imageSmoothingEnabled = true;
           retryCtx.imageSmoothingQuality = "high";
           retryCtx.drawImage(targetCanvas, 0, 0, retryDims.width, retryDims.height);
-          blob = await encodeCanvasBlob(retryCanvas, mime, qualityArg);
+          blob = await canvasToBlob(retryCanvas, mime, qualityArg);
           if (!blob && format === "webp") {
-            blob = await encodeCanvasBlob(retryCanvas, "image/jpeg", clampedQuality);
+            blob = await canvasToBlob(retryCanvas, "image/jpeg", clampedQuality);
           }
           if (blob) {
             outWidth = retryDims.width;
