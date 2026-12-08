@@ -32,6 +32,9 @@ in vec2 v_outUv;
 out vec4 fragColor;
 
 uniform sampler2D u_pass1Tex;
+// Optional tiled export UV remaps (default 0,0,0,0 -> exact full-frame identity)
+uniform vec4 u_tileFboRect;
+uniform vec4 u_tileOutRect;
 
 // Before / Split
 uniform int u_showBefore;
@@ -116,18 +119,20 @@ uniform int u_softProofMode;
 ${SPATIAL_PASS_HELPER_FUNCTIONS_GLSL}
 
 void main() {
+  vec2 fboUv = (u_tileFboRect.z > 0.0) ? (u_tileFboRect.xy + v_fboUv * u_tileFboRect.zw) : v_fboUv;
+  vec2 outUv = (u_tileOutRect.z > 0.0) ? (u_tileOutRect.xy + v_outUv * u_tileOutRect.zw) : v_outUv;
   if (u_showBefore == 1) {
-    fragColor = vec4(clamp(texture(u_pass1Tex, v_fboUv).rgb, 0.0, 1.0), 1.0);
+    fragColor = vec4(clamp(texture(u_pass1Tex, fboUv).rgb, 0.0, 1.0), 1.0);
     return;
   }
   if (u_splitX >= 0.0) {
-    bool isBeforeSide = (u_splitOrientation == 1) ? (v_outUv.y < u_splitX) : (v_outUv.x < u_splitX);
+    bool isBeforeSide = (u_splitOrientation == 1) ? (outUv.y < u_splitX) : (outUv.x < u_splitX);
     if (isBeforeSide) {
-      fragColor = vec4(clamp(texture(u_sourceTex, mapSplitBeforeUv(v_outUv)).rgb, 0.0, 1.0), 1.0);
+      fragColor = vec4(clamp(texture(u_sourceTex, mapSplitBeforeUv(outUv)).rgb, 0.0, 1.0), 1.0);
       return;
     }
   }
-  vec3 pass1Rgb = texture(u_pass1Tex, v_fboUv).rgb;
+  vec3 pass1Rgb = texture(u_pass1Tex, fboUv).rgb;
   vec3 rgb = pass1Rgb;
   float minTapX = 0.0;
   bool hasBlurClarity = false;
@@ -145,7 +150,7 @@ void main() {
       vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0)
     );
     for (int k = 0; k < 8; k++) {
-      vec2 qUv = vec2(clamp(v_fboUv.x + dcpOff[k].x * dStep.x, minTapX, 1.0), clamp(v_fboUv.y + dcpOff[k].y * dStep.y, 0.0, 1.0));
+      vec2 qUv = vec2(clamp(fboUv.x + dcpOff[k].x * dStep.x, minTapX, 1.0), clamp(fboUv.y + dcpOff[k].y * dStep.y, 0.0, 1.0));
       vec3 q = texture(u_pass1Tex, qUv).rgb;
       float mq = min(q.r, min(q.g, q.b));
       mMin = min(mMin, mq); mSum += mq;
@@ -164,7 +169,7 @@ void main() {
   // Stage E.2 — Clarity (4-tap cross directly on Pass 1 FBO texture)
   if (abs(u_clarity) > 0.0001) {
     float cl = u_clarity / 100.0;
-    blurClarity = sampleCrossBlur(v_fboUv, u_clarityRadius * u_fboTexelSize, minTapX);
+    blurClarity = sampleCrossBlur(fboUv, u_clarityRadius * u_fboTexelSize, minTapX);
     hasBlurClarity = true;
     float lumC = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
     rgb = clamp(rgb + (rgb - blurClarity) * cl * 0.85 * (4.0 * lumC * (1.0 - lumC)), 0.0, 1.0);
@@ -172,8 +177,8 @@ void main() {
 
   // Stage E.25 — Band-Pass Edge-Stopped Texture (ARCH-046: DoG 5-tap cross blurs)
   if (abs(u_texture) > 0.0001) {
-    vec3 b1 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(v_fboUv, u_textureR1 * u_fboTexelSize, minTapX)) / 6.0;
-    vec3 b2 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(v_fboUv, u_textureR2 * u_fboTexelSize, minTapX)) / 6.0;
+    vec3 b1 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(fboUv, u_textureR1 * u_fboTexelSize, minTapX)) / 6.0;
+    vec3 b2 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(fboUv, u_textureR2 * u_fboTexelSize, minTapX)) / 6.0;
     float dL = abs(dot(b1 - b2, vec3(0.2126, 0.7152, 0.0722)));
     float edgeStop = exp(-(dL / 0.22) * (dL / 0.22));
     vec3 bandPass = clamp(b1 - b2, vec3(-0.18), vec3(0.18));
@@ -181,8 +186,8 @@ void main() {
   }
 
   vec2 postCropUv = (u_applyCrop == 1)
-    ? v_outUv
-    : clamp((v_outUv - u_cropRect.xy) / max(u_cropRect.zw, vec2(0.0001)), 0.0, 1.0);
+    ? outUv
+    : clamp((outUv - u_cropRect.xy) / max(u_cropRect.zw, vec2(0.0001)), 0.0, 1.0);
 
   // Stage F — Post-Crop Vignette
   if (abs(u_vignette) > 0.0001) {
@@ -235,15 +240,15 @@ void main() {
 ${LUT3D_APPLY_GLSL}
 #ifdef ENABLE_HALATION
   // Stage F.23 — Physical 35mm Film Halation & Highlight Bloom (ARCH-074)
-  rgb = applyHalationStage(rgb, v_fboUv, u_fboTexelSize, minTapX, u_halationAmount, u_halationThreshold, u_halationSpread);
+  rgb = applyHalationStage(rgb, fboUv, u_fboTexelSize, minTapX, u_halationAmount, u_halationThreshold, u_halationSpread);
 #endif
 
-${SPATIAL_PASS_DENOISE_STAGE_GLSL}
+${SPATIAL_PASS_DENOISE_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
 
   // Stage F.3 — Sharpness (4-tap resolution-normalized unsharp mask; denoise-safe when NR is active)
   float sharpRadius = max(1.0, floor(0.001 * max(u_outputSize.x, u_outputSize.y) + 0.5));
   if (u_sharpness > 0.0001) {
-    blur1px = sampleCrossBlur(v_fboUv, sharpRadius * u_fboTexelSize, minTapX);
+    blur1px = sampleCrossBlur(fboUv, sharpRadius * u_fboTexelSize, minTapX);
     hasBlur1px = true;
     vec3 detailRgb = pass1Rgb - blur1px;
     float sharpGain = (u_sharpness / 100.0) * 1.2;
@@ -263,7 +268,7 @@ ${SPATIAL_PASS_DENOISE_STAGE_GLSL}
 
   // Stage F.4 — Deterministic Film Grain (resolution-normalized cellSize aligned with TS & Rust)
   if (u_grainAmount > 0.0001) {
-    vec2 pxCoord = floor(v_outUv * u_outputSize);
+    vec2 pxCoord = floor(outUv * u_outputSize);
     float resGrainCell = max(1.0, floor(max(u_outputSize.x, u_outputSize.y) / 1000.0 + 0.5));
     float cell = resGrainCell * ((u_grainSize > 0.0001) ? (1.0 + u_grainSize / 25.0) : 1.0);
     if (cell > 1.0001) {
@@ -275,7 +280,7 @@ ${SPATIAL_PASS_DENOISE_STAGE_GLSL}
     rgb = clamp(rgb + vec3(n * (u_grainAmount / 100.0) * 0.14 * lumMask), 0.0, 1.0);
   }
 
-${SPATIAL_PASS_MASK_STAGE_GLSL}
+${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
 
 #ifdef ENABLE_SOFT_PROOF
   // Stage G.15 — Display-Only Print-CMYK Gamut Warning (Preview ONLY; lazy-compiled, 0 during Histogram FBO & export)
@@ -300,7 +305,7 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL}
   } else if (u_showHighlightClipping == 2) {
     // Camera-style Review blinkies: detect blown highlights in BOTH the original captured photo
     // (even if Auto-Polish pulled highlights down) AND post-edit pixels, flashing high-contrast black.
-    vec3 srcClipRgb = texture(u_sourceTex, mapSplitBeforeUv(v_outUv)).rgb;
+    vec3 srcClipRgb = texture(u_sourceTex, mapSplitBeforeUv(outUv)).rgb;
     float srcMin = min(srcClipRgb.r, min(srcClipRgb.g, srcClipRgb.b));
     float srcLuma = dot(srcClipRgb, vec3(0.2126, 0.7152, 0.0722));
     float postMax = max(rgb.r, max(rgb.g, rgb.b));

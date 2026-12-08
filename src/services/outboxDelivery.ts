@@ -1,7 +1,11 @@
 import { hasEdits, type EditSettings, type PhotoRecord } from "../types/darkknight";
 import type { OutboxItem, PipelineDestinationKind } from "../types/pipeline";
 import { renderEditedBlob } from "../engine/blobExporter";
-import { injectMinimalExifIntoJpegBlob } from "../engine/jpegExifSplice";
+import {
+  extractOriginalMetadataPacket,
+  splicePreservedMetadataIntoJpegBlob,
+  type OriginalMetadataPacket,
+} from "../engine/metadataPreservation";
 import type { BackendService } from "./backend/types";
 import { reclaimProcessedPhotoCache } from "./backend/browserCacheHygiene";
 import { deleteOutboxBlobFromIdb, saveOutboxBlobToIdb } from "./backend/browserOutboxBlobs";
@@ -70,14 +74,111 @@ async function resolveOriginalUrlToBlob(url: string, fallbackMime: string): Prom
   }
 }
 
+function isCr3Photo(photo: PhotoRecord): boolean {
+  return (
+    (photo.format || "").trim().toLowerCase() === "cr3" ||
+    /\.cr3$/i.test(photo.fileName || "")
+  );
+}
+
+function isJpegPhoto(photo: PhotoRecord): boolean {
+  const fmt = (photo.format || "").trim().toLowerCase();
+  return fmt === "jpg" || fmt === "jpeg" || /\.jpe?g$/i.test(photo.fileName || "");
+}
+
+function hasMetadataPacketContent(packet: OriginalMetadataPacket | null): boolean {
+  return Boolean(
+    packet &&
+      (packet.exifTiff || packet.xmpXml || packet.iccProfile || packet.iptcBlock)
+  );
+}
+
+async function readBlobToUint8Array(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === "function") {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(new Uint8Array(reader.result));
+      } else {
+        reject(new Error("Failed to read Blob bytes"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader error"));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+const ORIENTATION_STUB_PREFIX = [
+  0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
+  0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, // Big-endian TIFF header
+  0x00, 0x01, // 1 IFD0 entry
+  0x01, 0x12, // Tag 0x0112 Orientation
+];
+
+/**
+ * Returns `true` when `bytes` is a JPEG that already contains a non-stub `APP1 Exif` segment
+ * (returns `false` for bare JPEGs and for the 36-byte Orientation-only stub injected onto CR3 `trak[0]`).
+ */
+function hasRealExifSegment(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  let pos = 2;
+  while (pos + 1 < bytes.byteLength) {
+    if (bytes[pos] !== 0xff) {
+      pos += 1;
+      continue;
+    }
+    while (pos < bytes.byteLength && bytes[pos] === 0xff) pos += 1;
+    if (pos >= bytes.byteLength) break;
+    const marker = bytes[pos++];
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+    if (pos + 2 > bytes.byteLength) break;
+    const segLen = (bytes[pos] << 8) | bytes[pos + 1];
+    if (segLen < 2 || pos + segLen > bytes.byteLength) break;
+    const payloadStart = pos + 2;
+    const payloadLen = segLen - 2;
+    if (
+      marker === 0xe1 &&
+      payloadLen >= 4 &&
+      bytes[payloadStart] === 0x45 &&
+      bytes[payloadStart + 1] === 0x78 &&
+      bytes[payloadStart + 2] === 0x69 &&
+      bytes[payloadStart + 3] === 0x66
+    ) {
+      // Detect the synthetic 36-byte (segLen = 0x22) Orientation-only CR3 stub
+      if (segLen === 0x22 && payloadLen >= ORIENTATION_STUB_PREFIX.length) {
+        let isStub = true;
+        for (let i = 0; i < ORIENTATION_STUB_PREFIX.length; i += 1) {
+          if (bytes[payloadStart + i] !== ORIENTATION_STUB_PREFIX[i]) {
+            isStub = false;
+            break;
+          }
+        }
+        if (isStub) {
+          pos += segLen;
+          continue;
+        }
+      }
+      return true;
+    }
+    pos += segLen;
+  }
+  return false;
+}
+
 export async function renderBrowserEditedJpeg(
   photo: PhotoRecord,
   backend: BackendService,
   quality: number = FULL_QUALITY_OUTBOX_JPEG
 ): Promise<Blob> {
-  // 1. Prefer full-resolution original/hydrated source over the 2048px preview
+  // 1. Prefer full-resolution original/hydrated source over the 2048px preview (export mode: no 4096px zoom cap!)
   const fullRes = backend.getPhotoFullResPreview
-    ? await backend.getPhotoFullResPreview(photo.id)
+    ? await backend.getPhotoFullResPreview(photo.id, { forExport: true })
     : null;
 
   // 2. Auth-hold guard: online Google Drive photos must never silently downgrade to 2048px
@@ -91,8 +192,15 @@ export async function renderBrowserEditedJpeg(
     fullRes?.dataUrl && !fullRes.dataUrl.startsWith("data:image/svg+xml")
   );
 
-  // 3. Zero-recompression passthrough for completely unedited full-resolution JPEGs:
-  //    returns exact original camera JPEG bytes + original full EXIF with zero canvas decode!
+  // Load preserved full binary metadata packet (EXIF TIFF, XMP, ICC, IPTC)
+  let metadataPacket: OriginalMetadataPacket | null = backend.getPhotoOriginalMetadata
+    ? await backend.getPhotoOriginalMetadata(photo.id)
+    : null;
+
+  // 3. Zero-recompression passthrough for completely unedited full-resolution JPEGs / CR3 trak[0]:
+  //    - Native camera JPEGs that already have full EXIF return 100% byte-for-byte untouched.
+  //    - Bare Canon .CR3 trak[0] JPEGs (or JPEGs without full EXIF) splice full preserved
+  //      EXIF/GPS/XMP/ICC with ZERO pixel re-encoding while keeping source orientation intact!
   if (
     hasValidFullRes &&
     fullRes!.mimeType === "image/jpeg" &&
@@ -100,9 +208,26 @@ export async function renderBrowserEditedJpeg(
   ) {
     const rawBlob = await resolveOriginalUrlToBlob(fullRes!.dataUrl, "image/jpeg");
     if (rawBlob && rawBlob.size > 0) {
-      return rawBlob.type === "image/jpeg"
-        ? rawBlob
-        : new Blob([rawBlob], { type: "image/jpeg" });
+      const normalizedRawBlob =
+        rawBlob.type === "image/jpeg" ? rawBlob : new Blob([rawBlob], { type: "image/jpeg" });
+      const rawBytes = await readBlobToUint8Array(normalizedRawBlob);
+      const isCr3 = isCr3Photo(photo);
+      if (!isCr3 && hasRealExifSegment(rawBytes)) {
+        return normalizedRawBlob;
+      }
+      if (!hasMetadataPacketContent(metadataPacket)) {
+        const extracted = extractOriginalMetadataPacket(rawBytes, photo.fileName);
+        if (hasMetadataPacketContent(extracted)) {
+          metadataPacket = extracted;
+        }
+      }
+      const preserveSourceOrientation = isCr3 || isJpegPhoto(photo);
+      return splicePreservedMetadataIntoJpegBlob(normalizedRawBlob, metadataPacket, {
+        photo,
+        outWidth: fullRes!.width || photo.width,
+        outHeight: fullRes!.height || photo.height,
+        forceOrientation1: !preserveSourceOrientation,
+      });
     }
   }
 
@@ -111,6 +236,22 @@ export async function renderBrowserEditedJpeg(
   let sourceUrl = hasValidFullRes ? fullRes!.dataUrl : "";
   let fallbackW = (hasValidFullRes ? fullRes?.width : undefined) || photo.width || 1200;
   let fallbackH = (hasValidFullRes ? fullRes?.height : undefined) || photo.height || 800;
+
+  // If metadata packet wasn't persisted yet and fullRes is a JPEG, extract metadata directly from it
+  if (!hasMetadataPacketContent(metadataPacket) && hasValidFullRes && fullRes!.mimeType === "image/jpeg") {
+    const srcBlob = await resolveOriginalUrlToBlob(fullRes!.dataUrl, "image/jpeg");
+    if (srcBlob && srcBlob.size > 4) {
+      try {
+        const srcBytes = await readBlobToUint8Array(srcBlob);
+        const extracted = extractOriginalMetadataPacket(srcBytes, photo.fileName);
+        if (hasMetadataPacketContent(extracted)) {
+          metadataPacket = extracted;
+        }
+      } catch {
+        // ignore extraction errors
+      }
+    }
+  }
 
   if (!sourceUrl) {
     const prev = await backend.getPhotoPreview(photo.id);
@@ -131,7 +272,12 @@ export async function renderBrowserEditedJpeg(
     null,
     { width: fallbackW, height: fallbackH }
   );
-  return injectMinimalExifIntoJpegBlob(rendered.blob, photo);
+  return splicePreservedMetadataIntoJpegBlob(rendered.blob, metadataPacket, {
+    photo,
+    outWidth: rendered.width,
+    outHeight: rendered.height,
+    forceOrientation1: true,
+  });
 }
 
 export function classifyTransientOutboxError(
@@ -360,10 +506,12 @@ export async function executeOutboxDelivery(
         editHash: renderedHash,
         sourceUid: photo.sourceUid ?? null,
       });
-      // Free 30 MB RAW original from IDB once safely uploaded (unless edited mid-upload)
+      // Free 30 MB RAW original from IDB once safely uploaded (ONLY for cloud-backed Drive photos!)
       const postPhoto = ctx.getPhoto(item.photoId);
       if (!postPhoto || computeEditHash(postPhoto.edits) === renderedHash) {
-        void reclaimProcessedPhotoCache(photo.id);
+        void reclaimProcessedPhotoCache(photo.id, {
+          isCloudBacked: Boolean(photo.sourceUid?.startsWith("gdrive:")),
+        });
       }
       return;
     }

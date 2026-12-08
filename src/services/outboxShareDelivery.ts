@@ -233,7 +233,9 @@ export async function executeReadyToShareDelivery(params: {
           sourceUid: photo.sourceUid ?? null,
         });
       }
-      void reclaimProcessedPhotoCache(it.photoId);
+      void reclaimProcessedPhotoCache(it.photoId, {
+        isCloudBacked: Boolean(photo?.sourceUid?.startsWith("gdrive:")),
+      });
     }
     return {
       delivered: deliveredCount,

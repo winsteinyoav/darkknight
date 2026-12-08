@@ -8,13 +8,49 @@ import {
 import { getOutputDimensions } from "./colorPipeline";
 import { isMobileMemoryConstrained } from "./deviceProfile";
 import { isJsdomEnv, loadImageFromDataUrl } from "./previewImageCache";
-import { DevelopRenderer } from "./webglRenderer";
+import { StreamingJpegEncoder } from "./streamingJpegEncoder";
+import { DevelopRenderer, canSliceSourceTextureForTile } from "./webglRenderer";
 
 /**
  * Safe pixel area ceiling for mobile `<canvas>` allocations (inside iOS Safari's
  * 16,777,216-pixel hard canvas ceiling: ~4883x3255 for 3:2 = 15.9 MP).
  */
 export const MAX_MOBILE_EXPORT_PIXELS = 15_900_000;
+/**
+ * Safe single-canvas pixel area ceiling for Desktop WebGL2 exports (strictly below
+ * Chromium's 33,177,600-pixel DrawingBuffer::Resize() 8K cap so 54 MP 9000x6000 photos
+ * route through tiled export instead of being silently clamped to 7054x4703).
+ */
+export const MAX_DESKTOP_SINGLE_CANVAS_PIXELS = 32_000_000;
+
+const TILED_BAND_HEIGHT = 256; // Exact multiple of 16 for JPEG 4:2:0 MCUs
+const TILED_WIDTH_MOBILE = 1024; // 1024x256 = 0.26 MP (64x under iOS Safari's 16.7 MP cap)
+const TILED_WIDTH_DESKTOP = 2048; // 2048x256 = 0.52 MP
+
+/**
+ * Decides whether an edited export must route through the tiled WebGL2 + StreamingJpegEncoder
+ * path to preserve 100% full native resolution (e.g. 9000x6000 / 6000x9000 on Mobile iOS Safari
+ * or Chromium Desktop past its 33.17 MP DrawingBuffer::Resize cap) without hitting single-canvas
+ * or texture-size ceilings.
+ */
+export function shouldUseTiledExport(
+  srcW: number,
+  srcH: number,
+  targetW: number,
+  targetH: number,
+  isMobile: boolean,
+  maxTex: number,
+  format: ExportFormat
+): boolean {
+  if (format !== "jpeg") return false;
+  const maxCanvasPixels = isMobile
+    ? MAX_MOBILE_EXPORT_PIXELS
+    : MAX_DESKTOP_SINGLE_CANVAS_PIXELS;
+  const exceedsCanvasArea =
+    targetW * targetH > maxCanvasPixels || srcW * srcH > maxCanvasPixels;
+  const exceedsMaxTex = Math.max(srcW, srcH, targetW, targetH) > maxTex;
+  return exceedsCanvasArea || exceedsMaxTex;
+}
 
 /**
  * Computes safe export pixel dimensions preserving exact aspect ratio and never upscaling.
@@ -142,6 +178,138 @@ function encodeCanvasBlob(
   });
 }
 
+function bandIntersectsWatermark(
+  bandY: number,
+  stripH: number,
+  fullW: number,
+  fullH: number,
+  watermark?: WatermarkOptions | null
+): boolean {
+  if (!watermark || !watermark.enabled) return false;
+  const text = typeof watermark.text === "string" ? watermark.text.trim() : "";
+  if (text.length === 0) return false;
+  const baseFontSize = Number.isFinite(watermark.fontSize)
+    ? Math.min(96, Math.max(12, watermark.fontSize))
+    : 28;
+  const margin = Math.max(12, Math.round(Math.min(fullW, fullH) * 0.035));
+  const scaledFontPx = Math.max(
+    10,
+    Math.round(baseFontSize * (Math.max(fullW, fullH) / 1920.0))
+  );
+  const pad = Math.ceil(scaledFontPx * 1.6) + 8;
+  const pos = watermark.position ?? "bottom-right";
+  let wmTop = fullH - margin - pad;
+  let wmBottom = fullH - margin + 8;
+  if (pos.startsWith("top-")) {
+    wmTop = margin - 8;
+    wmBottom = margin + pad;
+  } else if (pos.startsWith("middle-") || pos === "center") {
+    const mid = fullH / 2;
+    wmTop = mid - pad;
+    wmBottom = mid + pad;
+  }
+  return bandY + stripH > wmTop && bandY < wmBottom;
+}
+
+/**
+ * Renders a full-resolution edited JPEG (e.g., 9000x6000 / 6000x9000 54 MP) by tiling WebGL2
+ * rendering onto a tiny `<= 0.52 MP` canvas in 256px horizontal bands and streaming RGBA8 strips
+ * directly into `StreamingJpegEncoder` — staying 32x-64x under iOS Safari's 16.7 MP canvas limit
+ * and bypassing GPU `MAX_TEXTURE_SIZE` ceilings with zero downscaling.
+ */
+export async function renderEditedBlobTiled(
+  renderer: DevelopRenderer,
+  img: HTMLImageElement,
+  srcW: number,
+  srcH: number,
+  edits: EditSettings,
+  targetW: number,
+  targetH: number,
+  quality: number,
+  isMobile: boolean,
+  watermark?: WatermarkOptions | null
+): Promise<{ blob: Blob; width: number; height: number }> {
+  const bandH = TILED_BAND_HEIGHT;
+  const tileW = isMobile ? TILED_WIDTH_MOBILE : TILED_WIDTH_DESKTOP;
+  const useSubSlice = canSliceSourceTextureForTile(edits);
+
+  if (!useSubSlice) {
+    renderer.setImage(img, Math.max(srcW, srcH), null);
+  }
+
+  const encoder = new StreamingJpegEncoder(targetW, targetH, quality);
+  const rowStrideBytes = targetW * 4;
+  const bandRgba = new Uint8Array(targetW * bandH * 4);
+  let wmCanvas: HTMLCanvasElement | null = null;
+  let wmCtx: CanvasRenderingContext2D | null = null;
+
+  try {
+    let bandIdx = 0;
+    for (let bandY = 0; bandY < targetH; bandY += bandH) {
+      const stripH = Math.min(bandH, targetH - bandY);
+      for (let tileX = 0; tileX < targetW; tileX += tileW) {
+        const tw = Math.min(tileW, targetW - tileX);
+        const ok = renderer.renderTile(
+          edits,
+          targetW,
+          targetH,
+          tileX,
+          bandY,
+          tw,
+          stripH,
+          {
+            fullSourceImage: useSubSlice ? img : null,
+            sourceWidth: srcW,
+            sourceHeight: srcH,
+            destTopDownRgba: bandRgba,
+            destRowStrideBytes: rowStrideBytes,
+            destByteOffset: tileX * 4,
+          }
+        );
+        if (!ok) {
+          throw new Error("Tiled WebGL2 render failed");
+        }
+      }
+
+      let bandToEncode: Uint8Array | Uint8ClampedArray = bandRgba;
+      if (bandIntersectsWatermark(bandY, stripH, targetW, targetH, watermark)) {
+        if (!wmCanvas) {
+          wmCanvas = document.createElement("canvas");
+          wmCtx = wmCanvas.getContext("2d", { willReadFrequently: true });
+        }
+        if (wmCanvas && wmCtx) {
+          if (wmCanvas.width !== targetW || wmCanvas.height !== stripH) {
+            wmCanvas.width = targetW;
+            wmCanvas.height = stripH;
+          }
+          const imgData = wmCtx.createImageData(targetW, stripH);
+          imgData.data.set(bandRgba.subarray(0, stripH * rowStrideBytes));
+          wmCtx.putImageData(imgData, 0, 0);
+          wmCtx.save();
+          wmCtx.translate(0, -bandY);
+          stampWatermarkOnCanvas(wmCtx, targetW, targetH, watermark);
+          wmCtx.restore();
+          bandToEncode = wmCtx.getImageData(0, 0, targetW, stripH).data;
+        }
+      }
+
+      encoder.appendRgbaBand(bandToEncode, stripH);
+      bandIdx += 1;
+      if (bandIdx % 4 === 0 && bandY + stripH < targetH) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    const blob = encoder.finishBlob();
+    return { blob, width: targetW, height: targetH };
+  } finally {
+    if (wmCanvas) {
+      wmCanvas.width = 0;
+      wmCanvas.height = 0;
+    }
+  }
+}
+
 /**
  * Renders a full-resolution (or longest-edge downscaled) edited image Blob using
  * the exact shared Sprint 1–8 geometry + color + lens + denoise pipeline (never exports
@@ -173,7 +341,10 @@ export async function renderEditedBlob(
     const natW = fallbackNaturalSize?.width ?? 1200;
     const natH = fallbackNaturalSize?.height ?? 800;
     const dims = getOutputDimensions(natW, natH, edits, true);
-    const resized = computeSafeExportDimensions(dims.width, dims.height, mobile, maxEdge);
+    const resized =
+      format === "jpeg"
+        ? computeResizedDims(dims.width, dims.height, maxEdge)
+        : computeSafeExportDimensions(dims.width, dims.height, mobile, maxEdge);
     const dummy = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], {
       type: mime,
     });
@@ -183,18 +354,73 @@ export async function renderEditedBlob(
   const img = await loadImageFromDataUrl(sourceDataUrl);
   const srcW = img.naturalWidth || 1200;
   const srcH = img.naturalHeight || 800;
-  // Clamp source allocation BEFORE creating the WebGL canvas so mobile Safari never exceeds 16.7 MP.
-  // When cropped, defer `maxEdge` until post-crop sizing so cropped regions retain full detail.
-  const preCropMaxEdge = hasCropEdits(edits) ? null : maxEdge;
-  const safeSrc = computeSafeExportDimensions(srcW, srcH, mobile, preCropMaxEdge);
+  const fullOut = getOutputDimensions(srcW, srcH, edits, true);
+  const target = computeResizedDims(fullOut.width, fullOut.height, maxEdge);
 
   const canvas = document.createElement("canvas");
-  canvas.width = safeSrc.width;
-  canvas.height = safeSrc.height;
+  canvas.width = 16;
+  canvas.height = 16;
   const renderer = new DevelopRenderer(canvas);
   let outputCanvas: HTMLCanvasElement | null = null;
 
   try {
+    const maxTex = renderer.getMaxTextureSize() ?? 8192;
+    const useTiled =
+      renderer.mode === "webgl2" &&
+      shouldUseTiledExport(
+        srcW,
+        srcH,
+        target.width,
+        target.height,
+        mobile,
+        maxTex,
+        format
+      );
+
+    if (useTiled) {
+      return await renderEditedBlobTiled(
+        renderer,
+        img,
+        srcW,
+        srcH,
+        edits,
+        target.width,
+        target.height,
+        quality,
+        mobile,
+        watermark
+      );
+    }
+
+    // Fast native single-canvas path (when output fits safely inside single-canvas & GPU ceilings)
+    const preCropMaxEdge = hasCropEdits(edits) ? null : maxEdge;
+    const safeSrc = computeSafeExportDimensions(srcW, srcH, mobile, preCropMaxEdge);
+    canvas.width = safeSrc.width;
+    canvas.height = safeSrc.height;
+
+    // Defense-in-depth: if browser/GPU silently clamped WebGL2 drawingBuffer below requested
+    // canvas dimensions (e.g. Chromium DrawingBuffer::Resize cap), fall back to tiled export!
+    if (format === "jpeg" && renderer.mode === "webgl2") {
+      const gl = canvas.getContext("webgl2");
+      if (
+        gl &&
+        (gl.drawingBufferWidth < canvas.width || gl.drawingBufferHeight < canvas.height)
+      ) {
+        return await renderEditedBlobTiled(
+          renderer,
+          img,
+          srcW,
+          srcH,
+          edits,
+          target.width,
+          target.height,
+          quality,
+          mobile,
+          watermark
+        );
+      }
+    }
+
     // Pass null for cachedSourceHistogram to skip unnecessary 512px source histogram during export
     renderer.setImage(img, Math.max(safeSrc.width, safeSrc.height), null);
     renderer.render(edits, false, -1, {

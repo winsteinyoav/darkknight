@@ -2,6 +2,7 @@ import type { ImageDataResponse, PhotoRecord } from "../../types/darkknight";
 import { detectRawDecodeProfile } from "../../engine/deviceProfile";
 import { extractCr3FullJpegTrackLocation } from "../../engine/cr3Parser";
 import { computeFullResUploadMaxDim } from "../../engine/hidpi";
+import { extractOriginalMetadataPacket } from "../../engine/metadataPreservation";
 import { decodeRawViaWasm, isRawWasmSupported } from "../../engine/rawWasmClient";
 import { isJsdomEnv } from "../../engine/previewImageCache";
 import {
@@ -18,6 +19,7 @@ import {
 import { decodeHeicBytesViaWasm } from "./browserHeicDecode";
 import {
   loadRawOriginalFromIdb,
+  saveOriginalMetadataToIdb,
   saveRawOriginalToIdb,
   type StoredRawOriginalEntry,
 } from "./browserIdbCache";
@@ -35,6 +37,10 @@ const HEIC_EXTS = new Set(["heic", "heif", "hif"]);
 
 /** Bounded 2-slot LRU so mobile Safari never accumulates full-resolution object URLs in memory. */
 const MAX_FULL_RES_CACHE_ENTRIES = 2;
+/** 2 MiB CR3 header slice ensures large `moov` + `XMP` UUID boxes are never truncated. */
+const CR3_HEADER_SLICE_BYTES = 2_097_152;
+/** Export decode ceiling that avoids downscaling 54 MP (9000x6000) / 45 MP (8192x5464) sensors. */
+const EXPORT_MAX_DECODE_EDGE = 16_384;
 
 interface CachedFullResEntry {
   url: string;
@@ -200,21 +206,69 @@ function orientDims(width: number, height: number, orientation: number): { width
   return { width, height };
 }
 
+function persistMetadataFromBytes(
+  sourcePhotoId: string,
+  bytes: Uint8Array,
+  fileName?: string
+): void {
+  try {
+    const packet = extractOriginalMetadataPacket(bytes, fileName);
+    if (packet.exifTiff || packet.xmpXml || packet.iccProfile || packet.iptcBlock) {
+      void saveOriginalMetadataToIdb(sourcePhotoId, packet);
+    }
+  } catch {
+    // Best-effort metadata preservation — never fail zoom or export
+  }
+}
+
+function persistCr3MetadataPacket(
+  sourcePhotoId: string,
+  headerBytes: Uint8Array,
+  track0HeadBytes: Uint8Array | null,
+  fileName?: string
+): void {
+  try {
+    const packet = extractOriginalMetadataPacket(headerBytes, fileName);
+    if (!packet.iccProfile && track0HeadBytes && track0HeadBytes.byteLength > 16) {
+      const trackPacket = extractOriginalMetadataPacket(track0HeadBytes, "track0.jpg");
+      if (trackPacket.iccProfile) {
+        packet.iccProfile = trackPacket.iccProfile;
+      }
+    }
+    if (packet.exifTiff || packet.xmpXml || packet.iccProfile || packet.iptcBlock) {
+      void saveOriginalMetadataToIdb(sourcePhotoId, packet);
+    }
+  } catch {
+    // Best-effort metadata preservation
+  }
+}
+
 /**
  * Fast-path full-sensor JPEG extractor for Canon `.CR3` on Google Drive:
- * Fetches ONLY the 1 MB `moov` header + the exact 2–5 MB full-resolution `trak[0]` JPEG
+ * Fetches ONLY the 2 MB `moov` header + the exact 2–5 MB full-resolution `trak[0]` JPEG
  * (6000×4000 / 8192×5464) via HTTP Range (~10× faster than downloading a 35 MB `.CR3`
- * and 0 WASM demosaic wait / 0 4096px downsampling!).
+ * and 0 WASM demosaic wait / 0 4096px downsampling!), while persisting full CR3 EXIF/GPS/XMP/ICC.
  */
 async function tryRangeFetchCr3FullJpegFromDrive(
   driveId: string,
   token: string,
-  orientation: number
+  orientation: number,
+  sourcePhotoId: string,
+  fileName?: string
 ): Promise<{ blob: Blob; width: number; height: number } | null> {
   try {
-    const headerBuf = await downloadDriveFileRangeById(driveId, token, 0, 1_048_575);
+    const headerBuf = await downloadDriveFileRangeById(
+      driveId,
+      token,
+      0,
+      CR3_HEADER_SLICE_BYTES - 1
+    );
+    const headerBytes = new Uint8Array(headerBuf);
     const loc = extractCr3FullJpegTrackLocation(headerBuf);
-    if (!loc || loc.offset <= 0 || loc.size < 50_000) return null;
+    if (!loc || loc.offset <= 0 || loc.size < 50_000) {
+      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      return null;
+    }
     const jpegBuf = await downloadDriveFileRangeById(
       driveId,
       token,
@@ -222,7 +276,12 @@ async function tryRangeFetchCr3FullJpegFromDrive(
       loc.offset + loc.size - 1
     );
     const jpegBytes = new Uint8Array(jpegBuf);
-    if (!isValidJpegPrefix(jpegBytes)) return null;
+    if (!isValidJpegPrefix(jpegBytes)) {
+      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      return null;
+    }
+    const headBytes = jpegBytes.subarray(0, Math.min(jpegBytes.byteLength, 65_536));
+    persistCr3MetadataPacket(sourcePhotoId, headerBytes, headBytes, fileName);
     const dims = sniffImageDimensions(jpegBytes);
     const rawW = dims?.width || loc.width || 0;
     const rawH = dims?.height || loc.height || 0;
@@ -230,7 +289,7 @@ async function tryRangeFetchCr3FullJpegFromDrive(
     const oriented = orientDims(rawW, rawH, orientation);
     const rawBlob = new Blob([jpegBytes], { type: "image/jpeg" });
     return {
-      blob: ensureJpegBlobOrientation(rawBlob, jpegBytes.subarray(0, 65_536), orientation),
+      blob: ensureJpegBlobOrientation(rawBlob, headBytes, orientation),
       width: oriented.width,
       height: oriented.height,
     };
@@ -245,17 +304,27 @@ async function tryRangeFetchCr3FullJpegFromDrive(
  */
 async function tryExtractCr3FullJpegFromBlob(
   rawBlob: Blob,
-  orientation: number
+  orientation: number,
+  sourcePhotoId: string,
+  fileName?: string
 ): Promise<{ blob: Blob; width: number; height: number } | null> {
   try {
-    const headerLen = Math.min(rawBlob.size, 1_048_576);
+    const headerLen = Math.min(rawBlob.size, CR3_HEADER_SLICE_BYTES);
     if (headerLen < 64) return null;
     const headerBuf = await rawBlob.slice(0, headerLen).arrayBuffer();
+    const headerBytes = new Uint8Array(headerBuf);
     const loc = extractCr3FullJpegTrackLocation(headerBuf);
-    if (!loc || loc.offset <= 0 || loc.offset + loc.size > rawBlob.size) return null;
+    if (!loc || loc.offset <= 0 || loc.offset + loc.size > rawBlob.size) {
+      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      return null;
+    }
     const jpegBlob = rawBlob.slice(loc.offset, loc.offset + loc.size, "image/jpeg");
     const headBytes = new Uint8Array(await jpegBlob.slice(0, Math.min(jpegBlob.size, 65_536)).arrayBuffer());
-    if (!isValidJpegPrefix(headBytes)) return null;
+    if (!isValidJpegPrefix(headBytes)) {
+      persistCr3MetadataPacket(sourcePhotoId, headerBytes, null, fileName);
+      return null;
+    }
+    persistCr3MetadataPacket(sourcePhotoId, headerBytes, headBytes, fileName);
     const dims = sniffImageDimensions(headBytes);
     const rawW = dims?.width || loc.width || 0;
     const rawH = dims?.height || loc.height || 0;
@@ -379,7 +448,13 @@ async function ensureOriginalBlob(
   // embedded JPEG track instead of downloading a 35 MB RAW + waiting 6s for WASM demosaic!
   if (ext === "cr3") {
     try {
-      const fastJpeg = await tryRangeFetchCr3FullJpegFromDrive(driveId, token, orientation);
+      const fastJpeg = await tryRangeFetchCr3FullJpegFromDrive(
+        driveId,
+        token,
+        orientation,
+        sourcePhotoId,
+        photo.fileName
+      );
       if (fastJpeg) {
         return { entry: null, cr3FullJpeg: fastJpeg, needsGoogleAuth: false };
       }
@@ -402,6 +477,7 @@ async function ensureOriginalBlob(
     throw err;
   }
   if (!buf || buf.byteLength === 0) return { entry: null, needsGoogleAuth: false };
+  persistMetadataFromBytes(sourcePhotoId, new Uint8Array(buf), photo.fileName);
   const blob = new Blob([buf], {
     type: RAW_EXTS.has(ext) ? "application/octet-stream" : mimeFromExt(ext, "image/jpeg"),
   });
@@ -439,11 +515,19 @@ async function ensureOriginalBlob(
  */
 export async function resolveBrowserFullResZoomPreview(
   state: BrowserBackendState,
-  photo: PhotoRecord
+  photo: PhotoRecord,
+  options?: { forExport?: boolean }
 ): Promise<ImageDataResponse | null> {
   const sourcePhotoId = photo.parentPhotoId ?? photo.id;
+  const forExport = Boolean(options?.forExport);
   const cached = getCachedFullRes(sourcePhotoId);
-  if (cached) {
+  const photoMaxDim = Math.max(photo.width || 0, photo.height || 0);
+  const cachedWasCappedForZoom =
+    forExport &&
+    Boolean(cached) &&
+    photoMaxDim > 0 &&
+    Math.max(cached!.width, cached!.height) < photoMaxDim;
+  if (cached && !cachedWasCappedForZoom) {
     return {
       photoId: photo.id,
       dataUrl: cached.url,
@@ -453,7 +537,8 @@ export async function resolveBrowserFullResZoomPreview(
     };
   }
 
-  const inflight = inFlightFullRes.get(sourcePhotoId);
+  const inflightKey = forExport ? `${sourcePhotoId}:export` : sourcePhotoId;
+  const inflight = inFlightFullRes.get(inflightKey);
   if (inflight) {
     const res = await inflight;
     return res ? { ...res, photoId: photo.id } : null;
@@ -465,7 +550,7 @@ export async function resolveBrowserFullResZoomPreview(
 
     const ext = getExtLower(photo.fileName);
     const isRaw = RAW_EXTS.has(ext) || imported.previewSource !== undefined;
-    const targetMaxEdge = computeFullResUploadMaxDim();
+    const targetMaxEdge = forExport ? EXPORT_MAX_DECODE_EDGE : computeFullResUploadMaxDim();
 
     const { entry: original, cr3FullJpeg, needsGoogleAuth } = await ensureOriginalBlob(
       state,
@@ -516,7 +601,9 @@ export async function resolveBrowserFullResZoomPreview(
       if (effectiveExt === "cr3") {
         const extracted = await tryExtractCr3FullJpegFromBlob(
           original.blob,
-          imported.orientation ?? 1
+          imported.orientation ?? 1,
+          sourcePhotoId,
+          photo.fileName
         );
         if (extracted) {
           const display = await createBlobDisplayUrl(extracted.blob, "image/jpeg");
@@ -659,14 +746,14 @@ export async function resolveBrowserFullResZoomPreview(
     };
   })();
 
-  inFlightFullRes.set(sourcePhotoId, work);
+  inFlightFullRes.set(inflightKey, work);
   try {
     return await work;
   } catch {
     return null;
   } finally {
-    if (inFlightFullRes.get(sourcePhotoId) === work) {
-      inFlightFullRes.delete(sourcePhotoId);
+    if (inFlightFullRes.get(inflightKey) === work) {
+      inFlightFullRes.delete(inflightKey);
     }
   }
 }

@@ -190,7 +190,9 @@ describe("v0.79.9 Full-Resolution, Full-Quality Outbox Export (Web / iOS PWA)", 
     );
 
     expect(blob.size).toBeGreaterThan(0);
-    expect(getPhotoFullResPreview).toHaveBeenCalledWith(editedPhoto.id);
+    expect(getPhotoFullResPreview).toHaveBeenCalledWith(editedPhoto.id, {
+      forExport: true,
+    });
     expect(getPhotoPreview).not.toHaveBeenCalled();
     expect(renderSpy).toHaveBeenCalledTimes(1);
     expect(renderSpy).toHaveBeenCalledWith(

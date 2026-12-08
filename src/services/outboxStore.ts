@@ -27,7 +27,7 @@ import {
 } from "./outboxShareDelivery";
 
 const OUTBOX_STORAGE_KEY = "dk_pipeline_outbox_v1";
-export const OUTBOX_FULLRES_MIGRATION_KEY = "dk_outbox_fullres_q98_v1";
+export const OUTBOX_FULLRES_MIGRATION_KEY = "dk_outbox_fullres_meta_v080";
 const OUTBOX_PENDING_TAB_KEY = "dk_outbox_open_tab";
 /** Strictly longer than the 5000ms Undo pill so Undo always cancels before upload begins! */
 const GRACE_UNDO_MS = 5200;

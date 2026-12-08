@@ -13,9 +13,17 @@ import { applyExportFrameBorder } from "../../engine/frameBorder";
 import { applyOutputSharpeningRgba } from "../../engine/outputSharpen";
 import { isJsdomEnv } from "../../engine/previewImageCache";
 import { renderEditedBlob, stampWatermarkOnCanvas } from "../../engine/webglRenderer";
-import { detectRawDecodeProfile } from "../../engine/deviceProfile";
-import { decodeRawViaWasm, isRawWasmSupported } from "../../engine/rawWasmClient";
-import { loadRawOriginalFromIdb } from "./browserIdbCache";
+import {
+  extractOriginalMetadataPacket,
+  splicePreservedMetadataIntoJpegBlob,
+  type OriginalMetadataPacket,
+} from "../../engine/metadataPreservation";
+import { resolveBrowserFullResZoomPreview } from "./browserFullResZoom";
+import {
+  loadOriginalMetadataFromIdb,
+  loadRawOriginalFromIdb,
+  saveOriginalMetadataToIdb,
+} from "./browserIdbCache";
 import {
   clearPendingNativeShare,
   deliverBrowserExport,
@@ -354,48 +362,88 @@ export async function decodeDataUrlToSmallRgba(
   }
 }
 
+async function readBlobToUint8Array(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === "function") {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(new Uint8Array(reader.result));
+      } else {
+        reject(new Error("Failed to read Blob bytes"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader error"));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+async function loadMetadataPacketForExport(
+  photo: PhotoRecord
+): Promise<OriginalMetadataPacket | null> {
+  const sourcePhotoId = photo.parentPhotoId ?? photo.id;
+  const stored = await loadOriginalMetadataFromIdb(sourcePhotoId);
+  if (stored) return stored;
+
+  const rawEntry = await loadRawOriginalFromIdb(sourcePhotoId);
+  if (!rawEntry || rawEntry.blob.size === 0) return null;
+  try {
+    const rawBytes = await readBlobToUint8Array(rawEntry.blob);
+    const packet = extractOriginalMetadataPacket(
+      rawBytes,
+      rawEntry.fileName || photo.fileName
+    );
+    if (packet.exifTiff || packet.xmpXml || packet.iccProfile || packet.iptcBlock) {
+      await saveOriginalMetadataToIdb(sourcePhotoId, packet);
+      return packet;
+    }
+  } catch {
+    // ignore extraction errors
+  }
+  return null;
+}
+
+async function maybeSpliceMetadataForJpegExport(
+  blob: Blob,
+  format: ExportFormat,
+  photo: PhotoRecord,
+  width: number,
+  height: number,
+  includeExif?: boolean
+): Promise<Blob> {
+  if ((format !== "jpeg" && format !== "ultraHdrJpeg") || includeExif === false) {
+    return blob;
+  }
+  const packet = await loadMetadataPacketForExport(photo);
+  return splicePreservedMetadataIntoJpegBlob(blob, packet, {
+    photo,
+    outWidth: width,
+    outHeight: height,
+    forceOrientation1: true,
+  });
+}
+
 async function resolveExportSourceDataUrl(
   state: BrowserBackendState,
   photo: PhotoRecord,
   demoKind: "preview" | "thumbnail" = "preview"
 ): Promise<string> {
-  const sourcePhotoId = photo.parentPhotoId ?? photo.id;
+  if (demoKind === "preview") {
+    const fullRes = await resolveBrowserFullResZoomPreview(state, photo, {
+      forExport: true,
+    });
+    if (fullRes?.dataUrl && !fullRes.dataUrl.startsWith("data:image/svg+xml")) {
+      return fullRes.dataUrl;
+    }
+  }
   const imported =
     (await state.getImportedMediaAsync(photo.id)) ??
     (photo.parentPhotoId
       ? await state.getImportedMediaAsync(photo.parentPhotoId)
       : null);
   if (imported) {
-    if (
-      demoKind === "preview" &&
-      imported.previewSource !== "wasm-raw-full8" &&
-      isRawWasmSupported()
-    ) {
-      const rawEntry = await loadRawOriginalFromIdb(sourcePhotoId);
-      if (rawEntry) {
-        const profile = detectRawDecodeProfile();
-        const exportMaxEdge = profile.isMobile ? 3000 : 4096;
-        let decoded = await decodeRawViaWasm({
-          photoId: sourcePhotoId,
-          mode: "full8",
-          maxPreviewEdge: exportMaxEdge,
-          priority: "high",
-          recycleAfter: true,
-          loadBytes: () => rawEntry.blob.arrayBuffer(),
-        });
-        if (!decoded?.dataUrl && profile.isMobile) {
-          decoded = await decodeRawViaWasm({
-            photoId: sourcePhotoId,
-            mode: "half8",
-            maxPreviewEdge: exportMaxEdge,
-            priority: "high",
-            recycleAfter: true,
-            loadBytes: () => rawEntry.blob.arrayBuffer(),
-          });
-        }
-        if (decoded?.dataUrl) return decoded.dataUrl;
-      }
-    }
     return imported.previewDataUrl;
   }
   if (photo.filePath.startsWith("browser://")) {
@@ -488,7 +536,7 @@ export function createBrowserExportMethods(
       const photo = state.catalog.find((p) => p.id === photoId);
       if (!photo) throw new Error(`Photo not found: ${photoId}`);
       const sourceDataUrl = await resolveExportSourceDataUrl(state, photo, "preview");
-      const { blob, width, height } = await renderBlobForFormat(
+      const rendered = await renderBlobForFormat(
         sourceDataUrl,
         photo.edits,
         exportOptions.format,
@@ -500,6 +548,15 @@ export function createBrowserExportMethods(
         exportOptions.colorSpace,
         exportOptions.border ?? null,
         photo.exif
+      );
+      const { width, height } = rendered;
+      const blob = await maybeSpliceMetadataForJpegExport(
+        rendered.blob,
+        exportOptions.format,
+        photo,
+        width,
+        height,
+        exportOptions.includeExif
       );
 
       const ext = getExportExt(exportOptions.format);
@@ -573,7 +630,7 @@ export function createBrowserExportMethods(
           usedNames.add(fileName.toLowerCase());
 
           const sourceDataUrl = await resolveExportSourceDataUrl(state, photo, "preview");
-          const { blob, width, height } = await renderBlobForFormat(
+          const rendered = await renderBlobForFormat(
             sourceDataUrl,
             photo.edits,
             batchOptions.format,
@@ -585,6 +642,15 @@ export function createBrowserExportMethods(
             batchOptions.colorSpace,
             batchOptions.border ?? null,
             photo.exif
+          );
+          const { width, height } = rendered;
+          const blob = await maybeSpliceMetadataForJpegExport(
+            rendered.blob,
+            batchOptions.format,
+            photo,
+            width,
+            height,
+            batchOptions.includeExif
           );
           if (batchOptions.photoIds.length === 1) {
             await deliverBrowserExport(blob, fileName);

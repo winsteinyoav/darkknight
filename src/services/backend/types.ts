@@ -47,6 +47,7 @@ import {
   sanitizeOutputSharpeningOptions,
 } from "../../types/darkknight";
 import type { StorageQuotaErrorInfo } from "../../store/storageGuard";
+import type { OriginalMetadataPacket } from "../../engine/metadataPreservation";
 
 export interface TrashPhotosOptions {
   onProgress?: (completed: number, total: number) => void;
@@ -60,7 +61,12 @@ export interface BackendService {
   getPhotoThumbnail(photoId: string): Promise<ImageDataResponse>;
   getPhotoPreview(photoId: string): Promise<ImageDataResponse>;
   /** Loads full-resolution media on demand when the user zooms in (hydrates remote Drive RAW if needed). */
-  getPhotoFullResPreview?(photoId: string): Promise<ImageDataResponse | null>;
+  getPhotoFullResPreview?(
+    photoId: string,
+    options?: { forExport?: boolean }
+  ): Promise<ImageDataResponse | null>;
+  /** Loads preserved original binary metadata packet (EXIF TIFF, XMP, ICC, IPTC) for lossless export splicing. */
+  getPhotoOriginalMetadata?(photoId: string): Promise<OriginalMetadataPacket | null>;
   updatePhotoMetadata(photoId: string, patch: PhotoMetadataPatch): Promise<PhotoRecord>;
   updatePhotoEdits(photoId: string, edits: EditSettings): Promise<PhotoRecord>;
   resetPhotoEdits(photoId: string): Promise<PhotoRecord>;

@@ -485,6 +485,8 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
   let subSecOriginal: string | null = null;
   let subSecDigitized: string | null = null;
   let subSec: string | null = null;
+  let fallbackIso: number | null = null;
+  let fallbackLensMake: string | null = null;
 
   const parseMetaChildren = (start: number, end: number) => {
     walkBoxes(bytes, view, start, end, (child) => {
@@ -505,6 +507,9 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
             if (r && r[1] > 0) result.exif.aperture = Number((r[0] / r[1]).toFixed(1));
           } else if (tag === 0x8827) {
             result.exif.iso = int();
+          } else if (tag === 0x8832) {
+            const v = int();
+            if (v !== null && v > 0) fallbackIso = v;
           } else if (tag === 0x9003) {
             rawDateOriginal = str() || rawDateOriginal;
           } else if (tag === 0x9004) {
@@ -524,6 +529,8 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
             subSecOriginal = normalizeExifSubSec(str()) ?? subSecOriginal;
           } else if (tag === 0x9292) {
             subSecDigitized = normalizeExifSubSec(str()) ?? subSecDigitized;
+          } else if (tag === 0xa433) {
+            fallbackLensMake = str() || fallbackLensMake;
           } else if (tag === 0xa434) {
             result.exif.lens = str() || null;
           } else if (tag === 0xa002) {
@@ -566,6 +573,12 @@ export function parseCr3Buffer(buffer: ArrayBuffer | Uint8Array): ParsedCr3File 
     }
   });
 
+  if (result.exif.iso === null && fallbackIso !== null) {
+    result.exif.iso = fallbackIso;
+  }
+  if (!result.exif.lens && fallbackLensMake) {
+    result.exif.lens = fallbackLensMake;
+  }
   const rawDate = rawDateOriginal ?? rawDateDigitized ?? rawDateTime;
   const effectiveTz = tzOffsetOriginal ?? tzOffsetDigitized ?? tzOffset;
   const effectiveSubSec = rawDateOriginal
@@ -675,7 +688,7 @@ export function extractCr3FullJpegTrackLocation(
       looksLikeJpegTrack &&
       offset > 0 &&
       size >= 50_000 &&
-      size <= 25_000_000 &&
+      size <= 80_000_000 &&
       (!found || size > found.size)
     ) {
       found = { offset, size, width: trackW, height: trackH };
@@ -725,4 +738,133 @@ export function extractCr3FullJpegTrackLocation(
   }
 
   return found;
+}
+
+export interface Cr3ExtendedMetadata {
+  lensMake: string | null;
+  exposureBiasEv: number | null;
+  gps: {
+    latitude: number | null;
+    longitude: number | null;
+    altitude: number | null;
+  } | null;
+}
+
+function readGpsDms(
+  view: DataView,
+  tiffStart: number,
+  tiffEnd: number,
+  entryPos: number,
+  le: boolean
+): number | null {
+  const type = view.getUint16(entryPos + 2, le);
+  const count = view.getUint32(entryPos + 4, le);
+  if (type !== 5 || count < 3) return null;
+  const valPos = tiffStart + view.getUint32(entryPos + 8, le);
+  if (valPos < tiffStart || valPos + 24 > tiffEnd) return null;
+  const degN = view.getUint32(valPos, le);
+  const degD = view.getUint32(valPos + 4, le);
+  const minN = view.getUint32(valPos + 8, le);
+  const minD = view.getUint32(valPos + 12, le);
+  const secN = view.getUint32(valPos + 16, le);
+  const secD = view.getUint32(valPos + 20, le);
+  if (degD === 0 || minD === 0 || secD === 0) return null;
+  return degN / degD + minN / minD / 60 + secN / secD / 3600;
+}
+
+/**
+ * Parses Canon CR3 `CMT4` (GPS IFD) plus `CMT2` `0xA433` (`LensMake`) and
+ * `0x9204` (`ExposureBiasValue`) without mutating the core `Cr3ParseResult` shape.
+ */
+export function parseCr3ExtendedMetadata(
+  buffer: ArrayBuffer | Uint8Array
+): Cr3ExtendedMetadata {
+  const bytes = toUint8Array(buffer);
+  const out: Cr3ExtendedMetadata = {
+    lensMake: null,
+    exposureBiasEv: null,
+    gps: null,
+  };
+  if (!isCr3Buffer(bytes)) return out;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  let latRef = "N";
+  let lonRef = "E";
+  let latVal: number | null = null;
+  let lonVal: number | null = null;
+  let altRef = 0;
+  let altVal: number | null = null;
+
+  walkBoxes(bytes, view, 0, bytes.byteLength, (top) => {
+    if (top.type !== "moov") return;
+    walkBoxes(bytes, view, top.payloadStart, top.end, (mBox) => {
+      if (mBox.type !== "uuid" || !matchesUuid(bytes, mBox.uuidOffset, CANON_META_UUID)) return;
+      walkBoxes(bytes, view, mBox.payloadStart, mBox.end, (child) => {
+        if (child.type === "CMT2") {
+          parseTiffIfd(bytes, view, child.payloadStart, child.end, (tag, str, _int, rat) => {
+            if (tag === 0xa433) {
+              out.lensMake = str() || out.lensMake;
+            } else if (tag === 0x9204) {
+              const r = rat();
+              if (r && r[1] !== 0) {
+                out.exposureBiasEv = Number((r[0] / r[1]).toFixed(2));
+              }
+            }
+          });
+        } else if (child.type === "CMT4") {
+          const start = child.payloadStart;
+          const end = child.end;
+          if (end - start < 10) return;
+          const le =
+            bytes[start] === 0x49 && bytes[start + 1] === 0x49
+              ? true
+              : bytes[start] === 0x4d && bytes[start + 1] === 0x4d
+                ? false
+                : null;
+          if (le === null || view.getUint16(start + 2, le) !== 42) return;
+          const ifdPos = start + view.getUint32(start + 4, le);
+          if (ifdPos < start + 8 || ifdPos + 2 > end) return;
+          const count = view.getUint16(ifdPos, le);
+          for (let i = 0; i < count; i += 1) {
+            const entryPos = ifdPos + 2 + i * 12;
+            if (entryPos + 12 > end) break;
+            const tag = view.getUint16(entryPos, le);
+            const type = view.getUint16(entryPos + 2, le);
+            const valCount = view.getUint32(entryPos + 4, le);
+            const unit = tiffTypeSize(type);
+            const total = valCount * unit;
+            if (unit === 0 || total === 0) continue;
+            const valPos =
+              total <= 4 ? entryPos + 8 : start + view.getUint32(entryPos + 8, le);
+            if (valPos < start || valPos + total > end) continue;
+
+            if (tag === 0x0001) {
+              latRef = readAscii(bytes, valPos, total).trim().toUpperCase() || latRef;
+            } else if (tag === 0x0002) {
+              latVal = readGpsDms(view, start, end, entryPos, le);
+            } else if (tag === 0x0003) {
+              lonRef = readAscii(bytes, valPos, total).trim().toUpperCase() || lonRef;
+            } else if (tag === 0x0004) {
+              lonVal = readGpsDms(view, start, end, entryPos, le);
+            } else if (tag === 0x0005 && total >= 1) {
+              altRef = bytes[valPos];
+            } else if (tag === 0x0006 && type === 5 && total >= 8) {
+              const num = view.getUint32(valPos, le);
+              const den = view.getUint32(valPos + 4, le);
+              if (den > 0) altVal = num / den;
+            }
+          }
+        }
+      });
+    });
+  });
+
+  if (latVal !== null || lonVal !== null || altVal !== null) {
+    out.gps = {
+      latitude: latVal !== null ? (latRef === "S" ? -latVal : latVal) : null,
+      longitude: lonVal !== null ? (lonRef === "W" ? -lonVal : lonVal) : null,
+      altitude: altVal !== null ? (altRef === 1 ? -altVal : altVal) : null,
+    };
+  }
+  return out;
 }

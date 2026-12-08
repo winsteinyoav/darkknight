@@ -2,6 +2,7 @@ import {
   StorageQuotaErrorInfo,
   isQuotaExceededError,
 } from "../../store/storageGuard";
+import type { OriginalMetadataPacket } from "../../engine/metadataPreservation";
 
 export interface ImportedMediaEntry {
   thumbnailDataUrl: string;
@@ -63,11 +64,15 @@ export interface ImportedMediaLruStore {
 }
 
 const IDB_NAME = "darkknight_browser_media_v1";
-const IDB_VERSION = 3;
+const IDB_VERSION = 4;
 const IDB_STORE = "media";
 const IDB_RAW_STORE = "raw_originals";
 export const IDB_OUTBOX_BLOBS_STORE = "outbox_blobs";
+export const IDB_RAW_METADATA_STORE = "raw_metadata";
 const rawStoreKey = (photoId: string) => `raw:${photoId}`;
+
+const MAX_RAW_METADATA_RAM_ENTRIES = 200;
+const rawMetadataRamCache = new Map<string, OriginalMetadataPacket>();
 
 let idbQuotaExceededFlag = false;
 let activeRamEntriesGetter: () => number = () => 0;
@@ -288,6 +293,9 @@ export function openMediaIdb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) {
           db.createObjectStore(IDB_OUTBOX_BLOBS_STORE);
         }
+        if (!db.objectStoreNames.contains(IDB_RAW_METADATA_STORE)) {
+          db.createObjectStore(IDB_RAW_METADATA_STORE);
+        }
       };
       let blocked = false;
       req.onsuccess = () => {
@@ -330,6 +338,7 @@ export function resetSharedMediaIdbForTests(): void {
   sharedDbPromise = null;
   sharedDbFactory = null;
   fallbackLastRaw = null;
+  rawMetadataRamCache.clear();
 }
 
 function isInvalidStateError(err: unknown): boolean {
@@ -479,11 +488,13 @@ export async function deleteImportedMediaFromIdb(
   photoId: string
 ): Promise<void> {
   if (fallbackLastRaw?.photoId === photoId) fallbackLastRaw = null;
+  rawMetadataRamCache.delete(photoId);
   const db = await openMediaIdb();
   if (!db) return;
   const stores = [IDB_STORE];
   if (db.objectStoreNames.contains(IDB_RAW_STORE)) stores.push(IDB_RAW_STORE);
   if (db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) stores.push(IDB_OUTBOX_BLOBS_STORE);
+  if (db.objectStoreNames.contains(IDB_RAW_METADATA_STORE)) stores.push(IDB_RAW_METADATA_STORE);
   await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -496,9 +507,198 @@ export async function deleteImportedMediaFromIdb(
       tx.objectStore(IDB_STORE).delete(photoId);
       if (stores.includes(IDB_RAW_STORE)) tx.objectStore(IDB_RAW_STORE).delete(rawStoreKey(photoId));
       if (stores.includes(IDB_OUTBOX_BLOBS_STORE)) tx.objectStore(IDB_OUTBOX_BLOBS_STORE).delete(`outbox:${photoId}`);
+      if (stores.includes(IDB_RAW_METADATA_STORE)) tx.objectStore(IDB_RAW_METADATA_STORE).delete(photoId);
       tx.oncomplete = finish; tx.onerror = finish; tx.onabort = finish;
     } catch { finish(); }
   });
+}
+
+// ============================================================================
+// Compact Binary Original Metadata Store (v0.80.0 — IDB v4 `raw_metadata`)
+// ============================================================================
+
+function toUint8ArrayOrNull(value: unknown): Uint8Array | null {
+  if (!value) return null;
+  if (value instanceof Uint8Array) {
+    return value.byteLength > 0 ? value : null;
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength > 0 ? new Uint8Array(value) : null;
+  }
+  if (ArrayBuffer.isView(value)) {
+    return value.byteLength > 0
+      ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+      : null;
+  }
+  return null;
+}
+
+function normalizeMetadataPacket(raw: unknown): OriginalMetadataPacket | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Partial<Record<keyof OriginalMetadataPacket, unknown>>;
+  const exifTiff = toUint8ArrayOrNull(rec.exifTiff);
+  const xmpXml = toUint8ArrayOrNull(rec.xmpXml);
+  const iccProfile = toUint8ArrayOrNull(rec.iccProfile);
+  const iptcBlock = toUint8ArrayOrNull(rec.iptcBlock);
+  if (!exifTiff && !xmpXml && !iccProfile && !iptcBlock) return null;
+  return { exifTiff, xmpXml, iccProfile, iptcBlock };
+}
+
+function setRawMetadataRamCache(photoId: string, packet: OriginalMetadataPacket): void {
+  if (rawMetadataRamCache.has(photoId)) rawMetadataRamCache.delete(photoId);
+  rawMetadataRamCache.set(photoId, packet);
+  while (rawMetadataRamCache.size > MAX_RAW_METADATA_RAM_ENTRIES) {
+    const oldestKey = rawMetadataRamCache.keys().next().value as string | undefined;
+    if (oldestKey === undefined) break;
+    rawMetadataRamCache.delete(oldestKey);
+  }
+}
+
+function getRawMetadataRamCache(photoId: string): OriginalMetadataPacket | null {
+  const existing = rawMetadataRamCache.get(photoId);
+  if (!existing) return null;
+  rawMetadataRamCache.delete(photoId);
+  rawMetadataRamCache.set(photoId, existing);
+  return existing;
+}
+
+/**
+ * Persists a compact binary `OriginalMetadataPacket` (15–65 KB) into RAM LRU (synchronously
+ * on line 1 so immediate post-import export sees it with zero race) and IDB `raw_metadata`.
+ * Never evicted by `evictOldestRawOriginalsFromIdb`.
+ */
+export async function saveOriginalMetadataToIdb(
+  photoId: string,
+  packet: OriginalMetadataPacket
+): Promise<void> {
+  if (!photoId) return;
+  const normalized = normalizeMetadataPacket(packet);
+  if (!normalized) return;
+
+  // CRITICAL: Populate RAM LRU synchronously BEFORE any IDB await so immediate Keep/Export
+  // right after import always finds the full binary metadata packet with zero race!
+  setRawMetadataRamCache(photoId, normalized);
+
+  const attemptWrite = async (): Promise<{ ok: boolean; invalidState: boolean }> => {
+    const db = await openMediaIdb();
+    if (!db || !db.objectStoreNames.contains(IDB_RAW_METADATA_STORE)) {
+      return { ok: false, invalidState: false };
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean, invalidState: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok, invalidState });
+      };
+      try {
+        const tx = db.transaction(IDB_RAW_METADATA_STORE, "readwrite");
+        const req = tx.objectStore(IDB_RAW_METADATA_STORE).put(normalized, photoId);
+        req.onerror = () => {
+          const err = req.error ?? tx.error;
+          finish(false, isInvalidStateError(err));
+        };
+        tx.oncomplete = () => finish(true, false);
+        tx.onerror = () => {
+          const err = tx.error ?? req.error;
+          finish(false, isInvalidStateError(err));
+        };
+        tx.onabort = () => {
+          const err = tx.error ?? req.error;
+          finish(false, isInvalidStateError(err));
+        };
+      } catch (err) {
+        finish(false, isInvalidStateError(err));
+      }
+    });
+  };
+
+  const first = await attemptWrite();
+  if (first.ok || !first.invalidState) return;
+  sharedDbPromise = null;
+  await attemptWrite();
+}
+
+export async function loadOriginalMetadataFromIdb(
+  photoId: string
+): Promise<OriginalMetadataPacket | null> {
+  if (!photoId) return null;
+  const ramHit = getRawMetadataRamCache(photoId);
+  if (ramHit) return ramHit;
+
+  const attemptRead = async (): Promise<{
+    packet: OriginalMetadataPacket | null;
+    invalidState: boolean;
+  }> => {
+    const db = await openMediaIdb();
+    if (!db || !db.objectStoreNames.contains(IDB_RAW_METADATA_STORE)) {
+      return { packet: null, invalidState: false };
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (packet: OriginalMetadataPacket | null, invalidState = false) => {
+        if (settled) return;
+        settled = true;
+        resolve({ packet, invalidState });
+      };
+      try {
+        const tx = db.transaction(IDB_RAW_METADATA_STORE, "readonly");
+        const req = tx.objectStore(IDB_RAW_METADATA_STORE).get(photoId);
+        req.onsuccess = () => finish(normalizeMetadataPacket(req.result));
+        req.onerror = () => finish(null, isInvalidStateError(req.error ?? tx.error));
+        tx.onerror = () => finish(null, isInvalidStateError(tx.error ?? req.error));
+        tx.onabort = () => finish(null, isInvalidStateError(tx.error ?? req.error));
+      } catch (err) {
+        finish(null, isInvalidStateError(err));
+      }
+    });
+  };
+
+  const first = await attemptRead();
+  const resolved = first.packet
+    ? first.packet
+    : first.invalidState
+      ? ((sharedDbPromise = null), (await attemptRead()).packet)
+      : null;
+  if (resolved) {
+    setRawMetadataRamCache(photoId, resolved);
+  }
+  return resolved;
+}
+
+export async function deleteOriginalMetadataFromIdb(photoId: string): Promise<void> {
+  if (!photoId) return;
+  rawMetadataRamCache.delete(photoId);
+
+  const attemptDelete = async (): Promise<{ ok: boolean; invalidState: boolean }> => {
+    const db = await openMediaIdb();
+    if (!db || !db.objectStoreNames.contains(IDB_RAW_METADATA_STORE)) {
+      return { ok: false, invalidState: false };
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean, invalidState: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok, invalidState });
+      };
+      try {
+        const tx = db.transaction(IDB_RAW_METADATA_STORE, "readwrite");
+        const req = tx.objectStore(IDB_RAW_METADATA_STORE).delete(photoId);
+        req.onerror = () => finish(false, isInvalidStateError(req.error ?? tx.error));
+        tx.oncomplete = () => finish(true, false);
+        tx.onerror = () => finish(false, isInvalidStateError(tx.error ?? req.error));
+        tx.onabort = () => finish(false, isInvalidStateError(tx.error ?? req.error));
+      } catch (err) {
+        finish(false, isInvalidStateError(err));
+      }
+    });
+  };
+
+  const first = await attemptDelete();
+  if (first.ok || !first.invalidState) return;
+  sharedDbPromise = null;
+  await attemptDelete();
 }
 
 /**
@@ -697,11 +897,15 @@ export async function pruneOrphanedIdbMedia(
   validPhotoIds: Set<string> | ((photoId: string) => boolean)
 ): Promise<number> {
   const isValid = typeof validPhotoIds === "function" ? validPhotoIds : (id: string) => validPhotoIds.has(id);
+  for (const key of Array.from(rawMetadataRamCache.keys())) {
+    if (!isValid(key)) rawMetadataRamCache.delete(key);
+  }
   const db = await openMediaIdb();
   if (!db) return 0;
   const stores = [IDB_STORE];
   if (db.objectStoreNames.contains(IDB_RAW_STORE)) stores.push(IDB_RAW_STORE);
   if (db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) stores.push(IDB_OUTBOX_BLOBS_STORE);
+  if (db.objectStoreNames.contains(IDB_RAW_METADATA_STORE)) stores.push(IDB_RAW_METADATA_STORE);
   let removed = 0;
   await new Promise<void>((resolve) => {
     let settled = false;

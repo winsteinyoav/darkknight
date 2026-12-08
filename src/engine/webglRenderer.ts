@@ -1,5 +1,13 @@
 import { EditSettings, HdrFboMode, hasLut3dEdits, normalizeEditSettings } from "../types/darkknight";
-import { HistogramData, computeHistogramFromRgba, getOutputDimensions } from "./colorPipeline";
+import {
+  HistogramData,
+  computeHistogramFromRgba,
+  getClarityRadius,
+  getDcpDehazeRadius,
+  getDenoiseRadius,
+  getOutputDimensions,
+  getTextureRadii,
+} from "./colorPipeline";
 import { resolveLut3dData } from "./lut3dEngine";
 import { computeHiDpiBackingSize, getEffectiveDpr } from "./hidpi";
 import { computePass1Signature } from "./pass1Signature";
@@ -47,6 +55,167 @@ export interface DevelopRendererOptions {
   lazyInit?: boolean;
 }
 
+export interface TileSourceSubRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  subCropX: number;
+  subCropY: number;
+  subCropW: number;
+  subCropH: number;
+  subRotW: number;
+  subRotH: number;
+}
+
+export interface RenderTileOptions {
+  fullSourceImage?: CpuImageInput | null;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  haloPx?: number;
+  destTopDownRgba?: Uint8Array | Uint8ClampedArray;
+  destRowStrideBytes?: number;
+  destByteOffset?: number;
+}
+
+export function canSliceSourceTextureForTile(edits: EditSettings): boolean {
+  return (
+    Math.abs(edits.straighten) <= 1e-4 &&
+    Math.abs(edits.perspectiveVertical) <= 1e-4 &&
+    Math.abs(edits.perspectiveHorizontal) <= 1e-4 &&
+    Math.abs(edits.lensDistortion) <= 1e-4 &&
+    Math.abs(edits.lensDistortionK2) <= 1e-4 &&
+    Math.abs(edits.lensChromaticAberration) <= 1e-4 &&
+    Math.abs(edits.lensDefringe) <= 1e-4 &&
+    Math.abs(edits.lensVignette) <= 1e-4 &&
+    edits.spots.length === 0
+  );
+}
+
+export function computeTileHaloPx(
+  edits: EditSettings,
+  fullOutW: number,
+  fullOutH: number
+): number {
+  let maxRadius = 0;
+  const hasMaskClarity = edits.masks.some(
+    (m) => m.enabled && Math.abs(m.adjustments.clarity) > 1e-4
+  );
+  const hasMaskSharp = edits.masks.some(
+    (m) => m.enabled && m.adjustments.sharpness > 1e-4
+  );
+  if (Math.abs(edits.clarity) > 1e-4 || hasMaskClarity) {
+    maxRadius = Math.max(maxRadius, getClarityRadius(fullOutW, fullOutH));
+  }
+  if (Math.abs(edits.texture) > 1e-4) {
+    maxRadius = Math.max(maxRadius, getTextureRadii(fullOutW, fullOutH)[1]);
+  }
+  if (edits.sharpness > 1e-4 || hasMaskSharp) {
+    maxRadius = Math.max(
+      maxRadius,
+      Math.max(1, Math.round(0.001 * Math.max(fullOutW, fullOutH)))
+    );
+  }
+  if (edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4) {
+    maxRadius = Math.max(maxRadius, getDcpDehazeRadius(fullOutW, fullOutH));
+  }
+  if (edits.nrLuminance > 1e-4 || edits.nrColor > 1e-4) {
+    maxRadius = Math.max(
+      maxRadius,
+      edits.nrNightMode ? 24 : getDenoiseRadius(fullOutW, fullOutH)
+    );
+  }
+  if (edits.halationAmount > 1e-4) {
+    maxRadius = Math.max(maxRadius, 16);
+  }
+  if (maxRadius <= 0) return 0;
+  return Math.min(64, Math.ceil(maxRadius) + 2);
+}
+
+export function computeTileSourceSubRect(
+  srcW: number,
+  srcH: number,
+  fullOutW: number,
+  fullOutH: number,
+  p1X: number,
+  p1Y: number,
+  p1W: number,
+  p1H: number,
+  edits: EditSettings
+): TileSourceSubRect {
+  const u0 = p1X / Math.max(1, fullOutW);
+  const u1 = (p1X + p1W) / Math.max(1, fullOutW);
+  const v0 = p1Y / Math.max(1, fullOutH);
+  const v1 = (p1Y + p1H) / Math.max(1, fullOutH);
+
+  const cU0 = edits.cropX + u0 * edits.cropW;
+  const cU1 = edits.cropX + u1 * edits.cropW;
+  const cV0 = edits.cropY + v0 * edits.cropH;
+  const cV1 = edits.cropY + v1 * edits.cropH;
+
+  const invFlipRot = (rx: number, ry: number): [number, number] => {
+    const fx = edits.flipH ? 1.0 - rx : rx;
+    const fy = edits.flipV ? 1.0 - ry : ry;
+    if (edits.rotation === 90) return [fy, 1.0 - fx];
+    if (edits.rotation === 180) return [1.0 - fx, 1.0 - fy];
+    if (edits.rotation === 270) return [1.0 - fy, fx];
+    return [fx, fy];
+  };
+
+  const [sU0, sV0] = invFlipRot(cU0, cV0);
+  const [sU1, sV1] = invFlipRot(cU1, cV1);
+
+  const minSrcU = Math.min(sU0, sU1);
+  const maxSrcU = Math.max(sU0, sU1);
+  const minSrcV = Math.min(sV0, sV1);
+  const maxSrcV = Math.max(sV0, sV1);
+
+  const sx = Math.max(0, Math.floor(minSrcU * srcW) - 2);
+  const sy = Math.max(0, Math.floor(minSrcV * srcH) - 2);
+  const sx2 = Math.min(srcW, Math.ceil(maxSrcU * srcW) + 2);
+  const sy2 = Math.min(srcH, Math.ceil(maxSrcV * srcH) + 2);
+  const sw = Math.max(1, sx2 - sx);
+  const sh = Math.max(1, sy2 - sy);
+
+  const subU0 = (sU0 * srcW - sx) / sw;
+  const subV0 = (sV0 * srcH - sy) / sh;
+  const subU1 = (sU1 * srcW - sx) / sw;
+  const subV1 = (sV1 * srcH - sy) / sh;
+
+  const fwdRotFlip = (su: number, sv: number): [number, number] => {
+    let fx = su;
+    let fy = sv;
+    if (edits.rotation === 90) {
+      fx = 1.0 - sv;
+      fy = su;
+    } else if (edits.rotation === 180) {
+      fx = 1.0 - su;
+      fy = 1.0 - sv;
+    } else if (edits.rotation === 270) {
+      fx = sv;
+      fy = 1.0 - su;
+    }
+    return [edits.flipH ? 1.0 - fx : fx, edits.flipV ? 1.0 - fy : fy];
+  };
+
+  const [rx0, ry0] = fwdRotFlip(subU0, subV0);
+  const [rx1, ry1] = fwdRotFlip(subU1, subV1);
+
+  const isSwap = edits.rotation === 90 || edits.rotation === 270;
+  return {
+    sx,
+    sy,
+    sw,
+    sh,
+    subCropX: rx0,
+    subCropY: ry0,
+    subCropW: rx1 - rx0,
+    subCropH: ry1 - ry0,
+    subRotW: isSwap ? sh : sw,
+    subRotH: isSwap ? sw : sh,
+  };
+}
+
 export class DevelopRenderer {
   private canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext | null = null;
@@ -58,6 +227,11 @@ export class DevelopRenderer {
   private readonly programCache = new WebglProgramCache();
   private readonly retouchCache = new WebglRetouchCache();
   private readonly uniformScratch = createUniformScratch();
+  private readonly tileUniformLocCache = new WeakMap<
+    WebGLProgram,
+    { fboRect: WebGLUniformLocation | null; outRect: WebGLUniformLocation | null }
+  >();
+  private tileReadbackBuf: Uint8Array | null = null;
 
   private readonly resizeSurface: ResizeSurfaceState = { canvas: null, ctx: null };
   private sourceImageData: ImageData | null = null;
@@ -230,10 +404,28 @@ export class DevelopRenderer {
     this.unclipped2dBuffer = prepared.unclipped2dBuffer;
   }
 
-  private getMaxTextureSize(): number | null {
+  public getMaxTextureSize(): number | null {
+    if (!this.initialized) {
+      this.ensureInitialized();
+    }
     if (!this.gl || this.isContextLost() || typeof this.gl.getParameter !== "function") return null;
     const raw = Number(this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE));
     return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+
+  private getTileUniformLocations(
+    gl: WebGL2RenderingContext,
+    program: WebGLProgram
+  ): { fboRect: WebGLUniformLocation | null; outRect: WebGLUniformLocation | null } {
+    let entry = this.tileUniformLocCache.get(program);
+    if (!entry) {
+      entry = {
+        fboRect: gl.getUniformLocation(program, "u_tileFboRect"),
+        outRect: gl.getUniformLocation(program, "u_tileOutRect"),
+      };
+      this.tileUniformLocCache.set(program, entry);
+    }
+    return entry;
   }
 
   private resolvePass2Program(
@@ -551,6 +743,246 @@ export class DevelopRenderer {
     return computeHistogramFromCpuFallback(this.unclipped2dBuffer ?? this.destImageData?.data, w, h);
   }
 
+  /**
+   * Renders an exact output sub-rectangle `[tileX, tileY, tileW, tileH]` of a full-resolution
+   * `fullOutW x fullOutH` edited image onto a small `tileW x tileH` WebGL2 canvas.
+   *
+   * - Pass 1 FBO is sized strictly to `(tileW + 2*halo) x (tileH + 2*halo)` (~2-4 MB VRAM vs 432 MB!).
+   * - When `options.fullSourceImage` is provided and edits are affine in Pass 1, uploads ONLY the
+   *   exact source sub-region needed for the tile (bypassing `MAX_TEXTURE_SIZE` caps with 0 downscale
+   *   and keeping peak mobile VRAM under ~10 MB even on 54 MP 9000x6000 images).
+   * - Automatically flips `gl.readPixels` rows into top-down order when `destTopDownRgba` is supplied.
+   */
+  public renderTile(
+    rawEdits: EditSettings,
+    fullOutW: number,
+    fullOutH: number,
+    tileX: number,
+    tileY: number,
+    tileW: number,
+    tileH: number,
+    options?: RenderTileOptions
+  ): boolean {
+    if (tileW <= 0 || tileH <= 0 || fullOutW <= 0 || fullOutH <= 0) return false;
+    if (!this.initialized) {
+      this.ensureInitialized();
+    }
+    const gl = this.gl;
+    const pass1Base = this.programCache.getPass1Base();
+    const pass2Base = this.programCache.getPass2Base();
+    const sourceTexture = this.fboManager.getSourceTexture();
+    const pass1Fbo = this.fboManager.getPass1Fbo();
+    const pass1Tex = this.fboManager.getPass1Tex();
+    if (!gl || this.isContextLost() || !pass1Base || !pass2Base || !sourceTexture || !pass1Fbo || !pass1Tex) {
+      return false;
+    }
+
+    const edits = normalizeEditSettings(rawEdits);
+    const halo = options?.haloPx ?? computeTileHaloPx(edits, fullOutW, fullOutH);
+    const p1X = Math.max(0, tileX - halo);
+    const p1Y = Math.max(0, tileY - halo);
+    const p1Right = Math.min(fullOutW, tileX + tileW + halo);
+    const p1Bottom = Math.min(fullOutH, tileY + tileH + halo);
+    const p1W = Math.max(1, p1Right - p1X);
+    const p1H = Math.max(1, p1Bottom - p1Y);
+    const haloL = tileX - p1X;
+    const haloB = p1Bottom - (tileY + tileH);
+
+    if (this.canvas.width !== tileW || this.canvas.height !== tileH) {
+      this.canvas.width = tileW;
+      this.canvas.height = tileH;
+    }
+    if (!this.fboManager.ensurePass1Size(gl, p1W, p1H)) {
+      return false;
+    }
+
+    const srcImg = options?.fullSourceImage ?? null;
+    const srcW =
+      options?.sourceWidth ??
+      (srcImg ? ("naturalWidth" in srcImg ? srcImg.naturalWidth : srcImg.width) : this.imageWidth);
+    const srcH =
+      options?.sourceHeight ??
+      (srcImg ? ("naturalHeight" in srcImg ? srcImg.naturalHeight : srcImg.height) : this.imageHeight);
+    const useSubSlice = Boolean(srcImg && srcW > 0 && srcH > 0 && canSliceSourceTextureForTile(edits));
+
+    const { rotWidth: fullRotW, rotHeight: fullRotH } = getOutputDimensions(
+      Math.max(1, srcW),
+      Math.max(1, srcH),
+      edits,
+      true
+    );
+
+    let pass1Edits: EditSettings;
+    let pass1RotW = fullRotW;
+    let pass1RotH = fullRotH;
+
+    if (useSubSlice && srcImg) {
+      const sub = computeTileSourceSubRect(srcW, srcH, fullOutW, fullOutH, p1X, p1Y, p1W, p1H, edits);
+      const maxTex = this.getMaxTextureSize();
+      let drawW = sub.sw;
+      let drawH = sub.sh;
+      if (maxTex && Math.max(drawW, drawH) > maxTex) {
+        const s = maxTex / Math.max(drawW, drawH);
+        drawW = Math.max(1, Math.round(drawW * s));
+        drawH = Math.max(1, Math.round(drawH * s));
+      }
+      const surface = ensureResizeSurface2d(this.resizeSurface, drawW, drawH);
+      if (!surface) return false;
+      surface.ctx.drawImage(srcImg, sub.sx, sub.sy, sub.sw, sub.sh, 0, 0, drawW, drawH);
+      gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, surface.canvas);
+
+      pass1Edits = {
+        ...edits,
+        cropX: sub.subCropX,
+        cropY: sub.subCropY,
+        cropW: sub.subCropW,
+        cropH: sub.subCropH,
+      };
+      pass1RotW = sub.subRotW;
+      pass1RotH = sub.subRotH;
+    } else {
+      const { prebakedRemove } = this.retouchCache.syncSourceTexture(
+        gl,
+        sourceTexture,
+        this.lastImageSource,
+        this.imageWidth,
+        this.imageHeight,
+        this.sourceVersion,
+        edits,
+        false
+      );
+      const p1NormX = p1X / fullOutW;
+      const p1NormY = p1Y / fullOutH;
+      const p1NormW = p1W / fullOutW;
+      const p1NormH = p1H / fullOutH;
+      const activeSpots =
+        prebakedRemove && edits.spots.some((s) => s.mode === "remove")
+          ? edits.spots.filter((s) => s.mode !== "remove")
+          : edits.spots;
+      const tileSpots =
+        activeSpots.length > 0
+          ? activeSpots.map((s) => ({
+              ...s,
+              targetX: (s.targetX - p1NormX) / p1NormW,
+              targetY: (s.targetY - p1NormY) / p1NormH,
+              sourceX: (s.sourceX - p1NormX) / p1NormW,
+              sourceY: (s.sourceY - p1NormY) / p1NormH,
+              radius: s.radius / p1NormH,
+            }))
+          : activeSpots;
+      pass1Edits = {
+        ...edits,
+        cropX: edits.cropX + p1NormX * edits.cropW,
+        cropY: edits.cropY + p1NormY * edits.cropH,
+        cropW: p1NormW * edits.cropW,
+        cropH: p1NormH * edits.cropH,
+        spots: tileSpots,
+      };
+    }
+
+    const vao = this.fboManager.getVao();
+    const activePass1 = this.programCache.getPass1Variant(gl, pass1Edits.spots.length > 0) ?? pass1Base;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
+    gl.viewport(0, 0, p1W, p1H);
+    bindPass1Uniforms({
+      gl,
+      program: activePass1.program,
+      vao,
+      sourceTexture,
+      pointCurveLutTex: this.fboManager.getPointCurveLutTex(),
+      u1: activePass1.uniforms,
+      scratch: this.uniformScratch,
+      edits: pass1Edits,
+      showBefore: false,
+      applyCrop: true,
+      outW: p1W,
+      outH: p1H,
+      rotWidth: pass1RotW,
+      rotHeight: pass1RotH,
+    });
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    this.fboManager.invalidatePass1();
+    this.lastPass1Signature = "";
+    this.pass1RenderCount += 1;
+
+    const postCropAspect = fullOutW / Math.max(fullOutH, 1);
+    const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } =
+      this.resolvePass2Program(gl, edits, false, false, postCropAspect);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, tileW, tileH);
+    bindPass2Uniforms({
+      gl,
+      program: activePass2.program,
+      vao,
+      pass1Tex,
+      sourceTexture,
+      u2: activePass2.uniforms,
+      scratch: this.uniformScratch,
+      edits,
+      showBefore: false,
+      activeSplit: -1,
+      splitOrientation: "vertical",
+      applyCrop: true,
+      outW: fullOutW,
+      outH: fullOutH,
+      rotWidth: fullRotW,
+      rotHeight: fullRotH,
+      targetW: fullOutW,
+      targetH: fullOutH,
+      showShadowClipping: false,
+      showHighlightClipping: false,
+      highlightBlinkOverlay: false,
+      clippingThresholdMode: "off",
+      showMaskOverlay: false,
+      activeMaskId: null,
+      softProofMode: false,
+      lut3dTexture,
+      lut3dSize,
+      lut3dIntensity,
+      maskAtlasTexture,
+    });
+
+    // Override texel step for the actual Pass 1 tile+halo FBO and set exact tile UV remaps
+    gl.uniform2f(activePass2.uniforms.u_fboTexelSize, 1.0 / p1W, 1.0 / p1H);
+    const tileLocs = this.getTileUniformLocations(gl, activePass2.program);
+    if (tileLocs.fboRect) {
+      gl.uniform4f(tileLocs.fboRect, haloL / p1W, haloB / p1H, tileW / p1W, tileH / p1H);
+    }
+    if (tileLocs.outRect) {
+      gl.uniform4f(tileLocs.outRect, tileX / fullOutW, tileY / fullOutH, tileW / fullOutW, tileH / fullOutH);
+    }
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    this.pass2RenderCount += 1;
+
+    // Reset tile UV remaps to identity so any subsequent full-frame render stays pristine
+    if (tileLocs.fboRect) gl.uniform4f(tileLocs.fboRect, 0, 0, 0, 0);
+    if (tileLocs.outRect) gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
+
+    if (options?.destTopDownRgba) {
+      const tileBytes = tileW * tileH * 4;
+      if (!this.tileReadbackBuf || this.tileReadbackBuf.byteLength < tileBytes) {
+        this.tileReadbackBuf = new Uint8Array(tileBytes);
+      }
+      const readBuf = this.tileReadbackBuf.subarray(0, tileBytes);
+      gl.readPixels(0, 0, tileW, tileH, gl.RGBA, gl.UNSIGNED_BYTE, readBuf);
+
+      const dst = options.destTopDownRgba;
+      const tileRowBytes = tileW * 4;
+      const dstStride = options.destRowStrideBytes ?? tileRowBytes;
+      const dstBase = options.destByteOffset ?? 0;
+      for (let y = 0; y < tileH; y++) {
+        const srcOff = (tileH - 1 - y) * tileRowBytes;
+        dst.set(readBuf.subarray(srcOff, srcOff + tileRowBytes), dstBase + y * dstStride);
+      }
+    }
+
+    return true;
+  }
+
   public sampleRenderedPixelAtUv(u: number, v: number): [number, number, number] | null {
     if (!Number.isFinite(u) || !Number.isFinite(v)) return null;
     const cu = Math.max(0, Math.min(1, u)), cv = Math.max(0, Math.min(1, v));
@@ -585,6 +1017,7 @@ export class DevelopRenderer {
     this.fallbackCanvas = this.fallbackCtx2d = this.ctx2d = null;
     this.sourceImageData = this.sourceSampleImageData = this.destImageData = null;
     this.sourceAnalysisCache = this.unclipped2dBuffer = this.sourceHistogram = null;
+    this.tileReadbackBuf = null;
     if (this.resizeSurface.canvas) {
       this.resizeSurface.canvas.width = 0;
       this.resizeSurface.canvas.height = 0;

@@ -29,9 +29,15 @@ import {
   deleteRawOriginalFromIdb,
   getImportedThumbLruForMediaProxy,
   loadImportedMediaByIdFromIdb,
+  loadOriginalMetadataFromIdb,
   loadRawOriginalFromIdb,
+  saveOriginalMetadataToIdb,
   saveRawOriginalToIdb,
 } from "./browserIdbCache";
+import {
+  extractOriginalMetadataPacket,
+  type OriginalMetadataPacket,
+} from "../../engine/metadataPreservation";
 import {
   decodeRawViaWasm,
   isRawWasmSupported,
@@ -388,6 +394,7 @@ export type BrowserCatalogMethods = BrowserPhotoMutationMethods &
     | "getPhotoThumbnail"
     | "getPhotoPreview"
     | "getPhotoFullResPreview"
+    | "getPhotoOriginalMetadata"
     | "exportPhoto"
     | "pickImportFolder"
     | "pickExportPath"
@@ -687,6 +694,20 @@ export function createBrowserCatalogMethods(
           orientation: fallbackOrientation > 1 ? fallbackOrientation : undefined,
         });
 
+        try {
+          const metadataPacket = extractOriginalMetadataPacket(bytes, file.name);
+          if (
+            metadataPacket.exifTiff ||
+            metadataPacket.xmpXml ||
+            metadataPacket.iccProfile ||
+            metadataPacket.iptcBlock
+          ) {
+            await saveOriginalMetadataToIdb(id, metadataPacket);
+          }
+        } catch {
+          // Best-effort metadata preservation — never fail photo import
+        }
+
         if (upgradedTarget) {
           const targetIdx = state.catalog.findIndex((p) => p.id === upgradedTarget!.id);
           if (targetIdx >= 0) {
@@ -891,11 +912,62 @@ export function createBrowserCatalogMethods(
       return { ...renderDemoImage(resolveDemoSpecId(photo), "preview"), photoId: photo.id };
     },
 
-    async getPhotoFullResPreview(photoId: string): Promise<ImageDataResponse | null> {
+    async getPhotoFullResPreview(
+      photoId: string,
+      options?: { forExport?: boolean }
+    ): Promise<ImageDataResponse | null> {
       await state.ensureInitialized();
       const photo = state.catalog.find((p) => p.id === photoId);
       if (!photo) return null;
-      return resolveBrowserFullResZoomPreview(state, photo);
+      return resolveBrowserFullResZoomPreview(state, photo, options);
+    },
+
+    async getPhotoOriginalMetadata(
+      photoId: string
+    ): Promise<OriginalMetadataPacket | null> {
+      await state.ensureInitialized();
+      const photo = state.catalog.find((p) => p.id === photoId);
+      if (!photo) return null;
+      const sourcePhotoId = photo.parentPhotoId ?? photo.id;
+      const stored = await loadOriginalMetadataFromIdb(sourcePhotoId);
+      if (stored) return stored;
+
+      // Lazy on-the-fly extraction for pre-v0.80.0 photos already cached in `raw_originals`
+      const rawEntry = await loadRawOriginalFromIdb(sourcePhotoId);
+      if (!rawEntry || rawEntry.blob.size === 0) return null;
+      try {
+        const rawBytes =
+          typeof rawEntry.blob.arrayBuffer === "function"
+            ? new Uint8Array(await rawEntry.blob.arrayBuffer())
+            : await new Promise<Uint8Array>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (reader.result instanceof ArrayBuffer) {
+                    resolve(new Uint8Array(reader.result));
+                  } else {
+                    reject(new Error("Failed to read Blob bytes"));
+                  }
+                };
+                reader.onerror = () => reject(reader.error ?? new Error("FileReader error"));
+                reader.readAsArrayBuffer(rawEntry.blob);
+              });
+        const packet = extractOriginalMetadataPacket(
+          rawBytes,
+          rawEntry.fileName || photo.fileName
+        );
+        if (
+          packet.exifTiff ||
+          packet.xmpXml ||
+          packet.iccProfile ||
+          packet.iptcBlock
+        ) {
+          await saveOriginalMetadataToIdb(sourcePhotoId, packet);
+          return packet;
+        }
+      } catch {
+        // ignore extraction failures
+      }
+      return null;
     },
 
     async pickImportFolder(): Promise<string | null> {
