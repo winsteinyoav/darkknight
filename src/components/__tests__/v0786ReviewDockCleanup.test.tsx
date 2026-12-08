@@ -218,6 +218,53 @@ describe("v0.78.6 Review Deck cleanup: remove 2-Up mode and Look blue dot", () =
     fireEvent.click(screen.getByTestId("btn-inbox-look-toggle"));
     expect(screen.getByTestId("btn-inbox-look-toggle").className).not.toContain("is-active");
     expect(container.querySelector(".dock-applied-dot")).toBeNull();
+
+    // v0.78.7: Zero visible prev/next arrows or mobile edge-hint chevrons on burst view
+    expect(screen.queryByTestId("btn-inbox-prev")).toBeNull();
+    expect(screen.queryByTestId("btn-inbox-next")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-left")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-right")).toBeNull();
+  });
+
+  it("InboxView on solo multi-photo queue renders zero prev/next stage arrows while preserving ArrowRight/ArrowLeft navigation", async () => {
+    const p1 = makeAutoEnhancedPhoto("solo-1", "IMG_2001.JPG");
+    const p2 = makeAutoEnhancedPhoto("solo-2", "IMG_2002.JPG");
+    const p3 = makeAutoEnhancedPhoto("solo-3", "IMG_2003.JPG");
+    mockPhotos = [p1, p2, p3];
+    mockScanCatalog.mockResolvedValue({
+      scannedCount: 3,
+      duplicateGroupCount: 0,
+      burstGroupCount: 0,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 8,
+      groups: [],
+    });
+
+    render(<InboxView />);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId("inbox-canvas").getAttribute("data-photo-id")).toBe("solo-1");
+    expect(screen.queryByTestId("btn-inbox-prev")).toBeNull();
+    expect(screen.queryByTestId("btn-inbox-next")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-left")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-right")).toBeNull();
+
+    // ArrowRight moves to middle item (both hasPrev & hasNext true) -> still zero visible arrows
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("inbox-canvas").getAttribute("data-photo-id")).toBe("solo-2");
+    expect(screen.queryByTestId("btn-inbox-prev")).toBeNull();
+    expect(screen.queryByTestId("btn-inbox-next")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-left")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-right")).toBeNull();
+
+    // ArrowLeft navigates cleanly back to solo-1
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("inbox-canvas").getAttribute("data-photo-id")).toBe("solo-1");
   });
 
   it("ShortcutsModal no longer advertises 2-Up Burst Compare shortcut", () => {

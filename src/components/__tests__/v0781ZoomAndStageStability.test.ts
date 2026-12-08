@@ -373,9 +373,10 @@ describe("v0.78.1 S1-2: Zero-flash synchronous zoom/pan reset on photo switch", 
   });
 });
 
-describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => {
-  it("attaches native wheel listener with { passive: false }, prevents default on ctrl+wheel, and tags nav arrows with inbox-nav-arrow", () => {
+describe("v0.78.1 S1-4 & v0.78.7: Non-passive wheel listener, clean stage (zero visible nav arrows), and invisible edge-tap", () => {
+  it("attaches native wheel listener with { passive: false }, prevents default on ctrl+wheel, renders zero visible nav arrows/edge hints, and preserves touch edge-tap navigation", () => {
     const addListenerSpy = vi.spyOn(HTMLElement.prototype, "addEventListener");
+    const onNavigate = vi.fn();
     const p1 = makePhoto("p1", 6000, 4000);
     const p2 = makePhoto("p2", 6000, 4000);
 
@@ -387,13 +388,25 @@ describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => 
         hasPrev: true,
         hasNext: true,
         ensurePreview: () => {},
-        onNavigate: () => {},
+        onNavigate,
         onSwipeKeep: () => {},
         onSwipeDiscard: () => {},
       })
     );
 
     const vp = screen.getByTestId("inbox-stage-viewport");
+    vi.spyOn(vp, "getBoundingClientRect").mockReturnValue({
+      width: 400,
+      height: 700,
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
     const wheelCall = addListenerSpy.mock.calls.find(
       ([type, , opts]) =>
         type === "wheel" &&
@@ -402,6 +415,34 @@ describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => 
         (opts as AddEventListenerOptions).passive === false
     );
     expect(wheelCall).toBeTruthy();
+
+    // v0.78.7: Zero visible prev/next buttons or mobile edge-hint chevrons on Review stage
+    expect(screen.queryByTestId("btn-inbox-prev")).toBeNull();
+    expect(screen.queryByTestId("btn-inbox-next")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-left")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-right")).toBeNull();
+
+    // Invisible touch edge-tap on left (x=20) and right (x=380) edges still triggers onNavigate(-1) / onNavigate(1)
+    const dispatchTouchPointer = (
+      type: "pointerdown" | "pointerup",
+      pointerId: number,
+      clientX: number,
+      clientY: number
+    ) => {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      Object.defineProperty(ev, "pointerId", { value: pointerId });
+      Object.defineProperty(ev, "isPrimary", { value: true });
+      fireEvent(vp, ev);
+    };
+
+    dispatchTouchPointer("pointerdown", 1, 20, 350);
+    dispatchTouchPointer("pointerup", 1, 20, 350);
+    expect(onNavigate).toHaveBeenCalledWith(-1);
+
+    dispatchTouchPointer("pointerdown", 2, 380, 350);
+    dispatchTouchPointer("pointerup", 2, 380, 350);
+    expect(onNavigate).toHaveBeenCalledWith(1);
 
     // Dispatch native ctrl+wheel zoom-in -> must call preventDefault() and enter zoomed state
     const wheelEv = new WheelEvent("wheel", {
@@ -416,9 +457,11 @@ describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => 
     expect(wheelEv.defaultPrevented).toBe(true);
     expect(screen.getByTestId("inbox-zoom-pill")).toBeTruthy();
 
-    // Nav arrows carry inbox-nav-arrow class so z-index: 14 keeps them above Retina tile (z-index: 6)
-    expect(screen.getByTestId("btn-inbox-prev").className).toContain("inbox-nav-arrow");
-    expect(screen.getByTestId("btn-inbox-next").className).toContain("inbox-nav-arrow");
+    // Still zero visible prev/next arrows while zoomed
+    expect(screen.queryByTestId("btn-inbox-prev")).toBeNull();
+    expect(screen.queryByTestId("btn-inbox-next")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-left")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-right")).toBeNull();
 
     // Switching to Photo 2 while zoomed immediately hides zoom pill and keeps Retina tile hidden
     rerender(
@@ -429,7 +472,7 @@ describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => 
         hasPrev: true,
         hasNext: false,
         ensurePreview: () => {},
-        onNavigate: () => {},
+        onNavigate,
         onSwipeKeep: () => {},
         onSwipeDiscard: () => {},
       })
@@ -438,6 +481,9 @@ describe("v0.78.1 S1-4: Non-passive wheel listener & nav arrow stacking", () => 
     expect(screen.getByTestId("inbox-retina-tile-canvas").getAttribute("data-tile-ready")).toBe(
       "false"
     );
-    expect(fireEvent.click(screen.getByTestId("btn-inbox-prev"))).toBe(true);
+    expect(screen.queryByTestId("btn-inbox-prev")).toBeNull();
+    expect(screen.queryByTestId("btn-inbox-next")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-left")).toBeNull();
+    expect(screen.queryByTestId("inbox-edge-hint-right")).toBeNull();
   });
 });

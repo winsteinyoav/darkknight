@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { PhotoRecord } from "../types/darkknight";
 import type { DuplicatePhotoAssessment } from "../types/ipc";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
@@ -261,9 +260,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   const [holdBefore, setHoldBefore] = useState(false);
   const [isTouchInteracting, setIsTouchInteracting] = useState(false);
   const [reconnectingHd, setReconnectingHd] = useState(false);
-  const [edgeFlash, setEdgeFlash] = useState<"left" | "right" | null>(null);
   const [, setViewportBoxTick] = useState(0);
-  const edgeFlashTimerRef = useRef<number | null>(null);
   const lastTouchTsRef = useRef(-Infinity);
   const resetGesturesRef = useRef<() => void>(() => {});
 
@@ -400,21 +397,6 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
     },
   });
 
-  useEffect(() => {
-    return () => {
-      if (edgeFlashTimerRef.current !== null) window.clearTimeout(edgeFlashTimerRef.current);
-    };
-  }, []);
-
-  const flashEdge = (side: "left" | "right") => {
-    setEdgeFlash(side);
-    if (edgeFlashTimerRef.current !== null) window.clearTimeout(edgeFlashTimerRef.current);
-    edgeFlashTimerRef.current = window.setTimeout(() => {
-      edgeFlashTimerRef.current = null;
-      setEdgeFlash(null);
-    }, 200);
-  };
-
   const currentViewportBox = zoom !== "fit" ? viewportBoxRef.current : null;
   const fittedCanvasBox = zoom !== "fit" ? computeFittedBoxForViewport(currentViewportBox) : null;
   const stageMaxPan =
@@ -446,10 +428,8 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
     onSwipeCommit: swipe.triggerSwipeExit,
     onEdgeTap: (side) => {
       if (side === "left" && hasPrev) {
-        flashEdge("left");
         onNavigate(-1);
       } else if (side === "right" && hasNext) {
-        flashEdge("right");
         onNavigate(1);
       }
     },
@@ -687,37 +667,6 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
         fittedBox={fittedCanvasBox}
       />
 
-      {!isMobile && hasPrev && (
-        <button
-          type="button"
-          className="stage-nav-arrow inbox-nav-arrow stage-nav-left"
-          data-testid="btn-inbox-prev"
-          onClick={() => onNavigate(-1)}
-          aria-label="Previous item"
-        >
-          <ChevronLeft size={20} />
-        </button>
-      )}
-
-      {isMobile && zoom === "fit" && hasPrev && (
-        <div
-          className={`inbox-edge-hint is-left ${edgeFlash === "left" ? "is-flashing" : ""}`}
-          data-testid="inbox-edge-hint-left"
-          aria-hidden="true"
-        >
-          <ChevronLeft size={16} />
-        </div>
-      )}
-      {isMobile && zoom === "fit" && hasNext && (
-        <div
-          className={`inbox-edge-hint is-right ${edgeFlash === "right" ? "is-flashing" : ""}`}
-          data-testid="inbox-edge-hint-right"
-          aria-hidden="true"
-        >
-          <ChevronRight size={16} />
-        </div>
-      )}
-
       <div
         className={`inbox-single-pane${swipe.isCardEntering ? " is-card-entering" : ""}`}
         data-testid="inbox-single-pane"
@@ -757,18 +706,6 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
           testId="inbox-canvas"
         />
       </div>
-
-      {!isMobile && hasNext && (
-        <button
-          type="button"
-          className="stage-nav-arrow inbox-nav-arrow stage-nav-right"
-          data-testid="btn-inbox-next"
-          onClick={() => onNavigate(1)}
-          aria-label="Next item"
-        >
-          <ChevronRight size={20} />
-        </button>
-      )}
     </div>
   );
 });

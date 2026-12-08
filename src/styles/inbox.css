@@ -304,11 +304,6 @@
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
 }
 
-.inbox-stage-viewport .stage-nav-arrow,
-.inbox-nav-arrow {
-  z-index: 14;
-}
-
 .inbox-before-pill {
   position: absolute;
   top: 46px;
