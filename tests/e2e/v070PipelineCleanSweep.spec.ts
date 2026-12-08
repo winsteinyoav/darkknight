@@ -242,10 +242,11 @@ test.describe("v0.70.0 Photo Pipeline Gate, Clean Swipe Deck & Swipe-to-Deliver 
     const firstBurstPhotoId = await canvas.getAttribute("data-photo-id");
     expect(firstBurstPhotoId).toBeTruthy();
 
-    // Counter must show individual photo counts (e.g. "1 / 2 · 2 left"), NOT burst stack count ("1 / 1")!
+    // Counter must show pending individual photo counts (e.g. "1 / 2 · 2 duplicates (1/2)"), NOT burst stack count ("1 / 1") or redundant "· 2 left"!
     const counterText = (await page.getByTestId("inbox-progress-text").textContent()) ?? "";
     expect(counterText).toContain("/ 2");
-    expect(counterText).toContain("2 left");
+    expect(counterText).toMatch(/2 (?:similar|duplicates)/);
+    await expect(page.getByTestId("inbox-remaining-photos")).toHaveCount(0);
     const startAtSecond = counterText.includes("(2/2)");
     const firstTapX = startAtSecond ? 24 : 350;
     const secondTapX = startAtSecond ? 350 : 24;

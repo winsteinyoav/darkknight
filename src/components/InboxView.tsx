@@ -4,6 +4,7 @@ import type { CatalogScanReport } from "../types/ipc";
 import { formatFileSize, type Flag, type PhotoRecord } from "../types/darkknight";
 import {
   buildChronologicalTriageQueue,
+  computeTriageCounters,
   filterTriageItems,
   parsePhotoTimestampMs,
   pickFirstActionablePhotoId,
@@ -428,10 +429,6 @@ export const InboxView: React.FC = () => {
   );
   const allItemsRef = useRef(allItems);
   allItemsRef.current = allItems;
-  const allOrderedPhotoIds = useMemo(
-    () => allItems.flatMap((i) => i.photoIds),
-    [allItems]
-  );
   const visibleItems = useMemo(
     () => filterTriageItems(allItems, showAllReviewed ? "all" : "pending"),
     [allItems, showAllReviewed]
@@ -1336,6 +1333,28 @@ export const InboxView: React.FC = () => {
     return { stagedTrashCount: count, stagedTrashSizeLabel: formatFileSize(bytes) };
   }, [effectivePhotos, cleanupTrashIds]);
 
+  const counters = useMemo(
+    () =>
+      computeTriageCounters({
+        visibleItems,
+        activeItem,
+        activePhotoId,
+        photoFlags: effectivePhotoFlags,
+        showAllReviewed,
+        totalCatalogPhotos: stats.totalPhotos,
+        pendingCatalogPhotos: stats.pendingPhotos,
+      }),
+    [
+      visibleItems,
+      activeItem,
+      activePhotoId,
+      effectivePhotoFlags,
+      showAllReviewed,
+      stats.totalPhotos,
+      stats.pendingPhotos,
+    ]
+  );
+
   if (isLoading) {
     return (
       <div className="inbox-workspace workspace-empty" data-testid="inbox-view">
@@ -1354,34 +1373,21 @@ export const InboxView: React.FC = () => {
   }
 
   const isBurstItem = Boolean(activeItem && activeItem.photoIds.length > 1);
-  const totalPhotosCount = Math.max(stats.totalPhotos, allOrderedPhotoIds.length);
-  const remainingPhotosCount = stats.pendingPhotos;
-  const activeOrderedPhotoIdx = activePhotoId ? allOrderedPhotoIds.indexOf(activePhotoId) : -1;
-  const displayPhotoPos = activeOrderedPhotoIdx >= 0 ? activeOrderedPhotoIdx + 1 : 1;
-  const progressPct =
-    totalPhotosCount > 0
-      ? Math.round(((totalPhotosCount - remainingPhotosCount) / totalPhotosCount) * 100)
-      : 0;
 
   return (
     <div className="inbox-workspace is-clean-deck" data-testid="inbox-view">
       <div className="deck-progress-hairline" aria-hidden="true">
-        <div className="deck-progress-fill" style={{ width: `${progressPct}%` }} />
+        <div className="deck-progress-fill" style={{ width: `${counters.progressPct}%` }} />
       </div>
 
       <div className="deck-floating-hud">
         <div className="deck-hud-left">
           {activeItem && activePhoto && (
             <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
-              {`${displayPhotoPos} / ${totalPhotosCount}`}
-              {!showAllReviewed && remainingPhotosCount > 0 && (
-                <span className="deck-remaining-counter" data-testid="inbox-remaining-photos">
-                  · {remainingPhotosCount} left
-                </span>
-              )}
-              {isBurstItem && activeItem && (
+              {counters.primaryText}
+              {counters.burstBadgeText && (
                 <span className="deck-burst-counter" data-testid="inbox-burst-badge">
-                  · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
+                  {counters.burstBadgeText}
                 </span>
               )}
               <AutoPolishIndicator />

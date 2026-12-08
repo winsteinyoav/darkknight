@@ -398,3 +398,139 @@ export function stepCyclicTriagePhoto(
   const nextIdx = (baseIdx + delta + flat.length) % flat.length;
   return flat[nextIdx] ?? null;
 }
+
+export interface TriageCountersInput {
+  visibleItems: readonly TriageItem[];
+  activeItem: TriageItem | null;
+  activePhotoId: string | null;
+  photoFlags: ReadonlyMap<string, Flag>;
+  showAllReviewed: boolean;
+  totalCatalogPhotos: number;
+  pendingCatalogPhotos: number;
+}
+
+export interface TriageCountersResult {
+  primaryText: string;
+  burstBadgeText: string | null;
+  progressPct: number;
+  position: number | null;
+  total: number;
+  burstPosition: number | null;
+  burstTotal: number;
+}
+
+/**
+ * Pure counter computation for the Inbox Triage HUD (`X / Y`, burst badge, and hairline progress).
+ * - In pending triage mode (`showAllReviewed === false`), counts strictly pending (`flag === "none"`)
+ *   photos in the deck and strictly pending siblings in the active burst/duplicate group.
+ * - When inspecting an already-kept (`"pick"`) or already-deleted (`"reject"`) burst sibling in
+ *   pending mode, displays `Kept · Y left` / `To Delete · Y left` without inflating `Y` or showing `0 / Y`.
+ * - Hides the burst badge whenever `<= 1` pending sibling remains in pending mode (never `1 similar (1/1)`).
+ * - In reviewed archive mode (`showAllReviewed === true`), counts all visible photos and burst siblings.
+ */
+export function computeTriageCounters(input: TriageCountersInput): TriageCountersResult {
+  const {
+    visibleItems,
+    activeItem,
+    activePhotoId,
+    photoFlags,
+    showAllReviewed,
+    totalCatalogPhotos,
+    pendingCatalogPhotos,
+  } = input;
+
+  const rawPct =
+    totalCatalogPhotos > 0
+      ? Math.round(((totalCatalogPhotos - pendingCatalogPhotos) / totalCatalogPhotos) * 100)
+      : 0;
+  const progressPct = Math.max(0, Math.min(100, rawPct));
+
+  if (showAllReviewed) {
+    const orderedIds = visibleItems.flatMap((i) => i.photoIds);
+    const total = orderedIds.length;
+    const idx = activePhotoId ? orderedIds.indexOf(activePhotoId) : -1;
+    const position = idx >= 0 ? idx + 1 : 1;
+    const primaryText = `${position} / ${total}`;
+
+    let burstBadgeText: string | null = null;
+    let burstPosition: number | null = null;
+    let burstTotal = 0;
+
+    if (activeItem && activeItem.photoIds.length > 1) {
+      burstTotal = activeItem.photoIds.length;
+      const bIdx = activePhotoId ? activeItem.photoIds.indexOf(activePhotoId) : -1;
+      burstPosition = bIdx >= 0 ? bIdx + 1 : 1;
+      const label = activeItem.kind === "duplicate" ? "duplicates" : "similar";
+      burstBadgeText = `· ${burstTotal} ${label} (${burstPosition}/${burstTotal})`;
+    }
+
+    return {
+      primaryText,
+      burstBadgeText,
+      progressPct,
+      position,
+      total,
+      burstPosition,
+      burstTotal,
+    };
+  }
+
+  const pendingOrderedIds: string[] = [];
+  for (const item of visibleItems) {
+    for (const pid of item.photoIds) {
+      if ((photoFlags.get(pid) ?? "none") === "none") {
+        pendingOrderedIds.push(pid);
+      }
+    }
+  }
+
+  const total = pendingOrderedIds.length;
+  const activeFlag: Flag = activePhotoId ? (photoFlags.get(activePhotoId) ?? "none") : "none";
+
+  let position: number | null;
+  let primaryText: string;
+
+  if (activeFlag === "none") {
+    const idx = activePhotoId ? pendingOrderedIds.indexOf(activePhotoId) : -1;
+    position = idx >= 0 ? idx + 1 : 1;
+    primaryText = `${position} / ${total}`;
+  } else {
+    position = null;
+    const statusLabel = activeFlag === "pick" ? "Kept" : "To Delete";
+    primaryText = `${statusLabel} · ${total} left`;
+  }
+
+  let burstBadgeText: string | null = null;
+  let burstPosition: number | null = null;
+  let burstTotal = 0;
+
+  if (activeItem && activeItem.photoIds.length > 1) {
+    const pendingBurstIds = activeItem.photoIds.filter(
+      (pid) => (photoFlags.get(pid) ?? "none") === "none"
+    );
+    const pendingCount = pendingBurstIds.length;
+    burstTotal = pendingCount;
+    const label = activeItem.kind === "duplicate" ? "duplicates" : "similar";
+
+    if (pendingCount >= 2) {
+      if (activeFlag === "none") {
+        const k = activePhotoId ? pendingBurstIds.indexOf(activePhotoId) + 1 : 1;
+        burstPosition = Math.max(1, k);
+        burstBadgeText = `· ${pendingCount} ${label} (${burstPosition}/${pendingCount})`;
+      } else {
+        burstPosition = null;
+        burstBadgeText = `· ${pendingCount} ${label}`;
+      }
+    }
+  }
+
+  return {
+    primaryText,
+    burstBadgeText,
+    progressPct,
+    position,
+    total,
+    burstPosition,
+    burstTotal,
+  };
+}

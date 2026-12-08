@@ -3,6 +3,7 @@ import { createDefaultEditSettings, PhotoRecord } from "../../types/darkknight";
 import type { CatalogScanReport } from "../../types/ipc";
 import {
   buildChronologicalTriageQueue,
+  computeTriageCounters,
   filterTriageItems,
   parsePhotoTimestampMs,
   pickFirstActionablePhotoId,
@@ -360,5 +361,310 @@ describe("v0.78.8 Actionable Burst Selection & Forward-First Discard Helpers", (
     expect(
       resolveStableActiveSelection(items, "b1", 0, { photoFlags: flags, includeReviewed: false })
     ).toEqual({ itemIdx: 0, photoIdx: 0, photoId: "b1" });
+  });
+});
+
+describe("v0.79.3 Pending-Only Triage Counters (computeTriageCounters)", () => {
+  function buildMixedDeck(flagOverrides: Record<string, Flag> = {}, burstKind: "burst" | "duplicate" = "burst") {
+    const photos = [
+      makePhoto({ id: "A1", fileName: "A1.JPG", capturedAt: "2026-06-01T10:00:00Z", flag: flagOverrides.A1 ?? "none" }),
+      makePhoto({ id: "A2", fileName: "A2.JPG", capturedAt: "2026-06-01T10:00:01Z", flag: flagOverrides.A2 ?? "none" }),
+      makePhoto({ id: "A3", fileName: "A3.JPG", capturedAt: "2026-06-01T10:00:02Z", flag: flagOverrides.A3 ?? "none" }),
+      makePhoto({ id: "A4", fileName: "A4.JPG", capturedAt: "2026-06-01T10:00:03Z", flag: flagOverrides.A4 ?? "none" }),
+      makePhoto({ id: "S1", fileName: "S1.JPG", capturedAt: "2026-06-01T10:05:00Z", flag: flagOverrides.S1 ?? "none" }),
+      makePhoto({ id: "S2", fileName: "S2.JPG", capturedAt: "2026-06-01T10:10:00Z", flag: flagOverrides.S2 ?? "none" }),
+    ];
+    const report: CatalogScanReport = {
+      scannedCount: photos.length,
+      duplicateGroupCount: burstKind === "duplicate" ? 1 : 0,
+      burstGroupCount: burstKind === "burst" ? 1 : 0,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 2,
+      groups: [
+        {
+          id: "grp_A",
+          kind: burstKind,
+          photoIds: ["A1", "A2", "A3", "A4"],
+          bestPhotoId: "A1",
+          maxHammingDistance: burstKind === "duplicate" ? 1 : 4,
+          similarityPct: burstKind === "duplicate" ? 99 : 95,
+        },
+      ],
+    };
+    const { items, stats } = buildChronologicalTriageQueue(photos, report);
+    const photoFlags = new Map<string, Flag>(photos.map((p) => [p.id, p.flag]));
+    return { items, stats, photoFlags };
+  }
+
+  it("counts strictly pending photos and pending burst siblings in pending mode", () => {
+    // All 6 pending, viewing A1
+    const d0 = buildMixedDeck();
+    const vis0 = filterTriageItems(d0.items, "pending");
+    expect(
+      computeTriageCounters({
+        visibleItems: vis0,
+        activeItem: vis0[0],
+        activePhotoId: "A1",
+        photoFlags: d0.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: d0.stats.totalPhotos,
+        pendingCatalogPhotos: d0.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "1 / 6",
+      burstBadgeText: "· 4 similar (1/4)",
+      progressPct: 0,
+      position: 1,
+      total: 6,
+      burstPosition: 1,
+      burstTotal: 4,
+    });
+
+    // Keep A1 -> viewing A2 (5 pending, 3 pending in burst)
+    const d1 = buildMixedDeck({ A1: "pick" });
+    const vis1 = filterTriageItems(d1.items, "pending");
+    expect(
+      computeTriageCounters({
+        visibleItems: vis1,
+        activeItem: vis1[0],
+        activePhotoId: "A2",
+        photoFlags: d1.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: d1.stats.totalPhotos,
+        pendingCatalogPhotos: d1.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "1 / 5",
+      burstBadgeText: "· 3 similar (1/3)",
+      progressPct: 17,
+      position: 1,
+      total: 5,
+      burstPosition: 1,
+      burstTotal: 3,
+    });
+
+    // Delete A2 -> viewing A4 (2nd of 2 remaining in burst: A3, A4)
+    const d2 = buildMixedDeck({ A1: "pick", A2: "reject" });
+    const vis2 = filterTriageItems(d2.items, "pending");
+    expect(
+      computeTriageCounters({
+        visibleItems: vis2,
+        activeItem: vis2[0],
+        activePhotoId: "A4",
+        photoFlags: d2.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: d2.stats.totalPhotos,
+        pendingCatalogPhotos: d2.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "2 / 4",
+      burstBadgeText: "· 2 similar (2/2)",
+      progressPct: 33,
+      position: 2,
+      total: 4,
+      burstPosition: 2,
+      burstTotal: 2,
+    });
+  });
+
+  it("uses 'duplicates' wording for duplicate clusters and hides burst badge when M <= 1", () => {
+    const dup2 = buildMixedDeck({ A1: "pick", A2: "reject" }, "duplicate");
+    const visDup2 = filterTriageItems(dup2.items, "pending");
+    expect(
+      computeTriageCounters({
+        visibleItems: visDup2,
+        activeItem: visDup2[0],
+        activePhotoId: "A3",
+        photoFlags: dup2.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: dup2.stats.totalPhotos,
+        pendingCatalogPhotos: dup2.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "1 / 4",
+      burstBadgeText: "· 2 duplicates (1/2)",
+      progressPct: 33,
+      position: 1,
+      total: 4,
+      burstPosition: 1,
+      burstTotal: 2,
+    });
+
+    // M === 1 (only A4 left pending in duplicate group) -> hides badge completely!
+    const dup1 = buildMixedDeck({ A1: "pick", A2: "reject", A3: "reject" }, "duplicate");
+    const visDup1 = filterTriageItems(dup1.items, "pending");
+    expect(
+      computeTriageCounters({
+        visibleItems: visDup1,
+        activeItem: visDup1[0],
+        activePhotoId: "A4",
+        photoFlags: dup1.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: dup1.stats.totalPhotos,
+        pendingCatalogPhotos: dup1.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "1 / 3",
+      burstBadgeText: null,
+      progressPct: 50,
+      position: 1,
+      total: 3,
+      burstPosition: null,
+      burstTotal: 1,
+    });
+  });
+
+  it("shows 'Kept · Y left' / 'To Delete · Y left' when inspecting a reviewed burst sibling in pending mode", () => {
+    // A1=pick, A2=reject; M=2 pending (A3, A4) + S1, S2 => 4 left
+    const d = buildMixedDeck({ A1: "pick", A2: "reject" });
+    const vis = filterTriageItems(d.items, "pending");
+
+    expect(
+      computeTriageCounters({
+        visibleItems: vis,
+        activeItem: vis[0],
+        activePhotoId: "A1",
+        photoFlags: d.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: d.stats.totalPhotos,
+        pendingCatalogPhotos: d.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "Kept · 4 left",
+      burstBadgeText: "· 2 similar",
+      progressPct: 33,
+      position: null,
+      total: 4,
+      burstPosition: null,
+      burstTotal: 2,
+    });
+
+    expect(
+      computeTriageCounters({
+        visibleItems: vis,
+        activeItem: vis[0],
+        activePhotoId: "A2",
+        photoFlags: d.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: d.stats.totalPhotos,
+        pendingCatalogPhotos: d.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "To Delete · 4 left",
+      burstBadgeText: "· 2 similar",
+      progressPct: 33,
+      position: null,
+      total: 4,
+      burstPosition: null,
+      burstTotal: 2,
+    });
+
+    // When M=1 (only A4 pending in burst) and user inspects A1 (pick) or A2 (reject): badge hides!
+    const d1 = buildMixedDeck({ A1: "pick", A2: "reject", A3: "pick" });
+    const vis1 = filterTriageItems(d1.items, "pending");
+    expect(
+      computeTriageCounters({
+        visibleItems: vis1,
+        activeItem: vis1[0],
+        activePhotoId: "A1",
+        photoFlags: d1.photoFlags,
+        showAllReviewed: false,
+        totalCatalogPhotos: d1.stats.totalPhotos,
+        pendingCatalogPhotos: d1.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "Kept · 3 left",
+      burstBadgeText: null,
+      progressPct: 50,
+      position: null,
+      total: 3,
+      burstPosition: null,
+      burstTotal: 1,
+    });
+  });
+
+  it("counts all visible photos and all burst siblings in reviewed archive mode (showAllReviewed === true)", () => {
+    const d = buildMixedDeck({ A1: "pick", A2: "reject", A3: "reject", S1: "pick" });
+    const visAll = filterTriageItems(d.items, "all");
+
+    expect(
+      computeTriageCounters({
+        visibleItems: visAll,
+        activeItem: visAll[0],
+        activePhotoId: "A3",
+        photoFlags: d.photoFlags,
+        showAllReviewed: true,
+        totalCatalogPhotos: d.stats.totalPhotos,
+        pendingCatalogPhotos: d.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "3 / 6",
+      burstBadgeText: "· 4 similar (3/4)",
+      progressPct: 67,
+      position: 3,
+      total: 6,
+      burstPosition: 3,
+      burstTotal: 4,
+    });
+
+    // Solo photo in reviewed mode has null burstBadgeText
+    expect(
+      computeTriageCounters({
+        visibleItems: visAll,
+        activeItem: visAll[2],
+        activePhotoId: "S2",
+        photoFlags: d.photoFlags,
+        showAllReviewed: true,
+        totalCatalogPhotos: d.stats.totalPhotos,
+        pendingCatalogPhotos: d.stats.pendingPhotos,
+      })
+    ).toEqual({
+      primaryText: "6 / 6",
+      burstBadgeText: null,
+      progressPct: 67,
+      position: 6,
+      total: 6,
+      burstPosition: null,
+      burstTotal: 0,
+    });
+  });
+
+  it("clamps hairline progressPct safely between 0 and 100", () => {
+    expect(
+      computeTriageCounters({
+        visibleItems: [],
+        activeItem: null,
+        activePhotoId: null,
+        photoFlags: new Map(),
+        showAllReviewed: false,
+        totalCatalogPhotos: 0,
+        pendingCatalogPhotos: 0,
+      }).progressPct
+    ).toBe(0);
+
+    expect(
+      computeTriageCounters({
+        visibleItems: [],
+        activeItem: null,
+        activePhotoId: null,
+        photoFlags: new Map(),
+        showAllReviewed: false,
+        totalCatalogPhotos: 5,
+        pendingCatalogPhotos: 8,
+      }).progressPct
+    ).toBe(0);
+
+    expect(
+      computeTriageCounters({
+        visibleItems: [],
+        activeItem: null,
+        activePhotoId: null,
+        photoFlags: new Map(),
+        showAllReviewed: false,
+        totalCatalogPhotos: 5,
+        pendingCatalogPhotos: -2,
+      }).progressPct
+    ).toBe(100);
   });
 });

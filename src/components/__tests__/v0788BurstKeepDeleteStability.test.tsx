@@ -943,15 +943,18 @@ describe("v0.79.0 Sprint A: Zero-Tolerance Triage State Machine & In-Sequence Ke
       await flushPromises();
     });
 
-    expect(screen.getByTestId("inbox-remaining-photos").textContent).toContain("7 left");
+    expect(screen.queryByTestId("inbox-remaining-photos")).toBeNull();
+    expect(screen.getByTestId("inbox-progress-text").textContent).toContain("1 / 7");
+    expect(screen.getByTestId("inbox-burst-badge").textContent).toContain("· 4 similar (1/4)");
 
-    // Click Keep on A1 -> BEFORE the 80ms IPC resolves, Frame 0 ALREADY reflects A1=pick, 6 left, canvas=A2!
+    // Click Keep on A1 -> BEFORE the 80ms IPC resolves, Frame 0 ALREADY reflects A1=pick, 1 / 6, 3 similar (1/3), canvas=A2!
     act(() => {
       fireEvent.click(screen.getByTestId("btn-inbox-keep"));
     });
     expect(getPhotoFlag("A1")).toBe("none"); // IPC not finished yet
     expect(getActiveCanvasPhotoId()).toBe("A2");
-    expect(screen.getByTestId("inbox-remaining-photos").textContent).toContain("6 left");
+    expect(screen.getByTestId("inbox-progress-text").textContent).toContain("1 / 6");
+    expect(screen.getByTestId("inbox-burst-badge").textContent).toContain("· 3 similar (1/3)");
     expect(screen.getByTestId("inbox-burst-thumb-A1").className).toContain("flag-pick");
 
     // Rapid sub-frame P keypresses in the same tick step A2 -> A3 -> A4 without dropping!
@@ -960,7 +963,10 @@ describe("v0.79.0 Sprint A: Zero-Tolerance Triage State Machine & In-Sequence Ke
       fireEvent.keyDown(window, { key: "p" });
     });
     expect(getActiveCanvasPhotoId()).toBe("A4");
-    expect(screen.getByTestId("inbox-remaining-photos").textContent).toContain("4 left");
+    expect(screen.getByTestId("inbox-progress-text").textContent).toContain("1 / 4");
+    // Only 1 pending sibling (A4) remains in burst -> burst badge hides while burst strip stays visible
+    expect(screen.queryByTestId("inbox-burst-badge")).toBeNull();
+    expect(screen.getByTestId("inbox-burst-strip")).toBeTruthy();
 
     // Let all 3 queued 80ms IPC writes settle
     await act(async () => {
