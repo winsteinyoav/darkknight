@@ -200,14 +200,16 @@ export function buildChronologicalTriageQueue(
     });
   }
 
-  // Strict chronological ordering (ascending capture time, deterministic filename tie-break)
+  // Strict chronological ordering (ascending capture time, deterministic filename + ID tie-break)
   items.sort((a, b) => {
     if (a.sortTimestampMs !== b.sortTimestampMs) {
       if (a.sortTimestampMs === 0) return 1;
       if (b.sortTimestampMs === 0) return -1;
       return a.sortTimestampMs - b.sortTimestampMs;
     }
-    return a.sortKey.localeCompare(b.sortKey);
+    const keyCmp = a.sortKey.localeCompare(b.sortKey);
+    if (keyCmp !== 0) return keyCmp;
+    return a.id.localeCompare(b.id);
   });
 
   let reviewedItems = 0;
@@ -293,12 +295,15 @@ export function pickFirstActionablePhotoId(
 }
 
 /**
- * Picks the next burst sibling to view after discarding `item.photoIds[currentPhotoIdx]`.
- * Searches STRICTLY FORWARD FIRST (`currentPhotoIdx + 1 .. len - 1`), then WRAPS (`0 .. currentPhotoIdx - 1`).
- * - When `!includeReviewed`, matches strictly `flag === "none"` (never jumping to already-kept or already-rejected siblings).
- * - When `includeReviewed`, matches any non-rejected sibling (`flag !== "reject"`).
+ * Picks the next burst/duplicate sibling to view after deciding (Keep or Delete) on
+ * `item.photoIds[currentPhotoIdx]`.
+ * - In pending mode (`!includeReviewed`): searches strictly forward (`cur + 1 .. len - 1`),
+ *   then wraps (`0 .. cur - 1`), matching strictly `flag === "none"`.
+ * - In reviewed mode (`includeReviewed`): searches strictly forward ONLY (`cur + 1 .. len - 1`)
+ *   for any sibling, and wraps (`0 .. cur - 1`) ONLY for `flag === "none"` (preventing
+ *   infinite ping-pong loops on already-reviewed bursts like `[A1(pick), A2(pick)]`).
  */
-export function pickNextBurstSiblingAfterDiscard(
+export function pickNextBurstSiblingAfterDecision(
   item: TriageItem,
   currentPhotoIdx: number,
   photoFlags: PhotoFlagLookup,
@@ -309,20 +314,23 @@ export function pickNextBurstSiblingAfterDiscard(
   const clampedCur = Number.isFinite(currentPhotoIdx)
     ? Math.max(0, Math.min(len - 1, Math.floor(currentPhotoIdx)))
     : 0;
-  const matches = (id: string): boolean => {
-    const flag = lookupPhotoFlag(id, photoFlags);
-    return includeReviewed ? flag !== "reject" : flag === "none";
-  };
   for (let i = clampedCur + 1; i < len; i++) {
     const id = item.photoIds[i];
-    if (matches(id)) return id;
+    if (includeReviewed || lookupPhotoFlag(id, photoFlags) === "none") {
+      return id;
+    }
   }
   for (let i = 0; i < clampedCur; i++) {
     const id = item.photoIds[i];
-    if (matches(id)) return id;
+    if (lookupPhotoFlag(id, photoFlags) === "none") {
+      return id;
+    }
   }
   return null;
 }
+
+/** Backward-compatible alias for `pickNextBurstSiblingAfterDecision`. */
+export const pickNextBurstSiblingAfterDiscard = pickNextBurstSiblingAfterDecision;
 
 /**
  * Resolves the exact `(itemIdx, photoIdx, photoId)` for a pinned photo ID across live catalog

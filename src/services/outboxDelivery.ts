@@ -11,6 +11,7 @@ import { getValidGoogleAccessToken, invalidateGoogleAccessTokenInRam } from "./g
 import { isSampleSandboxActive, loadPipelineConfig } from "./pipelineConfig";
 import { recordProcessedPhoto } from "./processedLedger";
 import { normalizeMediaStem } from "./rawPairDedupe";
+import { removeOutboxItem } from "./outboxStore";
 
 export interface OutboxWorkerContext {
   backend: BackendService;
@@ -81,6 +82,13 @@ export async function executeOutboxDelivery(
     updateItem(item.photoId, { status: "failed", lastError: "Photo no longer in catalog" });
     return;
   }
+  // P0-4 safety invariant: rejected or unflagged photos must NEVER upload or export!
+  if (photo.flag !== "pick") {
+    if (item.status !== "delivered") {
+      removeOutboxItem(item.photoId);
+    }
+    return;
+  }
 
   const renderedHash = computeEditHash(photo.edits);
   const cfg = loadPipelineConfig(ctx.isDesktop);
@@ -106,6 +114,11 @@ export async function executeOutboxDelivery(
     updateItem(item.photoId, { status: "rendering", attempts: item.attempts + 1, editHash: renderedHash });
     await new Promise((r) => setTimeout(r, 250));
     if (!isStillActive(item.photoId, runId)) return;
+    const latestSandbox = ctx.getPhoto(item.photoId);
+    if (!latestSandbox || latestSandbox.flag !== "pick") {
+      removeOutboxItem(item.photoId);
+      return;
+    }
     updateItem(item.photoId, {
       status: "delivered",
       deliveredAt: new Date().toISOString(),
@@ -195,9 +208,13 @@ export async function executeOutboxDelivery(
     // Browser / iPhone PWA path: render edited JPEG via WebGL/WASM
     const jpegBlob = await renderBrowserEditedJpeg(photo, ctx.backend, destQuality);
     if (!isStillActive(item.photoId, runId)) return;
-    // Check if user edited the photo while it was rendering; if so, re-queue for fresh render!
+    // Check if user rejected/unflagged or edited the photo while it was rendering!
     const latest = ctx.getPhoto(item.photoId);
-    if (latest && computeEditHash(latest.edits) !== renderedHash) {
+    if (!latest || latest.flag !== "pick") {
+      removeOutboxItem(item.photoId);
+      return;
+    }
+    if (computeEditHash(latest.edits) !== renderedHash) {
       updateItem(item.photoId, {
         status: "queued",
         waitingReason: null,

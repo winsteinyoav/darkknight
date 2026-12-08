@@ -73,7 +73,7 @@ export const OutboxView: React.FC = () => {
     for (const item of outbox.items) {
       if (item.status === "delivered") continue;
       const photo = photoById.get(item.photoId);
-      if (photo) {
+      if (photo && photo.flag === "pick") {
         list.push({ photo, item });
         seen.add(photo.id);
       }
@@ -203,8 +203,12 @@ export const OutboxView: React.FC = () => {
     if (pendingPhotoActionsRef.current.has(photo.id)) return;
     pendingPhotoActionsRef.current.add(photo.id);
     try {
-      removeOutboxItem(photo.id);
       await setFlag("none", photo.id);
+      if (outbox.byPhotoId.get(photo.id)?.status !== "delivered") {
+        removeOutboxItem(photo.id);
+      }
+      unstageFromCleanupTrash([photo.id]);
+      forgetDiscardedPhoto(photo);
       showToast("Returned to Review", photo.fileName, "info");
     } catch (err) {
       showToast("Undo failed", err instanceof Error ? err.message : String(err), "error");
@@ -227,9 +231,9 @@ export const OutboxView: React.FC = () => {
     if (pendingPhotoActionsRef.current.has(photo.id)) return;
     pendingPhotoActionsRef.current.add(photo.id);
     try {
+      await setFlag("pick", photo.id);
       unstageFromCleanupTrash([photo.id]);
       forgetDiscardedPhoto(photo);
-      await setFlag("pick", photo.id);
       enqueueApprovedPhoto(photo, config.destination);
       showToast("Approved → Output", photo.fileName, "success");
     } catch (err) {

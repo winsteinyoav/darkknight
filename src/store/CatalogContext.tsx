@@ -10,29 +10,70 @@ import React, {
 import {
   ActiveModule,
   CollectionRecord,
+  EditSettings,
   Flag,
   KeywordRecord,
   ListPhotosFilter,
+  PhotoMetadataPatch,
   PhotoRecord,
   SmartCollectionRecord,
+  areEditsEqual,
 } from "../types/darkknight";
+import { reconcileOutboxPhotoEdits } from "../services/outboxStore";
 import { pickInitialCompareCandidate } from "./selectionHelpers";
 import {
   CatalogContextValue,
   INITIAL_FILTERS,
+  StoreBridge,
   checkHasActiveFilters,
 } from "./storeTypes";
 import { useStoreInternals, useUi } from "./UiContext";
 import { createCatalogBatchActions } from "./catalogBatchActions";
 import { createCatalogLibraryActions } from "./catalogLibraryActions";
-import { createCatalogSelectionActions } from "./catalogSelectionActions";
+import {
+  FlagMutationOptions,
+  createCatalogSelectionActions,
+} from "./catalogSelectionActions";
 
-export type CatalogContextWithBatchFlags = CatalogContextValue & {
-  setFlagsBatch: (updates: Array<{ photoId: string; flag: Flag }>) => Promise<void>;
+export type CatalogContextWithBatchFlags = Omit<
+  CatalogContextValue,
+  "setFlag" | "updateMetadata"
+> & {
+  updateMetadata: (
+    photoId: string,
+    patch: PhotoMetadataPatch,
+    options?: FlagMutationOptions
+  ) => Promise<void>;
+  setFlag: (
+    flag: Flag,
+    photoId?: string,
+    options?: FlagMutationOptions
+  ) => Promise<void>;
+  setFlagsBatch: (
+    updates: Array<{ photoId: string; flag: Flag }>,
+    options?: FlagMutationOptions
+  ) => Promise<void>;
+  patchLocalPhotoEdits: (photoId: string, edits: EditSettings) => void;
+  patchLocalPhotoMetadata: (photoId: string, patch: PhotoMetadataPatch) => void;
 };
+
+type ExtendedStoreBridge = StoreBridge & {
+  patchLocalPhotoEdits?: (photoId: string, edits: EditSettings) => void;
+  patchLocalPhotoMetadata?: (photoId: string, patch: PhotoMetadataPatch) => void;
+};
+
+interface RecentPhotoPatch {
+  seq: number;
+  photo: PhotoRecord;
+  flagTs: number;
+  flagSeq: number;
+  editsTs: number;
+  editsSeq: number;
+}
 
 const CatalogContext = createContext<CatalogContextWithBatchFlags | null>(null);
 const SEARCH_DEBOUNCE_MS = 150;
+const RECENT_PATCHES_CAP = 512;
 
 export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -113,42 +154,284 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
     []
   );
 
-  const recentPatchesRef = useRef<Map<string, { seq: number; photo: PhotoRecord }>>(new Map());
+  const recentPatchesRef = useRef<Map<string, RecentPhotoPatch>>(new Map());
   const localMutationSeqRef = useRef(0);
 
-  const patchLocalPhoto = useCallback((updated: PhotoRecord) => {
-    const seq = ++localMutationSeqRef.current;
-    recentPatchesRef.current.set(updated.id, { seq, photo: updated });
-    if (recentPatchesRef.current.size > 64) {
-      const oldestKey = recentPatchesRef.current.keys().next().value;
-      if (oldestKey) recentPatchesRef.current.delete(oldestKey);
+  const recordRecentPatch = useCallback((id: string, entry: RecentPhotoPatch) => {
+    if (recentPatchesRef.current.has(id)) {
+      recentPatchesRef.current.delete(id);
     }
-    allPhotosRef.current = allPhotosRef.current.map((p) =>
-      p.id === updated.id ? updated : p
-    );
-    photosRef.current = photosRef.current.map((p) =>
-      p.id === updated.id ? updated : p
-    );
-    setAllPhotos(allPhotosRef.current);
-    setPhotos(photosRef.current);
+    recentPatchesRef.current.set(id, entry);
+    while (recentPatchesRef.current.size > RECENT_PATCHES_CAP) {
+      const oldestKey = recentPatchesRef.current.keys().next().value;
+      if (oldestKey === undefined) break;
+      recentPatchesRef.current.delete(oldestKey);
+    }
   }, []);
 
-  const patchLocalPhotos = useCallback((updated: PhotoRecord[]) => {
-    if (updated.length === 0) return;
-    const seq = ++localMutationSeqRef.current;
-    for (const p of updated) {
-      recentPatchesRef.current.set(p.id, { seq, photo: p });
-      if (recentPatchesRef.current.size > 64) {
-        const oldestKey = recentPatchesRef.current.keys().next().value;
-        if (oldestKey) recentPatchesRef.current.delete(oldestKey);
+  const mergeIncomingPhoto = useCallback(
+    (
+      cur: PhotoRecord | undefined,
+      incoming: PhotoRecord,
+      prevPatch: RecentPhotoPatch | undefined,
+      seq: number,
+      now: number
+    ): { merged: PhotoRecord; patch: RecentPhotoPatch; editsChanged: boolean } => {
+      if (!cur) {
+        return {
+          merged: incoming,
+          patch: {
+            seq,
+            photo: incoming,
+            flagTs: prevPatch?.flagTs ?? 0,
+            flagSeq: prevPatch?.flagSeq ?? 0,
+            editsTs: prevPatch?.editsTs ?? 0,
+            editsSeq: prevPatch?.editsSeq ?? 0,
+          },
+          editsChanged: false,
+        };
       }
-    }
-    const map = new Map(updated.map((p) => [p.id, p]));
-    allPhotosRef.current = allPhotosRef.current.map((p) => map.get(p.id) ?? p);
-    photosRef.current = photosRef.current.map((p) => map.get(p.id) ?? p);
-    setAllPhotos(allPhotosRef.current);
-    setPhotos(photosRef.current);
-  }, []);
+
+      const flagDiffers = incoming.flag !== cur.flag;
+      const editsDiffer = !areEditsEqual(cur.edits, incoming.edits);
+
+      let merged = incoming;
+      let flagTs = prevPatch?.flagTs ?? 0;
+      let flagSeq = prevPatch?.flagSeq ?? 0;
+      let editsTs = prevPatch?.editsTs ?? 0;
+      let editsSeq = prevPatch?.editsSeq ?? 0;
+      let effectiveEditsChanged = false;
+
+      if (flagDiffers && editsDiffer) {
+        // Concurrent stale-snapshot race: preserve newer field instead of clobbering!
+        const flagIsNewerOrResurrecting =
+          (prevPatch && prevPatch.flagSeq > 0 && prevPatch.flagSeq >= prevPatch.editsSeq) ||
+          (cur.flag !== "none" && incoming.flag === "none");
+        if (flagIsNewerOrResurrecting) {
+          merged = {
+            ...incoming,
+            flag: cur.flag,
+            rating: cur.rating,
+            colorLabel: cur.colorLabel,
+          };
+          editsTs = now;
+          editsSeq = seq;
+          effectiveEditsChanged = true;
+        } else {
+          merged = {
+            ...incoming,
+            edits: cur.edits,
+          };
+          flagTs = now;
+          flagSeq = seq;
+        }
+      } else if (editsDiffer) {
+        editsTs = now;
+        editsSeq = seq;
+        effectiveEditsChanged = true;
+      } else if (flagDiffers) {
+        flagTs = now;
+        flagSeq = seq;
+      }
+
+      return {
+        merged,
+        patch: {
+          seq,
+          photo: merged,
+          flagTs,
+          flagSeq,
+          editsTs,
+          editsSeq,
+        },
+        editsChanged: effectiveEditsChanged,
+      };
+    },
+    []
+  );
+
+  const patchLocalPhotoEdits = useCallback(
+    (photoId: string, edits: EditSettings) => {
+      const cur =
+        allPhotosRef.current.find((p) => p.id === photoId) ??
+        photosRef.current.find((p) => p.id === photoId);
+      if (!cur) return;
+      const editsChanged = !areEditsEqual(cur.edits, edits);
+      const merged: PhotoRecord = { ...cur, edits };
+      const seq = ++localMutationSeqRef.current;
+      const now = Date.now();
+      const prev = recentPatchesRef.current.get(photoId);
+      recordRecentPatch(photoId, {
+        seq,
+        photo: merged,
+        flagTs: prev?.flagTs ?? 0,
+        flagSeq: prev?.flagSeq ?? 0,
+        editsTs: editsChanged ? now : (prev?.editsTs ?? 0),
+        editsSeq: editsChanged ? seq : (prev?.editsSeq ?? 0),
+      });
+      allPhotosRef.current = allPhotosRef.current.map((p) =>
+        p.id === photoId ? merged : p
+      );
+      photosRef.current = photosRef.current.map((p) =>
+        p.id === photoId ? merged : p
+      );
+      setAllPhotos(allPhotosRef.current);
+      setPhotos(photosRef.current);
+      if (editsChanged && merged.flag === "pick") {
+        reconcileOutboxPhotoEdits(merged);
+      }
+    },
+    [recordRecentPatch]
+  );
+
+  const patchLocalPhotoMetadata = useCallback(
+    (photoId: string, patch: PhotoMetadataPatch) => {
+      const cur =
+        allPhotosRef.current.find((p) => p.id === photoId) ??
+        photosRef.current.find((p) => p.id === photoId);
+      if (!cur) return;
+      const merged: PhotoRecord = {
+        ...cur,
+        ...(patch.flag !== undefined ? { flag: patch.flag } : {}),
+        ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
+        ...(patch.colorLabel !== undefined ? { colorLabel: patch.colorLabel } : {}),
+      };
+      const seq = ++localMutationSeqRef.current;
+      const now = Date.now();
+      const prev = recentPatchesRef.current.get(photoId);
+      recordRecentPatch(photoId, {
+        seq,
+        photo: merged,
+        flagTs: patch.flag !== undefined ? now : (prev?.flagTs ?? 0),
+        flagSeq: patch.flag !== undefined ? seq : (prev?.flagSeq ?? 0),
+        editsTs: prev?.editsTs ?? 0,
+        editsSeq: prev?.editsSeq ?? 0,
+      });
+      allPhotosRef.current = allPhotosRef.current.map((p) =>
+        p.id === photoId ? merged : p
+      );
+      photosRef.current = photosRef.current.map((p) =>
+        p.id === photoId ? merged : p
+      );
+      setAllPhotos(allPhotosRef.current);
+      setPhotos(photosRef.current);
+    },
+    [recordRecentPatch]
+  );
+
+  const patchLocalPhotosMetadata = useCallback(
+    (updates: Array<{ photoId: string; patch: PhotoMetadataPatch }>) => {
+      if (updates.length === 0) return;
+      const seq = ++localMutationSeqRef.current;
+      const now = Date.now();
+      const curById = new Map<string, PhotoRecord>();
+      for (const p of allPhotosRef.current) curById.set(p.id, p);
+      for (const p of photosRef.current) {
+        if (!curById.has(p.id)) curById.set(p.id, p);
+      }
+      const mergedById = new Map<string, PhotoRecord>();
+      for (const { photoId, patch } of updates) {
+        const cur = mergedById.get(photoId) ?? curById.get(photoId);
+        if (!cur) continue;
+        const merged: PhotoRecord = {
+          ...cur,
+          ...(patch.flag !== undefined ? { flag: patch.flag } : {}),
+          ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
+          ...(patch.colorLabel !== undefined ? { colorLabel: patch.colorLabel } : {}),
+        };
+        mergedById.set(photoId, merged);
+        const prev = recentPatchesRef.current.get(photoId);
+        recordRecentPatch(photoId, {
+          seq,
+          photo: merged,
+          flagTs: patch.flag !== undefined ? now : (prev?.flagTs ?? 0),
+          flagSeq: patch.flag !== undefined ? seq : (prev?.flagSeq ?? 0),
+          editsTs: prev?.editsTs ?? 0,
+          editsSeq: prev?.editsSeq ?? 0,
+        });
+      }
+      if (mergedById.size === 0) return;
+      allPhotosRef.current = allPhotosRef.current.map(
+        (p) => mergedById.get(p.id) ?? p
+      );
+      photosRef.current = photosRef.current.map(
+        (p) => mergedById.get(p.id) ?? p
+      );
+      setAllPhotos(allPhotosRef.current);
+      setPhotos(photosRef.current);
+    },
+    [recordRecentPatch]
+  );
+
+  const patchLocalPhoto = useCallback(
+    (updated: PhotoRecord) => {
+      const seq = ++localMutationSeqRef.current;
+      const now = Date.now();
+      const cur =
+        allPhotosRef.current.find((p) => p.id === updated.id) ??
+        photosRef.current.find((p) => p.id === updated.id);
+      const prev = recentPatchesRef.current.get(updated.id);
+      const { merged, patch, editsChanged } = mergeIncomingPhoto(
+        cur,
+        updated,
+        prev,
+        seq,
+        now
+      );
+      recordRecentPatch(updated.id, patch);
+      allPhotosRef.current = allPhotosRef.current.map((p) =>
+        p.id === merged.id ? merged : p
+      );
+      photosRef.current = photosRef.current.map((p) =>
+        p.id === merged.id ? merged : p
+      );
+      setAllPhotos(allPhotosRef.current);
+      setPhotos(photosRef.current);
+      if (editsChanged && merged.flag === "pick") {
+        reconcileOutboxPhotoEdits(merged);
+      }
+    },
+    [mergeIncomingPhoto, recordRecentPatch]
+  );
+
+  const patchLocalPhotos = useCallback(
+    (updated: PhotoRecord[]) => {
+      if (updated.length === 0) return;
+      const seq = ++localMutationSeqRef.current;
+      const now = Date.now();
+      const curById = new Map<string, PhotoRecord>();
+      for (const p of allPhotosRef.current) curById.set(p.id, p);
+      for (const p of photosRef.current) {
+        if (!curById.has(p.id)) curById.set(p.id, p);
+      }
+      const map = new Map<string, PhotoRecord>();
+      const outboxReconcileList: PhotoRecord[] = [];
+      for (const p of updated) {
+        const cur = map.get(p.id) ?? curById.get(p.id);
+        const prev = recentPatchesRef.current.get(p.id);
+        const { merged, patch, editsChanged } = mergeIncomingPhoto(
+          cur,
+          p,
+          prev,
+          seq,
+          now
+        );
+        recordRecentPatch(p.id, patch);
+        map.set(p.id, merged);
+        if (editsChanged && merged.flag === "pick") {
+          outboxReconcileList.push(merged);
+        }
+      }
+      allPhotosRef.current = allPhotosRef.current.map((p) => map.get(p.id) ?? p);
+      photosRef.current = photosRef.current.map((p) => map.get(p.id) ?? p);
+      setAllPhotos(allPhotosRef.current);
+      setPhotos(photosRef.current);
+      for (const photo of outboxReconcileList) {
+        reconcileOutboxPhotoEdits(photo);
+      }
+    },
+    [mergeIncomingPhoto, recordRecentPatch]
+  );
 
   const toggleStackExpanded = useCallback((stackId: string) => {
     if (!stackId) return;
@@ -185,7 +468,28 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
         const mergePatched = (list: PhotoRecord[]) =>
           list.map((p) => {
             const recent = recentPatchesRef.current.get(p.id);
-            return recent && recent.seq > startMutationSeq ? recent.photo : p;
+            if (!recent || recent.seq <= startMutationSeq) return p;
+            let merged = p;
+            const hasFlagPatch = recent.flagSeq > startMutationSeq;
+            const hasEditsPatch = recent.editsSeq > startMutationSeq;
+            if (!hasFlagPatch && !hasEditsPatch) {
+              return recent.photo;
+            }
+            if (hasFlagPatch) {
+              merged = {
+                ...merged,
+                flag: recent.photo.flag,
+                rating: recent.photo.rating,
+                colorLabel: recent.photo.colorLabel,
+              };
+            }
+            if (hasEditsPatch) {
+              merged = {
+                ...merged,
+                edits: recent.photo.edits,
+              };
+            }
+            return merged;
           });
         fullList = mergePatched(fullList);
         filteredList = filtered ? mergePatched(filteredList) : fullList;
@@ -377,6 +681,8 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
         findPhotoById,
         patchLocalPhoto,
         patchLocalPhotos,
+        patchLocalPhotoMetadata,
+        patchLocalPhotosMetadata,
         activeModuleRef,
         smartCollectionsDirtyRef,
         refreshCatalog,
@@ -388,6 +694,8 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       findPhotoById,
       patchLocalPhoto,
       patchLocalPhotos,
+      patchLocalPhotoMetadata,
+      patchLocalPhotosMetadata,
       refreshCatalog,
       refreshSmartCollections,
       setActiveModuleRaw,
@@ -441,11 +749,14 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   // Register catalog bridge hooks synchronously
+  const extBridge = bridgeRef.current as ExtendedStoreBridge;
   bridgeRef.current.findPhotoById = findPhotoById;
   bridgeRef.current.getSelectedPhotoId = () => selectedPhotoIdRef.current;
   bridgeRef.current.getOrderedPhotoIds = () =>
     photosRef.current.map((p) => p.id);
   bridgeRef.current.patchLocalPhoto = patchLocalPhoto;
+  extBridge.patchLocalPhotoEdits = patchLocalPhotoEdits;
+  extBridge.patchLocalPhotoMetadata = patchLocalPhotoMetadata;
   bridgeRef.current.refreshCatalog = refreshCatalog;
   bridgeRef.current.refreshKeywords = refreshKeywords;
   bridgeRef.current.refreshSmartCollections = refreshSmartCollections;
@@ -500,6 +811,8 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       ensureThumbnail,
       ensurePreview,
       toggleStackExpanded,
+      patchLocalPhotoEdits,
+      patchLocalPhotoMetadata,
       ...batchActions,
       ...selectionActions,
       ...libraryActions,
@@ -509,6 +822,7 @@ export const CatalogProvider: React.FC<{ children: React.ReactNode }> = ({
       hasActiveFilters, collections, selectedPhotoIds, compareCandidateId,
       compareCandidatePhoto, keywords, smartCollections, surveyPhotoIds, expandedStackIds,
       setFilters, clearFilters, ensureThumbnail, ensurePreview, toggleStackExpanded,
+      patchLocalPhotoEdits, patchLocalPhotoMetadata,
       batchActions, selectionActions, libraryActions,
     ]
   );

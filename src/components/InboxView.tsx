@@ -5,8 +5,9 @@ import { formatFileSize, type Flag, type PhotoRecord } from "../types/darkknight
 import {
   buildChronologicalTriageQueue,
   filterTriageItems,
+  parsePhotoTimestampMs,
   pickFirstActionablePhotoId,
-  pickNextBurstSiblingAfterDiscard,
+  pickNextBurstSiblingAfterDecision,
   resolveStableActiveSelection,
   stepCyclicTriagePhoto,
   type TriageItem,
@@ -30,6 +31,7 @@ import {
 import { forgetDiscardedPhoto } from "../services/discardMemory";
 import {
   enqueueApprovedPhoto,
+  getOutboxSnapshot,
   reconcileOutboxPhotoEdits,
   removeOutboxItem,
   setPendingOutboxTab,
@@ -37,6 +39,7 @@ import {
 } from "../services/outboxStore";
 import { usePipelineConfig } from "../services/pipelineConfig";
 import {
+  isStagedForCleanupTrash,
   stageForCleanupTrash,
   unstageFromCleanupTrash,
   useCleanupTrashIds,
@@ -61,10 +64,105 @@ import {
 import { useInboxKeybindings } from "./useInboxKeybindings";
 import { useActivePhotoQualityAssessment } from "./useActivePhotoQualityAssessment";
 
-interface LastSwipeUndo {
+const MAX_INBOX_UNDO_STACK = 20;
+const UNDO_PILL_VISIBLE_MS = 6000;
+const SCAN_REPORT_CACHE_MAX = 8;
+const INBOX_RESUME_ANCHOR_KEY = "dk_inbox_resume_anchor_v1";
+
+const scanReportCache = new Map<string, CatalogScanReport>();
+
+export function clearInboxScanReportCacheForTests(): void {
+  scanReportCache.clear();
+}
+
+interface InboxResumeAnchor {
+  photoId: string;
+  sortTimestampMs: number;
+  sortKey: string;
+}
+
+function readInboxResumeAnchor(): InboxResumeAnchor | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(INBOX_RESUME_ANCHOR_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<InboxResumeAnchor>;
+    if (
+      parsed &&
+      typeof parsed.photoId === "string" &&
+      parsed.photoId.trim() &&
+      typeof parsed.sortTimestampMs === "number" &&
+      Number.isFinite(parsed.sortTimestampMs) &&
+      typeof parsed.sortKey === "string"
+    ) {
+      return {
+        photoId: parsed.photoId.trim(),
+        sortTimestampMs: parsed.sortTimestampMs,
+        sortKey: parsed.sortKey,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveInboxResumeAnchor(anchor: InboxResumeAnchor | null): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (anchor) {
+      localStorage.setItem(INBOX_RESUME_ANCHOR_KEY, JSON.stringify(anchor));
+    } else {
+      localStorage.removeItem(INBOX_RESUME_ANCHOR_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function compareChronologicalAnchor(
+  itemTs: number,
+  itemKey: string,
+  anchorTs: number,
+  anchorKey: string
+): number {
+  if (itemTs !== anchorTs) {
+    if (itemTs === 0) return 1;
+    if (anchorTs === 0) return -1;
+    return itemTs - anchorTs;
+  }
+  return itemKey.localeCompare(anchorKey);
+}
+
+function findChronologicalFallbackItemIdx(
+  visibleItems: readonly TriageItem[],
+  anchor: InboxResumeAnchor | null,
+  defaultIdx: number
+): number {
+  if (visibleItems.length === 0) return 0;
+  if (!anchor) return defaultIdx;
+  for (let i = 0; i < visibleItems.length; i++) {
+    const item = visibleItems[i];
+    if (
+      compareChronologicalAnchor(
+        item.sortTimestampMs,
+        item.sortKey,
+        anchor.sortTimestampMs,
+        anchor.sortKey
+      ) >= 0
+    ) {
+      return i;
+    }
+  }
+  return visibleItems.length - 1;
+}
+
+interface InboxUndoEntry {
   kind: "approve" | "skip";
   photo: PhotoRecord;
-  autoSkippedSiblingIds: string[];
+  previousFlag: Flag;
+  wasStagedTrash: boolean;
+  hadOutboxItem: boolean;
   label: string;
 }
 
@@ -86,7 +184,6 @@ export const InboxView: React.FC = () => {
     allPhotos,
     selectPhoto,
     setFlag,
-    setFlagsBatch,
     ensureThumbnail,
     ensurePreview,
   } = useCatalog();
@@ -97,45 +194,103 @@ export const InboxView: React.FC = () => {
   const isSyncing = useIsSyncing();
   const wasSyncingRef = useRef<boolean>(isSyncing);
 
-  const [scanReport, setScanReport] = useState<CatalogScanReport | null>(null);
+  const defaultLook = usePreferredAutoLook();
+  const burstSensitivity = useBurstSensitivity();
+  const catalogIdsKey = useMemo(() => allPhotos.map((p) => p.id).join(","), [allPhotos]);
+
+  const initialScanKey = catalogIdsKey ? `${catalogIdsKey}|${burstSensitivity}` : "";
+  const [scanReport, setScanReport] = useState<CatalogScanReport | null>(() =>
+    initialScanKey ? scanReportCache.get(initialScanKey) ?? null : null
+  );
   const [showAllReviewed, setShowAllReviewed] = useState(false);
   // Single atomic source of truth for which photo the user is viewing:
   // anchoring directly on photoId prevents teleports when live sync inserts earlier photos,
   // merges solo photos into bursts, re-ranks burst siblings, or renumbers dup_group IDs.
   const [pinnedPhotoId, setPinnedPhotoId] = useState<string | null>(() => readInboxResumePhotoId());
+  const pinnedPhotoIdRef = useRef<string | null>(pinnedPhotoId);
+  const savedResumeIdRef = useRef<string | null>(readInboxResumePhotoId());
+  const savedResumeAnchorRef = useRef<InboxResumeAnchor | null>(readInboxResumeAnchor());
   const lastValidItemIdxRef = useRef<number>(0);
   const highlightBlinkies = useHighlightBlinkies();
   const [lookOpen, setLookOpen] = useState(false);
   const [showBeforeKey, setShowBeforeKey] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
+  // Split busy state: photo editing (Auto/Look/Level) NEVER blocks or clobbers Keep/Delete/Undo
+  const [isEditingPhoto, setIsEditingPhoto] = useState(false);
+  const isEditingPhotoRef = useRef(false);
+  const [pendingTriageCount, setPendingTriageCount] = useState(0);
   const swipeControllerRef = useRef<SwipePhysicsController | null>(null);
   const actionQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingActionCountRef = useRef<number>(0);
-  const inFlightFlagsRef = useRef<Map<string, Flag>>(new Map());
-  const inFlightActionPhotoIdsRef = useRef<Set<string>>(new Set());
+  const pendingPhotoOpsRef = useRef<Map<string, number>>(new Map());
+  const inFlightDecisionPhotoIdsRef = useRef<Set<string>>(new Set());
+  const [optimisticFlags, setOptimisticFlagsState] = useState<ReadonlyMap<string, Flag>>(
+    () => new Map()
+  );
+  const optimisticFlagsRef = useRef<ReadonlyMap<string, Flag>>(optimisticFlags);
   const lastFlushPlanRef = useRef<{ resolved: boolean; nextPhotoId: string | null }>({
     resolved: false,
     nextPhotoId: null,
   });
-  const [lastUndo, setLastUndo] = useState<LastSwipeUndo | null>(null);
+  const [undoStack, setUndoStack] = useState<InboxUndoEntry[]>([]);
+  const undoStackRef = useRef<InboxUndoEntry[]>([]);
+  const [undoPillVisible, setUndoPillVisible] = useState(false);
   const undoTimerRef = useRef<number | null>(null);
   const [lookByPhotoId, setLookByPhotoId] = useState<Record<string, InboxAutoLook>>({});
-  const defaultLook = usePreferredAutoLook();
-  const burstSensitivity = useBurstSensitivity();
-  const lastScannedKeyRef = useRef<string>("");
+  const lastScannedKeyRef = useRef<string>(
+    initialScanKey && scanReportCache.has(initialScanKey) ? initialScanKey : ""
+  );
   const scanSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
+  const prevKnownPhotoIdsRef = useRef<Set<string>>(new Set(allPhotos.map((p) => p.id)));
   const allPhotosRef = useRef(allPhotos);
   allPhotosRef.current = allPhotos;
 
-  const toggleHighlightBlinkies = useCallback(() => {
-    setHighlightBlinkiesEnabled(!getHighlightBlinkiesEnabled());
+  const setOptimisticFlag = useCallback((photoId: string, flag: Flag) => {
+    const next = new Map(optimisticFlagsRef.current);
+    next.set(photoId, flag);
+    optimisticFlagsRef.current = next;
+    setOptimisticFlagsState(next);
   }, []);
 
-  const pinPhoto = useCallback((photoId: string | null) => {
-    setPinnedPhotoId(photoId);
-    if (photoId) saveInboxResumePhotoId(photoId);
+  // Reconcile optimistic flags ONLY once allPhotos commits the expected flag and no ops for that photo remain
+  useEffect(() => {
+    const cur = optimisticFlagsRef.current;
+    if (cur.size === 0) return;
+    const rawMap = new Map(allPhotos.map((p) => [p.id, p]));
+    let changed = false;
+    const next = new Map(cur);
+    for (const [id, expectedFlag] of cur.entries()) {
+      if ((pendingPhotoOpsRef.current.get(id) ?? 0) > 0) continue;
+      const actual = rawMap.get(id);
+      if (!actual || actual.flag === expectedFlag) {
+        next.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      optimisticFlagsRef.current = next;
+      setOptimisticFlagsState(next);
+    }
+  }, [allPhotos, pendingTriageCount]);
+
+  // Auto-exit Reviewed mode whenever newly imported pending photos arrive
+  useEffect(() => {
+    const prevIds = prevKnownPhotoIdsRef.current;
+    let hasNewlyImportedPending = false;
+    for (const p of allPhotos) {
+      if (!prevIds.has(p.id) && p.flag === "none") {
+        hasNewlyImportedPending = true;
+        break;
+      }
+    }
+    prevKnownPhotoIdsRef.current = new Set(allPhotos.map((p) => p.id));
+    if (hasNewlyImportedPending && showAllReviewedRef.current) {
+      setShowAllReviewed(false);
+    }
+  }, [allPhotos]);
+
+  const toggleHighlightBlinkies = useCallback(() => {
+    setHighlightBlinkiesEnabled(!getHighlightBlinkiesEnabled());
   }, []);
 
   useEffect(() => {
@@ -146,34 +301,76 @@ export const InboxView: React.FC = () => {
     };
   }, []);
 
-  const photoById = useMemo(() => new Map(allPhotos.map((p) => [p.id, p])), [allPhotos]);
-  const photoFlags = useMemo(() => {
+  const rawPhotoById = useMemo(() => new Map(allPhotos.map((p) => [p.id, p])), [allPhotos]);
+  const rawPhotoByIdRef = useRef(rawPhotoById);
+  rawPhotoByIdRef.current = rawPhotoById;
+
+  const effectivePhotos = useMemo(() => {
+    if (optimisticFlags.size === 0) return allPhotos;
+    let mutated = false;
+    const mapped = allPhotos.map((p) => {
+      const opt = optimisticFlags.get(p.id);
+      if (opt !== undefined && opt !== p.flag) {
+        mutated = true;
+        return { ...p, flag: opt };
+      }
+      return p;
+    });
+    return mutated ? mapped : allPhotos;
+  }, [allPhotos, optimisticFlags]);
+
+  const photoById = useMemo(
+    () => new Map(effectivePhotos.map((p) => [p.id, p])),
+    [effectivePhotos]
+  );
+  const effectivePhotoFlags = useMemo(() => {
     const map = new Map<string, Flag>();
-    for (const p of allPhotos) {
+    for (const p of effectivePhotos) {
       map.set(p.id, p.flag);
     }
     return map;
-  }, [allPhotos]);
-  const catalogIdsKey = useMemo(() => allPhotos.map((p) => p.id).join(","), [allPhotos]);
+  }, [effectivePhotos]);
 
-  const runBurstScan = useCallback(async () => {
-    const seq = ++scanSeqRef.current;
-    if (allPhotosRef.current.length < 2) { setScanReport(null); return; }
-    try {
-      const report = await backend.scanCatalogDuplicatesAndIntegrity(
-        burstSensitivityToMaxHamming(burstSensitivity)
-      );
-      if (mountedRef.current && scanSeqRef.current === seq) setScanReport(report);
-    } catch {
-      if (mountedRef.current && scanSeqRef.current === seq) setScanReport(null);
-    }
-  }, [backend, burstSensitivity]);
+  const runBurstScan = useCallback(
+    async (scanKey: string) => {
+      const seq = ++scanSeqRef.current;
+      if (allPhotosRef.current.length < 2) {
+        setScanReport(null);
+        return;
+      }
+      try {
+        const report = await backend.scanCatalogDuplicatesAndIntegrity(
+          burstSensitivityToMaxHamming(burstSensitivity)
+        );
+        if (scanReportCache.size >= SCAN_REPORT_CACHE_MAX) {
+          const oldestKey = scanReportCache.keys().next().value;
+          if (oldestKey !== undefined) scanReportCache.delete(oldestKey);
+        }
+        scanReportCache.set(scanKey, report);
+        if (mountedRef.current && scanSeqRef.current === seq) setScanReport(report);
+      } catch {
+        if (mountedRef.current && scanSeqRef.current === seq) setScanReport(null);
+      }
+    },
+    [backend, burstSensitivity]
+  );
 
   useEffect(() => {
     const syncJustFinished = wasSyncingRef.current && !isSyncing;
     wasSyncingRef.current = isSyncing;
     const scanKey = `${catalogIdsKey}|${burstSensitivity}`;
-    if (!catalogIdsKey) { lastScannedKeyRef.current = ""; scanSeqRef.current++; setScanReport(null); return; }
+    if (!catalogIdsKey) {
+      lastScannedKeyRef.current = "";
+      scanSeqRef.current++;
+      setScanReport(null);
+      return;
+    }
+    const cached = scanReportCache.get(scanKey);
+    if (cached) {
+      lastScannedKeyRef.current = scanKey;
+      setScanReport((prev) => (prev === cached ? prev : cached));
+      return;
+    }
     if (scanKey === lastScannedKeyRef.current) return;
     // While actively downloading photos from Drive/image.canon, throttle burst clustering to
     // 6s intervals (with an immediate final pass once sync finishes) so browsing stays calm.
@@ -186,20 +383,22 @@ export const InboxView: React.FC = () => {
           : 0;
     if (delayMs === 0) {
       lastScannedKeyRef.current = scanKey;
-      void runBurstScan();
+      void runBurstScan(scanKey);
       return;
     }
     const timer = window.setTimeout(() => {
       lastScannedKeyRef.current = scanKey;
-      void runBurstScan();
+      void runBurstScan(scanKey);
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [catalogIdsKey, burstSensitivity, runBurstScan, isSyncing]);
 
   const { items: allItems, stats } = useMemo(
-    () => buildChronologicalTriageQueue(allPhotos, scanReport),
-    [allPhotos, scanReport]
+    () => buildChronologicalTriageQueue(effectivePhotos, scanReport),
+    [effectivePhotos, scanReport]
   );
+  const allItemsRef = useRef(allItems);
+  allItemsRef.current = allItems;
   const allOrderedPhotoIds = useMemo(
     () => allItems.flatMap((i) => i.photoIds),
     [allItems]
@@ -213,13 +412,23 @@ export const InboxView: React.FC = () => {
     [visibleItems]
   );
 
+  const fallbackItemIdx = useMemo(
+    () =>
+      findChronologicalFallbackItemIdx(
+        visibleItems,
+        savedResumeAnchorRef.current,
+        lastValidItemIdxRef.current
+      ),
+    [visibleItems]
+  );
+
   const resolvedSelection = useMemo(
     () =>
-      resolveStableActiveSelection(visibleItems, pinnedPhotoId, lastValidItemIdxRef.current, {
-        photoFlags,
+      resolveStableActiveSelection(visibleItems, pinnedPhotoId, fallbackItemIdx, {
+        photoFlags: effectivePhotoFlags,
         includeReviewed: showAllReviewed,
       }),
-    [photoFlags, pinnedPhotoId, showAllReviewed, visibleItems]
+    [effectivePhotoFlags, fallbackItemIdx, pinnedPhotoId, showAllReviewed, visibleItems]
   );
   const activeItemIdx = resolvedSelection.itemIdx;
   const activeItem = activeItemIdx >= 0 ? visibleItems[activeItemIdx] : null;
@@ -237,7 +446,53 @@ export const InboxView: React.FC = () => {
   const showAllReviewedRef = useRef(showAllReviewed);
   showAllReviewedRef.current = showAllReviewed;
   const activePhotoIdRef = useRef(activePhotoId);
-  activePhotoIdRef.current = activePhotoId;
+  if (pinnedPhotoIdRef.current === pinnedPhotoId) {
+    activePhotoIdRef.current = activePhotoId;
+  }
+
+  const buildResumeAnchorForPhoto = useCallback((photoId: string): InboxResumeAnchor | null => {
+    for (const item of allItemsRef.current) {
+      if (item.photoIds.includes(photoId)) {
+        return {
+          photoId,
+          sortTimestampMs: item.sortTimestampMs,
+          sortKey: item.sortKey,
+        };
+      }
+    }
+    const photo = photoByIdRef.current.get(photoId) ?? rawPhotoByIdRef.current.get(photoId);
+    if (!photo) return null;
+    return {
+      photoId,
+      sortTimestampMs: parsePhotoTimestampMs(photo),
+      sortKey: photo.fileName.toLowerCase(),
+    };
+  }, []);
+
+  const saveResumeForPhoto = useCallback(
+    (photoId: string) => {
+      savedResumeIdRef.current = photoId;
+      saveInboxResumePhotoId(photoId);
+      const anchor = buildResumeAnchorForPhoto(photoId);
+      if (anchor) {
+        savedResumeAnchorRef.current = anchor;
+        saveInboxResumeAnchor(anchor);
+      }
+    },
+    [buildResumeAnchorForPhoto]
+  );
+
+  const pinPhoto = useCallback(
+    (photoId: string | null) => {
+      pinnedPhotoIdRef.current = photoId;
+      activePhotoIdRef.current = photoId;
+      setPinnedPhotoId(photoId);
+      if (photoId) {
+        saveResumeForPhoto(photoId);
+      }
+    },
+    [saveResumeForPhoto]
+  );
 
   const pixelScannedPhotoIds = useMemo(() => {
     const ids = new Set<string>();
@@ -248,33 +503,75 @@ export const InboxView: React.FC = () => {
   }, [scanReport]);
 
   useEffect(() => {
+    const waitingForSavedResume =
+      (isLoading || isSyncing) &&
+      Boolean(savedResumeIdRef.current) &&
+      !rawPhotoById.has(savedResumeIdRef.current!);
+    if (waitingForSavedResume) return;
+
     if (activePhotoId && activePhotoId !== pinnedPhotoId) {
+      pinnedPhotoIdRef.current = activePhotoId;
+      activePhotoIdRef.current = activePhotoId;
       setPinnedPhotoId(activePhotoId);
       setLookOpen(false);
     }
     if (activePhotoId) {
-      saveInboxResumePhotoId(activePhotoId);
+      saveResumeForPhoto(activePhotoId);
     }
-  }, [activePhotoId, pinnedPhotoId]);
+  }, [activePhotoId, isLoading, isSyncing, pinnedPhotoId, rawPhotoById, saveResumeForPhoto]);
 
   const { nextKeepPhoto, nextDiscardPhoto } = useMemo(() => {
     if (!activeItem || activeItemIdx < 0) {
       return { nextKeepPhoto: null, nextDiscardPhoto: null };
     }
-    const neighbor = visibleItems[activeItemIdx + 1] ?? visibleItems[activeItemIdx - 1] ?? null;
-    const neighborPhotoId = neighbor
-      ? pickFirstActionablePhotoId(neighbor, photoFlags, showAllReviewed)
-      : null;
-    const neighborPhoto = neighborPhotoId ? photoById.get(neighborPhotoId) ?? null : null;
-    const nextSibId = pickNextBurstSiblingAfterDiscard(
+    const nextSibId = pickNextBurstSiblingAfterDecision(
       activeItem,
       clampedPhotoIdx,
-      photoFlags,
+      effectivePhotoFlags,
       showAllReviewed
     );
-    const discardTarget = nextSibId ? photoById.get(nextSibId) ?? neighborPhoto : neighborPhoto;
-    return { nextKeepPhoto: neighborPhoto, nextDiscardPhoto: discardTarget };
-  }, [activeItem, activeItemIdx, clampedPhotoIdx, photoById, photoFlags, showAllReviewed, visibleItems]);
+    let nextId = nextSibId;
+    if (!nextId) {
+      const pickFromItem = (item: TriageItem): string | null => {
+        if (showAllReviewed) {
+          return pickFirstActionablePhotoId(item, effectivePhotoFlags, true);
+        }
+        const hasPending = item.photoIds.some(
+          (id) => (effectivePhotoFlags.get(id) ?? "none") === "none"
+        );
+        if (!hasPending) return null;
+        return pickFirstActionablePhotoId(item, effectivePhotoFlags, false);
+      };
+      for (let i = activeItemIdx + 1; i < visibleItems.length; i++) {
+        const candidate = pickFromItem(visibleItems[i]);
+        if (candidate) {
+          nextId = candidate;
+          break;
+        }
+      }
+      if (!nextId) {
+        for (let i = 0; i < activeItemIdx; i++) {
+          const candidate = pickFromItem(visibleItems[i]);
+          if (candidate) {
+            nextId = candidate;
+            break;
+          }
+        }
+      }
+    }
+    const nextPhoto =
+      nextId && nextId !== activePhotoId ? photoById.get(nextId) ?? null : null;
+    return { nextKeepPhoto: nextPhoto, nextDiscardPhoto: nextPhoto };
+  }, [
+    activeItem,
+    activeItemIdx,
+    activePhotoId,
+    clampedPhotoIdx,
+    effectivePhotoFlags,
+    photoById,
+    showAllReviewed,
+    visibleItems,
+  ]);
 
   const activeQualityAssessment = useActivePhotoQualityAssessment({
     activePhoto,
@@ -306,30 +603,47 @@ export const InboxView: React.FC = () => {
     },
   });
 
-  const scheduleUndoPill = useCallback((action: LastSwipeUndo) => {
+  const pushUndoEntry = useCallback((entry: InboxUndoEntry) => {
+    const next = [...undoStackRef.current.slice(-(MAX_INBOX_UNDO_STACK - 1)), entry];
+    undoStackRef.current = next;
+    setUndoStack(next);
+    setUndoPillVisible(true);
     if (undoTimerRef.current !== null) {
       window.clearTimeout(undoTimerRef.current);
     }
-    setLastUndo(action);
     undoTimerRef.current = window.setTimeout(() => {
       undoTimerRef.current = null;
-      if (mountedRef.current) setLastUndo(null);
-    }, 5000);
+      if (mountedRef.current) setUndoPillVisible(false);
+    }, UNDO_PILL_VISIBLE_MS);
+  }, []);
+
+  const removeUndoEntry = useCallback((entry: InboxUndoEntry) => {
+    const idx = undoStackRef.current.lastIndexOf(entry);
+    if (idx < 0) return;
+    const next = [
+      ...undoStackRef.current.slice(0, idx),
+      ...undoStackRef.current.slice(idx + 1),
+    ];
+    undoStackRef.current = next;
+    if (mountedRef.current) {
+      setUndoStack(next);
+      if (next.length === 0) setUndoPillVisible(false);
+    }
   }, []);
 
   const reviewedBurstPhotoIds = useMemo(() => {
     if (showAllReviewed) return undefined;
     const set = new Set<string>();
-    for (const p of allPhotos) {
+    for (const p of effectivePhotos) {
       if (p.flag !== "none") set.add(p.id);
     }
     return set.size > 0 ? set : undefined;
-  }, [allPhotos, showAllReviewed]);
+  }, [effectivePhotos, showAllReviewed]);
 
   const getEffectiveFlag = useCallback((photoId: string): Flag => {
-    const inFlight = inFlightFlagsRef.current.get(photoId);
-    if (inFlight !== undefined) return inFlight;
-    return photoByIdRef.current.get(photoId)?.flag ?? "none";
+    const opt = optimisticFlagsRef.current.get(photoId);
+    if (opt !== undefined) return opt;
+    return rawPhotoByIdRef.current.get(photoId)?.flag ?? "none";
   }, []);
 
   const findItemForPhotoId = useCallback(
@@ -362,7 +676,7 @@ export const InboxView: React.FC = () => {
         const candidate = pickFromItem(items[i]);
         if (candidate) return candidate;
       }
-      for (let i = currentItemIdx - 1; i >= 0; i--) {
+      for (let i = 0; i < currentItemIdx; i++) {
         const candidate = pickFromItem(items[i]);
         if (candidate) return candidate;
       }
@@ -371,27 +685,31 @@ export const InboxView: React.FC = () => {
     [getEffectiveFlag]
   );
 
-  const enqueueSerializedAction = useCallback((task: () => Promise<void>): Promise<void> => {
-    pendingActionCountRef.current += 1;
-    busyRef.current = true;
-    setBusy(true);
-    const run = async () => {
-      try {
-        await task();
-      } finally {
-        pendingActionCountRef.current = Math.max(0, pendingActionCountRef.current - 1);
-        if (pendingActionCountRef.current === 0) {
-          busyRef.current = false;
-          inFlightFlagsRef.current.clear();
-          inFlightActionPhotoIdsRef.current.clear();
-          if (mountedRef.current) setBusy(false);
+  const enqueueSerializedAction = useCallback(
+    (photoId: string, task: () => Promise<void>): Promise<void> => {
+      pendingActionCountRef.current += 1;
+      pendingPhotoOpsRef.current.set(
+        photoId,
+        (pendingPhotoOpsRef.current.get(photoId) ?? 0) + 1
+      );
+      if (mountedRef.current) setPendingTriageCount(pendingActionCountRef.current);
+      const run = async () => {
+        try {
+          await task();
+        } finally {
+          const nextOps = Math.max(0, (pendingPhotoOpsRef.current.get(photoId) ?? 1) - 1);
+          if (nextOps === 0) pendingPhotoOpsRef.current.delete(photoId);
+          else pendingPhotoOpsRef.current.set(photoId, nextOps);
+          pendingActionCountRef.current = Math.max(0, pendingActionCountRef.current - 1);
+          if (mountedRef.current) setPendingTriageCount(pendingActionCountRef.current);
         }
-      }
-    };
-    const next = actionQueueRef.current.then(run, run);
-    actionQueueRef.current = next;
-    return next;
-  }, []);
+      };
+      const next = actionQueueRef.current.then(run, run);
+      actionQueueRef.current = next;
+      return next;
+    },
+    []
+  );
 
   const advanceToNext = useCallback(
     (delta: -1 | 1) => {
@@ -399,10 +717,11 @@ export const InboxView: React.FC = () => {
       const currentId = activePhotoIdRef.current;
       const includeReviewed = showAllReviewedRef.current;
       let skipSet = reviewedBurstPhotoIds;
-      if (!includeReviewed && inFlightFlagsRef.current.size > 0) {
+      if (!includeReviewed && optimisticFlagsRef.current.size > 0) {
         const merged = new Set<string>(reviewedBurstPhotoIds);
-        for (const [id, flag] of inFlightFlagsRef.current.entries()) {
+        for (const [id, flag] of optimisticFlagsRef.current.entries()) {
           if (flag !== "none") merged.add(id);
+          else merged.delete(id);
         }
         skipSet = merged.size > 0 ? merged : undefined;
       }
@@ -427,9 +746,8 @@ export const InboxView: React.FC = () => {
       options?: SwipeCommitOptions & { fromSwipeExit?: boolean }
     ): { accepted: boolean; nextPhotoId: string | null } => {
       const suppressPin = Boolean(options?.suppressPin);
-      const fromSwipeExit = Boolean(options?.fromSwipeExit);
 
-      if (inFlightActionPhotoIdsRef.current.has(targetPhotoId)) {
+      if (inFlightDecisionPhotoIdsRef.current.has(targetPhotoId)) {
         return { accepted: false, nextPhotoId: null };
       }
       const targetPhoto = photoByIdRef.current.get(targetPhotoId);
@@ -437,119 +755,39 @@ export const InboxView: React.FC = () => {
       if (!targetPhoto || !found) {
         return { accepted: false, nextPhotoId: null };
       }
-      if (fromSwipeExit && getEffectiveFlag(targetPhotoId) === "pick") {
-        return { accepted: false, nextPhotoId: null };
-      }
 
       const includeReviewed = showAllReviewedRef.current;
-      const prevPinned = targetPhoto.id;
-      const autoSkippedSiblingIds: string[] = [];
-      const flagUpdates: Array<{ photoId: string; flag: Flag }> = [
-        { photoId: targetPhoto.id, flag: "pick" },
-      ];
-      if (found.item.photoIds.length > 1) {
-        for (const sid of found.item.photoIds) {
-          if (sid === targetPhoto.id) continue;
-          if (getEffectiveFlag(sid) === "none" && photoByIdRef.current.has(sid)) {
-            autoSkippedSiblingIds.push(sid);
-            flagUpdates.push({ photoId: sid, flag: "reject" });
-          }
+      const previousFlag = getEffectiveFlag(targetPhotoId);
+
+      // Already kept: advance cleanly to the next photo without snap-back or duplicate writes
+      if (previousFlag === "pick") {
+        const nextSibId = pickNextBurstSiblingAfterDecision(
+          found.item,
+          found.photoIdx,
+          getEffectiveFlag,
+          includeReviewed
+        );
+        const nextPhotoId =
+          nextSibId ??
+          findNextNeighborPhotoId(visibleItemsRef.current, found.itemIdx, includeReviewed);
+        lastFlushPlanRef.current = { resolved: true, nextPhotoId };
+        if (!suppressPin && nextPhotoId) {
+          pinPhoto(nextPhotoId);
         }
+        setLookOpen(false);
+        return { accepted: true, nextPhotoId };
       }
 
-      inFlightActionPhotoIdsRef.current.add(targetPhoto.id);
-      for (const u of flagUpdates) {
-        inFlightFlagsRef.current.set(u.photoId, u.flag);
-      }
-
-      // Advance pinned photo BEFORE setFlagsBatch so intermediate renders NEVER flash Card #0 or reviewed siblings!
-      const nextPhotoId = findNextNeighborPhotoId(
-        visibleItemsRef.current,
-        found.itemIdx,
-        includeReviewed
-      );
-      lastFlushPlanRef.current = { resolved: true, nextPhotoId };
-      if (!suppressPin && nextPhotoId) {
-        pinPhoto(nextPhotoId);
-      }
-
-      void enqueueSerializedAction(async () => {
-        try {
-          unstageFromCleanupTrash([targetPhoto.id]);
-          await setFlagsBatch(flagUpdates);
-          enqueueApprovedPhoto(targetPhoto, config.destination);
-          if (autoSkippedSiblingIds.length > 0) {
-            stageForCleanupTrash(autoSkippedSiblingIds);
-          }
-          if (!mountedRef.current) return;
-          const keepLabel =
-            autoSkippedSiblingIds.length > 0
-              ? `Kept · ${autoSkippedSiblingIds.length} similar → Delete`
-              : `Kept → ${destShortLabel}`;
-          scheduleUndoPill({
-            kind: "approve",
-            photo: targetPhoto,
-            autoSkippedSiblingIds,
-            label: keepLabel,
-          });
-        } catch (err) {
-          for (const u of flagUpdates) {
-            inFlightFlagsRef.current.delete(u.photoId);
-          }
-          if (!suppressPin) pinPhoto(prevPinned);
-          if (mountedRef.current) {
-            showToast(
-              "Approve failed",
-              err instanceof Error ? err.message : String(err),
-              "error"
-            );
-          }
-        }
-      });
-
-      return { accepted: true, nextPhotoId };
-    },
-    [
-      config.destination,
-      destShortLabel,
-      enqueueSerializedAction,
-      findItemForPhotoId,
-      findNextNeighborPhotoId,
-      getEffectiveFlag,
-      pinPhoto,
-      scheduleUndoPill,
-      setFlagsBatch,
-      showToast,
-    ]
-  );
-
-  const executeDiscard = useCallback(
-    (
-      targetPhotoId: string,
-      options?: SwipeCommitOptions & { fromSwipeExit?: boolean }
-    ): { accepted: boolean; nextPhotoId: string | null } => {
-      const suppressPin = Boolean(options?.suppressPin);
-      const fromSwipeExit = Boolean(options?.fromSwipeExit);
-
-      if (inFlightActionPhotoIdsRef.current.has(targetPhotoId)) {
-        return { accepted: false, nextPhotoId: null };
-      }
-      const targetPhoto = photoByIdRef.current.get(targetPhotoId);
-      const found = findItemForPhotoId(targetPhotoId);
-      if (!targetPhoto || !found) {
-        return { accepted: false, nextPhotoId: null };
-      }
-      if (fromSwipeExit && getEffectiveFlag(targetPhotoId) === "reject") {
-        return { accepted: false, nextPhotoId: null };
-      }
-
-      const includeReviewed = showAllReviewedRef.current;
       const prevPinned = targetPhoto.id;
+      const wasStagedTrash = isStagedForCleanupTrash(targetPhoto.id);
+      const hadOutboxItem = Boolean(getOutboxSnapshot().byPhotoId.get(targetPhoto.id));
 
-      inFlightActionPhotoIdsRef.current.add(targetPhoto.id);
-      inFlightFlagsRef.current.set(targetPhoto.id, "reject");
+      inFlightDecisionPhotoIdsRef.current.add(targetPhoto.id);
+      setOptimisticFlag(targetPhoto.id, "pick");
+      setLookOpen(false);
 
-      const nextSibId = pickNextBurstSiblingAfterDiscard(
+      // Advance to next pending shot in the SAME similar/duplicate sequence first; NEVER auto-reject siblings!
+      const nextSibId = pickNextBurstSiblingAfterDecision(
         found.item,
         found.photoIdx,
         getEffectiveFlag,
@@ -563,23 +801,137 @@ export const InboxView: React.FC = () => {
         pinPhoto(nextPhotoId);
       }
 
-      void enqueueSerializedAction(async () => {
+      const undoEntry: InboxUndoEntry = {
+        kind: "approve",
+        photo: targetPhoto,
+        previousFlag,
+        wasStagedTrash,
+        hadOutboxItem,
+        label: `Kept → ${destShortLabel}`,
+      };
+      pushUndoEntry(undoEntry);
+
+      void enqueueSerializedAction(targetPhoto.id, async () => {
         try {
-          await setFlag("reject", targetPhoto.id);
-          stageForCleanupTrash([targetPhoto.id]);
-          if (!mountedRef.current) return;
-          const discardLabel =
-            targetPhoto.fileSize > 0
-              ? `To Delete (${formatFileSize(targetPhoto.fileSize)})`
-              : "Staged to Delete";
-          scheduleUndoPill({
-            kind: "skip",
-            photo: targetPhoto,
-            autoSkippedSiblingIds: [],
-            label: discardLabel,
-          });
+          await setFlag("pick", targetPhoto.id, { skipGlobalUndo: true });
+          unstageFromCleanupTrash([targetPhoto.id]);
+          enqueueApprovedPhoto(targetPhoto, config.destination);
         } catch (err) {
-          inFlightFlagsRef.current.delete(targetPhoto.id);
+          removeUndoEntry(undoEntry);
+          setOptimisticFlag(targetPhoto.id, previousFlag);
+          if (!suppressPin) pinPhoto(prevPinned);
+          if (mountedRef.current) {
+            showToast(
+              "Approve failed",
+              err instanceof Error ? err.message : String(err),
+              "error"
+            );
+          }
+        } finally {
+          inFlightDecisionPhotoIdsRef.current.delete(targetPhoto.id);
+        }
+      });
+
+      return { accepted: true, nextPhotoId };
+    },
+    [
+      config.destination,
+      destShortLabel,
+      enqueueSerializedAction,
+      findItemForPhotoId,
+      findNextNeighborPhotoId,
+      getEffectiveFlag,
+      pinPhoto,
+      pushUndoEntry,
+      removeUndoEntry,
+      setFlag,
+      setOptimisticFlag,
+      showToast,
+    ]
+  );
+
+  const executeDiscard = useCallback(
+    (
+      targetPhotoId: string,
+      options?: SwipeCommitOptions & { fromSwipeExit?: boolean }
+    ): { accepted: boolean; nextPhotoId: string | null } => {
+      const suppressPin = Boolean(options?.suppressPin);
+
+      if (inFlightDecisionPhotoIdsRef.current.has(targetPhotoId)) {
+        return { accepted: false, nextPhotoId: null };
+      }
+      const targetPhoto = photoByIdRef.current.get(targetPhotoId);
+      const found = findItemForPhotoId(targetPhotoId);
+      if (!targetPhoto || !found) {
+        return { accepted: false, nextPhotoId: null };
+      }
+
+      const includeReviewed = showAllReviewedRef.current;
+      const previousFlag = getEffectiveFlag(targetPhotoId);
+
+      // Already rejected: advance cleanly without snap-back or duplicate Trash/Outbox writes
+      if (previousFlag === "reject") {
+        const nextSibId = pickNextBurstSiblingAfterDecision(
+          found.item,
+          found.photoIdx,
+          getEffectiveFlag,
+          includeReviewed
+        );
+        const nextPhotoId =
+          nextSibId ??
+          findNextNeighborPhotoId(visibleItemsRef.current, found.itemIdx, includeReviewed);
+        lastFlushPlanRef.current = { resolved: true, nextPhotoId };
+        if (!suppressPin && nextPhotoId) {
+          pinPhoto(nextPhotoId);
+        }
+        setLookOpen(false);
+        return { accepted: true, nextPhotoId };
+      }
+
+      const prevPinned = targetPhoto.id;
+      const wasStagedTrash = isStagedForCleanupTrash(targetPhoto.id);
+      const hadOutboxItem = Boolean(getOutboxSnapshot().byPhotoId.get(targetPhoto.id));
+
+      inFlightDecisionPhotoIdsRef.current.add(targetPhoto.id);
+      setOptimisticFlag(targetPhoto.id, "reject");
+      setLookOpen(false);
+
+      const nextSibId = pickNextBurstSiblingAfterDecision(
+        found.item,
+        found.photoIdx,
+        getEffectiveFlag,
+        includeReviewed
+      );
+      const nextPhotoId =
+        nextSibId ??
+        findNextNeighborPhotoId(visibleItemsRef.current, found.itemIdx, includeReviewed);
+      lastFlushPlanRef.current = { resolved: true, nextPhotoId };
+      if (!suppressPin && nextPhotoId) {
+        pinPhoto(nextPhotoId);
+      }
+
+      const discardLabel =
+        targetPhoto.fileSize > 0
+          ? `To Delete (${formatFileSize(targetPhoto.fileSize)})`
+          : "Staged to Delete";
+      const undoEntry: InboxUndoEntry = {
+        kind: "skip",
+        photo: targetPhoto,
+        previousFlag,
+        wasStagedTrash,
+        hadOutboxItem,
+        label: discardLabel,
+      };
+      pushUndoEntry(undoEntry);
+
+      void enqueueSerializedAction(targetPhoto.id, async () => {
+        try {
+          await setFlag("reject", targetPhoto.id, { skipGlobalUndo: true });
+          removeOutboxItem(targetPhoto.id);
+          stageForCleanupTrash([targetPhoto.id]);
+        } catch (err) {
+          removeUndoEntry(undoEntry);
+          setOptimisticFlag(targetPhoto.id, previousFlag);
           if (!suppressPin) pinPhoto(prevPinned);
           if (mountedRef.current) {
             showToast(
@@ -588,6 +940,8 @@ export const InboxView: React.FC = () => {
               "error"
             );
           }
+        } finally {
+          inFlightDecisionPhotoIdsRef.current.delete(targetPhoto.id);
         }
       });
 
@@ -599,8 +953,10 @@ export const InboxView: React.FC = () => {
       findNextNeighborPhotoId,
       getEffectiveFlag,
       pinPhoto,
-      scheduleUndoPill,
+      pushUndoEntry,
+      removeUndoEntry,
       setFlag,
+      setOptimisticFlag,
       showToast,
     ]
   );
@@ -654,67 +1010,122 @@ export const InboxView: React.FC = () => {
   );
 
   const runWithBusy = useCallback(async (label: string, fn: () => Promise<void>) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    try { await fn(); }
-    catch (err) {
-      if (mountedRef.current) showToast(label, err instanceof Error ? err.message : String(err), "error");
+    if (isEditingPhotoRef.current) return;
+    isEditingPhotoRef.current = true;
+    setIsEditingPhoto(true);
+    try {
+      await fn();
+    } catch (err) {
+      if (mountedRef.current) {
+        showToast(label, err instanceof Error ? err.message : String(err), "error");
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      isEditingPhotoRef.current = false;
+      if (mountedRef.current) setIsEditingPhoto(false);
     }
   }, [showToast]);
 
   const handleUndoLast = useCallback(async () => {
-    if (!lastUndo || busyRef.current) return;
-    const action = lastUndo;
+    // If a swipe exit animation is mid-flight, cancel it cleanly instead of committing and undoing an older photo!
+    if (swipeControllerRef.current?.cancelPendingExit?.()) {
+      return;
+    }
+
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const action = stack[stack.length - 1];
+    const remaining = stack.slice(0, -1);
+    undoStackRef.current = remaining;
+    setUndoStack(remaining);
     if (undoTimerRef.current !== null) {
       window.clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
     }
-    swipeControllerRef.current?.flushPendingExitCommit({ suppressPin: true });
-    await enqueueSerializedAction(async () => {
+    if (remaining.length > 0) {
+      setUndoPillVisible(true);
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        if (mountedRef.current) setUndoPillVisible(false);
+      }, UNDO_PILL_VISIBLE_MS);
+    } else {
+      setUndoPillVisible(false);
+    }
+
+    inFlightDecisionPhotoIdsRef.current.delete(action.photo.id);
+    setOptimisticFlag(action.photo.id, action.previousFlag);
+    pinPhoto(action.photo.id);
+    setLookOpen(false);
+
+    await enqueueSerializedAction(action.photo.id, async () => {
       try {
-        if (action.kind === "approve") removeOutboxItem(action.photo.id);
-        else forgetDiscardedPhoto(action.photo);
-        unstageFromCleanupTrash([action.photo.id, ...action.autoSkippedSiblingIds]);
-        const flagUpdates: Array<{ photoId: string; flag: "none" }> = [
-          { photoId: action.photo.id, flag: "none" },
-        ];
-        for (const sibId of action.autoSkippedSiblingIds) {
-          const sib = photoByIdRef.current.get(sibId);
-          if (sib) forgetDiscardedPhoto(sib);
-          flagUpdates.push({ photoId: sibId, flag: "none" });
+        await setFlag(action.previousFlag, action.photo.id, { skipGlobalUndo: true });
+        const latestPhoto = rawPhotoByIdRef.current.get(action.photo.id) ?? action.photo;
+        if (action.previousFlag === "pick") {
+          forgetDiscardedPhoto(latestPhoto);
+          unstageFromCleanupTrash([action.photo.id]);
+          enqueueApprovedPhoto(latestPhoto, config.destination);
+        } else if (action.previousFlag === "reject") {
+          const existingOutbox = getOutboxSnapshot().byPhotoId.get(action.photo.id);
+          if (existingOutbox && existingOutbox.status !== "delivered") {
+            removeOutboxItem(action.photo.id);
+          }
+          if (action.wasStagedTrash) {
+            stageForCleanupTrash([action.photo.id]);
+          } else {
+            unstageFromCleanupTrash([action.photo.id]);
+          }
+        } else {
+          // Restoring back to pending ("none")
+          if (action.kind === "approve") {
+            const existingOutbox = getOutboxSnapshot().byPhotoId.get(action.photo.id);
+            if (existingOutbox && existingOutbox.status !== "delivered") {
+              removeOutboxItem(action.photo.id);
+            }
+          } else {
+            forgetDiscardedPhoto(latestPhoto);
+          }
+          if (action.wasStagedTrash) {
+            stageForCleanupTrash([action.photo.id]);
+          } else {
+            unstageFromCleanupTrash([action.photo.id]);
+          }
         }
-        await setFlagsBatch(flagUpdates);
-        if (!mountedRef.current) return;
-        setLastUndo(null);
-        pinPhoto(action.photo.id);
-        showToast("Undone", action.photo.fileName, "info");
-      } catch (err) {
         if (mountedRef.current) {
+          showToast("Undone", action.photo.fileName, "info");
+        }
+      } catch (err) {
+        const restored = [...undoStackRef.current, action].slice(-MAX_INBOX_UNDO_STACK);
+        undoStackRef.current = restored;
+        setOptimisticFlag(
+          action.photo.id,
+          action.kind === "approve" ? "pick" : "reject"
+        );
+        if (mountedRef.current) {
+          setUndoStack(restored);
           showToast("Undo failed", err instanceof Error ? err.message : String(err), "error");
         }
       }
     });
-  }, [enqueueSerializedAction, lastUndo, pinPhoto, setFlagsBatch, showToast]);
+  }, [config.destination, enqueueSerializedAction, pinPhoto, setFlag, setOptimisticFlag, showToast]);
 
   const handleToggleAuto = useCallback(async () => {
-    if (!activePhoto) return;
+    swipeControllerRef.current?.flushPendingExitCommit();
+    const targetId = activePhotoIdRef.current;
+    const targetPhoto = (targetId ? photoByIdRef.current.get(targetId) : null) ?? activePhoto;
+    if (!targetPhoto) return;
     await runWithBusy("Auto-Enhance failed", async () => {
       const outcome = await togglePhotoAutoEnhance({
-        photo: activePhoto, backend, look: defaultLook,
-        cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
+        photo: targetPhoto, backend, look: defaultLook,
+        cachedThumbUrl: cache.getThumbnail(targetPhoto.id)?.dataUrl ?? null,
         onUpdated: (u) => bridgeRef.current.patchLocalPhoto(u),
       });
       if (!mountedRef.current) return;
       if (outcome === "applied") {
-        setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: defaultLook }));
-        showToast("Auto-Enhanced", activePhoto.fileName, "success");
+        setLookByPhotoId((prev) => ({ ...prev, [targetPhoto.id]: defaultLook }));
+        showToast("Auto-Enhanced", targetPhoto.fileName, "success");
       } else if (outcome === "reset") {
-        setLookByPhotoId((prev) => { const n = { ...prev }; delete n[activePhoto.id]; return n; });
-        showToast("Original restored", activePhoto.fileName, "info");
+        setLookByPhotoId((prev) => { const n = { ...prev }; delete n[targetPhoto.id]; return n; });
+        showToast("Original restored", targetPhoto.fileName, "info");
       } else {
         showToast("Still loading photo", "Wait a moment for the preview, then tap again.", "info");
       }
@@ -722,18 +1133,21 @@ export const InboxView: React.FC = () => {
   }, [activePhoto, backend, bridgeRef, cache, defaultLook, runWithBusy, showToast]);
 
   const handleSelectLook = useCallback(async (look: InboxAutoLook) => {
-    if (!activePhoto) return;
+    swipeControllerRef.current?.flushPendingExitCommit();
+    const targetId = activePhotoIdRef.current;
+    const targetPhoto = (targetId ? photoByIdRef.current.get(targetId) : null) ?? activePhoto;
+    if (!targetPhoto) return;
     await runWithBusy("Look failed", async () => {
       const applied = await applyInboxAutoLook({
-        photo: activePhoto, look, backend,
-        cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
+        photo: targetPhoto, look, backend,
+        cachedThumbUrl: cache.getThumbnail(targetPhoto.id)?.dataUrl ?? null,
         onUpdated: (u) => {
           bridgeRef.current.patchLocalPhoto(u);
           if (u.flag === "pick") reconcileOutboxPhotoEdits(u);
         },
       });
       if (applied && mountedRef.current) {
-        setLookByPhotoId((prev) => ({ ...prev, [activePhoto.id]: look }));
+        setLookByPhotoId((prev) => ({ ...prev, [targetPhoto.id]: look }));
       } else if (!applied && mountedRef.current) {
         showToast("Still loading photo", "Wait a moment for the preview, then tap the look again.", "info");
       }
@@ -741,11 +1155,14 @@ export const InboxView: React.FC = () => {
   }, [activePhoto, backend, bridgeRef, cache, runWithBusy, showToast]);
 
   const handleAutoLevel = useCallback(async () => {
-    if (!activePhoto) return;
+    swipeControllerRef.current?.flushPendingExitCommit();
+    const targetId = activePhotoIdRef.current;
+    const targetPhoto = (targetId ? photoByIdRef.current.get(targetId) : null) ?? activePhoto;
+    if (!targetPhoto) return;
     await runWithBusy("Auto-Level failed", async () => {
       const res = await toggleInboxAutoLevel({
-        photo: activePhoto, backend,
-        cachedThumbUrl: cache.getThumbnail(activePhoto.id)?.dataUrl ?? null,
+        photo: targetPhoto, backend,
+        cachedThumbUrl: cache.getThumbnail(targetPhoto.id)?.dataUrl ?? null,
         onUpdated: (u) => bridgeRef.current.patchLocalPhoto(u),
       });
       if (!mountedRef.current) return;
@@ -756,13 +1173,35 @@ export const InboxView: React.FC = () => {
   }, [activePhoto, backend, bridgeRef, cache, runWithBusy, showToast]);
 
   const handleOpenEdit = useCallback(() => {
-    if (!activePhoto || busyRef.current) return;
-    swipeControllerRef.current?.flushPendingExitCommit({ suppressPin: true });
+    const ctrl = swipeControllerRef.current;
+    const pending = ctrl?.getPendingExit() ?? null;
+    if (pending) {
+      if (ctrl?.cancelPendingExit?.()) {
+        const photo = photoByIdRef.current.get(pending.photoId) ?? activePhoto;
+        if (!photo) return;
+        setLookOpen(false);
+        saveResumeForPhoto(photo.id);
+        selectPhoto(photo.id);
+        setActiveModule("develop");
+        return;
+      }
+      ctrl?.flushPendingExitCommit();
+      const nextId = activePhotoIdRef.current;
+      if (!nextId || nextId === pending.photoId) return;
+      setLookOpen(false);
+      saveResumeForPhoto(nextId);
+      selectPhoto(nextId);
+      setActiveModule("develop");
+      return;
+    }
+    const curId = activePhotoIdRef.current;
+    const curPhoto = (curId ? photoByIdRef.current.get(curId) : null) ?? activePhoto;
+    if (!curPhoto) return;
     setLookOpen(false);
-    saveInboxResumePhotoId(activePhoto.id);
-    selectPhoto(activePhoto.id);
+    saveResumeForPhoto(curPhoto.id);
+    selectPhoto(curPhoto.id);
     setActiveModule("develop");
-  }, [activePhoto, selectPhoto, setActiveModule]);
+  }, [activePhoto, saveResumeForPhoto, selectPhoto, setActiveModule]);
 
   const handleSelectBurstSibling = useCallback(
     (pid: string) => {
@@ -773,15 +1212,13 @@ export const InboxView: React.FC = () => {
     [pinPhoto]
   );
   const handleSwipeKeep = useCallback(
-    (targetPhotoId: string, options?: SwipeCommitOptions) => {
-      executeKeep(targetPhotoId, { ...options, fromSwipeExit: true });
-    },
+    (targetPhotoId: string, options?: SwipeCommitOptions) =>
+      executeKeep(targetPhotoId, { ...options, fromSwipeExit: true }),
     [executeKeep]
   );
   const handleSwipeDiscard = useCallback(
-    (targetPhotoId: string, options?: SwipeCommitOptions) => {
-      executeDiscard(targetPhotoId, { ...options, fromSwipeExit: true });
-    },
+    (targetPhotoId: string, options?: SwipeCommitOptions) =>
+      executeDiscard(targetPhotoId, { ...options, fromSwipeExit: true }),
     [executeDiscard]
   );
   const handleDockKeep = useCallback(() => {
@@ -820,9 +1257,12 @@ export const InboxView: React.FC = () => {
     return { isActiveAutoEnhanced: enhanced, activeLook: look };
   }, [activePhoto, lookByPhotoId]);
 
+  const topUndo = undoStack.length > 0 ? undoStack[undoStack.length - 1] : null;
+  const showUndoPill = Boolean(undoPillVisible && topUndo);
+
   useInboxKeybindings({
     hasActivePhoto: Boolean(activePhoto),
-    canUndo: Boolean(lastUndo),
+    canUndo: undoStack.length > 0,
     onKeep: handleDockKeep,
     onDiscard: handleDockDiscard,
     onUndo: () => void handleUndoLast(),
@@ -834,17 +1274,30 @@ export const InboxView: React.FC = () => {
     onShowBeforeChange: setShowBeforeKey,
   });
 
+  const navigablePhotoCount = useMemo(() => {
+    if (showAllReviewed) return visiblePhotoCount;
+    let count = 0;
+    for (const item of visibleItems) {
+      for (const pid of item.photoIds) {
+        if (pid === activePhotoId || effectivePhotoFlags.get(pid) === "none") {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }, [activePhotoId, effectivePhotoFlags, showAllReviewed, visibleItems, visiblePhotoCount]);
+
   const { stagedTrashCount, stagedTrashSizeLabel } = useMemo(() => {
     let count = 0;
     let bytes = 0;
-    for (const p of allPhotos) {
-      if (cleanupTrashIds.has(p.id)) {
+    for (const p of effectivePhotos) {
+      if (p.flag === "reject" && cleanupTrashIds.has(p.id)) {
         count += 1;
         bytes += Math.max(0, p.fileSize || 0);
       }
     }
     return { stagedTrashCount: count, stagedTrashSizeLabel: formatFileSize(bytes) };
-  }, [allPhotos, cleanupTrashIds]);
+  }, [effectivePhotos, cleanupTrashIds]);
 
   if (isLoading) {
     return (
@@ -880,30 +1333,47 @@ export const InboxView: React.FC = () => {
       </div>
 
       <div className="deck-floating-hud">
-        {activeItem && activePhoto && (
-          <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
-            {`${displayPhotoPos} / ${totalPhotosCount}`}
-            {!showAllReviewed && remainingPhotosCount > 0 && (
-              <span className="deck-remaining-counter" data-testid="inbox-remaining-photos">
-                · {remainingPhotosCount} left
-              </span>
-            )}
-            {isBurstItem && activeItem && (
-              <span className="deck-burst-counter" data-testid="inbox-burst-badge">
-                · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
-              </span>
-            )}
-            <AutoPolishIndicator />
-          </span>
-        )}
-        {(stagedTrashCount > 0 || lastUndo) && (
+        <div className="deck-hud-left">
+          {activeItem && activePhoto && (
+            <span className="deck-counter-pill tabular-nums" data-testid="inbox-progress-text">
+              {`${displayPhotoPos} / ${totalPhotosCount}`}
+              {!showAllReviewed && remainingPhotosCount > 0 && (
+                <span className="deck-remaining-counter" data-testid="inbox-remaining-photos">
+                  · {remainingPhotosCount} left
+                </span>
+              )}
+              {isBurstItem && activeItem && (
+                <span className="deck-burst-counter" data-testid="inbox-burst-badge">
+                  · {activeItem.photoIds.length} {activeItem.kind === "duplicate" ? "duplicates" : "similar"} ({clampedPhotoIdx + 1}/{activeItem.photoIds.length})
+                </span>
+              )}
+              <AutoPolishIndicator />
+            </span>
+          )}
+          {showAllReviewed && (
+            <button
+              type="button"
+              className="deck-reviewed-back-pill"
+              data-testid="btn-inbox-exit-reviewed"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setShowAllReviewed(false);
+              }}
+              title="Return to pending review deck"
+            >
+              Reviewed · Back
+            </button>
+          )}
+        </div>
+        {(stagedTrashCount > 0 || showUndoPill) && (
           <div className="deck-hud-right">
             {stagedTrashCount > 0 && (
               <button
                 type="button"
                 className="deck-trash-pill tabular-nums"
                 data-testid="cleanup-trash-pill"
-                onClick={() => {
+                onClick={(e) => {
+                  e.currentTarget.blur();
                   setPendingOutboxTab("skipped");
                   setActiveModule("library");
                 }}
@@ -915,14 +1385,17 @@ export const InboxView: React.FC = () => {
                 </span>
               </button>
             )}
-            {lastUndo && (
+            {showUndoPill && topUndo && (
               <button
                 type="button"
                 className="deck-undo-pill"
                 data-testid="btn-inbox-undo"
-                onClick={() => void handleUndoLast()}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  void handleUndoLast();
+                }}
               >
-                <span className="deck-undo-label">{lastUndo.label}</span>
+                <span className="deck-undo-label">{topUndo.label}</span>
                 <span className="deck-undo-cta">
                   <Undo2 size={12} /> Undo
                 </span>
@@ -943,8 +1416,8 @@ export const InboxView: React.FC = () => {
               showBeforeExternal={showBeforeKey}
               highlightBlinkies={highlightBlinkies}
               activeAssessment={activeQualityAssessment}
-              hasPrev={visiblePhotoCount > 1}
-              hasNext={visiblePhotoCount > 1}
+              hasPrev={navigablePhotoCount > 1}
+              hasNext={navigablePhotoCount > 1}
               ensurePreview={ensurePreview}
               backend={backend}
               onNavigate={advanceToNext}
@@ -980,7 +1453,7 @@ export const InboxView: React.FC = () => {
                   activeLook={activeLook}
                   straightenDeg={activePhoto.edits.straighten}
                   isAutoEnhanced={isActiveAutoEnhanced}
-                  busy={busy}
+                  busy={isEditingPhoto}
                   onSelectLook={handleSelectLookVoid}
                   onToggleAuto={handleToggleAutoVoid}
                   onAutoLevel={handleAutoLevelVoid}
@@ -990,7 +1463,7 @@ export const InboxView: React.FC = () => {
               <InboxActionDock
                 activeFlag={activePhoto.flag}
                 lookOpen={lookOpen}
-                busy={busy}
+                busy={isEditingPhoto}
                 onDiscard={handleDockDiscard}
                 onToggleLook={handleToggleLook}
                 onKeep={handleDockKeep}

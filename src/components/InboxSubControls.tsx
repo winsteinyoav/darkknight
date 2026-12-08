@@ -38,6 +38,7 @@ export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = React.memo(({
   ensureThumbnail,
   onClick,
 }) => {
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   const cache = useMediaCache();
   const thumb = usePhotoThumbnail(photoId, cache);
 
@@ -45,12 +46,27 @@ export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = React.memo(({
     ensureThumbnail(photoId);
   }, [ensureThumbnail, photoId]);
 
+  useEffect(() => {
+    if (isSelected && typeof btnRef.current?.scrollIntoView === "function") {
+      btnRef.current.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+        inline: "center",
+      });
+    }
+  }, [isSelected]);
+
   return (
     <button
+      ref={btnRef}
       type="button"
       data-testid={`inbox-burst-thumb-${photoId}`}
       className={`inbox-burst-thumb ${isSelected ? "is-selected" : ""} flag-${flag}`}
-      onClick={() => onClick(photoId)}
+      aria-current={isSelected ? "true" : undefined}
+      onClick={(e) => {
+        e.currentTarget.blur();
+        onClick(photoId);
+      }}
       aria-label={fileName}
     >
       <SafeImage
@@ -145,7 +161,10 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
               aria-pressed={isActive}
               disabled={busy}
               className={`inbox-look-pill ${isActive ? "is-active" : ""}`}
-              onClick={() => onSelectLook(item.key)}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSelectLook(item.key);
+              }}
             >
               {item.label}
             </button>
@@ -159,7 +178,10 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
           aria-pressed={isAutoEnhanced}
           disabled={busy}
           className={`inbox-level-btn ${isAutoEnhanced ? "is-active" : ""}`}
-          onClick={onToggleAuto}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleAuto();
+          }}
         >
           <Sparkles size={13} />
           <span>{isAutoEnhanced ? "Auto On" : "Auto Off"}</span>
@@ -170,7 +192,10 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
           aria-pressed={isLeveled}
           disabled={busy}
           className={`inbox-level-btn ${isLeveled ? "is-active" : ""}`}
-          onClick={onAutoLevel}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onAutoLevel();
+          }}
           title="1-Tap Auto-Level Horizon (H)"
         >
           <Compass size={13} />
@@ -183,7 +208,10 @@ export const InboxLookPopover: React.FC<InboxLookPopoverProps> = ({
         <button
           type="button"
           className="inbox-level-btn is-done"
-          onClick={onClose}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onClose();
+          }}
           aria-label="Close Look menu"
         >
           Done
@@ -225,7 +253,10 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
       }`}
       data-testid="btn-inbox-discard"
       disabled={busy}
-      onClick={onDiscard}
+      onClick={(e) => {
+        e.currentTarget.blur();
+        onDiscard();
+      }}
       title="Delete source — stage RAW/source for Recycle Bin / Drive Trash; kept photos keep RAW + final (X / Delete)"
     >
       <Trash2 size={17} />
@@ -238,7 +269,10 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
       data-testid="btn-inbox-look-toggle"
       disabled={busy}
       aria-expanded={lookOpen}
-      onClick={onToggleLook}
+      onClick={(e) => {
+        e.currentTarget.blur();
+        onToggleLook();
+      }}
       title="Quick Auto Look & Horizon Level (A / H)"
     >
       <Sparkles size={16} />
@@ -250,7 +284,10 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
       className="inbox-dock-btn"
       data-testid="btn-inbox-edit"
       disabled={busy}
-      onClick={onOpenEdit}
+      onClick={(e) => {
+        e.currentTarget.blur();
+        onOpenEdit();
+      }}
       title="Fine-tune in full DarkKnight editor (E / D)"
     >
       <SlidersHorizontal size={16} />
@@ -259,11 +296,16 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
 
     <button
       type="button"
-      className="inbox-dock-btn is-keep"
+      className={`inbox-dock-btn is-keep ${
+        activeFlag === "pick" ? "is-selected-state" : ""
+      }`}
       data-testid="btn-inbox-keep"
       disabled={busy}
-      onClick={onKeep}
-      title="Keep → send to Output & skip similar burst shots (Space / P / Y)"
+      onClick={(e) => {
+        e.currentTarget.blur();
+        onKeep();
+      }}
+      title="Keep → send to Output & advance to next photo (Space / P / Y)"
     >
       <Check size={18} />
       <span>Keep</span>

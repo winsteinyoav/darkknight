@@ -98,9 +98,13 @@ function indexEntry(entry: ProcessedPhotoEntry): void {
   }
 }
 
-function removeEntryFromIndexes(key: string): boolean {
+function removeEntryFromIndexes(
+  key: string,
+  dispositionFilter?: ProcessedDisposition
+): boolean {
   const existing = entriesByKey.get(key);
   if (!existing) return false;
+  if (dispositionFilter && existing.disposition !== dispositionFilter) return false;
   entriesByKey.delete(key);
   if (existing.nameSizeKey) {
     const arr = entriesByNameSize.get(existing.nameSizeKey);
@@ -226,33 +230,65 @@ export function recordProcessedPhoto(
   scheduleSave();
 }
 
-/** Removes any ledger entries matching this photo (e.g. on Undo or promoting Skipped -> Approve). */
+/**
+ * Removes ledger entries matching this photo (e.g. on Undo or promoting Skipped -> Approve).
+ * When `dispositionFilter` is provided (e.g. `"skipped"`), entries with a different disposition
+ * (such as permanent `"delivered"` receipts) are strictly preserved.
+ */
 export function forgetProcessedPhoto(
-  photo: Partial<Pick<PhotoRecord, "id" | "contentHash">> &
+  photo: Partial<Pick<PhotoRecord, "id" | "contentHash" | "sourceUid">> &
+    Pick<PhotoRecord, "fileName" | "capturedAt" | "fileSize">,
+  dispositionFilter?: ProcessedDisposition
+): void;
+export function forgetProcessedPhoto(
+  photo: Partial<Pick<PhotoRecord, "id" | "contentHash" | "sourceUid">> &
     Pick<PhotoRecord, "fileName" | "capturedAt" | "fileSize">,
   sourceUid?: string | null,
-  contentHash?: string | null
+  contentHash?: string | null,
+  dispositionFilter?: ProcessedDisposition
+): void;
+export function forgetProcessedPhoto(
+  photo: Partial<Pick<PhotoRecord, "id" | "contentHash" | "sourceUid">> &
+    Pick<PhotoRecord, "fileName" | "capturedAt" | "fileSize">,
+  arg2?: string | null,
+  arg3?: string | null,
+  arg4?: ProcessedDisposition
 ): void {
   ensureLoaded();
+  let sourceUid: string | null | undefined;
+  let contentHash: string | null | undefined;
+  let filter: ProcessedDisposition | undefined = arg4;
+  if (arg2 === "skipped" || arg2 === "delivered") {
+    filter = arg2;
+    sourceUid = photo.sourceUid ?? null;
+  } else {
+    sourceUid = arg2 ?? photo.sourceUid ?? null;
+    if (arg3 === "skipped" || arg3 === "delivered") {
+      filter = arg3;
+    } else {
+      contentHash = arg3;
+    }
+  }
+
   let changed = false;
-  if (photo.id && removeEntryFromIndexes(`id:${photo.id}`)) changed = true;
+  if (photo.id && removeEntryFromIndexes(`id:${photo.id}`, filter)) changed = true;
   const fp = buildLedgerFingerprint(photo);
-  if (fp && removeEntryFromIndexes(`fp:${fp}`)) changed = true;
-  if (sourceUid && removeEntryFromIndexes(`src:${sourceUid}`)) changed = true;
+  if (fp && removeEntryFromIndexes(`fp:${fp}`, filter)) changed = true;
+  if (sourceUid && removeEntryFromIndexes(`src:${sourceUid}`, filter)) changed = true;
   const hash = normalizeLedgerContentHash(contentHash ?? photo.contentHash);
-  if (hash && removeEntryFromIndexes(`hash:${hash}`)) changed = true;
+  if (hash && removeEntryFromIndexes(`hash:${hash}`, filter)) changed = true;
 
   const ns = buildLedgerNameSizeKey(photo);
   if (ns) {
     const matches = entriesByNameSize.get(ns)?.slice() ?? [];
     for (const m of matches) {
-      if (removeEntryFromIndexes(m.key)) changed = true;
+      if (removeEntryFromIndexes(m.key, filter)) changed = true;
     }
   }
   const sd = buildLedgerStemDayKey(photo.fileName, photo.capturedAt);
   if (sd) {
     const cur = entriesByStemDay.get(sd);
-    if (cur && removeEntryFromIndexes(cur.key)) changed = true;
+    if (cur && removeEntryFromIndexes(cur.key, filter)) changed = true;
   }
   if (changed) scheduleSave();
 }

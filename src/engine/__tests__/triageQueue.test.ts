@@ -6,6 +6,7 @@ import {
   filterTriageItems,
   parsePhotoTimestampMs,
   pickFirstActionablePhotoId,
+  pickNextBurstSiblingAfterDecision,
   pickNextBurstSiblingAfterDiscard,
   resolveStableActiveSelection,
   stepCyclicTriagePhoto,
@@ -278,20 +279,49 @@ describe("v0.78.8 Actionable Burst Selection & Forward-First Discard Helpers", (
     // Discarding a4 (index 3, end of burst) wraps to a1 (index 0)
     expect(pickNextBurstSiblingAfterDiscard(burst, 3, allPending, false)).toBe("a1");
 
-    // Bug #5: [a1=pick, a2=none, a3=reject, a4=reject] — discarding last pending a2 returns null (NEVER flashes to kept a1!)
+    // Bug #5: [a1=pick, a2=none, a3=reject, a4=reject] — deciding on last pending a2 returns null in pending mode (NEVER flashes to kept a1!)
     const keptAndLastPending = new Map<string, Flag>([
       ["a1", "pick"],
       ["a2", "none"],
       ["a3", "reject"],
       ["a4", "reject"],
     ]);
-    expect(pickNextBurstSiblingAfterDiscard(burst, 1, keptAndLastPending, false)).toBeNull();
-    // In includeReviewed mode, kept a1 IS still reachable (only reject is skipped)
-    expect(pickNextBurstSiblingAfterDiscard(burst, 1, keptAndLastPending, true)).toBe("a1");
+    expect(pickNextBurstSiblingAfterDecision(burst, 1, keptAndLastPending, false)).toBeNull();
+    // Backward-compatible alias stays exported and identical
+    expect(pickNextBurstSiblingAfterDiscard).toBe(pickNextBurstSiblingAfterDecision);
+    // In includeReviewed mode, searches strictly forward for any sibling (a2 -> a3)
+    expect(pickNextBurstSiblingAfterDecision(burst, 1, keptAndLastPending, true)).toBe("a3");
+    // In includeReviewed mode, wrapping from end ONLY matches pending ("none") siblings — NEVER loops on already-reviewed [a1(pick), a2(pick)]!
+    const allKeptTwoShot = {
+      ...burst,
+      photoIds: ["a1", "a2"],
+    };
+    const bothKept = new Map<string, Flag>([
+      ["a1", "pick"],
+      ["a2", "pick"],
+    ]);
+    expect(pickNextBurstSiblingAfterDecision(allKeptTwoShot, 0, bothKept, true)).toBe("a2");
+    expect(pickNextBurstSiblingAfterDecision(allKeptTwoShot, 1, bothKept, true)).toBeNull();
+
+    // In includeReviewed mode, if an earlier sibling IS pending ("none"), wrap from end DOES visit it
+    const earlierPending = new Map<string, Flag>([
+      ["a1", "none"],
+      ["a2", "pick"],
+    ]);
+    expect(pickNextBurstSiblingAfterDecision(allKeptTwoShot, 1, earlierPending, true)).toBe("a1");
 
     // Solo item always returns null
     const soloQueue = buildChronologicalTriageQueue([photos[0]], null);
-    expect(pickNextBurstSiblingAfterDiscard(soloQueue.items[0], 0, allPending, false)).toBeNull();
+    expect(pickNextBurstSiblingAfterDecision(soloQueue.items[0], 0, allPending, false)).toBeNull();
+  });
+
+  it("buildChronologicalTriageQueue breaks identical timestamp + filename ties deterministically by item ID", () => {
+    const pB = makePhoto({ id: "z-photo", fileName: "SAME.JPG", capturedAt: "2026-05-10T10:00:00Z" });
+    const pA = makePhoto({ id: "a-photo", fileName: "SAME.JPG", capturedAt: "2026-05-10T10:00:00Z" });
+    const q1 = buildChronologicalTriageQueue([pB, pA], null);
+    const q2 = buildChronologicalTriageQueue([pA, pB], null);
+    expect(q1.items.map((i) => i.id)).toEqual(["solo_a-photo", "solo_z-photo"]);
+    expect(q2.items.map((i) => i.id)).toEqual(["solo_a-photo", "solo_z-photo"]);
   });
 
   it("resolveStableActiveSelection falls back to the first actionable sibling (skipping rejected/kept photoIds[0])", () => {

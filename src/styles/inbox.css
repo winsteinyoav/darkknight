@@ -407,6 +407,7 @@
   cursor: pointer;
 }
 .inbox-burst-thumb.is-selected { border-color: var(--accent); }
+.inbox-burst-thumb.flag-pick:not(.is-selected) { border-color: rgba(62, 168, 98, 0.85); }
 .inbox-burst-thumb.flag-reject { opacity: 0.48; }
 .inbox-burst-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
@@ -484,6 +485,9 @@
   border-color: var(--accent);
   color: #ffffff;
   min-width: 112px;
+}
+.inbox-dock-btn.is-keep.is-selected-state {
+  box-shadow: 0 0 0 2px rgba(76, 175, 110, 0.55);
 }
 
 .inbox-empty-card { max-width: 400px; width: calc(100% - 28px); }
@@ -603,7 +607,7 @@
   .inbox-top-strip { flex-wrap: nowrap; min-height: 36px; padding-top: 4px; padding-bottom: 4px; }
   .inbox-filter-pills { order: 0; width: auto; flex: 1; }
   .inbox-burst-strip { padding: 4px 8px; }
-  .inbox-burst-thumb { width: 48px; height: 34px; }
+  .inbox-burst-thumb { width: 56px; height: 40px; }
   .inbox-dock-btn { min-height: 38px; flex-direction: row; gap: 4px; font-size: 11px; }
 }
 

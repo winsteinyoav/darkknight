@@ -105,8 +105,17 @@ vi.mock("../../store/UiContext", () => ({
   }),
 }));
 
-import { InboxView } from "../InboxView";
+import { clearInboxScanReportCacheForTests, InboxView } from "../InboxView";
 import { InboxStageCanvas } from "../InboxStageCanvas";
+import {
+  getOutboxSnapshot,
+  resetOutboxForTests,
+} from "../../services/outboxStore";
+import {
+  getCleanupTrashIds,
+  resetCleanupTrashForTests,
+  stageForCleanupTrash,
+} from "../../services/cleanupTrashStore";
 
 function makePhoto(
   id: string,
@@ -217,6 +226,9 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.clearAllMocks();
+  clearInboxScanReportCacheForTests();
+  resetOutboxForTests();
+  resetCleanupTrashForTests();
   flagWriteDelayMs = 0;
   storePhotos = [];
   storeListeners = new Set();
@@ -395,7 +407,7 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
     expect(renderedIds).not.toContain("A1");
   });
 
-  it("Bug #2 (D1): Swipe-Left A1 -> at 90ms Dock Keep flushes A1=reject, keeps A2 (+ auto-skips A3..A4), and leaves SOLO_2 untouched", async () => {
+  it("Bug #2 (D1): Swipe-Left A1 -> at 90ms Dock Keep flushes A1=reject, keeps ONLY A2 (NEVER auto-rejecting A3..A4), and lands on A3", async () => {
     vi.useFakeTimers();
     const { photos, report } = makeStandardBurstDeck();
     setStorePhotos(photos);
@@ -421,7 +433,7 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
       await flushPromises();
     });
 
-    // Advance well past 235ms exit timer -> stale timer MUST NOT corrupt SOLO_2!
+    // Advance well past 235ms exit timer -> stale timer MUST NOT corrupt A3 or SOLO_2!
     await act(async () => {
       vi.advanceTimersByTime(400);
       await flushPromises();
@@ -429,10 +441,10 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
 
     expect(getPhotoFlag("A1")).toBe("reject");
     expect(getPhotoFlag("A2")).toBe("pick");
-    expect(getPhotoFlag("A3")).toBe("reject");
-    expect(getPhotoFlag("A4")).toBe("reject");
+    expect(getPhotoFlag("A3")).toBe("none");
+    expect(getPhotoFlag("A4")).toBe("none");
     expect(getPhotoFlag("SOLO_2")).toBe("none");
-    expect(getActiveCanvasPhotoId()).toBe("SOLO_2");
+    expect(getActiveCanvasPhotoId()).toBe("A3");
   });
 
   it("Bug #2 (D2): Swipe-Left A1 -> at 90ms Click Burst Thumb A3 flushes A1=reject and stays locked on untouched A3", async () => {
@@ -472,7 +484,7 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
     expect(getActiveCanvasPhotoId()).toBe("A3");
   });
 
-  it("Bug #2 (D3): Swipe-Right A1 -> at 90ms Dock Delete flushes A1=pick (auto-skipping A2..A4), discards SOLO_2, and leaves B1 untouched", async () => {
+  it("Bug #2 (D3): Swipe-Right A1 -> at 90ms Dock Delete flushes A1=pick (NEVER auto-rejecting siblings), discards A2, and lands on A3", async () => {
     vi.useFakeTimers();
     const { photos, report } = makeStandardBurstDeck();
     setStorePhotos(photos);
@@ -490,7 +502,7 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
     dispatchPointer(vp, "pointerup", "touch", 1, 240, 205);
     expect(screen.getByTestId("inbox-single-pane").getAttribute("data-swipe-state")).toBe("exiting-right");
 
-    // At 90ms (seeing SOLO_2 underlay), user taps Dock Delete
+    // At 90ms (seeing A2 underlay), user taps Dock Delete
     await act(async () => {
       vi.advanceTimersByTime(90);
       fireEvent.click(screen.getByTestId("btn-inbox-discard"));
@@ -504,11 +516,10 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
 
     expect(getPhotoFlag("A1")).toBe("pick");
     expect(getPhotoFlag("A2")).toBe("reject");
-    expect(getPhotoFlag("A3")).toBe("reject");
-    expect(getPhotoFlag("A4")).toBe("reject");
-    expect(getPhotoFlag("SOLO_2")).toBe("reject");
-    expect(getPhotoFlag("B1")).toBe("none");
-    expect(getActiveCanvasPhotoId()).toBe("B1");
+    expect(getPhotoFlag("A3")).toBe("none");
+    expect(getPhotoFlag("A4")).toBe("none");
+    expect(getPhotoFlag("SOLO_2")).toBe("none");
+    expect(getActiveCanvasPhotoId()).toBe("A3");
   });
 
   it("Bug #2 (D5): Swipe-Left A1 -> at 90ms ArrowRight flushes A1=reject and lands cleanly on untouched A2", async () => {
@@ -644,17 +655,17 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
     });
     expect(screen.getByTestId("inbox-single-pane").getAttribute("data-swipe-state")).toBe("exiting-right");
 
-    // After 235ms exit completes, A2 is kept (A3..A4 auto-skipped) and deck lands cleanly on SOLO_2!
+    // After 235ms exit completes, ONLY A2 is kept (A3..A4 stay pending!) and deck lands cleanly on A3!
     await act(async () => {
       vi.advanceTimersByTime(260);
       await flushPromises();
     });
     expect(getPhotoFlag("A1")).toBe("reject");
     expect(getPhotoFlag("A2")).toBe("pick");
-    expect(getPhotoFlag("A3")).toBe("reject");
-    expect(getPhotoFlag("A4")).toBe("reject");
+    expect(getPhotoFlag("A3")).toBe("none");
+    expect(getPhotoFlag("A4")).toBe("none");
     expect(getPhotoFlag("SOLO_2")).toBe("none");
-    expect(getActiveCanvasPhotoId()).toBe("SOLO_2");
+    expect(getActiveCanvasPhotoId()).toBe("A3");
   });
 
   it("Bug #3 (D4 Mouse): rapid desktop mouse Swipe-Left A1 -> at 90ms Swipe-Right on A2 completes BOTH gestures cleanly", async () => {
@@ -701,10 +712,10 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
     });
     expect(getPhotoFlag("A1")).toBe("reject");
     expect(getPhotoFlag("A2")).toBe("pick");
-    expect(getPhotoFlag("A3")).toBe("reject");
-    expect(getPhotoFlag("A4")).toBe("reject");
+    expect(getPhotoFlag("A3")).toBe("none");
+    expect(getPhotoFlag("A4")).toBe("none");
     expect(getPhotoFlag("SOLO_2")).toBe("none");
-    expect(getActiveCanvasPhotoId()).toBe("SOLO_2");
+    expect(getActiveCanvasPhotoId()).toBe("A3");
   });
 
   it("Bug #2 (D1 async IPC): serialized action queue never drops Dock Keep even when flushed setFlag takes 40ms", async () => {
@@ -738,10 +749,10 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
 
     expect(getPhotoFlag("A1")).toBe("reject");
     expect(getPhotoFlag("A2")).toBe("pick");
-    expect(getPhotoFlag("A3")).toBe("reject");
-    expect(getPhotoFlag("A4")).toBe("reject");
+    expect(getPhotoFlag("A3")).toBe("none");
+    expect(getPhotoFlag("A4")).toBe("none");
     expect(getPhotoFlag("SOLO_2")).toBe("none");
-    expect(getActiveCanvasPhotoId()).toBe("SOLO_2");
+    expect(getActiveCanvasPhotoId()).toBe("A3");
   });
 
   it("Bug #3 (D4 same-tick flick): completing pointerdown+move+up before React re-renders still locks swipe #2 onto A2", async () => {
@@ -778,9 +789,437 @@ describe("v0.78.8 Similar Pictures / Burst Keep/Delete Jump & Stale-Swipe Fixes"
 
     expect(getPhotoFlag("A1")).toBe("reject");
     expect(getPhotoFlag("A2")).toBe("pick");
-    expect(getPhotoFlag("A3")).toBe("reject");
-    expect(getPhotoFlag("A4")).toBe("reject");
+    expect(getPhotoFlag("A3")).toBe("none");
+    expect(getPhotoFlag("A4")).toBe("none");
     expect(getPhotoFlag("SOLO_2")).toBe("none");
+    expect(getActiveCanvasPhotoId()).toBe("A3");
+  });
+});
+
+describe("v0.79.0 Sprint A: Zero-Tolerance Triage State Machine & In-Sequence Keep", () => {
+  it("BUG-01 (Burst & Duplicate): Keep NEVER auto-rejects siblings, shows next sibling in right-swipe underlay, and advances A1 -> A2 -> A3 -> A4 -> SOLO_2", async () => {
+    const { photos, report } = makeStandardBurstDeck();
+    for (const p of photos) {
+      mockCache.setPreview(p.id, {
+        photoId: p.id,
+        dataUrl: `data:image/jpeg;base64,${p.id}`,
+        mimeType: "image/jpeg",
+        width: 400,
+        height: 300,
+      });
+    }
+    setStorePhotos(photos);
+    mockScanCatalog.mockResolvedValue(report);
+
+    render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(getActiveCanvasPhotoId()).toBe("A1");
+    expect(screen.getByTestId("inbox-burst-thumb-A1").getAttribute("aria-current")).toBe("true");
+
+    // Drag right on A1 -> underlay MUST preview A2 (NEVER SOLO_2!)
+    const vp = screen.getByTestId("inbox-stage-viewport");
+    dispatchPointer(vp, "pointerdown", "touch", 1, 100, 200);
+    dispatchPointer(vp, "pointermove", "touch", 1, 150, 202);
+    const underlayImg = screen.getByTestId("inbox-underlay-card").querySelector("img");
+    expect(underlayImg?.getAttribute("src")).toContain("A2");
+    dispatchPointer(vp, "pointerup", "touch", 1, 110, 200);
+
+    // Keep all 4 burst siblings one by one -> ZERO auto-rejections, ZERO trash staging!
+    for (const [keptId, expectedNext] of [
+      ["A1", "A2"],
+      ["A2", "A3"],
+      ["A3", "A4"],
+      ["A4", "SOLO_2"],
+    ] as const) {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("btn-inbox-keep"));
+        await flushPromises();
+      });
+      expect(getPhotoFlag(keptId)).toBe("pick");
+      expect(getActiveCanvasPhotoId()).toBe(expectedNext);
+      expect(getCleanupTrashIds()).toEqual([]);
+    }
+    expect(getPhotoFlag("A1")).toBe("pick");
+    expect(getPhotoFlag("A2")).toBe("pick");
+    expect(getPhotoFlag("A3")).toBe("pick");
+    expect(getPhotoFlag("A4")).toBe("pick");
+    expect(screen.getByTestId("btn-inbox-undo").textContent).not.toContain("similar");
+
+    // Duplicate group behaves identically (zero auto-reject)
+    cleanup();
+    clearInboxScanReportCacheForTests();
+    const dupPhotos = [
+      makePhoto("D1", "2026-06-02T10:00:00Z"),
+      makePhoto("D2", "2026-06-02T10:00:01Z"),
+      makePhoto("D3", "2026-06-02T10:00:02Z"),
+    ];
+    setStorePhotos(dupPhotos);
+    mockScanCatalog.mockResolvedValue({
+      scannedCount: 3,
+      duplicateGroupCount: 1,
+      burstGroupCount: 0,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 3,
+      groups: [
+        {
+          id: "dup_1",
+          kind: "duplicate",
+          photoIds: ["D1", "D2", "D3"],
+          bestPhotoId: "D1",
+          maxHammingDistance: 2,
+          similarityPct: 99,
+        },
+      ],
+    });
+    render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("btn-inbox-keep"));
+      await flushPromises();
+    });
+    expect(getPhotoFlag("D1")).toBe("pick");
+    expect(getPhotoFlag("D2")).toBe("none");
+    expect(getPhotoFlag("D3")).toBe("none");
+    expect(getCleanupTrashIds()).toEqual([]);
+    expect(getActiveCanvasPhotoId()).toBe("D2");
+  });
+
+  it("BUG-02 (Focus Trap): Click Delete -> Press Space ALWAYS Keeps next photo (NEVER deletes it!), even when focus stays on Delete or burst thumb", async () => {
+    const { photos, report } = makeStandardBurstDeck();
+    setStorePhotos(photos);
+    mockScanCatalog.mockResolvedValue(report);
+
+    render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    const deleteBtn = screen.getByTestId("btn-inbox-discard");
+    // 1. Click Delete on A1 -> blurs button automatically
+    await act(async () => {
+      deleteBtn.focus();
+      fireEvent.click(deleteBtn);
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("reject");
+    expect(getActiveCanvasPhotoId()).toBe("A2");
+    expect(document.activeElement).not.toBe(deleteBtn);
+
+    // 2. Even if focus is explicitly forced back onto Delete button, Space MUST trigger Keep on A2 (NEVER Delete!)
+    await act(async () => {
+      deleteBtn.focus();
+      fireEvent.keyDown(deleteBtn, { key: " " });
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A2")).toBe("pick");
+    expect(getActiveCanvasPhotoId()).toBe("A3");
+
+    // 3. Even if focus is on a burst thumb, Space MUST trigger Keep on A3 (NEVER click the thumb!)
+    const thumbA4 = screen.getByTestId("inbox-burst-thumb-A4");
+    await act(async () => {
+      thumbA4.focus();
+      fireEvent.keyDown(thumbA4, { key: " " });
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A3")).toBe("pick");
+    expect(getActiveCanvasPhotoId()).toBe("A4");
+  });
+
+  it("P0-8 / P1-1 / P1-2: Optimistic flags update counter, burst strip check, and advance on Frame 0 before slow IPC resolves; rapid keypresses never drop", async () => {
+    vi.useFakeTimers();
+    flagWriteDelayMs = 80;
+    const { photos, report } = makeStandardBurstDeck();
+    setStorePhotos(photos);
+    mockScanCatalog.mockResolvedValue(report);
+
+    render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(screen.getByTestId("inbox-remaining-photos").textContent).toContain("7 left");
+
+    // Click Keep on A1 -> BEFORE the 80ms IPC resolves, Frame 0 ALREADY reflects A1=pick, 6 left, canvas=A2!
+    act(() => {
+      fireEvent.click(screen.getByTestId("btn-inbox-keep"));
+    });
+    expect(getPhotoFlag("A1")).toBe("none"); // IPC not finished yet
+    expect(getActiveCanvasPhotoId()).toBe("A2");
+    expect(screen.getByTestId("inbox-remaining-photos").textContent).toContain("6 left");
+    expect(screen.getByTestId("inbox-burst-thumb-A1").className).toContain("flag-pick");
+
+    // Rapid sub-frame P keypresses in the same tick step A2 -> A3 -> A4 without dropping!
+    act(() => {
+      fireEvent.keyDown(window, { key: "p" });
+      fireEvent.keyDown(window, { key: "p" });
+    });
+    expect(getActiveCanvasPhotoId()).toBe("A4");
+    expect(screen.getByTestId("inbox-remaining-photos").textContent).toContain("4 left");
+
+    // Let all 3 queued 80ms IPC writes settle
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("pick");
+    expect(getPhotoFlag("A2")).toBe("pick");
+    expect(getPhotoFlag("A3")).toBe("pick");
+    expect(getPhotoFlag("A4")).toBe("none");
+  });
+
+  it("PM P0-2 / P0-7 / BUG-04: Multi-step Undo survives 6s pill hide, restores exact previousFlag on Keep -> Delete, removes Outbox on Keep -> Delete, and preserves delivered receipts", async () => {
+    vi.useFakeTimers();
+    const { photos, report } = makeStandardBurstDeck();
+    setStorePhotos(photos);
+    mockScanCatalog.mockResolvedValue(report);
+
+    render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    // Step 1: Keep A1 -> enqueues Outbox
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("btn-inbox-keep"));
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("pick");
+    expect(getOutboxSnapshot().byPhotoId.has("A1")).toBe(true);
+
+    // Step 2: Click back to A1 and Delete it (Keep -> Delete) -> MUST remove Outbox & stage Trash!
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("inbox-burst-thumb-A1"));
+      await flushPromises();
+    });
+    expect(screen.getByTestId("btn-inbox-keep").className).toContain("is-selected-state");
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("btn-inbox-discard"));
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("reject");
+    expect(getOutboxSnapshot().byPhotoId.has("A1")).toBe(false);
+    expect(getCleanupTrashIds()).toContain("A1");
+
+    // Step 3: Delete A2 as well
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("btn-inbox-discard"));
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A2")).toBe("reject");
+
+    // Advance 6.5s so visual Undo pill auto-hides, while Undo stack remains active!
+    await act(async () => {
+      vi.advanceTimersByTime(6500);
+      await flushPromises();
+    });
+    expect(screen.queryByTestId("btn-inbox-undo")).toBeNull();
+
+    // Press Z #1 -> undoes A2 (reject -> none)
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "z" });
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A2")).toBe("none");
+    expect(getCleanupTrashIds()).not.toContain("A2");
+    expect(getActiveCanvasPhotoId()).toBe("A2");
+
+    // Press Ctrl+Z #2 -> undoes A1's Keep -> Delete, restoring exact previousFlag="pick" + Outbox + unstaging Trash!
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("pick");
+    expect(getOutboxSnapshot().byPhotoId.has("A1")).toBe(true);
+    expect(getCleanupTrashIds()).not.toContain("A1");
+
+    // Press Z #3 -> undoes A1's original none -> Keep, restoring A1="none" & removing Outbox
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "z" });
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("none");
+    expect(getOutboxSnapshot().byPhotoId.has("A1")).toBe(false);
+  });
+
+  it("PM P0-3 / BUG-08: showAllReviewed advances A1 -> A2 -> SOLO_2 -> A1 with zero ping-pong, shows Reviewed · Back pill, and auto-resets on newly imported pending photo", async () => {
+    const photos = [
+      makePhoto("A1", "2026-06-01T10:00:00Z", "pick"),
+      makePhoto("A2", "2026-06-01T10:00:01Z", "pick"),
+      makePhoto("SOLO_2", "2026-06-01T10:05:00Z", "pick"),
+    ];
+    setStorePhotos(photos);
+    mockScanCatalog.mockResolvedValue({
+      scannedCount: 3,
+      duplicateGroupCount: 0,
+      burstGroupCount: 1,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 3,
+      groups: [
+        {
+          id: "burst_A",
+          kind: "burst",
+          photoIds: ["A1", "A2"],
+          bestPhotoId: "A1",
+          maxHammingDistance: 4,
+          similarityPct: 96,
+        },
+      ],
+    });
+
+    render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    // All caught up -> click Browse reviewed photos
+    fireEvent.click(screen.getByText("Browse reviewed photos"));
+    expect(screen.getByTestId("btn-inbox-exit-reviewed")).toBeTruthy();
+    expect(getActiveCanvasPhotoId()).toBe("A1");
+
+    // Pressing Keep on already-kept photos advances cleanly A1 -> A2 -> SOLO_2 -> A1 (NEVER ping-ponging!)
+    mockSetFlag.mockClear();
+    fireEvent.click(screen.getByTestId("btn-inbox-keep"));
+    expect(getActiveCanvasPhotoId()).toBe("A2");
+    fireEvent.click(screen.getByTestId("btn-inbox-keep"));
     expect(getActiveCanvasPhotoId()).toBe("SOLO_2");
+    fireEvent.click(screen.getByTestId("btn-inbox-keep"));
+    expect(getActiveCanvasPhotoId()).toBe("A1");
+    expect(mockSetFlag).not.toHaveBeenCalled();
+
+    // Newly imported pending photo auto-resets showAllReviewed -> false
+    await act(async () => {
+      setStorePhotos([
+        ...photos,
+        makePhoto("NEW_1", "2026-06-01T10:10:00Z", "none"),
+      ]);
+      await flushPromises();
+    });
+    expect(screen.queryByTestId("btn-inbox-exit-reviewed")).toBeNull();
+    expect(getActiveCanvasPhotoId()).toBe("NEW_1");
+  });
+
+  it("PM P0-4 / BUG-10 / Audit P1-4: scanReport cache avoids remount flash, chronological resume anchor avoids jump to Photo #1, and trash pill counts only rejected photos", async () => {
+    const photos = [
+      makePhoto("P1", "2026-06-01T10:00:00Z", "none"),
+      makePhoto("P2", "2026-06-01T10:05:00Z", "none"),
+      makePhoto("P3", "2026-06-01T10:10:00Z", "none"),
+      makePhoto("P4", "2026-06-01T10:15:00Z", "none"),
+      makePhoto("P5", "2026-06-01T10:15:01Z", "none"),
+    ];
+    setStorePhotos(photos);
+    mockScanCatalog.mockResolvedValue({
+      scannedCount: 5,
+      duplicateGroupCount: 0,
+      burstGroupCount: 1,
+      offlineCount: 0,
+      offlinePhotoIds: [],
+      durationMs: 3,
+      groups: [
+        {
+          id: "burst_P",
+          kind: "burst",
+          photoIds: ["P4", "P5"],
+          bestPhotoId: "P4",
+          maxHammingDistance: 4,
+          similarityPct: 95,
+        },
+      ],
+    });
+
+    // Stage a stale kept/pending ID in cleanupTrashIds -> MUST NOT show in trash pill!
+    stageForCleanupTrash(["P1"]);
+
+    const { unmount } = render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(mockScanCatalog).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("cleanup-trash-pill")).toBeNull();
+
+    // Navigate to P3 and unmount (simulating Review -> Edit -> flag P3 -> return to Review)
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(getActiveCanvasPhotoId()).toBe("P3");
+    unmount();
+
+    // Remount with exact same catalog -> scanReport comes synchronously from cache (zero second scan!)
+    const { unmount: unmount2 } = render(<InboxView />);
+    expect(mockScanCatalog).toHaveBeenCalledTimes(1);
+    expect(getActiveCanvasPhotoId()).toBe("P3");
+    unmount2();
+
+    // Now simulate P3 being flagged externally in Develop before remounting Review
+    setStorePhotos(photos.map((p) => (p.id === "P3" ? { ...p, flag: "pick" as Flag } : p)));
+    render(<InboxView />);
+    // Chronological resume anchor MUST land on P4 (first item >= P3's timestamp), NOT P1!
+    expect(getActiveCanvasPhotoId()).toBe("P4");
+    // And burst strip for [P4, P5] is ALREADY visible on Frame 0 from cache!
+    expect(screen.getByTestId("inbox-burst-strip")).toBeTruthy();
+  });
+
+  it("BUG-04 / Audit P0-5: Pressing Z or clicking Edit mid-exit cancels the flying swipe cleanly instead of committing and undoing an older photo", async () => {
+    vi.useFakeTimers();
+    const { photos, report } = makeStandardBurstDeck();
+    setStorePhotos(photos);
+    mockScanCatalog.mockResolvedValue(report);
+
+    render(<InboxView />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    // Keep A1 first so undoStack has 1 older entry
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("btn-inbox-keep"));
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("pick");
+    expect(getActiveCanvasPhotoId()).toBe("A2");
+
+    // Swipe Left on A2 (starts 235ms exit animation)
+    const vp = screen.getByTestId("inbox-stage-viewport");
+    dispatchPointer(vp, "pointerdown", "touch", 1, 260, 200);
+    dispatchPointer(vp, "pointermove", "touch", 1, 130, 205);
+    dispatchPointer(vp, "pointerup", "touch", 1, 130, 205);
+    expect(screen.getByTestId("inbox-single-pane").getAttribute("data-swipe-state")).toBe("exiting-left");
+
+    // At 90ms (mid-flight), press Z -> MUST cancel A2's exit cleanly WITHOUT deleting A2 AND WITHOUT undoing A1!
+    await act(async () => {
+      vi.advanceTimersByTime(90);
+      fireEvent.keyDown(window, { key: "z" });
+      await flushPromises();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A1")).toBe("pick");
+    expect(getPhotoFlag("A2")).toBe("none");
+    expect(getActiveCanvasPhotoId()).toBe("A2");
+    expect(screen.getByTestId("inbox-single-pane").getAttribute("data-swipe-state")).toBe("idle");
+
+    // Swipe Left on A2 again, then click Edit mid-flight -> cancels swipe and opens A2 in Develop!
+    dispatchPointer(vp, "pointerdown", "touch", 2, 260, 200);
+    dispatchPointer(vp, "pointermove", "touch", 2, 130, 205);
+    dispatchPointer(vp, "pointerup", "touch", 2, 130, 205);
+    await act(async () => {
+      vi.advanceTimersByTime(90);
+      fireEvent.click(screen.getByTestId("btn-inbox-edit"));
+      await flushPromises();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+      await flushPromises();
+    });
+    expect(getPhotoFlag("A2")).toBe("none");
+    expect(mockSelectPhoto).toHaveBeenLastCalledWith("A2");
+    expect(mockSetActiveModule).toHaveBeenLastCalledWith("develop");
   });
 });

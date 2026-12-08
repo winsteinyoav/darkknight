@@ -13,6 +13,8 @@ import {
   forgetDiscardedPhoto,
   rememberDiscardedPhoto,
 } from "../services/discardMemory";
+import { unstageFromCleanupTrash } from "../services/cleanupTrashStore";
+import { getOutboxSnapshot, removeOutboxItem } from "../services/outboxStore";
 import { pushGlobalUndo } from "../engine/globalUndoStack";
 import {
   SelectionModifiers,
@@ -21,6 +23,10 @@ import {
   stepCompareCandidate,
 } from "./selectionHelpers";
 import { StoreBridge, checkHasActiveFilters } from "./storeTypes";
+
+export interface FlagMutationOptions {
+  skipGlobalUndo?: boolean;
+}
 
 export interface CatalogSelectionActionDeps {
   backend: BackendService;
@@ -42,6 +48,10 @@ export interface CatalogSelectionActionDeps {
   findPhotoById: (photoId: string | null) => PhotoRecord | null;
   patchLocalPhoto: (updated: PhotoRecord) => void;
   patchLocalPhotos: (updated: PhotoRecord[]) => void;
+  patchLocalPhotoMetadata?: (photoId: string, patch: PhotoMetadataPatch) => void;
+  patchLocalPhotosMetadata?: (
+    updates: Array<{ photoId: string; patch: PhotoMetadataPatch }>
+  ) => void;
   activeModuleRef: React.MutableRefObject<ActiveModule>;
   smartCollectionsDirtyRef: React.MutableRefObject<boolean>;
   refreshCatalog: (
@@ -74,6 +84,8 @@ export function createCatalogSelectionActions(
     findPhotoById,
     patchLocalPhoto,
     patchLocalPhotos,
+    patchLocalPhotoMetadata,
+    patchLocalPhotosMetadata,
     activeModuleRef,
     smartCollectionsDirtyRef,
     refreshCatalog,
@@ -280,13 +292,38 @@ export function createCatalogSelectionActions(
     setCompareCandidateId(nextCandidate);
   };
 
+  const removeUndeliveredOutboxItem = (photoId: string) => {
+    const existing = getOutboxSnapshot().byPhotoId.get(photoId);
+    if (existing && existing.status !== "delivered") {
+      removeOutboxItem(photoId);
+    }
+  };
+
   const applyMetadataUpdate = async (photoId: string, patch: PhotoMetadataPatch) => {
     const updated = await backend.updatePhotoMetadata(photoId, patch);
+    // Centralized Flag Side-Effect Invariant (P0-4 & P1-4): run AFTER backend mutation succeeds!
     if (patch.flag !== undefined) {
-      if (updated.flag === "reject") rememberDiscardedPhoto(updated);
-      else forgetDiscardedPhoto(updated);
+      if (updated.flag === "reject") {
+        rememberDiscardedPhoto(updated);
+        removeUndeliveredOutboxItem(updated.id);
+      } else if (updated.flag === "none") {
+        forgetDiscardedPhoto(updated);
+        unstageFromCleanupTrash([updated.id]);
+        removeUndeliveredOutboxItem(updated.id);
+      } else if (updated.flag === "pick") {
+        forgetDiscardedPhoto(updated);
+        unstageFromCleanupTrash([updated.id]);
+      }
     }
-    patchLocalPhoto(updated);
+    if (patchLocalPhotoMetadata) {
+      const appliedPatch: PhotoMetadataPatch = {};
+      if (patch.flag !== undefined) appliedPatch.flag = updated.flag;
+      if (patch.rating !== undefined) appliedPatch.rating = updated.rating;
+      if (patch.colorLabel !== undefined) appliedPatch.colorLabel = updated.colorLabel;
+      patchLocalPhotoMetadata(photoId, appliedPatch);
+    } else {
+      patchLocalPhoto(updated);
+    }
     const tasks: Promise<unknown>[] = [];
     const isInboxFlagOnly =
       activeModuleRef.current === "inbox" &&
@@ -310,14 +347,33 @@ export function createCatalogSelectionActions(
   ): Promise<PhotoRecord[]> => {
     if (updates.length === 0) return [];
     const updatedPhotos = await Promise.all(
-      updates.map(async ({ photoId, flag }) => {
-        const updated = await backend.updatePhotoMetadata(photoId, { flag });
-        if (updated.flag === "reject") rememberDiscardedPhoto(updated);
-        else forgetDiscardedPhoto(updated);
-        return updated;
-      })
+      updates.map(({ photoId, flag }) => backend.updatePhotoMetadata(photoId, { flag }))
     );
-    patchLocalPhotos(updatedPhotos);
+    // Centralized Flag Side-Effect Invariant (P0-4 & P1-4): run AFTER all backend mutations succeed!
+    const toUnstage: string[] = [];
+    for (const updated of updatedPhotos) {
+      if (updated.flag === "reject") {
+        rememberDiscardedPhoto(updated);
+        removeUndeliveredOutboxItem(updated.id);
+      } else if (updated.flag === "none") {
+        forgetDiscardedPhoto(updated);
+        toUnstage.push(updated.id);
+        removeUndeliveredOutboxItem(updated.id);
+      } else if (updated.flag === "pick") {
+        forgetDiscardedPhoto(updated);
+        toUnstage.push(updated.id);
+      }
+    }
+    if (toUnstage.length > 0) {
+      unstageFromCleanupTrash(toUnstage);
+    }
+    if (patchLocalPhotosMetadata) {
+      patchLocalPhotosMetadata(
+        updatedPhotos.map((u) => ({ photoId: u.id, patch: { flag: u.flag } }))
+      );
+    } else {
+      patchLocalPhotos(updatedPhotos);
+    }
     const tasks: Promise<unknown>[] = [];
     if (activeModuleRef.current === "inbox") {
       smartCollectionsDirtyRef.current = true;
@@ -332,7 +388,11 @@ export function createCatalogSelectionActions(
     return updatedPhotos;
   };
 
-  const updateMetadata = async (photoId: string, patch: PhotoMetadataPatch) => {
+  const updateMetadata = async (
+    photoId: string,
+    patch: PhotoMetadataPatch,
+    options?: FlagMutationOptions
+  ) => {
     const before = findPhotoById(photoId);
     const prevPatch: PhotoMetadataPatch = {};
     if (before) {
@@ -344,7 +404,7 @@ export function createCatalogSelectionActions(
     }
     try {
       await applyMetadataUpdate(photoId, patch);
-      if (before && Object.keys(prevPatch).length > 0) {
+      if (!options?.skipGlobalUndo && before && Object.keys(prevPatch).length > 0) {
         const label =
           patch.flag !== undefined
             ? `${patch.flag === "pick" ? "Pick" : patch.flag === "reject" ? "Reject" : "Unflag"} ${before.fileName}`
@@ -378,6 +438,7 @@ export function createCatalogSelectionActions(
       }
     } catch (err) {
       console.error("Failed to update metadata:", err);
+      throw err;
     }
   };
 
@@ -386,13 +447,18 @@ export function createCatalogSelectionActions(
     if (id) await updateMetadata(id, { rating });
   };
 
-  const setFlag = async (flag: Flag, photoId?: string) => {
+  const setFlag = async (
+    flag: Flag,
+    photoId?: string,
+    options?: FlagMutationOptions
+  ) => {
     const id = photoId ?? selectedPhotoIdRef.current;
-    if (id) await updateMetadata(id, { flag });
+    if (id) await updateMetadata(id, { flag }, options);
   };
 
   const setFlagsBatch = async (
-    updates: Array<{ photoId: string; flag: Flag }>
+    updates: Array<{ photoId: string; flag: Flag }>,
+    options?: FlagMutationOptions
   ): Promise<void> => {
     if (updates.length === 0) return;
     const dedupMap = new Map<string, Flag>();
@@ -415,7 +481,7 @@ export function createCatalogSelectionActions(
 
     try {
       await applyFlagsBatch(normalized);
-      if (prevUpdates.length > 0) {
+      if (!options?.skipGlobalUndo && prevUpdates.length > 0) {
         const firstPhoto = findPhotoById(normalized[0].photoId);
         const label =
           normalized.length === 1 && firstPhoto

@@ -15,7 +15,7 @@ const SHORTCUT_SECTIONS: ReadonlyArray<{
   {
     title: "Swipe Review & Burst Elimination",
     items: [
-      { keys: "Space / P / Y", desc: "Keep photo (stages similar burst shots for Delete)" },
+      { keys: "Space / P / Y", desc: "Keep photo & advance to next photo (send to Output)" },
       { keys: "X / Delete", desc: "Stage photo for Delete (Recycle Bin / Drive Trash)" },
       { keys: "← / →", desc: "Browse burst siblings & adjacent cards" },
       { keys: "A", desc: "Toggle Auto-Polish On / Off" },

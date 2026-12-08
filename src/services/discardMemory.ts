@@ -209,7 +209,7 @@ export function forgetDiscardedPhoto(
     }
   }
   if (changed) scheduleSave();
-  forgetProcessedPhoto(photo, photo.sourceUid ?? null);
+  forgetProcessedPhoto(photo, "skipped");
 }
 
 export function isPhotoRememberedDiscarded(

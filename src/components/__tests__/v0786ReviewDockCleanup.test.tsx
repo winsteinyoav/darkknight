@@ -95,12 +95,13 @@ vi.mock("../../store/UiContext", () => ({
   }),
 }));
 
-import { InboxView } from "../InboxView";
+import { clearInboxScanReportCacheForTests, InboxView } from "../InboxView";
 import { ShortcutsModal } from "../ShortcutsModal";
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  clearInboxScanReportCacheForTests();
   mockPhotos = [];
   window.localStorage.clear();
   window.sessionStorage.clear();
@@ -267,9 +268,11 @@ describe("v0.78.6 Review Deck cleanup: remove 2-Up mode and Look blue dot", () =
     expect(screen.getByTestId("inbox-canvas").getAttribute("data-photo-id")).toBe("solo-1");
   });
 
-  it("ShortcutsModal no longer advertises 2-Up Burst Compare shortcut", () => {
+  it("ShortcutsModal no longer advertises 2-Up Burst Compare shortcut and documents in-sequence Keep", () => {
     render(<ShortcutsModal />);
     const modal = screen.getByTestId("shortcuts-modal");
     expect(modal.textContent).not.toContain("2-Up Burst Compare");
+    expect(modal.textContent).toContain("Keep photo & advance to next photo (send to Output)");
+    expect(modal.textContent).not.toContain("stages similar burst shots");
   });
 });

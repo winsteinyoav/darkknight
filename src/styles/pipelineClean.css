@@ -43,10 +43,21 @@
   display: flex; align-items: center; justify-content: space-between; pointer-events: none; gap: 8px;
   min-width: 0; min-height: 36px; box-sizing: border-box;
 }
+.deck-hud-left {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 0; flex: 0 1 auto; pointer-events: none;
+}
 .deck-hud-right {
   display: inline-flex; align-items: center; gap: 6px;
   min-width: 0; flex-shrink: 1; justify-content: flex-end;
 }
+.deck-reviewed-back-pill {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(91, 140, 255, 0.45);
+  background: rgba(14, 19, 30, 0.88); backdrop-filter: blur(8px);
+  color: #dbeafe; font-size: 11.5px; font-weight: 600; white-space: nowrap; flex-shrink: 0; cursor: pointer;
+}
+.deck-reviewed-back-pill:hover { background: rgba(91, 140, 255, 0.24); }
 .deck-counter-pill {
   pointer-events: auto; display: inline-flex; align-items: center; gap: 5px;
   padding: 4px 10px; border-radius: 999px; background: rgba(10, 12, 16, 0.72);
@@ -515,7 +526,8 @@
   .pipeline-sandbox-link { min-height: 44px; }
   .outbox-tab { min-height: 40px; }
   .outbox-mini-btn { min-height: 38px; padding: 6px 9px; }
-  .deck-undo-pill { min-height: 36px; }
+  .deck-undo-pill,
+  .deck-reviewed-back-pill { min-height: 36px; }
   .inbox-zoom-pill { min-height: 36px; }
 }
 
@@ -573,9 +585,9 @@
 @media (max-width: 480px) {
   .deck-floating-hud { left: 8px; right: 8px; gap: 6px; }
   .deck-counter-pill {
+    flex: 0 1 auto;
     min-width: 0;
-    max-width: 62%;
-    flex-shrink: 1;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -681,6 +693,7 @@
 
 @media (pointer: coarse) {
   .deck-counter-pill,
+  .deck-reviewed-back-pill,
   .deck-trash-pill,
   .deck-undo-pill,
   .inbox-zoom-pill {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PhotoRecord } from "../types/darkknight";
 import type { DuplicatePhotoAssessment } from "../types/ipc";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
@@ -33,6 +33,7 @@ import { useTouchPinchPan } from "./useTouchPinchPan";
 import {
   useSwipeCardPhysics,
   type SwipeCommitOptions,
+  type SwipeCommitResult,
   type SwipePhysicsController,
 } from "./useSwipeCardPhysics";
 import { SafeImage } from "./SafeImage";
@@ -153,6 +154,13 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
     }
   }, [blinkActive, suppressBlink, showHighlightClipping]);
 
+  // Synchronously hide stale previous-photo pixels before browser paint on photo switch (P0-7)
+  useLayoutEffect(() => {
+    if (lastPhotoIdRef.current !== photo.id && canvasRef.current) {
+      canvasRef.current.style.opacity = "0";
+    }
+  }, [photo.id]);
+
   useEffect(() => {
     const renderer = rendererRef.current;
     const canvas = canvasRef.current;
@@ -160,9 +168,12 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
     if (lastPhotoIdRef.current !== photo.id) {
       lastPhotoIdRef.current = photo.id;
       loadedKeyRef.current = "";
-      if (canvas && !url) {
-        canvas.width = 1;
-        canvas.height = 1;
+      if (canvas) {
+        canvas.style.opacity = "0";
+        if (!url) {
+          canvas.width = 1;
+          canvas.height = 1;
+        }
       }
     }
     if (!renderer || !url) return;
@@ -176,10 +187,11 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
       try {
         if (loadedKeyRef.current !== key) {
           const { img } = await loadCachedPreviewImage(url, { computeHistogram: false });
-          if (cancelled || !rendererRef.current) return;
+          if (cancelled || rendererRef.current !== renderer) return;
           renderer.setImage(img, uploadMaxDim, null);
           loadedKeyRef.current = key;
         }
+        if (cancelled || rendererRef.current !== renderer) return;
         const effectiveOn = Boolean(
           blinkActiveRef.current &&
             !suppressBlinkRef.current &&
@@ -192,8 +204,16 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
         renderer.render(photo.edits, showBefore, -1, {
           highlightBlinkOverlay: effectiveOn,
         });
+        if (canvasRef.current) {
+          canvasRef.current.style.opacity = "1";
+        }
       } catch {
-        // Ignore transient decode errors
+        // Ensure previous-photo pixels are NEVER left frozen on screen on decode failure
+        if (!cancelled && canvasRef.current && loadedKeyRef.current === "") {
+          canvasRef.current.style.opacity = "0";
+          canvasRef.current.width = 1;
+          canvasRef.current.height = 1;
+        }
       }
     };
     void draw();
@@ -235,8 +255,8 @@ export interface InboxStageCanvasProps {
   ensurePreview: (photoId: string) => void;
   backend?: BackendService | null;
   onNavigate: (delta: -1 | 1) => void;
-  onSwipeKeep: (targetPhotoId: string, options?: SwipeCommitOptions) => void;
-  onSwipeDiscard: (targetPhotoId: string, options?: SwipeCommitOptions) => void;
+  onSwipeKeep: (targetPhotoId: string, options?: SwipeCommitOptions) => SwipeCommitResult | void;
+  onSwipeDiscard: (targetPhotoId: string, options?: SwipeCommitOptions) => SwipeCommitResult | void;
   swipeControllerRef?: React.MutableRefObject<SwipePhysicsController | null>;
 }
 

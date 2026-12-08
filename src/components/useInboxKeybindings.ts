@@ -35,12 +35,14 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
       const cur = optsRef.current;
       const key = e.key.toLowerCase();
 
-      // Intercept Ctrl/Cmd+Z in Review when a recent swipe can be undone so Outbox stays in sync
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "z" && cur.canUndo) {
+      // Always intercept Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z in Review so it never falls through
+      // to globalUndoStack (which would desync Outbox and Cleanup Trash).
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && key === "z") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (e.repeat) return;
-        cur.onUndo();
+        if (!e.shiftKey && !e.repeat) {
+          cur.onUndo();
+        }
         return;
       }
 
@@ -48,9 +50,14 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
 
       if (e.key === " ") {
         if (!cur.hasActivePhoto) return;
-        if (target?.closest('button, a, [role="button"], [role="tab"]')) return;
-        if (e.repeat) return;
+        const inReviewControls = Boolean(
+          target?.closest(
+            '[data-testid="inbox-action-dock"], [data-testid="inbox-burst-strip"], [data-testid="inbox-polish-strip"]'
+          )
+        );
+        if (!inReviewControls && target?.closest('a[href], [role="dialog"]')) return;
         e.preventDefault();
+        if (e.repeat) return;
         cur.onKeep();
       } else if ((key === "p" || key === "y") && cur.hasActivePhoto) {
         if (e.repeat) return;
@@ -63,7 +70,7 @@ export function useInboxKeybindings(opts: UseInboxKeybindingsOptions): void {
         if (e.repeat) return;
         e.preventDefault();
         cur.onDiscard();
-      } else if (key === "z" && cur.canUndo) {
+      } else if (key === "z" && (cur.canUndo || cur.hasActivePhoto)) {
         if (e.repeat) return;
         e.preventDefault();
         cur.onUndo();

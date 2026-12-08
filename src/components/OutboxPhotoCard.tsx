@@ -139,15 +139,38 @@ export const OutboxPhotoCard: React.FC<OutboxPhotoCardProps> = ({
         )}
         <div className="outbox-card-actions">
           {isSkipped ? (
-            <button
-              type="button"
-              className="outbox-mini-btn is-primary"
-              data-testid={`btn-outbox-restore-${photo.id}`}
-              onClick={() => onRestoreApprove(photo)}
-            >
-              <RotateCcw size={12} />
-              <span>Approve</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="outbox-mini-btn"
+                data-testid={`btn-outbox-edit-${photo.id}`}
+                onClick={() => onEdit(photo.id)}
+                title="Open in DarkKnight Edit darkroom"
+              >
+                <SlidersHorizontal size={12} />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
+                className="outbox-mini-btn"
+                data-testid="btn-outbox-return-review"
+                data-photo-id={photo.id}
+                onClick={() => onUndo(photo)}
+                title="Return photo to pending Review deck"
+              >
+                <Undo2 size={12} />
+                <span>Back to Review</span>
+              </button>
+              <button
+                type="button"
+                className="outbox-mini-btn is-primary"
+                data-testid={`btn-outbox-restore-${photo.id}`}
+                onClick={() => onRestoreApprove(photo)}
+              >
+                <RotateCcw size={12} />
+                <span>Approve</span>
+              </button>
+            </>
           ) : (
             <>
               <button
