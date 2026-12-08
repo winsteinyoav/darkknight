@@ -6,7 +6,9 @@ import type {
 } from "../types/pipeline";
 import {
   deleteOutboxBlobFromIdb,
+  getMaxShareBatchSize,
   prewarmOutboxBlobs,
+  resetOutboxRamBlobsForTests,
 } from "./backend/browserOutboxBlobs";
 import {
   defaultDestinationForPlatform,
@@ -20,6 +22,7 @@ import {
 } from "./outboxDelivery";
 import {
   executeReadyToShareDelivery,
+  type ReadyToShareDeliveryResult,
   resetShareDeliveryLockForTests,
 } from "./outboxShareDelivery";
 
@@ -241,13 +244,14 @@ export function configureOutboxWorkerContext(ctx: OutboxWorkerContext): void {
   }
 }
 
-/** Pre-warms up to 10 ready_to_share blobs into RAM LRU so iPhone Safari share tap is 0ms synchronous. */
+/** Pre-warms ready_to_share blobs into RAM LRU (all on iOS, up to 10 on Android) for 0ms synchronous share taps. */
 export function prewarmReadyOutboxBlobs(): void {
   ensureLoaded();
-  const keys = items
-    .filter((i) => i.status === "ready_to_share" && Boolean(i.renderedBlobKey))
-    .slice(0, 10)
-    .map((i) => i.renderedBlobKey!);
+  const maxBatch = getMaxShareBatchSize();
+  const ready = items.filter((i) => i.status === "ready_to_share" && Boolean(i.renderedBlobKey));
+  const keys = (Number.isFinite(maxBatch) ? ready.slice(0, maxBatch) : ready).map(
+    (i) => i.renderedBlobKey!
+  );
   if (keys.length > 0) {
     void prewarmOutboxBlobs(keys);
   }
@@ -529,14 +533,15 @@ export async function pumpOutboxWorker(opts?: { force?: boolean }): Promise<void
 
 /**
  * Delivers pre-rendered `ready_to_share` items via native iPhone/Android Share Sheet
- * synchronously on the first tick of a user tap (chunks <= 10 files).
+ * synchronously on the first tick of a user tap (unlimited on iOS with adaptive
+ * `canShare` negotiation; up to 10 files / 45 MB on Android Chrome).
  * Never marks items delivered unless share/download genuinely succeeded!
  */
 export async function deliverReadyToShareOutboxItems(
   targetPhotoIds?: readonly string[]
-): Promise<{ delivered: number; cancelled: boolean; needsTapAgain?: boolean }> {
+): Promise<ReadyToShareDeliveryResult> {
   ensureLoaded();
-  return executeReadyToShareDelivery({
+  const result = await executeReadyToShareDelivery({
     getItems: () => items,
     getPhoto: (pid) => workerContext?.getPhoto(pid) ?? null,
     updateItem,
@@ -544,6 +549,10 @@ export async function deliverReadyToShareOutboxItems(
     repumpWorker: () => void pumpOutboxWorker({ force: true }),
     targetPhotoIds,
   });
+  if (result.delivered > 0 && result.remainingReady > 0) {
+    prewarmReadyOutboxBlobs();
+  }
+  return result;
 }
 
 export function getOutboxSnapshot(): OutboxSnapshot {
@@ -577,6 +586,7 @@ export function resetOutboxForTests(): void {
   repumpRequested = false;
   pendingForce = false;
   resetShareDeliveryLockForTests();
+  resetOutboxRamBlobsForTests();
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(OUTBOX_STORAGE_KEY);

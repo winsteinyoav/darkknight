@@ -22,6 +22,10 @@ import {
   useGoogleWebAuth,
 } from "../services/googleWebAuth";
 import {
+  getMaxShareBatchSize,
+  isIosShareEnvironment,
+} from "../services/backend/browserOutboxBlobs";
+import {
   consumePendingOutboxTab,
   deliverReadyToShareOutboxItems,
   enqueueApprovedPhoto,
@@ -244,11 +248,19 @@ export const OutboxView: React.FC = () => {
     try {
       const res = await deliverReadyToShareOutboxItems();
       if (res.delivered > 0) {
-        showToast(
-          `Saved ${res.delivered} photo${res.delivered === 1 ? "" : "s"}`,
-          "Delivered & cleared from Output",
-          "success"
-        );
+        if (res.remainingReady > 0) {
+          showToast(
+            `Saved ${res.delivered} ${res.delivered === 1 ? "photo" : "photos"} · ${res.remainingReady} more ready`,
+            "Tap Save again for the next batch",
+            "success"
+          );
+        } else {
+          showToast(
+            `Saved ${res.delivered} photo${res.delivered === 1 ? "" : "s"}`,
+            "Delivered & cleared from Output",
+            "success"
+          );
+        }
       } else if (res.needsTapAgain) {
         showToast("Ready to Save", "Tap Save again to open Share Sheet", "info");
       }
@@ -404,6 +416,12 @@ export const OutboxView: React.FC = () => {
     setFilter(next);
   };
 
+  const maxShareBatch = getMaxShareBatchSize();
+  const shareReadyLabel =
+    isIosShareEnvironment() || liveReadyToShareCount <= maxShareBatch
+      ? `Save ${liveReadyToShareCount} Ready`
+      : `Save ${maxShareBatch} of ${liveReadyToShareCount}`;
+
   const activeOutboxList = filter === "ready" ? readyPhotos : deliveredPhotos;
 
   return (
@@ -497,7 +515,7 @@ export const OutboxView: React.FC = () => {
               onClick={() => void handleShareReady()}
             >
               <Share2 size={14} />
-              <span>{sharing ? "Preparing…" : `Save ${liveReadyToShareCount} Ready`}</span>
+              <span>{sharing ? "Preparing…" : shareReadyLabel}</span>
             </button>
           )}
           {!needsGoogleReconnect &&

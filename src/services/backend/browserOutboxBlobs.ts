@@ -9,13 +9,48 @@ function isInvalidStateError(err: unknown): boolean {
   return (err as { name?: unknown }).name === "InvalidStateError";
 }
 
-const MAX_RAM_OUTBOX_BLOBS = 10;
+export const MAX_ANDROID_SHARE_BATCH = 10;
+export const MAX_ANDROID_SHARE_BYTES = 45 * 1024 * 1024;
+export const MAX_IOS_RAM_OUTBOX_BLOBS = 1000;
+const MAX_NON_IOS_RAM_OUTBOX_BLOBS = 20;
+
+/**
+ * Returns true on iPhone/iPad/iPod Safari/WebKit (including iPadOS desktop-class UA
+ * which reports `MacIntel` with multi-touch). Safe when `navigator` is undefined.
+ */
+export function isIosShareEnvironment(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = typeof navigator.userAgent === "string" ? navigator.userAgent : "";
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  const platform = typeof navigator.platform === "string" ? navigator.platform : "";
+  const maxTouchPoints =
+    typeof navigator.maxTouchPoints === "number" ? navigator.maxTouchPoints : 0;
+  return platform === "MacIntel" && maxTouchPoints > 1;
+}
+
+/**
+ * iOS Safari supports sharing 78–200+ photos in a single "Save Images" Share Sheet.
+ * Android Chrome / other browsers enforce a 10-file Web Share cap.
+ */
+export function getMaxShareBatchSize(): number {
+  return isIosShareEnvironment() ? Number.POSITIVE_INFINITY : MAX_ANDROID_SHARE_BATCH;
+}
+
+function getRamOutboxBlobCap(): number {
+  return isIosShareEnvironment() ? MAX_IOS_RAM_OUTBOX_BLOBS : MAX_NON_IOS_RAM_OUTBOX_BLOBS;
+}
+
 const ramBlobLru = new Map<string, Blob>();
+
+export function resetOutboxRamBlobsForTests(): void {
+  ramBlobLru.clear();
+}
 
 function setRamLru(key: string, blob: Blob): void {
   if (ramBlobLru.has(key)) ramBlobLru.delete(key);
   ramBlobLru.set(key, blob);
-  while (ramBlobLru.size > MAX_RAM_OUTBOX_BLOBS) {
+  const cap = getRamOutboxBlobCap();
+  while (ramBlobLru.size > cap) {
     const oldest = ramBlobLru.keys().next().value;
     if (oldest !== undefined) ramBlobLru.delete(oldest);
     else break;
@@ -29,16 +64,101 @@ export function getCachedOutboxBlobSync(key: string): Blob | null {
   return blob;
 }
 
-/** Pre-warms up to 10 ready Outbox blobs from IndexedDB into the bounded RAM LRU. */
-export async function prewarmOutboxBlobs(keys: readonly string[]): Promise<number> {
-  let warmed = 0;
-  for (const key of keys.slice(0, MAX_RAM_OUTBOX_BLOBS)) {
-    if (ramBlobLru.has(key)) {
-      warmed += 1;
-      continue;
+async function readOutboxBlobBatchFromIdb(
+  missingKeys: readonly string[]
+): Promise<{ found: Array<[string, Blob]>; invalidState: boolean }> {
+  if (missingKeys.length === 0) return { found: [], invalidState: false };
+  const db = await openMediaIdb();
+  if (!db || !db.objectStoreNames.contains(IDB_OUTBOX_BLOBS_STORE)) {
+    return { found: [], invalidState: false };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const found: Array<[string, Blob]> = [];
+    let sawInvalidState = false;
+    let completed = 0;
+
+    const done = (invalidState = false) => {
+      if (!settled) {
+        settled = true;
+        resolve({ found, invalidState: invalidState || sawInvalidState });
+      }
+    };
+
+    try {
+      const tx = db.transaction(IDB_OUTBOX_BLOBS_STORE, "readonly");
+      const store = tx.objectStore(IDB_OUTBOX_BLOBS_STORE);
+
+      const onReqDone = () => {
+        completed += 1;
+        if (completed >= missingKeys.length) {
+          done(false);
+        }
+      };
+
+      tx.oncomplete = () => done(false);
+      tx.onerror = () => done(isInvalidStateError(tx.error));
+      tx.onabort = () => done(isInvalidStateError(tx.error));
+
+      for (const key of missingKeys) {
+        const req = store.get(key);
+        req.onsuccess = () => {
+          const res = req.result;
+          if (res instanceof Blob) {
+            found.push([key, res]);
+          }
+          onReqDone();
+        };
+        req.onerror = () => {
+          if (isInvalidStateError(req.error ?? tx.error)) {
+            sawInvalidState = true;
+          }
+          onReqDone();
+        };
+      }
+    } catch (err) {
+      done(isInvalidStateError(err));
     }
-    const blob = await loadOutboxBlobFromIdb(key);
-    if (blob) warmed += 1;
+  });
+}
+
+/**
+ * Pre-warms ready Outbox blobs from IndexedDB into the RAM LRU in a single readonly
+ * IDB transaction (up to 1000 on iOS for unlimited single-tap gallery saves, 20 on non-iOS).
+ */
+export async function prewarmOutboxBlobs(keys: readonly string[]): Promise<number> {
+  const cap = getRamOutboxBlobCap();
+  const targetKeys = Array.from(new Set(keys)).slice(0, cap);
+  if (targetKeys.length === 0) return 0;
+
+  const missing: string[] = [];
+  for (const key of targetKeys) {
+    const cached = getCachedOutboxBlobSync(key);
+    if (!cached) {
+      missing.push(key);
+    }
+  }
+
+  if (missing.length > 0) {
+    const first = await readOutboxBlobBatchFromIdb(missing);
+    for (const [key, blob] of first.found) {
+      setRamLru(key, blob);
+    }
+    if (first.invalidState) {
+      const remaining = missing.filter((k) => !ramBlobLru.has(k));
+      if (remaining.length > 0) {
+        invalidateSharedMediaIdb();
+        const retry = await readOutboxBlobBatchFromIdb(remaining);
+        for (const [key, blob] of retry.found) {
+          setRamLru(key, blob);
+        }
+      }
+    }
+  }
+
+  let warmed = 0;
+  for (const key of targetKeys) {
+    if (ramBlobLru.has(key)) warmed += 1;
   }
   return warmed;
 }
