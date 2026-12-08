@@ -161,8 +161,17 @@ export function useZoomPanViewport(
   const getViewportBoxRef = useRef(options?.getViewportBox);
   getViewportBoxRef.current = options?.getViewportBox;
 
+  const zoomStateRef = useRef<StageZoomLevel>(zoomState);
+  zoomStateRef.current = zoomState;
+  const panStateRef = useRef<PanOffset>(panState);
+  panStateRef.current = panState;
+  const isDraggingStateRef = useRef<boolean>(isDraggingState);
+  isDraggingStateRef.current = isDraggingState;
+
+  const hasDirtyViewState =
+    zoomState !== "fit" || panState.x !== 0 || panState.y !== 0 || isDraggingState;
   const isPhotoSwitching =
-    activePhotoId !== undefined && statePhotoId !== activePhotoId;
+    activePhotoId !== undefined && statePhotoId !== activePhotoId && hasDirtyViewState;
   const zoom: StageZoomLevel = isPhotoSwitching ? "fit" : zoomState;
   const pan: PanOffset = isPhotoSwitching ? { x: 0, y: 0 } : panState;
   const isDragging = isPhotoSwitching ? false : isDraggingState;
@@ -211,8 +220,18 @@ export function useZoomPanViewport(
 
   useEffect(() => {
     if (activePhotoId === undefined) return;
+    dragRef.current = null;
+    const needsStateReset =
+      zoomStateRef.current !== "fit" ||
+      panStateRef.current.x !== 0 ||
+      panStateRef.current.y !== 0 ||
+      isDraggingStateRef.current;
+    if (!needsStateReset) {
+      zoomRef.current = "fit";
+      panRef.current = { x: 0, y: 0 };
+      return;
+    }
     if (statePhotoIdRef.current !== activePhotoId) {
-      dragRef.current = null;
       zoomRef.current = "fit";
       panRef.current = { x: 0, y: 0 };
       statePhotoIdRef.current = activePhotoId;
@@ -281,11 +300,17 @@ export function useZoomPanViewport(
   }, [getBounds, syncActivePhotoIfNeeded]);
 
   const resetView = useCallback(() => {
-    syncActivePhotoIfNeeded();
     dragRef.current = null;
-    setIsDraggingState(false);
     zoomRef.current = "fit";
     panRef.current = { x: 0, y: 0 };
+    const needsStateReset =
+      zoomStateRef.current !== "fit" ||
+      panStateRef.current.x !== 0 ||
+      panStateRef.current.y !== 0 ||
+      isDraggingStateRef.current;
+    if (!needsStateReset) return;
+    syncActivePhotoIfNeeded();
+    setIsDraggingState(false);
     setZoomState("fit");
     setPanState((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
   }, [syncActivePhotoIfNeeded]);

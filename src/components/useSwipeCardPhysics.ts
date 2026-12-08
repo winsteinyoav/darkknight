@@ -394,7 +394,9 @@ export function useSwipeCardPhysics(opts: UseSwipeCardPhysicsOptions) {
       swipeExitRef.current && swipeExitRef.current.photoId !== activePhotoId
     );
     onResetPhotoViewRef.current({ preserveActiveGesture: false });
-    setSwipeDrag({ dx: 0, dy: 0, active: false });
+    setSwipeDrag((prev) =>
+      prev.dx === 0 && prev.dy === 0 && !prev.active ? prev : { dx: 0, dy: 0, active: false }
+    );
     setSpringBack(false);
     mouseSwipeRef.current = null;
     if (cameFromSwipeExit) {

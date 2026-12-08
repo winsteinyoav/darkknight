@@ -34,6 +34,8 @@ export class WebglFboManager {
   private pass1Height = 0;
   private pass1Valid = false;
   private useHdrFbo = false;
+  private hdrFormatVerified = false;
+  private rgba8FormatVerified = false;
   private hdrFboMode: HdrFboMode = "rgba8";
 
   private histFbo: WebGLFramebuffer | null = null;
@@ -170,6 +172,8 @@ export class WebglFboManager {
     this.pass1Height = 0;
     this.pass1Valid = false;
     this.useHdrFbo = hdrSupported;
+    this.hdrFormatVerified = hdrSupported;
+    this.rgba8FormatVerified = false;
     this.histTex = histTex;
     this.histFbo = histFbo;
     this.setHdrFboMode(hdrSupported ? "rgba16f" : "rgba8");
@@ -214,10 +218,17 @@ export class WebglFboManager {
 
     if (this.useHdrFbo && typeof gl.RGBA16F === "number" && typeof gl.HALF_FLOAT === "number") {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      if (this.hdrFormatVerified) {
+        this.pass1Width = width;
+        this.pass1Height = height;
+        this.setHdrFboMode("rgba16f");
+        return true;
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.pass1Fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.pass1Tex, 0);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.hdrFormatVerified = true;
         this.pass1Width = width;
         this.pass1Height = height;
         this.setHdrFboMode("rgba16f");
@@ -225,17 +236,24 @@ export class WebglFboManager {
       }
       if (typeof gl.getError === "function") gl.getError();
       this.useHdrFbo = false;
+      this.hdrFormatVerified = false;
       this.setHdrFboMode("rgba8");
       gl.bindTexture(gl.TEXTURE_2D, this.pass1Tex);
     }
 
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    if (this.rgba8FormatVerified) {
+      this.pass1Width = width;
+      this.pass1Height = height;
+      return true;
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.pass1Fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.pass1Tex, 0);
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (status !== gl.FRAMEBUFFER_COMPLETE) return false;
 
+    this.rgba8FormatVerified = true;
     this.pass1Width = width;
     this.pass1Height = height;
     return true;
@@ -253,6 +271,8 @@ export class WebglFboManager {
     this.pass1Height = 0;
     this.pass1Valid = false;
     this.useHdrFbo = false;
+    this.hdrFormatVerified = false;
+    this.rgba8FormatVerified = false;
     this.histFbo = null;
     this.histTex = null;
     if (notifyHdrChange) {

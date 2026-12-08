@@ -28,14 +28,24 @@ import {
 } from "./webglCpuFallback";
 
 export {
-  DECODED_IMAGE_CACHE_MAX_ENTRIES, DecodedImageLruCache, clearDecodedImageCache,
+  DECODED_IMAGE_CACHE_MAX_ENTRIES, DESKTOP_DECODED_IMAGE_CACHE_MAX_ENTRIES,
+  MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES, DecodedImageLruCache, clearDecodedImageCache,
   computeDataUrlCacheKey, computeSourceHistogramFromImage, loadCachedPreviewImage,
-  loadImageFromDataUrl, previewImageLruCache, type CachedDecodedImage,
+  loadImageFromDataUrl, peekCachedPreviewImage, previewImageLruCache,
+  type CachedDecodedImage, type CachedPreviewImage,
 } from "./previewImageCache";
 export { renderEditedBlob, stampWatermarkOnCanvas } from "./blobExporter";
 export { HISTOGRAM_FBO_HEIGHT, HISTOGRAM_FBO_WIDTH } from "./webglFboManager";
 
 export type DevelopRenderOptions = CpuRenderOptions;
+
+export interface DevelopRendererOptions {
+  /**
+   * Defer WebGL2 context acquisition & ResizeObserver attachment until first `setImage()` / `render()`.
+   * Prevents idle overlays (e.g. ZoomRetinaTileOverlay in Fit mode) from holding a 2nd live WebGL2 context.
+   */
+  lazyInit?: boolean;
+}
 
 export class DevelopRenderer {
   private canvas: HTMLCanvasElement;
@@ -60,6 +70,7 @@ export class DevelopRenderer {
   private sourceHistogram: HistogramData | null = null;
 
   private contextLost = false;
+  private initialized = false;
   private hasHistReadback = false;
   private sourceVersion = 0;
   private lastPass1Signature = "";
@@ -123,9 +134,21 @@ export class DevelopRenderer {
     }
   };
 
-  constructor(canvas: HTMLCanvasElement, onModeChange?: (mode: "webgl2" | "canvas2d") => void) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    onModeChange?: (mode: "webgl2" | "canvas2d") => void,
+    options?: DevelopRendererOptions
+  ) {
     this.canvas = canvas;
     this.onModeChange = onModeChange;
+    if (!options?.lazyInit) {
+      this.ensureInitialized();
+    }
+  }
+
+  private ensureInitialized(): void {
+    if (this.initialized) return;
+    this.initialized = true;
     if (typeof this.canvas.addEventListener === "function") {
       this.canvas.addEventListener("webglcontextlost", this.handleContextLost, false);
       this.canvas.addEventListener("webglcontextrestored", this.handleContextRestored, false);
@@ -142,7 +165,7 @@ export class DevelopRenderer {
     }
     this.initWebGL2();
     if (!this.gl) {
-      this.ctx2d = canvas.getContext("2d", { willReadFrequently: true });
+      this.ctx2d = this.canvas.getContext("2d", { willReadFrequently: true });
       this.mode = "canvas2d";
     }
   }
@@ -244,6 +267,10 @@ export class DevelopRenderer {
     const naturalH = "naturalHeight" in img ? img.naturalHeight : img.height;
     if (naturalW <= 0 || naturalH <= 0) return;
 
+    if (!this.initialized) {
+      this.ensureInitialized();
+    }
+
     this.lastImageSource = img;
     this.lastMaxDimension = maxDimension;
     this.sourceSampleImageData = this.sourceAnalysisCache = null;
@@ -259,10 +286,6 @@ export class DevelopRenderer {
     const targetH = Math.max(1, Math.round(naturalH * scale));
     this.imageWidth = this.renderWidth = targetW;
     this.imageHeight = this.renderHeight = targetH;
-    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
-      this.canvas.width = targetW;
-      this.canvas.height = targetH;
-    }
 
     this.sourceHistogram =
       cachedSourceHistogram !== undefined ? cachedSourceHistogram : computeSourceHistogramFromImage(img);
@@ -337,13 +360,6 @@ export class DevelopRenderer {
 
   private computeBackingSize(outW: number, outH: number, dpr: number): { width: number; height: number } {
     if (dpr <= 1) return { width: outW, height: outH };
-    if (
-      this.canvas.width <= 0 || this.canvas.height <= 0 ||
-      Math.abs(this.canvas.width * outH - this.canvas.height * outW) > Math.max(outW, outH) * 2
-    ) {
-      this.canvas.width = outW;
-      this.canvas.height = outH;
-    }
     if (!this.hasMeasuredCssSize && typeof this.canvas.getBoundingClientRect === "function") {
       const rect = this.canvas.getBoundingClientRect();
       this.cachedCssWidth = rect.width;
@@ -390,6 +406,9 @@ export class DevelopRenderer {
     rawEdits: EditSettings, showBefore = false, splitPosition = -1, options?: DevelopRenderOptions
   ): void {
     if (this.imageWidth <= 0 || this.imageHeight <= 0) return;
+    if (!this.initialized) {
+      this.ensureInitialized();
+    }
     const edits = normalizeEditSettings(rawEdits);
     const normOpts = normalizeDevelopRenderOptions(options);
     this.lastRenderState = { edits, showBefore, splitPosition, options: normOpts };
@@ -564,7 +583,12 @@ export class DevelopRenderer {
     this.fallbackCanvas = this.fallbackCtx2d = this.ctx2d = null;
     this.sourceImageData = this.sourceSampleImageData = this.destImageData = null;
     this.sourceAnalysisCache = this.unclipped2dBuffer = this.sourceHistogram = null;
+    if (this.resizeSurface.canvas) {
+      this.resizeSurface.canvas.width = 0;
+      this.resizeSurface.canvas.height = 0;
+    }
     this.lastImageSource = this.lastRenderState = this.resizeSurface.canvas = this.resizeSurface.ctx = null;
+    this.initialized = false;
     this.onModeChange = undefined;
   }
 }

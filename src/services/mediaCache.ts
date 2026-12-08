@@ -108,12 +108,12 @@ interface QueuedPreviewTask {
 }
 
 export const DEFAULT_MAX_THUMBNAILS = 250;
-export const DEFAULT_MAX_PREVIEWS = 8;
+export const DEFAULT_MAX_PREVIEWS = 16;
 export const DEFAULT_MAX_CONCURRENT_THUMBNAILS = 6;
 export const DEFAULT_MAX_CONCURRENT_PREVIEWS = 3;
 
 export const MOBILE_MAX_THUMBNAILS = 32;
-export const MOBILE_MAX_PREVIEWS = 3;
+export const MOBILE_MAX_PREVIEWS = 8;
 export const MOBILE_MAX_CONCURRENT_THUMBNAILS = 3;
 export const MOBILE_MAX_CONCURRENT_PREVIEWS = 1;
 

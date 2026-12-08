@@ -27,6 +27,23 @@ export interface StoredRawOriginalEntry {
 // ============================================================================
 
 export const MAX_IMPORTED_MEDIA_RAM_ENTRIES = 8;
+export const MAX_IMPORTED_THUMB_RAM_ENTRIES = 64;
+
+export interface ImportedThumbEntry {
+  thumbnailDataUrl: string;
+  width: number;
+  height: number;
+  mimeType: string;
+}
+
+export interface ImportedThumbLruStore {
+  get(photoId: string): ImportedThumbEntry | undefined;
+  set(photoId: string, entry: ImportedThumbEntry): void;
+  has(photoId: string): boolean;
+  delete(photoId: string): boolean;
+  clear(): void;
+  size(): number;
+}
 
 export interface ImportedMediaCacheStats {
   ramEntries: number;
@@ -108,6 +125,56 @@ function normalizeIdbMediaEntry(
   };
 }
 
+const thumbLruByMediaProxy = new WeakMap<
+  Record<string, ImportedMediaEntry>,
+  ImportedThumbLruStore
+>();
+
+/**
+ * Lightweight bounded in-memory LRU for tiny thumbnail data URLs (max 64 entries)
+ * kept strictly separate from the 8-slot full preview/RAW `importedMediaLru` so burst
+ * strip thumbnail reads NEVER evict active/upcoming full previews back to IndexedDB.
+ */
+export function createImportedThumbLru(
+  maxEntries = MAX_IMPORTED_THUMB_RAM_ENTRIES
+): ImportedThumbLruStore {
+  const limit = Math.max(1, Math.floor(maxEntries));
+  const map = new Map<string, ImportedThumbEntry>();
+
+  const get = (photoId: string): ImportedThumbEntry | undefined => {
+    const existing = map.get(photoId);
+    if (!existing) return undefined;
+    map.delete(photoId);
+    map.set(photoId, existing);
+    return existing;
+  };
+
+  const set = (photoId: string, entry: ImportedThumbEntry): void => {
+    if (map.has(photoId)) map.delete(photoId);
+    map.set(photoId, entry);
+    while (map.size > limit) {
+      const oldestKey = map.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  };
+
+  return {
+    get,
+    set,
+    has: (photoId: string) => map.has(photoId),
+    delete: (photoId: string) => map.delete(photoId),
+    clear: () => map.clear(),
+    size: () => map.size,
+  };
+}
+
+export function getImportedThumbLruForMediaProxy(
+  proxy: Record<string, ImportedMediaEntry>
+): ImportedThumbLruStore | null {
+  return thumbLruByMediaProxy.get(proxy) ?? null;
+}
+
 /**
  * Bounded in-memory LRU cache exposed both via explicit methods and a transparent
  * `Record<string, ImportedMediaEntry>` Proxy so legacy callers remain strictly bounded.
@@ -117,6 +184,7 @@ export function createImportedMediaLru(
 ): ImportedMediaLruStore {
   const limit = Math.max(1, Math.floor(maxEntries));
   const map = new Map<string, ImportedMediaEntry>();
+  const importedThumbLru = createImportedThumbLru(MAX_IMPORTED_THUMB_RAM_ENTRIES);
 
   const get = (photoId: string): ImportedMediaEntry | undefined => {
     const existing = map.get(photoId);
@@ -129,6 +197,12 @@ export function createImportedMediaLru(
   const set = (photoId: string, entry: ImportedMediaEntry): void => {
     if (map.has(photoId)) map.delete(photoId);
     map.set(photoId, entry);
+    importedThumbLru.set(photoId, {
+      thumbnailDataUrl: entry.thumbnailDataUrl,
+      width: entry.width,
+      height: entry.height,
+      mimeType: entry.mimeType,
+    });
     while (map.size > limit) {
       const oldestKey = map.keys().next().value as string | undefined;
       if (oldestKey === undefined) break;
@@ -149,7 +223,10 @@ export function createImportedMediaLru(
         return true;
       },
       deleteProperty(_target, prop) {
-        if (typeof prop === "string") map.delete(prop);
+        if (typeof prop === "string") {
+          map.delete(prop);
+          importedThumbLru.delete(prop);
+        }
         return true;
       },
       has(_target, prop) {
@@ -172,13 +249,21 @@ export function createImportedMediaLru(
     }
   );
 
+  thumbLruByMediaProxy.set(proxy, importedThumbLru);
+
   return {
     proxy,
     get,
     set,
     has: (photoId: string) => map.has(photoId),
-    delete: (photoId: string) => map.delete(photoId),
-    clear: () => map.clear(),
+    delete: (photoId: string) => {
+      importedThumbLru.delete(photoId);
+      return map.delete(photoId);
+    },
+    clear: () => {
+      map.clear();
+      importedThumbLru.clear();
+    },
     size: () => map.size,
     entries: () => Array.from(map.entries()),
   };

@@ -13,7 +13,7 @@ export interface TouchPinchPanOptions {
   /** Optional dynamic pan bounds computed for any target zoom level during live pinching. */
   getMaxPanForZoom?: (zoom: ZoomLevel) => { x: number; y: number };
   /** Optional cached viewport-size getter (e.g., ResizeObserver ref) to avoid forced layout reflows. */
-  getViewportBox?: () => { width: number; height: number } | null;
+  getViewportBox?: () => { width: number; height: number; left?: number } | null;
   /** Minimum numeric zoom before snapping back to `"fit"` (default 0.5). */
   minZoom?: number;
   /** Maximum numeric zoom reachable by pinch-to-zoom (default 8). */
@@ -121,6 +121,11 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     x: 0,
     y: 0,
   });
+  const cachedEdgeRectRef = useRef<{
+    target: HTMLElement;
+    left: number;
+    width: number;
+  } | null>(null);
 
   const clearHoldTimer = useCallback(() => {
     if (holdTimerRef.current !== null) {
@@ -207,10 +212,15 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
     const onVisChange = () => {
       if (document.hidden) resetGestures();
     };
+    const onResize = () => {
+      cachedEdgeRectRef.current = null;
+    };
     window.addEventListener("blur", resetGestures);
+    window.addEventListener("resize", onResize);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       window.removeEventListener("blur", resetGestures);
+      window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisChange);
       releaseHoldPreview();
       clearSwipeDrag();
@@ -473,10 +483,43 @@ export function useTouchPinchPan(opts: TouchPinchPanOptions) {
 
           if (!s.moved && dt < 300) {
             if (!isCurrentlyZoomed && cur.onEdgeTap) {
-              const rect = e.currentTarget.getBoundingClientRect();
+              let rectLeft = 0;
+              let rectWidth = 0;
+              const vpBox = cur.getViewportBox?.();
+              const cached = cachedEdgeRectRef.current;
+              if (vpBox && vpBox.width > 40 && typeof vpBox.left === "number") {
+                rectLeft = vpBox.left;
+                rectWidth = vpBox.width;
+              } else if (
+                cached &&
+                cached.target === e.currentTarget &&
+                (!vpBox || vpBox.width <= 40 || Math.abs(cached.width - vpBox.width) <= 1)
+              ) {
+                rectLeft = cached.left;
+                rectWidth = cached.width;
+              } else if (
+                vpBox &&
+                vpBox.width > 40 &&
+                typeof window !== "undefined" &&
+                Math.abs(vpBox.width - window.innerWidth) <= 1
+              ) {
+                rectLeft = 0;
+                rectWidth = vpBox.width;
+              } else {
+                const rect = e.currentTarget.getBoundingClientRect();
+                rectLeft = rect.left;
+                rectWidth = rect.width;
+                if (rectWidth > 40) {
+                  cachedEdgeRectRef.current = {
+                    target: e.currentTarget,
+                    left: rectLeft,
+                    width: rectWidth,
+                  };
+                }
+              }
               const zone = Math.max(0.12, Math.min(0.32, cur.edgeTapZoneFraction ?? 0.22));
-              if (rect.width > 40) {
-                const relX = (e.clientX - rect.left) / rect.width;
+              if (rectWidth > 40) {
+                const relX = (e.clientX - rectLeft) / rectWidth;
                 if (relX <= zone) {
                   lastTapRef.current = { time: 0, x: 0, y: 0 };
                   cur.onEdgeTap("left");

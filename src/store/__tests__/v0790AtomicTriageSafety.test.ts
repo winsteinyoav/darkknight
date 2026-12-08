@@ -853,8 +853,9 @@ describe("v0.79.0 Sprint A — CatalogContext Field-Scoped Merge & Central Outbo
     });
     expect(canvas.getAttribute("data-photo-id")).toBe("p-stage-3");
     expect(canvas.style.opacity).toBe("0");
-    expect(canvas.width).toBe(1);
-    expect(canvas.height).toBe(1);
+    // v0.79.5: hides stale pixels via opacity === "0" without destroying WebGL backbuffer (no 1x1 resize)
+    expect(canvas.width).toBeGreaterThan(1);
+    expect(canvas.height).toBeGreaterThan(1);
     expect(loadSpy).toHaveBeenCalledTimes(3);
   });
 });

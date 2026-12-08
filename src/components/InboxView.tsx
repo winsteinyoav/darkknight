@@ -68,6 +68,8 @@ import { useActivePhotoQualityAssessment } from "./useActivePhotoQualityAssessme
 const MAX_INBOX_UNDO_STACK = 20;
 const UNDO_PILL_VISIBLE_MS = 6000;
 const SCAN_REPORT_CACHE_MAX = 8;
+const RESUME_PERSIST_DEBOUNCE_MS = 200;
+const SELECT_PHOTO_SYNC_DEBOUNCE_MS = 180;
 const INBOX_RESUME_ANCHOR_KEY = "dk_inbox_resume_anchor_v1";
 const INBOX_SHOW_ALL_REVIEWED_KEY = "dk_inbox_show_all_reviewed_v1";
 
@@ -238,8 +240,27 @@ export const InboxView: React.FC = () => {
   // merges solo photos into bursts, re-ranks burst siblings, or renumbers dup_group IDs.
   const [pinnedPhotoId, setPinnedPhotoId] = useState<string | null>(() => readInboxResumePhotoId());
   const pinnedPhotoIdRef = useRef<string | null>(pinnedPhotoId);
-  const savedResumeIdRef = useRef<string | null>(readInboxResumePhotoId());
-  const savedResumeAnchorRef = useRef<InboxResumeAnchor | null>(readInboxResumeAnchor());
+  const resumeInitRef = useRef<boolean>(false);
+  const savedResumeIdRef = useRef<string | null>(null);
+  const savedResumeAnchorRef = useRef<InboxResumeAnchor | null>(null);
+  const lastResumeKeyRef = useRef<string>("");
+  if (!resumeInitRef.current) {
+    resumeInitRef.current = true;
+    const initAnchor = readInboxResumeAnchor();
+    savedResumeIdRef.current = pinnedPhotoId;
+    savedResumeAnchorRef.current = initAnchor;
+    if (pinnedPhotoId && initAnchor && initAnchor.photoId === pinnedPhotoId) {
+      lastResumeKeyRef.current = `${pinnedPhotoId}|${initAnchor.sortTimestampMs}|${initAnchor.sortKey}`;
+    }
+  }
+  const resumePersistTimerRef = useRef<number | null>(null);
+  const resumeDirtyRef = useRef<boolean>(false);
+  const selectPhotoTimerRef = useRef<number | null>(null);
+  const pendingSelectPhotoIdRef = useRef<string | null | undefined>(undefined);
+  const selectedPhotoIdRef = useRef(selectedPhotoId);
+  selectedPhotoIdRef.current = selectedPhotoId;
+  const selectPhotoRef = useRef(selectPhoto);
+  selectPhotoRef.current = selectPhoto;
   const lastValidItemIdxRef = useRef<number>(0);
   const highlightBlinkies = useHighlightBlinkies();
   const [lookOpen, setLookOpen] = useState(false);
@@ -495,29 +516,125 @@ export const InboxView: React.FC = () => {
     };
   }, []);
 
-  const saveResumeForPhoto = useCallback(
-    (photoId: string) => {
-      savedResumeIdRef.current = photoId;
-      saveInboxResumePhotoId(photoId);
-      const anchor = buildResumeAnchorForPhoto(photoId);
+  const flushResumePersistNow = useCallback(
+    (explicitPhotoId?: string) => {
+      if (resumePersistTimerRef.current !== null) {
+        window.clearTimeout(resumePersistTimerRef.current);
+        resumePersistTimerRef.current = null;
+      }
+      const targetId = explicitPhotoId ?? savedResumeIdRef.current;
+      if (!targetId) {
+        resumeDirtyRef.current = false;
+        return;
+      }
+      if (explicitPhotoId) {
+        savedResumeIdRef.current = explicitPhotoId;
+        const freshAnchor = buildResumeAnchorForPhoto(explicitPhotoId);
+        if (freshAnchor) {
+          savedResumeAnchorRef.current = freshAnchor;
+        }
+      } else if (!resumeDirtyRef.current) {
+        return;
+      }
+      resumeDirtyRef.current = false;
+      saveInboxResumePhotoId(targetId);
+      const anchor =
+        savedResumeAnchorRef.current && savedResumeAnchorRef.current.photoId === targetId
+          ? savedResumeAnchorRef.current
+          : buildResumeAnchorForPhoto(targetId);
       if (anchor) {
         savedResumeAnchorRef.current = anchor;
         saveInboxResumeAnchor(anchor);
+        lastResumeKeyRef.current = `${targetId}|${anchor.sortTimestampMs}|${anchor.sortKey}`;
+      } else {
+        lastResumeKeyRef.current = targetId;
       }
     },
     [buildResumeAnchorForPhoto]
   );
 
+  const scheduleResumePersist = useCallback(
+    (photoId: string) => {
+      savedResumeIdRef.current = photoId;
+      const anchor = buildResumeAnchorForPhoto(photoId);
+      if (anchor) {
+        savedResumeAnchorRef.current = anchor;
+      }
+      const key = anchor
+        ? `${photoId}|${anchor.sortTimestampMs}|${anchor.sortKey}`
+        : photoId;
+      if (lastResumeKeyRef.current === key && !resumeDirtyRef.current) return;
+      lastResumeKeyRef.current = key;
+      resumeDirtyRef.current = true;
+      if (resumePersistTimerRef.current !== null) {
+        window.clearTimeout(resumePersistTimerRef.current);
+      }
+      resumePersistTimerRef.current = window.setTimeout(() => {
+        resumePersistTimerRef.current = null;
+        flushResumePersistNow();
+      }, RESUME_PERSIST_DEBOUNCE_MS);
+    },
+    [buildResumeAnchorForPhoto, flushResumePersistNow]
+  );
+
+  const flushSelectPhotoNow = useCallback((explicitPhotoId?: string | null) => {
+    if (selectPhotoTimerRef.current !== null) {
+      window.clearTimeout(selectPhotoTimerRef.current);
+      selectPhotoTimerRef.current = null;
+    }
+    if (explicitPhotoId !== undefined) {
+      pendingSelectPhotoIdRef.current = undefined;
+      selectPhotoRef.current(explicitPhotoId);
+      return;
+    }
+    const pending = pendingSelectPhotoIdRef.current;
+    if (pending === undefined) return;
+    pendingSelectPhotoIdRef.current = undefined;
+    if (selectedPhotoIdRef.current !== pending) {
+      selectPhotoRef.current(pending);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPageHide = () => flushResumePersistNow();
+    const onVisibilityChange = () => {
+      if (
+        typeof document !== "undefined" &&
+        (document.hidden || document.visibilityState === "hidden")
+      ) {
+        flushResumePersistNow();
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      flushResumePersistNow();
+      flushSelectPhotoNow();
+    };
+  }, [flushResumePersistNow, flushSelectPhotoNow]);
+
   const pinPhoto = useCallback(
     (photoId: string | null) => {
       pinnedPhotoIdRef.current = photoId;
       activePhotoIdRef.current = photoId;
-      setPinnedPhotoId(photoId);
       if (photoId) {
-        saveResumeForPhoto(photoId);
+        savedResumeIdRef.current = photoId;
+        const anchor = buildResumeAnchorForPhoto(photoId);
+        if (anchor) {
+          savedResumeAnchorRef.current = anchor;
+        }
+        const key = anchor
+          ? `${photoId}|${anchor.sortTimestampMs}|${anchor.sortKey}`
+          : photoId;
+        if (lastResumeKeyRef.current !== key) {
+          resumeDirtyRef.current = true;
+        }
       }
+      setPinnedPhotoId(photoId);
     },
-    [saveResumeForPhoto]
+    [buildResumeAnchorForPhoto]
   );
 
   const pixelScannedPhotoIds = useMemo(() => {
@@ -542,9 +659,9 @@ export const InboxView: React.FC = () => {
       setLookOpen(false);
     }
     if (activePhotoId) {
-      saveResumeForPhoto(activePhotoId);
+      scheduleResumePersist(activePhotoId);
     }
-  }, [activePhotoId, isLoading, isSyncing, pinnedPhotoId, rawPhotoById, saveResumeForPhoto]);
+  }, [activePhotoId, isLoading, isSyncing, pinnedPhotoId, rawPhotoById, scheduleResumePersist]);
 
   const { nextKeepPhoto, nextDiscardPhoto } = useMemo(() => {
     if (!activeItem || activeItemIdx < 0) {
@@ -610,9 +727,41 @@ export const InboxView: React.FC = () => {
 
   useEffect(() => {
     const targetId = activePhotoId ?? null;
-    if (selectedPhotoId !== targetId) {
-      selectPhoto(targetId);
+    if (selectedPhotoId === targetId) {
+      if (selectPhotoTimerRef.current !== null) {
+        window.clearTimeout(selectPhotoTimerRef.current);
+        selectPhotoTimerRef.current = null;
+      }
+      pendingSelectPhotoIdRef.current = undefined;
+      return;
     }
+    if (targetId === null) {
+      if (selectPhotoTimerRef.current !== null) {
+        window.clearTimeout(selectPhotoTimerRef.current);
+        selectPhotoTimerRef.current = null;
+      }
+      pendingSelectPhotoIdRef.current = undefined;
+      selectPhoto(null);
+      return;
+    }
+    pendingSelectPhotoIdRef.current = targetId;
+    if (selectPhotoTimerRef.current !== null) {
+      window.clearTimeout(selectPhotoTimerRef.current);
+    }
+    selectPhotoTimerRef.current = window.setTimeout(() => {
+      selectPhotoTimerRef.current = null;
+      const pending = pendingSelectPhotoIdRef.current;
+      pendingSelectPhotoIdRef.current = undefined;
+      if (pending !== undefined && selectedPhotoIdRef.current !== pending) {
+        selectPhotoRef.current(pending);
+      }
+    }, SELECT_PHOTO_SYNC_DEBOUNCE_MS);
+    return () => {
+      if (selectPhotoTimerRef.current !== null) {
+        window.clearTimeout(selectPhotoTimerRef.current);
+        selectPhotoTimerRef.current = null;
+      }
+    };
   }, [activePhotoId, selectedPhotoId, selectPhoto]);
 
   useInboxBackgroundCache({
@@ -1214,8 +1363,8 @@ export const InboxView: React.FC = () => {
         const photo = photoByIdRef.current.get(pending.photoId) ?? activePhoto;
         if (!photo) return;
         setLookOpen(false);
-        saveResumeForPhoto(photo.id);
-        selectPhoto(photo.id);
+        flushResumePersistNow(photo.id);
+        flushSelectPhotoNow(photo.id);
         setActiveModule("develop");
         return;
       }
@@ -1223,8 +1372,8 @@ export const InboxView: React.FC = () => {
       const nextId = activePhotoIdRef.current;
       if (!nextId || nextId === pending.photoId) return;
       setLookOpen(false);
-      saveResumeForPhoto(nextId);
-      selectPhoto(nextId);
+      flushResumePersistNow(nextId);
+      flushSelectPhotoNow(nextId);
       setActiveModule("develop");
       return;
     }
@@ -1232,10 +1381,10 @@ export const InboxView: React.FC = () => {
     const curPhoto = (curId ? photoByIdRef.current.get(curId) : null) ?? activePhoto;
     if (!curPhoto) return;
     setLookOpen(false);
-    saveResumeForPhoto(curPhoto.id);
-    selectPhoto(curPhoto.id);
+    flushResumePersistNow(curPhoto.id);
+    flushSelectPhotoNow(curPhoto.id);
     setActiveModule("develop");
-  }, [activePhoto, saveResumeForPhoto, selectPhoto, setActiveModule]);
+  }, [activePhoto, flushResumePersistNow, flushSelectPhotoNow, setActiveModule]);
 
   const handleSelectBurstSibling = useCallback(
     (pid: string) => {

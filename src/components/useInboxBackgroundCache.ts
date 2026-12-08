@@ -6,10 +6,12 @@ import {
   type TriageItem,
 } from "../engine/triageQueue";
 import { isMobileMemoryConstrained } from "../engine/deviceProfile";
+import { loadCachedPreviewImage, peekCachedPreviewImage } from "../engine/previewImageCache";
 import type { BackendService } from "../services/backend/types";
 import { enqueuePreFiltrationAutoEnhance } from "../services/triageAutoEnhance";
 
 const INBOX_RESUME_PHOTO_KEY = "dk_inbox_resume_photo_id_v1";
+export const AUTO_POLISH_IDLE_MS = 450;
 
 /** Returns the exact Review photo ID the user last viewed (never cold-boot newest-first Catalog default). */
 export function readInboxResumePhotoId(): string | null {
@@ -59,10 +61,12 @@ export function computeInboxPrefetchLookaheadIds(params: {
   }
 
   const safeMax = Math.max(1, maxPreviews);
-  const constrainedLru = mobile || safeMax <= 4;
-  const cap = constrainedLru
+  const smallLru = safeMax <= 4;
+  const cap = smallLru
     ? Math.max(1, Math.min(2, safeMax - 1))
-    : Math.max(1, safeMax - 1);
+    : mobile
+      ? Math.max(1, Math.min(4, safeMax - 1))
+      : Math.max(1, Math.min(6, safeMax - 1));
 
   const isPending = (id: string): boolean => {
     if (!photoFlags) return true;
@@ -94,8 +98,8 @@ export function computeInboxPrefetchLookaheadIds(params: {
     }
   }
 
-  // 2. First actionable (pending) photo of upcoming items (item + 1, item + 2)
-  for (const off of [1, 2]) {
+  // 2. First actionable (pending) photo of upcoming items (item + 1, item + 2, item + 3)
+  for (const off of [1, 2, 3]) {
     const item = visibleItems[activeItemIdx + off];
     if (!item) continue;
     const actionableId = pickFirstActionablePhotoId(item as TriageItem, photoFlags, false);
@@ -114,13 +118,13 @@ export function computeInboxPrefetchLookaheadIds(params: {
     pushId(prevActionable, true);
   }
 
-  // 4. Only on non-constrained desktop caches, fall back to already-reviewed siblings if slots remain
-  if (!constrainedLru && candidates.length < cap) {
+  // 4. Only on non-constrained caches, fall back to already-reviewed siblings if slots remain
+  if (!smallLru && candidates.length < cap) {
     if (cur) {
       pushId(cur.photoIds[safePhotoIdx + 1], false);
       pushId(cur.photoIds[safePhotoIdx - 1], false);
     }
-    for (const off of [1, 2, -1]) {
+    for (const off of [1, 2, 3, -1]) {
       const item = visibleItems[activeItemIdx + off];
       if (!item) continue;
       pushId(pickFirstActionablePhotoId(item as TriageItem, photoFlags, true), false);
@@ -192,20 +196,42 @@ export function useInboxBackgroundCache(params: {
     };
   }, []);
 
-  // Debounced lookahead preview prefetch: skips intermediate cards when holding down ArrowRight!
+  // Two-tier lookahead preview prefetch & pre-decode:
+  // 1) Immediate rAF pass warms +1/-1 neighbors and pre-decodes them into previewImageLruCache.
+  // 2) 65ms debounced pass warms deeper +2/+3 lookahead (skipping intermediate cards during rapid stepping).
   useEffect(() => {
     const items = visibleItemsRef.current;
     if (items.length === 0 || activeItemIdx < 0) return;
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    const dispatched = new Set<string>();
+    let decodeChain = Promise.resolve();
+
+    const enqueueDecode = (dataUrl: string | undefined) => {
+      if (!dataUrl || cancelled || !mountedRef.current) return;
+      if (peekCachedPreviewImage(dataUrl)) return;
+      decodeChain = decodeChain.then(() => {
+        if (cancelled || !mountedRef.current) return;
+        if (peekCachedPreviewImage(dataUrl)) return;
+        return loadCachedPreviewImage(dataUrl, { computeHistogram: false })
+          .then(() => {})
+          .catch(() => {});
+      });
+    };
+
+    const resolveLiveLookahead = () => {
       // Promote live active photo to MRU BEFORE enqueueing background prefetches so it is never evicted
       const liveActivePhotoId = activePhotoIdRef.current;
       if (liveActivePhotoId) {
         cache.touchPreview?.(liveActivePhotoId);
+        const activeCached = cache.getPreview?.(liveActivePhotoId);
+        if (activeCached?.dataUrl) {
+          enqueueDecode(activeCached.dataUrl);
+        }
       }
       const liveItems = visibleItemsRef.current;
-      if (liveItems.length === 0) return;
+      if (liveItems.length === 0) return null;
       // Re-resolve activeItemIdx & clampedPhotoIdx LIVE against visibleItemsRef.current
-      // so background imports/mutations during the 65ms debounce never pair stale indices with new items.
+      // so background imports/mutations during debounce never pair stale indices with new items.
       let liveItemIdx = -1;
       let livePhotoIdx = 0;
       if (liveActivePhotoId) {
@@ -218,7 +244,7 @@ export function useInboxBackgroundCache(params: {
           }
         }
       }
-      if (liveItemIdx < 0) return;
+      if (liveItemIdx < 0) return null;
       const photoFlags = new Map<string, Flag>();
       for (const p of allPhotosRef.current) {
         photoFlags.set(p.id, p.flag);
@@ -228,7 +254,7 @@ export function useInboxBackgroundCache(params: {
           ? cache.getMaxPreviews()
           : typeof cache.getStats === "function"
             ? cache.getStats().maxPreviews
-            : 8;
+            : 16;
       const ids = computeInboxPrefetchLookaheadIds({
         visibleItems: liveItems,
         activeItemIdx: liveItemIdx,
@@ -237,17 +263,45 @@ export function useInboxBackgroundCache(params: {
         maxPreviews,
         photoFlags,
       });
-      for (const id of ids) {
+
+      // Pick immediate +1 and -1 neighbors (subset of `ids`) for rAF pre-warming
+      const immediateIds: string[] = [];
+      if (ids.length > 0) {
+        immediateIds.push(ids[0]);
+      }
+      const curItem = liveItems[liveItemIdx];
+      const prevSiblingId =
+        curItem && livePhotoIdx > 0 ? curItem.photoIds[livePhotoIdx - 1] : null;
+      const prevItem = liveItems[liveItemIdx - 1];
+      const prevNeighborId =
+        prevSiblingId ??
+        (prevItem ? pickFirstActionablePhotoId(prevItem, photoFlags, true) : null);
+      if (prevNeighborId && ids.includes(prevNeighborId) && !immediateIds.includes(prevNeighborId)) {
+        immediateIds.push(prevNeighborId);
+      }
+      return { ids, immediateIds };
+    };
+
+    const prefetchIds = (targetIds: readonly string[]) => {
+      for (const id of targetIds) {
+        if (cancelled || dispatched.has(id)) continue;
+        dispatched.add(id);
         if (typeof cache.requestPreview === "function") {
-          if (cache.getPreview?.(id)) continue;
+          const existing = cache.getPreview?.(id);
+          if (existing) {
+            enqueueDecode(existing.dataUrl);
+            continue;
+          }
           void cache
             .requestPreview(id, (pid) => backend.getPhotoPreview(pid), {
               priority: "low",
             })
-            .then(() => {
+            .then((resp) => {
+              if (cancelled || !mountedRef.current) return;
               if (activePhotoIdRef.current) {
                 cache.touchPreview?.(activePhotoIdRef.current);
               }
+              enqueueDecode(resp?.dataUrl);
             })
             .catch(() => {
               // Silent for background prefetch; active stage surfaces errors on demand
@@ -256,8 +310,40 @@ export function useInboxBackgroundCache(params: {
           ensurePreview(id);
         }
       }
+    };
+
+    const runImmediatePass = () => {
+      if (cancelled || !mountedRef.current) return;
+      const resolved = resolveLiveLookahead();
+      if (!resolved) return;
+      prefetchIds(resolved.immediateIds);
+    };
+
+    let rafId: number | null = null;
+    let immediateTimerId: number | null = null;
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      rafId = window.requestAnimationFrame(runImmediatePass);
+    } else {
+      immediateTimerId = window.setTimeout(runImmediatePass, 0);
+    }
+
+    const timer = window.setTimeout(() => {
+      if (cancelled || !mountedRef.current) return;
+      const resolved = resolveLiveLookahead();
+      if (!resolved) return;
+      prefetchIds(resolved.ids);
     }, 65);
-    return () => window.clearTimeout(timer);
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (immediateTimerId !== null) {
+        window.clearTimeout(immediateTimerId);
+      }
+      window.clearTimeout(timer);
+    };
   }, [
     activePhotoId,
     activeItemIdx,
@@ -305,7 +391,7 @@ export function useInboxBackgroundCache(params: {
         signal: abortRef.current?.signal,
       });
     };
-    const timer = window.setTimeout(runPass, 140);
+    const timer = window.setTimeout(runPass, AUTO_POLISH_IDLE_MS);
     const onWasmReady = () => runPass();
     window.addEventListener("dk-wasm-preview-ready", onWasmReady);
     return () => {

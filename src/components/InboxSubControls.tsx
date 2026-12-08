@@ -49,7 +49,7 @@ export const BurstSiblingThumb: React.FC<BurstSiblingThumbProps> = React.memo(({
   useEffect(() => {
     if (isSelected && typeof btnRef.current?.scrollIntoView === "function") {
       btnRef.current.scrollIntoView({
-        behavior: "smooth",
+        behavior: "auto",
         block: "nearest",
         inline: "center",
       });

@@ -241,11 +241,11 @@ export const ZoomRetinaTileOverlay = React.memo<ZoomRetinaTileOverlayProps>(
   const latestTileEditsRef = useRef<EditSettings>(tileEdits);
   latestTileEditsRef.current = tileEdits;
 
-  // Persistent single WebGL2 renderer (never destroyed between zooms or pans -> zero shader recompile!)
+  // Persistent single WebGL2 renderer (lazy-initialized on first zoom -> 0 extra WebGL2 contexts in Fit mode!)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const renderer = new DevelopRenderer(canvas);
+    const renderer = new DevelopRenderer(canvas, undefined, { lazyInit: true });
     rendererRef.current = renderer;
     return () => {
       const trueUnmount = !canvas.isConnected;

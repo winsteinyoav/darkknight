@@ -27,6 +27,8 @@ import { resolveBrowserFullResZoomPreview } from "./browserFullResZoom";
 import { detectEffectiveExtensionFromBytes } from "./browserMediaResize";
 import {
   deleteRawOriginalFromIdb,
+  getImportedThumbLruForMediaProxy,
+  loadImportedMediaByIdFromIdb,
   loadRawOriginalFromIdb,
   saveRawOriginalToIdb,
 } from "./browserIdbCache";
@@ -781,12 +783,60 @@ export function createBrowserCatalogMethods(
       await state.ensureInitialized();
       const photo = state.catalog.find((p) => p.id === photoId);
       if (!photo) throw new Error(`Photo not found: ${photoId}`);
-      const imported = await resolveImportedMediaAsync(state, photo);
-      if (imported) {
+      const thumbLru = getImportedThumbLruForMediaProxy(state.importedMedia);
+      const cachedThumb =
+        thumbLru?.get(photo.id) ??
+        (photo.parentPhotoId ? thumbLru?.get(photo.parentPhotoId) : undefined);
+      if (cachedThumb) {
         return {
-          photoId: photo.id, dataUrl: imported.thumbnailDataUrl,
-          width: imported.width, height: imported.height, mimeType: imported.mimeType,
+          photoId: photo.id,
+          dataUrl: cachedThumb.thumbnailDataUrl,
+          width: cachedThumb.width,
+          height: cachedThumb.height,
+          mimeType: cachedThumb.mimeType,
         };
+      }
+      const cacheStats = state.getImportedMediaCacheStats();
+      if (cacheStats.ramEntries < cacheStats.maxRamEntries) {
+        const imported = await resolveImportedMediaAsync(state, photo);
+        if (imported) {
+          return {
+            photoId: photo.id, dataUrl: imported.thumbnailDataUrl,
+            width: imported.width, height: imported.height, mimeType: imported.mimeType,
+          };
+        }
+      } else {
+        // Preview LRU is already full: load thumbnail directly from IDB into the dedicated
+        // 64-entry thumbnail LRU so burst strip reads NEVER evict active/upcoming full previews!
+        const directIdb = await loadImportedMediaByIdFromIdb(photo.id);
+        const idbKey = directIdb ? photo.id : photo.parentPhotoId;
+        const fromIdb =
+          directIdb ??
+          (photo.parentPhotoId ? await loadImportedMediaByIdFromIdb(photo.parentPhotoId) : null);
+        if (fromIdb) {
+          if (idbKey) {
+            thumbLru?.set(idbKey, {
+              thumbnailDataUrl: fromIdb.thumbnailDataUrl,
+              width: fromIdb.width,
+              height: fromIdb.height,
+              mimeType: fromIdb.mimeType,
+            });
+          }
+          return {
+            photoId: photo.id,
+            dataUrl: fromIdb.thumbnailDataUrl,
+            width: fromIdb.width,
+            height: fromIdb.height,
+            mimeType: fromIdb.mimeType,
+          };
+        }
+        const imported = await resolveImportedMediaAsync(state, photo);
+        if (imported) {
+          return {
+            photoId: photo.id, dataUrl: imported.thumbnailDataUrl,
+            width: imported.width, height: imported.height, mimeType: imported.mimeType,
+          };
+        }
       }
       if (photo.filePath.startsWith("browser://")) {
         throw new Error("Source File Offline / Missing: imported media unavailable");
@@ -802,11 +852,13 @@ export function createBrowserCatalogMethods(
       const imported = await resolveImportedMediaAsync(state, photo);
       if (imported) {
         if (imported.previewSource === "embedded-jpeg" && isRawWasmSupported()) {
+          // Schedule at "normal" priority so speculative lookahead prefetches queue behind
+          // the active photo instead of starving active browsing with high-priority WASM jobs.
           scheduleWasmRawUpgrade(
             state,
             photo.parentPhotoId ?? photo.id,
             imported.orientation ?? 1,
-            "high"
+            "normal"
           );
         }
         return {

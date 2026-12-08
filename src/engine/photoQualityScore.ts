@@ -57,17 +57,6 @@ const CHROMA_WT = 0.2;
 const HIGH_ISO_TAG_THRESHOLD = 6400;
 const RAW_GROUP_SHARPNESS_COMPENSATION = 16;
 
-function immerkaerAt(b: Float32Array, w: number, r: number, x: number): number {
-  const u = (r - 1) * w;
-  const m = r * w;
-  const d = (r + 1) * w;
-  return Math.abs(
-    4 * b[m + x] -
-      2 * (b[u + x] + b[d + x] + b[m + x - 1] + b[m + x + 1]) +
-      (b[u + x - 1] + b[u + x + 1] + b[d + x - 1] + b[d + x + 1])
-  );
-}
-
 function sobelG2(b: Float32Array, w: number, r: number, x: number): number {
   const u = (r - 1) * w;
   const m = r * w;
@@ -97,10 +86,35 @@ function lapAt(b: Float32Array, w: number, r: number, x: number): number {
   return b[u + x] + b[d + x] + b[m + x - 1] + b[m + x + 1] - 4 * b[m + x];
 }
 
-function medianNumber(vals: number[]): number {
-  if (vals.length === 0) return 0;
-  vals.sort((a, b) => a - b);
-  return vals[vals.length >> 1];
+const NOISE_HIST_BINS = 1024;
+const NOISE_HIST_LAST = NOISE_HIST_BINS - 1;
+const IMM_HIST_SCALE = 512;
+const IMM_HIST_INV = 1 / IMM_HIST_SCALE;
+const IMM_HIST_MAX = NOISE_HIST_LAST * IMM_HIST_INV;
+const DIR_HIST_SCALE = 1024;
+const DIR_HIST_INV = 1 / DIR_HIST_SCALE;
+const DIR_HIST_MAX = NOISE_HIST_LAST * DIR_HIST_INV;
+
+// Reusable L1-cache-resident scratch histograms (6 × 4 KB = 24 KB total; zero per-call allocations).
+const scratchHistY = new Uint32Array(NOISE_HIST_BINS);
+const scratchHistC = new Uint32Array(NOISE_HIST_BINS);
+const scratchHistH = new Uint32Array(NOISE_HIST_BINS);
+const scratchHistV = new Uint32Array(NOISE_HIST_BINS);
+const scratchHistD1 = new Uint32Array(NOISE_HIST_BINS);
+const scratchHistD2 = new Uint32Array(NOISE_HIST_BINS);
+
+function histMedianQuantized(
+  hist: Uint32Array,
+  maxBin: number,
+  target: number,
+  invScale: number
+): number {
+  let acc = 0;
+  for (let b = 0; b <= maxBin; b++) {
+    acc += hist[b];
+    if (acc >= target) return b * invScale;
+  }
+  return maxBin * invScale;
 }
 
 function gaussian5Separable(src: Float32Array, w: number, h: number): Float32Array {
@@ -181,67 +195,135 @@ function estimateUnclippedNoise(
   gridX: number,
   gridY: number
 ): { estNy: number; estNc: number; flatPixels: number } {
-  const tileCount = gridX * gridY;
-  const tyVals: number[][] = Array.from({ length: tileCount }, () => []);
-  const tcVals: number[][] = Array.from({ length: tileCount }, () => []);
-  const tdH: number[][] = Array.from({ length: tileCount }, () => []);
-  const tdV: number[][] = Array.from({ length: tileCount }, () => []);
-  const tdD1: number[][] = Array.from({ length: tileCount }, () => []);
-  const tdD2: number[][] = Array.from({ length: tileCount }, () => []);
-  let flatPixels = 0;
-
-  for (let r = 1; r < h - 1; r++) {
-    const ty = Math.min(gridY - 1, Math.floor((r * gridY) / h));
-    const u = (r - 1) * w;
-    const m = r * w;
-    const d = (r + 1) * w;
-    for (let x = 1; x < w - 1; x++) {
-      const vc = yBuf[m + x];
-      const vu = yBuf[u + x];
-      const vd = yBuf[d + x];
-      const vl = yBuf[m + x - 1];
-      const vr = yBuf[m + x + 1];
-      if (
-        vc <= 0.02 || vc >= 0.98 ||
-        vu <= 0.02 || vu >= 0.98 ||
-        vd <= 0.02 || vd >= 0.98 ||
-        vl <= 0.02 || vl >= 0.98 ||
-        vr <= 0.02 || vr >= 0.98
-      ) {
-        continue;
-      }
-      const gOrig = Math.abs(vr - vl) + Math.abs(vd - vu);
-      const gBlur = Math.abs(ybBuf[m + x + 1] - ybBuf[m + x - 1]) + Math.abs(ybBuf[d + x] - ybBuf[u + x]);
-      if (gOrig >= 0.24 || gBlur >= 0.08) continue;
-      const tx = Math.min(gridX - 1, Math.floor((x * gridX) / w));
-      const ti = ty * gridX + tx;
-      tyVals[ti].push(immerkaerAt(yBuf, w, r, x));
-      tcVals[ti].push(0.5 * (immerkaerAt(cbBuf, w, r, x) + immerkaerAt(crBuf, w, r, x)));
-      // Directional 1D 2nd-differences prevent 1D edges/motion-blur streaks from leaking into isotropic noise floor
-      tdH[ti].push(Math.abs(2 * vc - vl - vr));
-      tdV[ti].push(Math.abs(2 * vc - vu - vd));
-      tdD1[ti].push(Math.abs(2 * vc - yBuf[u + x - 1] - yBuf[d + x + 1]));
-      tdD2[ti].push(Math.abs(2 * vc - yBuf[u + x + 1] - yBuf[d + x - 1]));
-      flatPixels++;
-    }
-  }
-
   const ym: number[] = [];
   const cm: number[] = [];
-  for (let ti = 0; ti < tileCount; ti++) {
-    if (tyVals[ti].length >= 12) {
-      const immSig = medianNumber(tyVals[ti]) * MAD_TO_SIGMA;
-      const dirMinSig =
-        Math.min(
-          medianNumber(tdH[ti]),
-          medianNumber(tdV[ti]),
-          medianNumber(tdD1[ti]),
-          medianNumber(tdD2[ti])
-        ) * DIR2_MAD_TO_SIGMA;
-      ym.push(Math.min(immSig, dirMinSig));
-      cm.push(medianNumber(tcVals[ti]) * MAD_TO_SIGMA);
+  let flatPixels = 0;
+
+  // Iterate per tile so all 6 quantized histograms fit in 24 KB of L1 cache with zero per-pixel allocations
+  // and exact integer tile bounds matching Math.min(grid - 1, Math.floor((coord * grid) / dim)).
+  for (let ty = 0; ty < gridY; ty++) {
+    const rStart = Math.max(1, ((ty * h + gridY - 1) / gridY) | 0);
+    const rEnd = Math.min(h - 1, (((ty + 1) * h + gridY - 1) / gridY) | 0);
+    if (rStart >= rEnd) continue;
+
+    for (let tx = 0; tx < gridX; tx++) {
+      const xStart = Math.max(1, ((tx * w + gridX - 1) / gridX) | 0);
+      const xEnd = Math.min(w - 1, (((tx + 1) * w + gridX - 1) / gridX) | 0);
+      if (xStart >= xEnd) continue;
+
+      let tileFlat = 0;
+      let maxY = 0;
+      let maxC = 0;
+      let maxH = 0;
+      let maxV = 0;
+      let maxD1 = 0;
+      let maxD2 = 0;
+
+      for (let r = rStart; r < rEnd; r++) {
+        const u = (r - 1) * w;
+        const m = r * w;
+        const d = (r + 1) * w;
+        for (let x = xStart; x < xEnd; x++) {
+          const vc = yBuf[m + x];
+          const vu = yBuf[u + x];
+          const vd = yBuf[d + x];
+          const vl = yBuf[m + x - 1];
+          const vr = yBuf[m + x + 1];
+          if (
+            vc <= 0.02 || vc >= 0.98 ||
+            vu <= 0.02 || vu >= 0.98 ||
+            vd <= 0.02 || vd >= 0.98 ||
+            vl <= 0.02 || vl >= 0.98 ||
+            vr <= 0.02 || vr >= 0.98
+          ) {
+            continue;
+          }
+          const gOrig = Math.abs(vr - vl) + Math.abs(vd - vu);
+          if (gOrig >= 0.24) continue;
+          const gBlur =
+            Math.abs(ybBuf[m + x + 1] - ybBuf[m + x - 1]) +
+            Math.abs(ybBuf[d + x] - ybBuf[u + x]);
+          if (gBlur >= 0.08) continue;
+
+          const vul = yBuf[u + x - 1];
+          const vur = yBuf[u + x + 1];
+          const vdl = yBuf[d + x - 1];
+          const vdr = yBuf[d + x + 1];
+
+          const immY = Math.abs(
+            4 * vc - 2 * (vu + vd + vl + vr) + (vul + vur + vdl + vdr)
+          );
+          const immCb = Math.abs(
+            4 * cbBuf[m + x] -
+              2 * (cbBuf[u + x] + cbBuf[d + x] + cbBuf[m + x - 1] + cbBuf[m + x + 1]) +
+              (cbBuf[u + x - 1] + cbBuf[u + x + 1] + cbBuf[d + x - 1] + cbBuf[d + x + 1])
+          );
+          const immCr = Math.abs(
+            4 * crBuf[m + x] -
+              2 * (crBuf[u + x] + crBuf[d + x] + crBuf[m + x - 1] + crBuf[m + x + 1]) +
+              (crBuf[u + x - 1] + crBuf[u + x + 1] + crBuf[d + x - 1] + crBuf[d + x + 1])
+          );
+          const immC = 0.5 * (immCb + immCr);
+
+          // Directional 1D 2nd-differences prevent 1D edges/motion-blur streaks from leaking into isotropic noise floor
+          const twoVc = 2 * vc;
+          const dH = Math.abs(twoVc - vl - vr);
+          const dV = Math.abs(twoVc - vu - vd);
+          const d1 = Math.abs(twoVc - vul - vdr);
+          const d2 = Math.abs(twoVc - vur - vdl);
+
+          const bY = immY >= IMM_HIST_MAX ? NOISE_HIST_LAST : (immY * IMM_HIST_SCALE + 0.5) | 0;
+          const bC = immC >= IMM_HIST_MAX ? NOISE_HIST_LAST : (immC * IMM_HIST_SCALE + 0.5) | 0;
+          const bH = dH >= DIR_HIST_MAX ? NOISE_HIST_LAST : (dH * DIR_HIST_SCALE + 0.5) | 0;
+          const bV = dV >= DIR_HIST_MAX ? NOISE_HIST_LAST : (dV * DIR_HIST_SCALE + 0.5) | 0;
+          const bD1 = d1 >= DIR_HIST_MAX ? NOISE_HIST_LAST : (d1 * DIR_HIST_SCALE + 0.5) | 0;
+          const bD2 = d2 >= DIR_HIST_MAX ? NOISE_HIST_LAST : (d2 * DIR_HIST_SCALE + 0.5) | 0;
+
+          scratchHistY[bY]++;
+          scratchHistC[bC]++;
+          scratchHistH[bH]++;
+          scratchHistV[bV]++;
+          scratchHistD1[bD1]++;
+          scratchHistD2[bD2]++;
+
+          if (bY > maxY) maxY = bY;
+          if (bC > maxC) maxC = bC;
+          if (bH > maxH) maxH = bH;
+          if (bV > maxV) maxV = bV;
+          if (bD1 > maxD1) maxD1 = bD1;
+          if (bD2 > maxD2) maxD2 = bD2;
+          tileFlat++;
+        }
+      }
+
+      if (tileFlat > 0) {
+        if (tileFlat >= 12) {
+          const target = (tileFlat >> 1) + 1;
+          const immSig =
+            histMedianQuantized(scratchHistY, maxY, target, IMM_HIST_INV) * MAD_TO_SIGMA;
+          const dirMinSig =
+            Math.min(
+              histMedianQuantized(scratchHistH, maxH, target, DIR_HIST_INV),
+              histMedianQuantized(scratchHistV, maxV, target, DIR_HIST_INV),
+              histMedianQuantized(scratchHistD1, maxD1, target, DIR_HIST_INV),
+              histMedianQuantized(scratchHistD2, maxD2, target, DIR_HIST_INV)
+            ) * DIR2_MAD_TO_SIGMA;
+          ym.push(Math.min(immSig, dirMinSig));
+          cm.push(
+            histMedianQuantized(scratchHistC, maxC, target, IMM_HIST_INV) * MAD_TO_SIGMA
+          );
+        }
+        scratchHistY.fill(0, 0, maxY + 1);
+        scratchHistC.fill(0, 0, maxC + 1);
+        scratchHistH.fill(0, 0, maxH + 1);
+        scratchHistV.fill(0, 0, maxV + 1);
+        scratchHistD1.fill(0, 0, maxD1 + 1);
+        scratchHistD2.fill(0, 0, maxD2 + 1);
+        flatPixels += tileFlat;
+      }
     }
   }
+
   if (ym.length === 0) {
     return { estNy: 0, estNc: 0, flatPixels };
   }

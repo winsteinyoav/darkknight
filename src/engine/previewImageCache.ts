@@ -2,12 +2,15 @@ import { HistogramData, computeHistogramFromRgba } from "./colorPipeline";
 import { isMobileMemoryConstrained } from "./deviceProfile";
 
 export const DECODED_IMAGE_CACHE_MAX_ENTRIES = 8;
-export const MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES = 3;
+export const DESKTOP_DECODED_IMAGE_CACHE_MAX_ENTRIES = 16;
+export const MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES = 8;
 
 export interface CachedDecodedImage {
   img: HTMLImageElement;
   sourceHistogram: HistogramData | null;
 }
+
+export type CachedPreviewImage = CachedDecodedImage;
 
 export function isJsdomEnv(): boolean {
   return typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
@@ -143,8 +146,21 @@ export class DecodedImageLruCache {
 export const previewImageLruCache = new DecodedImageLruCache(
   isMobileMemoryConstrained()
     ? MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES
-    : DECODED_IMAGE_CACHE_MAX_ENTRIES
+    : DESKTOP_DECODED_IMAGE_CACHE_MAX_ENTRIES
 );
+
+/**
+ * Synchronously peeks a decoded preview image from the bounded LRU cache
+ * (touching recency order on hit) without creating a Promise or microtask hop.
+ */
+export function peekCachedPreviewImage(
+  url: string,
+  cache: DecodedImageLruCache = previewImageLruCache
+): CachedPreviewImage | null {
+  const cleanUrl = typeof url === "string" ? url.trim() : "";
+  if (!cleanUrl) return null;
+  return cache.get(cleanUrl) ?? null;
+}
 
 export interface LoadCachedPreviewImageOptions {
   /**

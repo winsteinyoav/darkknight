@@ -1,12 +1,22 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { PhotoRecord } from "../types/darkknight";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { areEditsEqual, type EditSettings, type PhotoRecord } from "../types/darkknight";
 import type { DuplicatePhotoAssessment } from "../types/ipc";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
+import { peekCachedPreviewImage } from "../engine/previewImageCache";
 import {
   computeFullResUploadMaxDim,
   computeHiDpiUploadMaxDim,
   getEffectiveDpr,
 } from "../engine/hidpi";
+import * as mediaCacheModule from "../services/mediaCache";
 import { usePhotoPreview } from "../services/mediaCache";
 import type { BackendService } from "../services/backend";
 import { signInWithGoogleWeb } from "../services/googleWebAuth";
@@ -38,6 +48,71 @@ import {
 } from "./useSwipeCardPhysics";
 import { SafeImage } from "./SafeImage";
 
+const usePhotoThumbnailHook: typeof mediaCacheModule.usePhotoThumbnail = (() => {
+  try {
+    if (
+      Object.prototype.hasOwnProperty.call(mediaCacheModule, "usePhotoThumbnail") &&
+      typeof mediaCacheModule.usePhotoThumbnail === "function"
+    ) {
+      return mediaCacheModule.usePhotoThumbnail;
+    }
+  } catch {
+    // Partial vi.mock("../../services/mediaCache") without usePhotoThumbnail
+  }
+  return (photoId, cacheObj) => {
+    const subscribe = useCallback(
+      (listener: () => void) =>
+        photoId && typeof cacheObj?.subscribeThumbnail === "function"
+          ? cacheObj.subscribeThumbnail(photoId, listener)
+          : () => {},
+      [cacheObj, photoId]
+    );
+    const getSnapshot = useCallback(
+      () =>
+        photoId && typeof cacheObj?.getThumbnail === "function"
+          ? cacheObj.getThumbnail(photoId)
+          : undefined,
+      [cacheObj, photoId]
+    );
+    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  };
+})();
+
+function computeFitUploadMaxDim(
+  vp: ViewportBox | null | undefined,
+  photoW: number,
+  photoH: number,
+  rotation: number,
+  cropW: number,
+  cropH: number,
+  isMobile: boolean,
+  dpr: number
+): number {
+  const hiDpiCap = computeHiDpiUploadMaxDim(dpr);
+  if (!vp || vp.width <= 40 || vp.height <= 40) return hiDpiCap;
+  const padX = isMobile ? 12 : 36;
+  const padY = isMobile ? 12 : 82;
+  const availW = Math.max(40, vp.width - padX);
+  const availH = Math.max(40, vp.height - padY);
+  let fitMaxSide: number;
+  if (photoW > 0 && photoH > 0) {
+    const rotSwapped = rotation === 90 || rotation === 270;
+    const cw = Math.max(0.05, cropW || 1);
+    const ch = Math.max(0.05, cropH || 1);
+    const ar =
+      ((rotSwapped ? photoH : photoW) * cw) /
+      Math.max(1e-4, (rotSwapped ? photoW : photoH) * ch);
+    const fitW = availW / availH > ar ? availH * ar : availW;
+    const fitH = availW / availH > ar ? availH : availW / ar;
+    fitMaxSide = Math.max(fitW, fitH);
+  } else {
+    fitMaxSide = Math.max(availW, availH);
+  }
+  const physicalMax = Math.max(960, Math.ceil(fitMaxSide * Math.min(dpr, 2)));
+  const bucketed = Math.ceil(physicalMax / 64) * 64;
+  return Math.min(hiDpiCap, bucketed);
+}
+
 interface LivePhotoCanvasProps {
   photo: PhotoRecord;
   showBefore: boolean;
@@ -47,74 +122,135 @@ interface LivePhotoCanvasProps {
   suppressBlink?: boolean;
   isZoomed?: boolean;
   fullResUrl?: string | null;
+  viewportBoxRef?: React.RefObject<ViewportBox | null>;
+  isMobile?: boolean;
   ensurePreview: (photoId: string) => void;
   style?: React.CSSProperties;
   testId?: string;
 }
 
-const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanvas({
-  photo,
-  showBefore,
-  showHighlightClipping = false,
-  blinkBus,
-  blinkActive = false,
-  suppressBlink = false,
-  isZoomed = false,
-  fullResUrl = null,
-  ensurePreview,
-  style,
-  testId,
-}) {
-  const cache = useMediaCache();
-  const preview = usePhotoPreview(photo.id, cache);
-  const dpr = getEffectiveDpr();
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rendererRef = useRef<DevelopRenderer | null>(null);
-  const loadedKeyRef = useRef<string>("");
-  const lastPhotoIdRef = useRef<string>("");
-  const latestEditsRef = useRef(photo.edits);
-  latestEditsRef.current = photo.edits;
-  const latestShowBeforeRef = useRef(showBefore);
-  latestShowBeforeRef.current = showBefore;
-  const blinkBusRef = useRef(blinkBus);
-  blinkBusRef.current = blinkBus;
-  const blinkActiveRef = useRef(blinkActive);
-  blinkActiveRef.current = blinkActive;
-  const suppressBlinkRef = useRef(suppressBlink);
-  suppressBlinkRef.current = suppressBlink;
-  const showHighlightClipRef = useRef(showHighlightClipping);
-  showHighlightClipRef.current = showHighlightClipping;
-  const lastRenderedBlinkRef = useRef<boolean>(false);
+const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
+  function LivePhotoCanvas({
+    photo,
+    showBefore,
+    showHighlightClipping = false,
+    blinkBus,
+    blinkActive = false,
+    suppressBlink = false,
+    isZoomed = false,
+    fullResUrl = null,
+    viewportBoxRef,
+    isMobile = false,
+    ensurePreview,
+    style,
+    testId,
+  }) {
+    const cache = useMediaCache();
+    const preview = usePhotoPreview(photo.id, cache);
+    const thumbnail = usePhotoThumbnailHook(photo.id, cache);
+    const dpr = getEffectiveDpr();
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const rendererRef = useRef<DevelopRenderer | null>(null);
+    const loadedKeyRef = useRef<string>("");
+    const loadedSourceRef = useRef<{ photoId: string; url: string; uploadMaxDim: number } | null>(
+      null
+    );
+    const lastPhotoIdRef = useRef<string>("");
+    const lastRenderedEditsRef = useRef<EditSettings | null>(null);
+    const lastRenderedShowBeforeRef = useRef<boolean | null>(null);
 
-  useEffect(() => {
-    ensurePreview(photo.id);
-  }, [ensurePreview, photo.id]);
+    const stableEditsRef = useRef<EditSettings>(photo.edits);
+    if (!areEditsEqual(stableEditsRef.current, photo.edits)) {
+      stableEditsRef.current = photo.edits;
+    }
+    const stableEdits = stableEditsRef.current;
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const renderer = new DevelopRenderer(canvas);
-    rendererRef.current = renderer;
-    return () => {
-      // Only force-lose context & zero backing store on true DOM unmount (StrictMode-safe!)
-      const trueUnmount = !canvas.isConnected;
-      renderer.dispose(trueUnmount);
-      if (trueUnmount) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-      rendererRef.current = null;
-      loadedKeyRef.current = "";
-    };
-  }, []);
+    const latestEditsRef = useRef(stableEdits);
+    latestEditsRef.current = stableEdits;
+    const latestShowBeforeRef = useRef(showBefore);
+    latestShowBeforeRef.current = showBefore;
+    const blinkBusRef = useRef(blinkBus);
+    blinkBusRef.current = blinkBus;
+    const blinkActiveRef = useRef(blinkActive);
+    blinkActiveRef.current = blinkActive;
+    const suppressBlinkRef = useRef(suppressBlink);
+    suppressBlinkRef.current = suppressBlink;
+    const showHighlightClipRef = useRef(showHighlightClipping);
+    showHighlightClipRef.current = showHighlightClipping;
+    const lastRenderedBlinkRef = useRef<boolean>(false);
 
-  // Imperative 650ms highlight blink subscription — ZERO React re-renders per tick and
-  // ZERO WebGL draws while ZoomRetinaTileOverlay covers the zoomed stage!
-  useEffect(() => {
-    if (!blinkBus) return;
-    return blinkBus.subscribe((phaseOn) => {
-      if (suppressBlinkRef.current) return;
-      const effectiveOn = Boolean(blinkActiveRef.current && phaseOn);
+    const previewUrl = preview?.dataUrl?.trim() || "";
+    const thumbUrl = thumbnail?.dataUrl?.trim() || "";
+    const url = (isZoomed && fullResUrl?.trim()) || previewUrl || thumbUrl || "";
+    const uploadMaxDim = isZoomed
+      ? fullResUrl?.trim()
+        ? computeFullResUploadMaxDim()
+        : computeHiDpiUploadMaxDim(dpr)
+      : computeFitUploadMaxDim(
+          viewportBoxRef?.current,
+          photo.width || preview?.width || 0,
+          photo.height || preview?.height || 0,
+          stableEdits.rotation,
+          stableEdits.cropW,
+          stableEdits.cropH,
+          isMobile,
+          dpr
+        );
+
+    useEffect(() => {
+      ensurePreview(photo.id);
+    }, [ensurePreview, photo.id]);
+
+    useLayoutEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const renderer = new DevelopRenderer(canvas);
+      rendererRef.current = renderer;
+      return () => {
+        // Only force-lose context & zero backing store on true DOM unmount (StrictMode-safe!)
+        const trueUnmount = !canvas.isConnected;
+        renderer.dispose(trueUnmount);
+        if (trueUnmount) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        rendererRef.current = null;
+        loadedKeyRef.current = "";
+        loadedSourceRef.current = null;
+        lastRenderedEditsRef.current = null;
+        lastRenderedShowBeforeRef.current = null;
+      };
+    }, []);
+
+    // Imperative 650ms highlight blink subscription — ZERO React re-renders per tick and
+    // ZERO WebGL draws while ZoomRetinaTileOverlay covers the zoomed stage!
+    useEffect(() => {
+      if (!blinkBus) return;
+      return blinkBus.subscribe((phaseOn) => {
+        if (suppressBlinkRef.current) return;
+        const effectiveOn = Boolean(blinkActiveRef.current && phaseOn);
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const nextAttr = effectiveOn ? "on" : "off";
+          if (canvas.dataset.highlightBlinkPhase !== nextAttr) {
+            canvas.dataset.highlightBlinkPhase = nextAttr;
+          }
+        }
+        const renderer = rendererRef.current;
+        if (!renderer || !loadedKeyRef.current) return;
+        lastRenderedBlinkRef.current = effectiveOn;
+        renderer.render(latestEditsRef.current, latestShowBeforeRef.current, -1, {
+          highlightBlinkOverlay: effectiveOn,
+        });
+      });
+    }, [blinkBus]);
+
+    // Keep DOM attribute & WebGL buffer synced when blinkActive or suppressBlink flips
+    useEffect(() => {
+      if (suppressBlink) return;
+      const effectiveOn = Boolean(
+        blinkActive && (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipping)
+      );
       const canvas = canvasRef.current;
       if (canvas) {
         const nextAttr = effectiveOn ? "on" : "off";
@@ -124,123 +260,194 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(function LivePhotoCanva
       }
       const renderer = rendererRef.current;
       if (!renderer || !loadedKeyRef.current) return;
-      lastRenderedBlinkRef.current = effectiveOn;
-      renderer.render(latestEditsRef.current, latestShowBeforeRef.current, -1, {
-        highlightBlinkOverlay: effectiveOn,
-      });
-    });
-  }, [blinkBus]);
-
-  // Keep DOM attribute & WebGL buffer synced when blinkActive or suppressBlink flips
-  useEffect(() => {
-    if (suppressBlink) return;
-    const effectiveOn = Boolean(
-      blinkActive && (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipping)
-    );
-    const canvas = canvasRef.current;
-    if (canvas) {
-      const nextAttr = effectiveOn ? "on" : "off";
-      if (canvas.dataset.highlightBlinkPhase !== nextAttr) {
-        canvas.dataset.highlightBlinkPhase = nextAttr;
+      if (lastRenderedBlinkRef.current !== effectiveOn) {
+        lastRenderedBlinkRef.current = effectiveOn;
+        renderer.render(latestEditsRef.current, latestShowBeforeRef.current, -1, {
+          highlightBlinkOverlay: effectiveOn,
+        });
       }
-    }
-    const renderer = rendererRef.current;
-    if (!renderer || !loadedKeyRef.current) return;
-    if (lastRenderedBlinkRef.current !== effectiveOn) {
-      lastRenderedBlinkRef.current = effectiveOn;
-      renderer.render(latestEditsRef.current, latestShowBeforeRef.current, -1, {
-        highlightBlinkOverlay: effectiveOn,
-      });
-    }
-  }, [blinkActive, suppressBlink, showHighlightClipping]);
+    }, [blinkActive, suppressBlink, showHighlightClipping]);
 
-  // Synchronously hide stale previous-photo pixels before browser paint on photo switch (P0-7)
-  useLayoutEffect(() => {
-    if (lastPhotoIdRef.current !== photo.id && canvasRef.current) {
-      canvasRef.current.style.opacity = "0";
-    }
-  }, [photo.id]);
-
-  useEffect(() => {
-    const renderer = rendererRef.current;
-    const canvas = canvasRef.current;
-    const url = (isZoomed && fullResUrl?.trim()) || preview?.dataUrl?.trim() || "";
-    if (lastPhotoIdRef.current !== photo.id) {
-      lastPhotoIdRef.current = photo.id;
-      loadedKeyRef.current = "";
-      if (canvas) {
-        canvas.style.opacity = "0";
-        if (!url) {
-          canvas.width = 1;
-          canvas.height = 1;
-        }
+    // Zero-flash synchronous render on decoded-cache hit (preview or instant thumbnail fallback)
+    // BEFORE browser paint! Never destroys the WebGL backbuffer with 1x1 resets on preview miss.
+    useLayoutEffect(() => {
+      const renderer = rendererRef.current;
+      const canvas = canvasRef.current;
+      const photoChanged = lastPhotoIdRef.current !== photo.id;
+      if (photoChanged) {
+        lastPhotoIdRef.current = photo.id;
+        loadedKeyRef.current = "";
+        loadedSourceRef.current = null;
+        lastRenderedEditsRef.current = null;
+        lastRenderedShowBeforeRef.current = null;
       }
-    }
-    if (!renderer || !url) return;
-    let cancelled = false;
-    const uploadMaxDim = isZoomed
-      ? computeFullResUploadMaxDim()
-      : computeHiDpiUploadMaxDim(dpr);
-    const key = `${photo.id}|${url}|${uploadMaxDim}`;
+      if (!renderer || !canvas) return;
 
-    const draw = async () => {
-      try {
-        if (loadedKeyRef.current !== key) {
-          const { img } = await loadCachedPreviewImage(url, { computeHistogram: false });
-          if (cancelled || rendererRef.current !== renderer) return;
-          renderer.setImage(img, uploadMaxDim, null);
-          loadedKeyRef.current = key;
-        }
-        if (cancelled || rendererRef.current !== renderer) return;
+      const renderSync = () => {
         const effectiveOn = Boolean(
           blinkActiveRef.current &&
             !suppressBlinkRef.current &&
             (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipRef.current)
         );
         lastRenderedBlinkRef.current = effectiveOn;
-        if (canvasRef.current) {
-          canvasRef.current.dataset.highlightBlinkPhase = effectiveOn ? "on" : "off";
-        }
-        renderer.render(photo.edits, showBefore, -1, {
+        canvas.dataset.highlightBlinkPhase = effectiveOn ? "on" : "off";
+        renderer.render(stableEdits, showBefore, -1, {
           highlightBlinkOverlay: effectiveOn,
         });
-        if (canvasRef.current) {
-          canvasRef.current.style.opacity = "1";
+        lastRenderedEditsRef.current = stableEdits;
+        lastRenderedShowBeforeRef.current = showBefore;
+        canvas.style.opacity = "1";
+      };
+
+      if (!url) {
+        if (photoChanged) {
+          canvas.style.opacity = "0";
         }
-      } catch {
-        // Ensure previous-photo pixels are NEVER left frozen on screen on decode failure
-        if (!cancelled && canvasRef.current && loadedKeyRef.current === "") {
-          canvasRef.current.style.opacity = "0";
-          canvasRef.current.width = 1;
-          canvasRef.current.height = 1;
+        return;
+      }
+
+      const loaded = loadedSourceRef.current;
+      const sameSourceLoaded =
+        loaded !== null &&
+        loaded.photoId === photo.id &&
+        loaded.url === url &&
+        uploadMaxDim <= loaded.uploadMaxDim;
+
+      if (sameSourceLoaded) {
+        if (
+          lastRenderedEditsRef.current !== stableEdits ||
+          lastRenderedShowBeforeRef.current !== showBefore
+        ) {
+          renderSync();
+        }
+        return;
+      }
+
+      const syncHit = peekCachedPreviewImage(url);
+      if (syncHit) {
+        renderer.setImage(syncHit.img, uploadMaxDim, null);
+        loadedSourceRef.current = { photoId: photo.id, url, uploadMaxDim };
+        loadedKeyRef.current = `${photo.id}|${url}|${uploadMaxDim}`;
+        renderSync();
+        return;
+      }
+
+      // If preview isn't decoded yet, paint already-decoded thumbnail synchronously to avoid blank frames
+      if (!isZoomed && thumbUrl && thumbUrl !== url) {
+        const syncThumb = peekCachedPreviewImage(thumbUrl);
+        if (syncThumb) {
+          renderer.setImage(syncThumb.img, uploadMaxDim, null);
+          loadedSourceRef.current = { photoId: photo.id, url: thumbUrl, uploadMaxDim };
+          loadedKeyRef.current = `${photo.id}|${thumbUrl}|${uploadMaxDim}`;
+          renderSync();
+          return;
         }
       }
-    };
-    void draw();
-    return () => {
-      cancelled = true;
-    };
-  }, [dpr, fullResUrl, isZoomed, photo.edits, photo.id, preview?.dataUrl, showBefore]);
 
-  const initialBlinkOn = Boolean(
-    blinkActive &&
-      !suppressBlink &&
-      (blinkBus ? blinkBus.getPhase() : showHighlightClipping)
-  );
+      if (photoChanged) {
+        canvas.style.opacity = "0";
+      }
+    }, [isZoomed, photo.id, showBefore, stableEdits, thumbUrl, uploadMaxDim, url]);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      className="inbox-stage-canvas"
-      data-testid={testId}
-      data-photo-id={photo.id}
-      data-show-before={showBefore ? "true" : "false"}
-      data-highlight-blink-phase={initialBlinkOn ? "on" : "off"}
-      style={style}
-      aria-label={photo.fileName}
-    />
-  );
-});
+    useEffect(() => {
+      const renderer = rendererRef.current;
+      if (!renderer || !url) return;
+
+      const loaded = loadedSourceRef.current;
+      const alreadyRendered =
+        loaded !== null &&
+        loaded.photoId === photo.id &&
+        loaded.url === url &&
+        uploadMaxDim <= loaded.uploadMaxDim &&
+        lastRenderedEditsRef.current === stableEdits &&
+        lastRenderedShowBeforeRef.current === showBefore;
+      if (alreadyRendered) return;
+
+      let cancelled = false;
+      const draw = async () => {
+        try {
+          const curLoaded = loadedSourceRef.current;
+          const needsUpload =
+            !curLoaded ||
+            curLoaded.photoId !== photo.id ||
+            curLoaded.url !== url ||
+            uploadMaxDim > curLoaded.uploadMaxDim;
+          if (needsUpload) {
+            const { img } = await loadCachedPreviewImage(url, { computeHistogram: false });
+            if (cancelled || rendererRef.current !== renderer) return;
+            renderer.setImage(img, uploadMaxDim, null);
+            loadedSourceRef.current = { photoId: photo.id, url, uploadMaxDim };
+            loadedKeyRef.current = `${photo.id}|${url}|${uploadMaxDim}`;
+          }
+          if (cancelled || rendererRef.current !== renderer) return;
+          const effectiveOn = Boolean(
+            blinkActiveRef.current &&
+              !suppressBlinkRef.current &&
+              (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipRef.current)
+          );
+          lastRenderedBlinkRef.current = effectiveOn;
+          if (canvasRef.current) {
+            canvasRef.current.dataset.highlightBlinkPhase = effectiveOn ? "on" : "off";
+          }
+          renderer.render(stableEdits, showBefore, -1, {
+            highlightBlinkOverlay: effectiveOn,
+          });
+          lastRenderedEditsRef.current = stableEdits;
+          lastRenderedShowBeforeRef.current = showBefore;
+          if (canvasRef.current) {
+            canvasRef.current.style.opacity = "1";
+          }
+        } catch {
+          // Ensure previous-photo pixels are NEVER left frozen on screen on decode failure
+          if (!cancelled && canvasRef.current && loadedKeyRef.current === "") {
+            canvasRef.current.style.opacity = "0";
+          }
+        }
+      };
+      void draw();
+      return () => {
+        cancelled = true;
+      };
+    }, [photo.id, showBefore, stableEdits, uploadMaxDim, url]);
+
+    const initialBlinkOn = Boolean(
+      blinkActive &&
+        !suppressBlink &&
+        (blinkBus ? blinkBus.getPhase() : showHighlightClipping)
+    );
+
+    return (
+      <canvas
+        ref={canvasRef}
+        className="inbox-stage-canvas"
+        data-testid={testId}
+        data-photo-id={photo.id}
+        data-show-before={showBefore ? "true" : "false"}
+        data-highlight-blink-phase={initialBlinkOn ? "on" : "off"}
+        style={style}
+        aria-label={photo.fileName}
+      />
+    );
+  },
+  (prev, next) =>
+    prev.photo.id === next.photo.id &&
+    prev.photo.width === next.photo.width &&
+    prev.photo.height === next.photo.height &&
+    prev.photo.fileName === next.photo.fileName &&
+    areEditsEqual(prev.photo.edits, next.photo.edits) &&
+    prev.showBefore === next.showBefore &&
+    prev.showHighlightClipping === next.showHighlightClipping &&
+    prev.blinkBus === next.blinkBus &&
+    prev.blinkActive === next.blinkActive &&
+    prev.suppressBlink === next.suppressBlink &&
+    prev.isZoomed === next.isZoomed &&
+    prev.fullResUrl === next.fullResUrl &&
+    prev.viewportBoxRef === next.viewportBoxRef &&
+    prev.isMobile === next.isMobile &&
+    prev.ensurePreview === next.ensurePreview &&
+    prev.style === next.style &&
+    prev.testId === next.testId
+);
 
 export interface InboxStageCanvasProps {
   activePhoto: PhotoRecord;
@@ -502,11 +709,21 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
     return () => window.clearInterval(interval);
   }, [blinkActiveNow, activePhoto.id]);
 
-  const transformStyle = computeZoomTransformStyle(
-    zoom,
-    pan,
-    isInteracting || isPhotoSwitching,
-    fittedCanvasBox
+  const fittedBoxW = fittedCanvasBox?.width ?? 0;
+  const fittedBoxH = fittedCanvasBox?.height ?? 0;
+  const hasFittedBox = fittedCanvasBox !== null;
+  const suppressTransformTransition = isInteracting || isPhotoSwitching;
+  const panX = pan.x;
+  const panY = pan.y;
+  const transformStyle = useMemo(
+    () =>
+      computeZoomTransformStyle(
+        zoom,
+        { x: panX, y: panY },
+        suppressTransformTransition,
+        hasFittedBox ? { width: fittedBoxW, height: fittedBoxH } : null
+      ),
+    [zoom, panX, panY, suppressTransformTransition, hasFittedBox, fittedBoxW, fittedBoxH]
   );
 
   return (
@@ -733,6 +950,8 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
           suppressBlink={tileCoveringStage}
           isZoomed={zoom !== "fit" && !retinaTileEligibleEdits}
           fullResUrl={retinaTileEligibleEdits ? null : fullResUrl}
+          viewportBoxRef={viewportBoxRef}
+          isMobile={isMobile}
           ensurePreview={ensurePreview}
           style={transformStyle}
           testId="inbox-canvas"
