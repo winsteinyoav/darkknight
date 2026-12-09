@@ -1,5 +1,5 @@
-export const HISTOGRAM_SCRUB_THROTTLE_MS = 160;
-export const HISTOGRAM_TRAILING_IDLE_MS = 120;
+export const HISTOGRAM_SCRUB_THROTTLE_MS = 60;
+export const HISTOGRAM_TRAILING_IDLE_MS = 60;
 
 export interface RenderSchedulerTimers {
   now?: () => number;
@@ -18,7 +18,7 @@ export interface DevelopRenderScheduler {
 
 /**
  * Coalesces rapid Develop edits to at most 1 WebGL2 render per rAF and
- * throttles active-scrub Histogram readbacks to 64 ms (+80 ms trailing flush).
+ * throttles active-scrub Histogram readbacks to 60 ms (+60 ms trailing flush, ~16 fps).
  */
 export function createDevelopRenderScheduler(
   timers: RenderSchedulerTimers = {}

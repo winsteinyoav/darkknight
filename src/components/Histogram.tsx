@@ -61,14 +61,23 @@ const CLIP_CHANNEL_TOOLTIP: Record<ClipChannelColor, string> = {
   white: "All RGB Channels (White)",
 };
 
-function isShadowBinClipped(bins: Uint32Array, pixelCount: number): boolean {
-  if (bins[0] > 0) return true;
-  return pixelCount > 0 && (bins[0] + bins[1]) / pixelCount >= 0.001;
+export const CLIP_PIXEL_FRACTION_THRESHOLD = 0.0005; // 0.05% of total pixels
+
+export function computeClipPixelThreshold(pixelCount: number): number {
+  if (!Number.isFinite(pixelCount) || pixelCount <= 0) return 1;
+  return Math.max(1, Math.ceil(pixelCount * CLIP_PIXEL_FRACTION_THRESHOLD));
 }
 
-function isHighlightBinClipped(bins: Uint32Array, pixelCount: number): boolean {
-  if (bins[255] > 0) return true;
-  return pixelCount > 0 && (bins[254] + bins[255]) / pixelCount >= 0.001;
+export function isShadowBinClipped(bins: Uint32Array, pixelCount: number): boolean {
+  if (pixelCount <= 0) return false;
+  const threshold = computeClipPixelThreshold(pixelCount);
+  return bins[0] >= threshold;
+}
+
+export function isHighlightBinClipped(bins: Uint32Array, pixelCount: number): boolean {
+  if (pixelCount <= 0) return false;
+  const threshold = computeClipPixelThreshold(pixelCount);
+  return bins[255] >= threshold;
 }
 
 interface HistogramProps {
@@ -226,10 +235,19 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
       )
     : "none";
 
+  const anyShadowEdgePixel =
+    activeData != null &&
+    (activeData.r[0] > 0 || activeData.g[0] > 0 || activeData.b[0] > 0);
+  const anyHighlightEdgePixel =
+    activeData != null &&
+    (activeData.r[255] > 0 || activeData.g[255] > 0 || activeData.b[255] > 0);
+
   const hasShadowClip =
-    Boolean(activeData?.hasShadowClipping) || shadowClipColor !== "none";
+    shadowClipColor !== "none" ||
+    (!anyShadowEdgePixel && Boolean(activeData?.hasShadowClipping));
   const hasHighlightClip =
-    Boolean(activeData?.hasHighlightClipping) || highlightClipColor !== "none";
+    highlightClipColor !== "none" ||
+    (!anyHighlightEdgePixel && Boolean(activeData?.hasHighlightClipping));
   const shadowClipTooltip =
     shadowClipColor !== "none"
       ? `Shadow Clipping: ${CLIP_CHANNEL_TOOLTIP[shadowClipColor]} — Press J`
@@ -238,9 +256,20 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
     highlightClipColor !== "none"
       ? `Highlight Clipping: ${CLIP_CHANNEL_TOOLTIP[highlightClipColor]} — Press J`
       : "Highlight Clipping Warning (J)";
-  const activeZoneIdx = draggingZoneIdx ?? hoveredZoneIdx;
+
+  // 5 tonal drag zones only apply to single-axis luminance/RGB histograms (never Parade or Vectorscope!)
+  const tonalZonesEnabled = scopeMode === "overlay" || scopeMode === "luma";
+  const activeZoneIdx = tonalZonesEnabled ? (draggingZoneIdx ?? hoveredZoneIdx) : null;
   const activeZone =
     activeZoneIdx !== null ? HISTOGRAM_ZONES[activeZoneIdx] : null;
+
+  useEffect(() => {
+    if (!tonalZonesEnabled) {
+      setHoveredZoneIdx(null);
+      setDraggingZoneIdx(null);
+      draggingRef.current = false;
+    }
+  }, [tonalZonesEnabled]);
 
   // Observe CSS canvas dimensions for crisp HiDPI backing store (guarded for jsdom)
   useEffect(() => {
@@ -302,8 +331,8 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
     ctx.fillStyle = "#1c1c1c";
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // Subtle hovered/active tonal zone band
-    if (activeZoneIdx !== null) {
+    // Subtle hovered/active tonal zone band (disabled in RGB Parade mode)
+    if (tonalZonesEnabled && activeZoneIdx !== null) {
       const bandX = Math.round((activeZoneIdx / 5) * cssW);
       const bandW = Math.round(((activeZoneIdx + 1) / 5) * cssW) - bandX;
       ctx.fillStyle =
@@ -400,17 +429,17 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
-  }, [activeData, activeZoneIdx, draggingZoneIdx, cssSize.width, cssSize.height, dpr, scopeMode]);
+  }, [activeData, activeZoneIdx, draggingZoneIdx, cssSize.width, cssSize.height, dpr, scopeMode, tonalZonesEnabled]);
 
   const handleCanvasPointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (draggingRef.current) return;
+      if (!tonalZonesEnabled || draggingRef.current) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const idx = pickZoneIndex(e.clientX, canvas.getBoundingClientRect());
       setHoveredZoneIdx((prev) => (prev === idx ? prev : idx));
     },
-    []
+    [tonalZonesEnabled]
   );
 
   const handleCanvasPointerLeave = useCallback(() => {
@@ -420,7 +449,7 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
 
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (e.button !== 0 || !activeEdits) return;
+      if (!tonalZonesEnabled || e.button !== 0 || !activeEdits) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       e.preventDefault();
@@ -469,7 +498,7 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [activeEdits, updateEditPatch]
+    [activeEdits, tonalZonesEnabled, updateEditPatch]
   );
 
   const currentZoneVal =
@@ -541,7 +570,7 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
           </svg>
         </button>
 
-        {scopeMode !== "vectorscope" && activeZone && activeEdits && (
+        {tonalZonesEnabled && activeZone && activeEdits && (
           <div
             className={`histogram-zone-hud tabular-nums ${
               draggingZoneIdx !== null ? "is-dragging" : ""
@@ -570,10 +599,15 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
             data-testid="develop-histogram"
             data-dpr={String(dpr)}
             data-scope-mode={scopeMode}
+            data-tonal-scrub={tonalZonesEnabled ? "true" : "false"}
             width={physSize.width}
             height={physSize.height}
-            className={`histogram-canvas ${activeEdits ? "is-scrubbable" : ""}`}
-            aria-label="Live RGB Histogram — drag horizontally to scrub tonal zones"
+            className={`histogram-canvas ${activeEdits && tonalZonesEnabled ? "is-scrubbable" : ""}`}
+            aria-label={
+              scopeMode === "parade"
+                ? "RGB Parade Scope (Red | Green | Blue)"
+                : "Live RGB Histogram — drag horizontally to scrub tonal zones"
+            }
             onPointerEnter={handleCanvasPointerMove}
             onPointerMove={handleCanvasPointerMove}
             onPointerLeave={handleCanvasPointerLeave}
@@ -582,8 +616,8 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
         )}
       </div>
 
-      {scopeMode !== "vectorscope" && (
-        <div className="histogram-zone-labels">
+      {tonalZonesEnabled && (
+        <div className="histogram-zone-labels" data-testid="histogram-zone-labels">
           {HISTOGRAM_ZONES.map((z, idx) => (
             <span
               key={z.key}
@@ -592,6 +626,13 @@ export const Histogram: React.FC<HistogramProps> = ({ data }) => {
               {z.shortLabel}
             </span>
           ))}
+        </div>
+      )}
+      {scopeMode === "parade" && (
+        <div className="histogram-zone-labels histogram-parade-labels" data-testid="histogram-parade-labels">
+          <span className="parade-label-r">Red</span>
+          <span className="parade-label-g">Green</span>
+          <span className="parade-label-b">Blue</span>
         </div>
       )}
 

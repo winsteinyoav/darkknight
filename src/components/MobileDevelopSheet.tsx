@@ -19,6 +19,8 @@ export interface MobileDevelopSheetProps {
   onChangeTab: (next: MobileDevelopTab) => void;
   hud?: React.ReactNode;
   developPanel: React.ReactNode;
+  /** Compact focused category-rail tray rendered in `half` detent to keep >=65% of photo canvas visible. */
+  compactEditTray?: React.ReactNode;
   toolsPanel?: React.ReactNode;
   presetsPanel: React.ReactNode;
 }
@@ -62,6 +64,7 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
   onChangeTab,
   hud,
   developPanel,
+  compactEditTray,
   toolsPanel,
   presetsPanel,
 }) => {
@@ -93,7 +96,7 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
     if (isLandscapeCoarsePhone()) return;
     const sheetEl = sheetRef.current;
     const parentEl = sheetEl?.parentElement;
-    const startH = sheetEl ? sheetEl.getBoundingClientRect().height : 280;
+    const startH = sheetEl ? sheetEl.getBoundingClientRect().height : 260;
     const containerH = parentEl ? parentEl.getBoundingClientRect().height : 700;
     dragRef.current = {
       pointerId: e.pointerId,
@@ -153,9 +156,9 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
 
     const effectiveH = finalDragPx ?? drag.startHeight - dy;
     const ratio = effectiveH / drag.containerHeight;
-    if (ratio < 0.28) {
+    if (ratio < 0.24) {
       onChangeHeight("peek");
-    } else if (ratio < 0.58) {
+    } else if (ratio < 0.50) {
       onChangeHeight("half");
     } else {
       onChangeHeight("tall");
@@ -168,15 +171,20 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
 
   const dragStyle: React.CSSProperties | undefined =
     dragPx !== null
-      ? { flexBasis: `${dragPx}px`, height: `${dragPx}px`, transition: "none" }
+      ? { flexBasis: `${dragPx}px`, height: `${dragPx}px`, maxHeight: `${dragPx}px`, transition: "none" }
       : undefined;
+
+  // In default `half` detent, show the slim focused category tray if provided;
+  // dragging up to `tall` detent reveals full DevelopPanel controls.
+  const useCompactTray = Boolean(compactEditTray && activeTab === "edit" && height === "half");
 
   return (
     <section
       ref={sheetRef}
-      className={`mobile-develop-sheet is-${height} ${dragPx !== null ? "is-dragging" : ""}`}
+      className={`mobile-develop-sheet is-${height} ${useCompactTray ? "is-compact-tray" : ""} ${dragPx !== null ? "is-dragging" : ""}`.trim()}
       data-testid="mobile-develop-sheet"
       data-sheet-height={height}
+      data-compact-tray={useCompactTray ? "true" : "false"}
       style={dragStyle}
       aria-label="Mobile Develop Adjustments"
     >
@@ -241,7 +249,7 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
               <div className="panel-loading-placeholder">Loading controls…</div>
             }
           >
-            {activeTab === "edit" && developPanel}
+            {activeTab === "edit" && (useCompactTray ? compactEditTray : developPanel)}
             {activeTab === "tools" && toolsPanel}
             {activeTab === "presets" && presetsPanel}
             {activeTab === "info" && <InspectorPanel />}

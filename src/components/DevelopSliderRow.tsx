@@ -1,11 +1,5 @@
 import React from "react";
-
-const ARROW_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-]);
+import { PrecisionSlider } from "./PrecisionSlider";
 
 export interface DevelopSliderRowProps {
   fieldKey: string;
@@ -47,7 +41,6 @@ export const DevelopSliderRow: React.FC<DevelopSliderRowProps> = ({
   disabled = false,
   commitLabel,
   labelTitle,
-  valueTitle = "Double-click to reset",
   showCenterTick = false,
   trackClass = "",
   rowClassName = "",
@@ -62,55 +55,39 @@ export const DevelopSliderRow: React.FC<DevelopSliderRowProps> = ({
   onMouseEnter,
   onMouseLeave,
 }) => {
-  const sliderId = `dk-slider-${fieldKey}`;
+  const labelText = typeof label === "string" ? label : commitLabel;
+  const defaultValue = showCenterTick || (min < 0 && max > 0) ? 0 : min;
+
   return (
-    <div
-      className={`slider-row ${modified ? "is-modified" : ""} ${rowClassName}`.trim()}
+    <PrecisionSlider
+      id={`dk-slider-${fieldKey}`}
+      sliderKey={fieldKey}
+      label={labelText}
+      labelNode={typeof label === "string" ? undefined : label}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      defaultValue={defaultValue}
+      modified={modified}
+      showCenterTick={showCenterTick}
+      disabled={disabled}
+      formatValue={() => valueText}
+      commitLabel={commitLabel}
+      commitOnArrowKeyUp
+      labelTitle={labelTitle}
+      trackClass={trackClass}
+      rowClassName={rowClassName}
+      labelClassName={labelClassName}
+      labelTestId={labelTestId}
+      valueTestId={valueTestId ?? `slider-value-${fieldKey}`}
+      inputTestId={inputTestId ?? `slider-${fieldKey}`}
+      inputStyle={inputStyle}
+      onChange={onChange}
+      onCommit={() => onCommit(commitLabel)}
+      onReset={onReset}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
-    >
-      <div className="slider-row-top">
-        <label
-          htmlFor={sliderId}
-          data-testid={labelTestId}
-          className={`slider-label ${labelClassName}`.trim()}
-          onDoubleClick={onReset}
-          title={labelTitle}
-        >
-          {label}
-        </label>
-        <span
-          data-testid={valueTestId ?? `slider-value-${fieldKey}`}
-          className="slider-value tabular-nums"
-          onDoubleClick={onReset}
-          title={valueTitle}
-        >
-          {valueText}
-        </span>
-      </div>
-      <div className="slider-track-wrap">
-        {showCenterTick && <div className="slider-center-tick" aria-hidden="true" />}
-        <input
-          id={sliderId}
-          type="range"
-          data-testid={inputTestId ?? `slider-${fieldKey}`}
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          disabled={disabled}
-          style={inputStyle}
-          className={`dk-range develop-range ${trackClass}`.trim()}
-          onChange={(e) => onChange(Number(e.target.value))}
-          onPointerUp={() => onCommit(commitLabel)}
-          onMouseUp={() => onCommit(commitLabel)}
-          onBlur={() => onCommit(commitLabel)}
-          onKeyUp={(e) => {
-            if (ARROW_KEYS.has(e.key)) onCommit(commitLabel);
-          }}
-          onDoubleClick={onReset}
-        />
-      </div>
-    </div>
+    />
   );
 };

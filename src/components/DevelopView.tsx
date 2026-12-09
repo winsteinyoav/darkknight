@@ -7,7 +7,7 @@ import {
   computeTrue1to1CssSize,
   getEffectiveDpr,
 } from "../engine/hidpi";
-import { ClippingThresholdMode, CropAspectPreset, HdrFboMode } from "../types/darkknight";
+import { ClippingThresholdMode, CropAspectPreset, HdrFboMode, ZoomLevel } from "../types/darkknight";
 import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
 import { clearSourceAnalysisProvider, registerSourceAnalysisProvider } from "../services/sourceAnalysisChannel";
 import { publishCursorRgb } from "../store/histogramChannel";
@@ -19,15 +19,28 @@ import { useViewportMode } from "../hooks/useViewportMode";
 import { useTouchPinchPan } from "./useTouchPinchPan";
 import { useFullResZoomUrl } from "./useFullResZoomUrl";
 import { MobileDevelopStageControls } from "./MobileDevelopStageControls";
-import { CropToolbar } from "./CropOverlay";
+import { CropToolbar, setCropAspectFlipped } from "./CropOverlay";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { ReferencePane } from "./ReferencePane";
 import { DevelopToolbar } from "./DevelopToolbar";
 import { applyPanelBypasses } from "./PanelBypassSwitch";
 import { DevelopRenderScheduler, createDevelopRenderScheduler } from "./developRenderScheduler";
+import { useMaskOverlayMode } from "./MaskCanvasOverlay";
+import { useVisualizeSpots } from "./SpotOverlay";
 import {
-  DevelopCanvasOverlays, DevelopStageHudBadges, TatDragHudState, WbLoupeSample,
+  BeforeSideBySidePane,
+  DevelopCanvasOverlays,
+  DevelopStageHudBadges,
+  STAGE_SURROUND_HEX,
+  STAGE_SURROUND_LABELS,
+  STAGE_SURROUND_ORDER,
+  StageSurround,
+  TatDragHudState,
+  WbLoupeSample,
+  setStageSurround,
   startTatDragSession,
+  useSideBySideBeforeAfter,
+  useStageSurround,
 } from "./DevelopStageOverlays";
 import {
   RenderSnapshot, computeDevelopFrameLayout, renderFromSnapshot, sampleColorRangeAtClientPoint,
@@ -37,16 +50,93 @@ import {
 
 const MASK_PICK_FLASH_MS = 700;
 
+function isSpacePanIgnoredTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A") {
+    return true;
+  }
+  return target.isContentEditable || target.getAttribute("role") === "button";
+}
+
+/**
+ * Pure cursor-focal pan calculation for Fit -> 1:1 click zoom and Ctrl/Cmd+Wheel zoom.
+ * Keeps the exact image pixel under `(clientX, clientY)` stationary in viewport coordinates.
+ */
+export function computeCursorFocalPan(opts: {
+  clientX: number;
+  clientY: number;
+  viewportRect: Pick<DOMRect, "left" | "top" | "width" | "height">;
+  canvasRect: Pick<DOMRect, "left" | "top" | "width" | "height">;
+  currentZoom: ZoomLevel;
+  currentPan: { x: number; y: number };
+  nextZoom: number;
+  base1to1Width: number;
+  base1to1Height: number;
+  maxPanX: number;
+  maxPanY: number;
+}): { x: number; y: number } {
+  const vpCenterX = opts.viewportRect.left + opts.viewportRect.width * 0.5;
+  const vpCenterY = opts.viewportRect.top + opts.viewportRect.height * 0.5;
+  const relX = opts.clientX - vpCenterX;
+  const relY = opts.clientY - vpCenterY;
+
+  let rawX: number;
+  let rawY: number;
+
+  if (opts.currentZoom === "fit") {
+    const cWidth = Math.max(1, opts.canvasRect.width);
+    const cHeight = Math.max(1, opts.canvasRect.height);
+    const cCenterX = opts.canvasRect.left + cWidth * 0.5;
+    const cCenterY = opts.canvasRect.top + cHeight * 0.5;
+    const u = Math.max(-0.5, Math.min(0.5, (opts.clientX - cCenterX) / cWidth));
+    const v = Math.max(-0.5, Math.min(0.5, (opts.clientY - cCenterY) / cHeight));
+    const nextW = opts.base1to1Width * opts.nextZoom;
+    const nextH = opts.base1to1Height * opts.nextZoom;
+    rawX = relX - u * nextW;
+    rawY = relY - v * nextH;
+  } else {
+    const scaleRatio = opts.nextZoom / Math.max(0.05, Number(opts.currentZoom));
+    rawX = (opts.currentPan.x - relX) * scaleRatio + relX;
+    rawY = (opts.currentPan.y - relY) * scaleRatio + relY;
+  }
+
+  return {
+    x: Math.round(Math.max(-opts.maxPanX, Math.min(opts.maxPanX, rawX))),
+    y: Math.round(Math.max(-opts.maxPanY, Math.min(opts.maxPanY, rawY))),
+  };
+}
+
+const SURROUND_MENU_STYLE: React.CSSProperties = {
+  position: "fixed",
+  zIndex: 180,
+  minWidth: "152px",
+  padding: "5px",
+  borderRadius: "8px",
+  background: "rgba(28, 28, 28, 0.96)",
+  border: "1px solid rgba(255, 255, 255, 0.12)",
+  boxShadow: "0 12px 32px rgba(0, 0, 0, 0.65)",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2px",
+};
+
 const DevelopStageInner: React.FC = () => {
   const { selectedPhoto, previewEdits, applyWbEyedropperSample, updateMask, updateEditPatch } = useDevelop();
   const { photos, ensurePreview, selectPhoto } = useCatalog();
+  const { lightsOutMode } = useUi();
   const { isMobile } = useViewportMode();
   const vp = useViewport();
   const cache = useMediaCache();
   const preview = usePhotoPreview(selectedPhoto?.id, cache);
   const previewFetchError = usePhotoPreviewError(selectedPhoto?.id, cache);
   const dpr = getEffectiveDpr();
+  const surround = useStageSurround();
+  const sideBySideActive = useSideBySideBeforeAfter();
+  const maskOverlayMode = useMaskOverlayMode();
+  const visualizeSpots = useVisualizeSpots();
 
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<DevelopRenderer | null>(null);
   const loadedPhotoIdRef = useRef<string | null>(null);
@@ -68,12 +158,20 @@ const DevelopStageInner: React.FC = () => {
     softProof: boolean;
   } | null>(null);
 
+  // Track active touch pointers so 2-finger pinch-zoom & pan work inside Crop/Mask/Spot/WB/TAT
+  const activeTouchPointersRef = useRef<Map<number, { clientX: number; clientY: number; isPrimary: boolean }>>(new Map());
+  const twoFingerToolGestureRef = useRef<boolean>(false);
+
   const [rendererMode, setRendererMode] = useState<"webgl2" | "canvas2d">("webgl2");
   const [hdrFboMode, setHdrFboMode] = useState<HdrFboMode>("rgba8");
   const [imageReady, setImageReady] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [retryCounter, setRetryCounter] = useState(0);
   const [isPanning, setIsPanning] = useState(false);
+  const [spacePanActive, setSpacePanActive] = useState(false);
+  const spacePanRef = useRef(false);
+  spacePanRef.current = spacePanActive;
+  const [surroundMenuPos, setSurroundMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [aspectPreset, setAspectPreset] = useState<CropAspectPreset>("free");
   const [sourceDims, setSourceDims] = useState({ width: 1200, height: 800 });
   const [wbLoupe, setWbLoupe] = useState<WbLoupeSample | null>(null);
@@ -81,9 +179,10 @@ const DevelopStageInner: React.FC = () => {
   const [prefetchCount, setPrefetchCount] = useState(0);
   const [holdBeforePreview, setHoldBeforePreview] = useState(false);
 
-  const effectiveShowBefore = (vp.showBefore || holdBeforePreview) && !vp.cropMode;
-  const isSplit = vp.beforeAfterMode === "split" && !vp.cropMode && !holdBeforePreview;
   const showReferenceSplit = Boolean(vp.referenceViewActive && !vp.cropMode && selectedPhoto);
+  const showSideBySide = Boolean(sideBySideActive && !vp.cropMode && selectedPhoto && !showReferenceSplit);
+  const effectiveShowBefore = (vp.showBefore || holdBeforePreview) && !vp.cropMode && !showSideBySide;
+  const isSplit = vp.beforeAfterMode === "split" && !vp.cropMode && !holdBeforePreview && !showSideBySide;
   const rawEffectiveEdits = previewEdits ?? selectedPhoto?.edits;
   const effectiveEdits =
     rawEffectiveEdits && vp.bypassedPanels.size > 0
@@ -98,7 +197,7 @@ const DevelopStageInner: React.FC = () => {
   const isAutoMaskOverlay = Boolean(vp.isMaskDragging && !vp.showMaskOverlay && effectiveMaskOverlay);
   const showClipping = vp.showShadowClipping || vp.showHighlightClipping;
   const { backend } = useStoreInternals();
-  const isZoomed = vp.zoomLevel !== "fit" && !vp.cropMode;
+  const isZoomed = vp.zoomLevel !== "fit";
   const { fullResUrl } = useFullResZoomUrl({
     photoId: selectedPhoto?.id ?? null,
     isZoomed,
@@ -109,13 +208,23 @@ const DevelopStageInner: React.FC = () => {
   const effectiveThresholdMode: ClippingThresholdMode =
     !vp.cropMode && !effectiveShowBefore ? vp.clippingThresholdMode : "off";
   const effectiveSoftProof = Boolean(vp.softProofMode && !vp.cropMode && !effectiveShowBefore);
+  const effectiveVisualizeSpots = Boolean(vp.spotMode && !vp.cropMode && visualizeSpots);
+  const hasLocalCanvasTool = Boolean(
+    vp.cropMode ||
+      vp.maskMode ||
+      vp.spotMode ||
+      vp.wbPickerMode ||
+      vp.maskColorPickerActive ||
+      vp.tatMode !== "off"
+  );
 
   const latestRenderParamsRef = useRef<RenderSnapshot>(null as unknown as RenderSnapshot);
   latestRenderParamsRef.current = {
     edits: effectiveEdits, showBefore: effectiveShowBefore, isSplit, splitPosition: vp.splitPosition,
     splitOrientation: vp.splitOrientation, cropMode: vp.cropMode,
     showShadowClipping: vp.showShadowClipping, showHighlightClipping: vp.showHighlightClipping,
-    clippingThresholdMode: effectiveThresholdMode, showMaskOverlay: effectiveMaskOverlay,
+    clippingThresholdMode: effectiveThresholdMode,
+    showMaskOverlay: effectiveMaskOverlay && maskOverlayMode === "ruby",
     activeMaskId: activeMask?.id ?? null, softProofMode: effectiveSoftProof,
   };
 
@@ -137,6 +246,55 @@ const DevelopStageInner: React.FC = () => {
     return () => setDevelopImportSelectionGuard(false);
   }, []);
 
+  // Spacebar temporary Hand Pan (works seamlessly while in Crop/Mask/Spot/WB/TAT without exiting tool!)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" && e.key !== " ") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isSpacePanIgnoredTarget(e.target)) return;
+      if (!selectedPhoto) return;
+      e.preventDefault();
+      if (!spacePanRef.current) {
+        spacePanRef.current = true;
+        setSpacePanActive(true);
+      }
+    };
+    const releaseSpace = () => {
+      if (spacePanRef.current) {
+        spacePanRef.current = false;
+        setSpacePanActive(false);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" || e.key === " ") {
+        releaseSpace();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", releaseSpace);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", releaseSpace);
+    };
+  }, [selectedPhoto]);
+
+  // Dismiss desktop surround context menu on outside click or Escape
+  useEffect(() => {
+    if (!surroundMenuPos) return;
+    const close = () => setSurroundMenuPos(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [surroundMenuPos]);
+
   useEffect(() => {
     clearMaskFlashTimer();
     tatDragCleanupRef.current?.();
@@ -148,6 +306,7 @@ const DevelopStageInner: React.FC = () => {
     loadedUploadMaxDimRef.current = 0;
     setImageReady(false);
     setAspectPreset("free");
+    setCropAspectFlipped(false);
     setPreviewError(null);
     setWbLoupe(null);
     setTatHud(null);
@@ -256,7 +415,6 @@ const DevelopStageInner: React.FC = () => {
         const renderer = rendererRef.current;
         renderer.setImage(img, uploadMaxDim, sourceHistogram);
         registerSourceAnalysisProvider(selectedPhoto.id, () => renderer.getSourceAnalysisBuffer(160, 120));
-        // Keep zoomed CSS frame dimensions stable when sharpening in-place so pan never jumps
         if (!isSamePhotoUpgrade) {
           setSourceDims({ width: renderer.imageWidth, height: renderer.imageHeight });
         }
@@ -311,7 +469,7 @@ const DevelopStageInner: React.FC = () => {
     });
   }, [imageReady, selectedPhoto?.id, chronologicalPhotos, cache, ensurePreview]);
 
-  // rAF-coalesced 2-pass WebGL2 update + deferred Histogram FBO readback (0 stalls on overlays/drags!)
+  // rAF-coalesced 2-pass WebGL2 update + deferred Histogram FBO readback
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !selectedPhoto || !effectiveEdits || !imageReady) return;
@@ -363,7 +521,7 @@ const DevelopStageInner: React.FC = () => {
   }, [
     selectedPhoto, effectiveEdits, effectiveShowBefore, isSplit, vp.splitPosition, vp.splitOrientation,
     vp.cropMode, vp.showShadowClipping, vp.showHighlightClipping, effectiveThresholdMode,
-    effectiveMaskOverlay, activeMask?.id, effectiveSoftProof, vp.isMaskDragging, imageReady, setHistogram,
+    effectiveMaskOverlay, maskOverlayMode, activeMask?.id, effectiveSoftProof, vp.isMaskDragging, imageReady, setHistogram,
   ]);
 
   const isPhotoPixelsReady = Boolean(
@@ -372,11 +530,12 @@ const DevelopStageInner: React.FC = () => {
       loadedPhotoIdRef.current === selectedPhoto.id &&
       preview?.dataUrl?.trim()
   );
-  const canSampleWb = vp.wbPickerMode && isPhotoPixelsReady && !vp.cropMode;
+  const canSampleWb = vp.wbPickerMode && isPhotoPixelsReady && !vp.cropMode && !spacePanActive;
   const canSampleMaskColor =
     vp.maskColorPickerActive &&
     isPhotoPixelsReady &&
     !vp.cropMode &&
+    !spacePanActive &&
     activeMask?.type === "colorRange";
 
   const handleCanvasPointerEnter = useCallback(() => {
@@ -409,6 +568,7 @@ const DevelopStageInner: React.FC = () => {
 
   const handleCanvasClick = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
+      if (spacePanRef.current) return;
       if (canSampleMaskColor && activeMask) {
         e.preventDefault();
         e.stopPropagation();
@@ -447,6 +607,8 @@ const DevelopStageInner: React.FC = () => {
 
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (spacePanRef.current) return;
+      if (e.pointerType === "touch" && !e.isPrimary) return;
       if (e.button !== 0 || vp.tatMode === "off" || !selectedPhoto || !isPhotoPixelsReady || vp.cropMode) return;
       const hit = sampleTatRgbAtClientPoint(canvasRef.current, rendererRef.current, e.clientX, e.clientY);
       if (!hit) return;
@@ -470,8 +632,15 @@ const DevelopStageInner: React.FC = () => {
     [vp.tatMode, vp.tatHslChannel, vp.cropMode, selectedPhoto, isPhotoPixelsReady, updateEditPatch]
   );
 
+  const { dims, frameStyle, viewportCursorClass } = computeDevelopFrameLayout({
+    hasSelectedPhoto: Boolean(selectedPhoto), effectiveEdits, sourceDims, dpr,
+    cropMode: vp.cropMode, zoomLevel: vp.zoomLevel, panOffset: vp.panOffset, isZoomed, isPanning,
+    maskMode: vp.maskMode, spotMode: vp.spotMode, wbPickerMode: vp.wbPickerMode,
+    maskColorPickerActive: vp.maskColorPickerActive, tatMode: vp.tatMode,
+  });
+
   const touchZoomScale = vp.zoomLevel === "fit" ? 0 : Number(vp.zoomLevel);
-  const touchZoomCss = computeTrue1to1CssSize(sourceDims.width, sourceDims.height, dpr);
+  const touchZoomCss = computeTrue1to1CssSize(dims.width, dims.height, dpr);
   const getDevelopMaxPan = useCallback(
     (lvl: number | "fit") => {
       const z = lvl === "fit" ? 0 : Number(lvl);
@@ -507,16 +676,9 @@ const DevelopStageInner: React.FC = () => {
     [chronologicalPhotos, currentPhotoIndex, selectPhoto]
   );
 
+  // ALWAYS keep 2-finger pinch-zoom & pan enabled across Crop, Mask, Spot, WB Picker & TAT!
   const touchGestures = useTouchPinchPan({
-    enabled: Boolean(
-      selectedPhoto &&
-        !vp.cropMode &&
-        !vp.maskMode &&
-        !vp.spotMode &&
-        !vp.wbPickerMode &&
-        !vp.maskColorPickerActive &&
-        vp.tatMode === "off"
-    ),
+    enabled: Boolean(selectedPhoto),
     isZoomed,
     zoomLevel: vp.zoomLevel,
     panOffset: vp.panOffset,
@@ -534,22 +696,198 @@ const DevelopStageInner: React.FC = () => {
     },
     toggleZoomFit100,
     onInteractingChange: setIsPanning,
-    onSwipeNavigate: chronologicalPhotos.length > 1 ? selectChronologicalRelativePhoto : undefined,
-    onHoldPreviewChange: setHoldBeforePreview,
+    onSwipeNavigate:
+      !hasLocalCanvasTool && chronologicalPhotos.length > 1
+        ? selectChronologicalRelativePhoto
+        : undefined,
+    onHoldPreviewChange: hasLocalCanvasTool ? undefined : setHoldBeforePreview,
   });
+
+  // Non-passive wheel handler for smooth Ctrl/Cmd+Wheel & trackpad pinch zoom + zoomed pan
+  const wheelStateRef = useRef({
+    selectedPhoto,
+    cropMode: vp.cropMode,
+    zoomLevel: vp.zoomLevel,
+    panOffset: vp.panOffset,
+    setZoomLevel: vp.setZoomLevel,
+    setPanOffset,
+    base1to1Width: touchZoomCss.cssWidth,
+    base1to1Height: touchZoomCss.cssHeight,
+    getDevelopMaxPan,
+  });
+  wheelStateRef.current = {
+    selectedPhoto,
+    cropMode: vp.cropMode,
+    zoomLevel: vp.zoomLevel,
+    panOffset: vp.panOffset,
+    setZoomLevel: vp.setZoomLevel,
+    setPanOffset,
+    base1to1Width: touchZoomCss.cssWidth,
+    base1to1Height: touchZoomCss.cssHeight,
+    getDevelopMaxPan,
+  };
+
+  useEffect(() => {
+    const vpEl = viewportRef.current;
+    if (!vpEl) return;
+    const onWheel = (e: WheelEvent) => {
+      const st = wheelStateRef.current;
+      if (!st.selectedPhoto || st.cropMode) return;
+
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const canvasRect = canvasRef.current?.getBoundingClientRect() ?? vpEl.getBoundingClientRect();
+        const vpRect = vpEl.getBoundingClientRect();
+        const curNumZoom =
+          st.zoomLevel === "fit"
+            ? Math.max(0.25, Math.min(1, canvasRect.width / Math.max(1, st.base1to1Width)))
+            : Number(st.zoomLevel);
+        const mult = Math.max(0.5, Math.min(2.0, Math.exp(-e.deltaY * 0.004)));
+        const rawNext = curNumZoom * mult;
+        if (rawNext < 0.5 && e.deltaY > 0) {
+          st.setZoomLevel("fit");
+          return;
+        }
+        const nextZoom = Math.round(Math.max(0.5, Math.min(8, rawNext)) * 1000) / 1000;
+        const maxPan = st.getDevelopMaxPan(nextZoom);
+        const nextPan = computeCursorFocalPan({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          viewportRect: vpRect,
+          canvasRect,
+          currentZoom: st.zoomLevel,
+          currentPan: st.panOffset,
+          nextZoom,
+          base1to1Width: st.base1to1Width,
+          base1to1Height: st.base1to1Height,
+          maxPanX: maxPan.x,
+          maxPanY: maxPan.y,
+        });
+        st.setZoomLevel(nextZoom as ZoomLevel);
+        st.setPanOffset(nextPan);
+        return;
+      }
+
+      if (st.zoomLevel !== "fit") {
+        e.preventDefault();
+        const maxPan = st.getDevelopMaxPan(st.zoomLevel);
+        const nextX = Math.max(-maxPan.x, Math.min(maxPan.x, st.panOffset.x - e.deltaX));
+        const nextY = Math.max(-maxPan.y, Math.min(maxPan.y, st.panOffset.y - e.deltaY));
+        st.setPanOffset({ x: Math.round(nextX), y: Math.round(nextY) });
+      }
+    };
+
+    vpEl.addEventListener("wheel", onWheel, { passive: false });
+    return () => vpEl.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // Capture-phase multi-touch router: lets 1-finger draw/edit in local tools while
+  // 2-finger pinch-zoom & 2-finger pan work seamlessly inside Crop/Mask/Spot/WB/TAT!
+  const handleViewportPointerDownCapture = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType !== "touch") return;
+      activeTouchPointersRef.current.set(e.pointerId, {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        isPrimary: Boolean(e.isPrimary),
+      });
+
+      if (!hasLocalCanvasTool) return;
+
+      if (activeTouchPointersRef.current.size >= 2) {
+        e.stopPropagation();
+        if (!twoFingerToolGestureRef.current) {
+          twoFingerToolGestureRef.current = true;
+          // Feed stored first finger + current second finger into useTouchPinchPan so pinch starts cleanly
+          const entries = Array.from(activeTouchPointersRef.current.entries());
+          for (const [pid, pt] of entries) {
+            if (pid === e.pointerId) continue;
+            touchGestures.onTouchPointerDown({
+              ...e,
+              pointerId: pid,
+              clientX: pt.clientX,
+              clientY: pt.clientY,
+              isPrimary: pt.isPrimary,
+              currentTarget: e.currentTarget,
+            } as unknown as React.PointerEvent<HTMLDivElement>);
+          }
+        }
+        touchGestures.onTouchPointerDown(e);
+      }
+    },
+    [hasLocalCanvasTool, touchGestures]
+  );
+
+  const handleViewportPointerMoveCapture = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType !== "touch") return;
+      const existing = activeTouchPointersRef.current.get(e.pointerId);
+      if (existing) {
+        activeTouchPointersRef.current.set(e.pointerId, {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          isPrimary: existing.isPrimary,
+        });
+      }
+      if (hasLocalCanvasTool && twoFingerToolGestureRef.current) {
+        e.stopPropagation();
+        touchGestures.onTouchPointerMove(e);
+      }
+    },
+    [hasLocalCanvasTool, touchGestures]
+  );
+
+  const handleViewportPointerUpOrCancelCapture = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType !== "touch") return;
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (hasLocalCanvasTool && twoFingerToolGestureRef.current) {
+        e.stopPropagation();
+        touchGestures.onTouchPointerUpOrCancel(e);
+        if (activeTouchPointersRef.current.size === 0) {
+          twoFingerToolGestureRef.current = false;
+        }
+      }
+    },
+    [hasLocalCanvasTool, touchGestures]
+  );
 
   const handleViewportPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement;
       if (
         target.closest(
-          ".split-divider, .crop-overlay, .mask-canvas-overlay, .spot-canvas-overlay, .mobile-stage-nav-btn, .develop-stage-nav-btn, button"
+          ".mobile-stage-nav-btn, .develop-stage-nav-btn, button"
+        )
+      ) {
+        return;
+      }
+
+      // Spacebar Temporary Hand Pan: intercepts drags over ANY active tool without exiting it!
+      if (spacePanRef.current && e.pointerType !== "touch" && e.button === 0 && selectedPhoto) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (vp.zoomLevel !== "fit") {
+          startViewportPanDrag({
+            startX: e.clientX, startY: e.clientY, startPanX: vp.panOffset.x, startPanY: vp.panOffset.y,
+            sourceWidth: dims.width, sourceHeight: dims.height, dpr, zoomLevel: vp.zoomLevel,
+            setIsPanning, setPanOffset, onClickWithoutDrag: () => {},
+          });
+        }
+        return;
+      }
+
+      if (
+        target.closest(
+          ".split-divider, .crop-overlay, .mask-canvas-overlay, .spot-canvas-overlay"
         )
       ) {
         return;
       }
       if (e.pointerType === "touch") {
-        touchGestures.onTouchPointerDown(e);
+        if (!hasLocalCanvasTool) {
+          touchGestures.onTouchPointerDown(e);
+        }
         return;
       }
       if (
@@ -557,20 +895,43 @@ const DevelopStageInner: React.FC = () => {
         vp.wbPickerMode || vp.maskColorPickerActive || vp.tatMode !== "off"
       ) return;
       if (vp.zoomLevel === "fit") {
-        if (target === canvasRef.current && !vp.maskMode && !vp.spotMode) toggleZoomFit100();
+        if (target === canvasRef.current && !vp.maskMode && !vp.spotMode) {
+          const vpRect = viewportRef.current?.getBoundingClientRect();
+          const cRect = canvasRef.current?.getBoundingClientRect();
+          if (vpRect && cRect && vpRect.width > 0 && cRect.height > 0) {
+            const maxPan = getDevelopMaxPan(1);
+            const focalPan = computeCursorFocalPan({
+              clientX: e.clientX,
+              clientY: e.clientY,
+              viewportRect: vpRect,
+              canvasRect: cRect,
+              currentZoom: "fit",
+              currentPan: { x: 0, y: 0 },
+              nextZoom: 1,
+              base1to1Width: touchZoomCss.cssWidth,
+              base1to1Height: touchZoomCss.cssHeight,
+              maxPanX: maxPan.x,
+              maxPanY: maxPan.y,
+            });
+            vp.setZoomLevel(1);
+            setPanOffset(focalPan);
+          } else {
+            toggleZoomFit100();
+          }
+        }
         return;
       }
       e.preventDefault();
       startViewportPanDrag({
         startX: e.clientX, startY: e.clientY, startPanX: vp.panOffset.x, startPanY: vp.panOffset.y,
-        sourceWidth: sourceDims.width, sourceHeight: sourceDims.height, dpr, zoomLevel: vp.zoomLevel,
+        sourceWidth: dims.width, sourceHeight: dims.height, dpr, zoomLevel: vp.zoomLevel,
         setIsPanning, setPanOffset, onClickWithoutDrag: toggleZoomFit100,
       });
     },
     [
-      touchGestures, vp.cropMode, vp.maskMode, vp.maskColorPickerActive, vp.spotMode, vp.wbPickerMode, vp.tatMode, vp.zoomLevel,
-      vp.panOffset.x, vp.panOffset.y, selectedPhoto, setPanOffset, sourceDims.height, sourceDims.width,
-      dpr, toggleZoomFit100,
+      dims.height, dims.width, dpr, getDevelopMaxPan, hasLocalCanvasTool,
+      selectedPhoto, setPanOffset, toggleZoomFit100, touchGestures,
+      touchZoomCss.cssHeight, touchZoomCss.cssWidth, vp,
     ]
   );
 
@@ -584,45 +945,84 @@ const DevelopStageInner: React.FC = () => {
     void ensurePreview(selectedPhoto.id);
   }, [cache, ensurePreview, selectedPhoto]);
 
-  const { dims, frameStyle, viewportCursorClass } = computeDevelopFrameLayout({
-    hasSelectedPhoto: Boolean(selectedPhoto), effectiveEdits, sourceDims, dpr,
-    cropMode: vp.cropMode, zoomLevel: vp.zoomLevel, panOffset: vp.panOffset, isZoomed, isPanning,
-    maskMode: vp.maskMode, spotMode: vp.spotMode, wbPickerMode: vp.wbPickerMode,
-    maskColorPickerActive: vp.maskColorPickerActive, tatMode: vp.tatMode,
-  });
+  const viewportStyle: React.CSSProperties = {
+    ...(lightsOutMode === "normal" ? { backgroundColor: STAGE_SURROUND_HEX[surround] } : undefined),
+    ...(spacePanActive ? { cursor: isPanning ? "grabbing" : "grab" } : undefined),
+  };
+
+  const canvasStyle: React.CSSProperties = {
+    ...(isPhotoPixelsReady ? undefined : { opacity: 0 }),
+    ...(effectiveVisualizeSpots
+      ? { filter: "url(#dk-visualize-spots-filter) contrast(220%)" }
+      : undefined),
+  };
 
   return (
     <div className="develop-stage">
-      <div className={`develop-canvas-wrap ${showReferenceSplit ? "is-reference-view" : ""}`}>
+      <div
+        className={`develop-canvas-wrap ${showReferenceSplit || showSideBySide ? "is-reference-view" : ""} ${showSideBySide ? "is-side-by-side-ba" : ""}`.trim()}
+        data-surround={surround}
+      >
         {showReferenceSplit && <ReferencePane referencePhotoId={vp.referencePhotoId} />}
+        {showSideBySide && selectedPhoto && (
+          <BeforeSideBySidePane
+            photo={selectedPhoto}
+            zoomLevel={vp.zoomLevel}
+            panOffset={vp.panOffset}
+            surround={surround}
+          />
+        )}
         <div
-          className={showReferenceSplit ? "develop-active-pane" : "develop-single-pane"}
-          data-testid={showReferenceSplit ? "develop-active-pane" : undefined}
+          className={showReferenceSplit || showSideBySide ? "develop-active-pane" : "develop-single-pane"}
+          data-testid={showReferenceSplit ? "develop-active-pane" : showSideBySide ? "after-side-by-side-pane" : undefined}
           data-active-photo-id={selectedPhoto?.id ?? ""}
         >
           <DevelopStageHudBadges
             selectedPhoto={selectedPhoto} showReferenceSplit={showReferenceSplit}
+            showSideBySide={showSideBySide}
             showBefore={effectiveShowBefore} cropMode={vp.cropMode}
             effectiveSoftProof={effectiveSoftProof} effectiveThresholdMode={effectiveThresholdMode}
             previewError={previewError ?? previewFetchError} onRetryPreview={handleRetryPreview}
           />
           <div
-            className={`develop-stage-viewport ${viewportCursorClass}`}
+            ref={viewportRef}
+            className={`develop-stage-viewport ${viewportCursorClass} ${spacePanActive ? "is-space-pan" : ""}`.trim()}
             data-testid="develop-stage-viewport"
             data-zoom-level={zoomAttr}
             data-pan-x={String(Math.round(vp.panOffset.x))}
             data-pan-y={String(Math.round(vp.panOffset.y))}
+            data-surround={surround}
+            data-space-pan={spacePanActive ? "true" : "false"}
+            data-pinch-enabled={selectedPhoto ? "true" : "false"}
             data-hold-before={holdBeforePreview ? "true" : "false"}
             data-prefetch-ready={prefetchCount > 0 ? "true" : "false"}
             data-prefetch-count={String(prefetchCount)}
+            style={viewportStyle}
+            onPointerDownCapture={handleViewportPointerDownCapture}
+            onPointerMoveCapture={handleViewportPointerMoveCapture}
+            onPointerUpCapture={handleViewportPointerUpOrCancelCapture}
+            onPointerCancelCapture={handleViewportPointerUpOrCancelCapture}
             onPointerDown={handleViewportPointerDown}
-            onPointerMove={(e) => { touchGestures.onTouchPointerMove(e); }}
-            onPointerUp={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
-            onPointerCancel={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
-            onLostPointerCapture={(e) => { touchGestures.onTouchPointerUpOrCancel(e); }}
+            onPointerMove={(e) => {
+              if (!hasLocalCanvasTool) touchGestures.onTouchPointerMove(e);
+            }}
+            onPointerUp={(e) => {
+              if (!hasLocalCanvasTool) touchGestures.onTouchPointerUpOrCancel(e);
+            }}
+            onPointerCancel={(e) => {
+              if (!hasLocalCanvasTool) touchGestures.onTouchPointerUpOrCancel(e);
+            }}
+            onLostPointerCapture={(e) => {
+              if (!hasLocalCanvasTool) touchGestures.onTouchPointerUpOrCancel(e);
+            }}
             onContextMenu={(e) => {
               if (isMobile || window.matchMedia?.("(pointer: coarse)").matches) {
                 e.preventDefault();
+                return;
+              }
+              if (selectedPhoto) {
+                e.preventDefault();
+                setSurroundMenuPos({ x: e.clientX, y: e.clientY });
               }
             }}
           >
@@ -674,21 +1074,23 @@ const DevelopStageInner: React.FC = () => {
                 data-hdr-fbo={hdrFboMode}
                 data-photo-id={selectedPhoto?.id ?? ""}
                 data-image-ready={isPhotoPixelsReady ? "true" : "false"}
-                data-before-after={vp.beforeAfterMode}
+                data-before-after={showSideBySide ? "side-by-side" : vp.beforeAfterMode}
                 data-split-orientation={vp.splitOrientation}
                 data-clipping={showClipping ? "true" : "false"}
                 data-clipping-threshold={effectiveThresholdMode}
                 data-soft-proof={effectiveSoftProof ? "true" : "false"}
                 data-crop-mode={vp.cropMode ? "true" : "false"}
                 data-spot-mode={vp.spotMode ? "true" : "false"}
+                data-visualize-spots={effectiveVisualizeSpots ? "true" : "false"}
                 data-wb-picker={vp.wbPickerMode ? "true" : "false"}
                 data-tat-mode={vp.tatMode}
                 data-mask-color-picker={vp.maskColorPickerActive ? "true" : "false"}
                 data-mask-overlay={effectiveMaskOverlay ? "true" : "false"}
+                data-mask-overlay-mode={maskOverlayMode}
                 data-mask-overlay-auto={isAutoMaskOverlay ? "true" : "false"}
                 data-active-mask-id={activeMask?.id ?? ""}
                 data-rotation={String(effectiveEdits?.rotation ?? 0)}
-                style={isPhotoPixelsReady ? undefined : { opacity: 0 }}
+                style={Object.keys(canvasStyle).length > 0 ? canvasStyle : undefined}
                 className={`stage-canvas develop-canvas ${vp.maskColorPickerActive ? "is-mask-color-picker" : ""} ${vp.tatMode !== "off" ? "is-tat-active" : ""}`.trim()}
                 onPointerDown={handleCanvasPointerDown}
                 onPointerEnter={handleCanvasPointerEnter}
@@ -696,19 +1098,27 @@ const DevelopStageInner: React.FC = () => {
                 onPointerLeave={handleCanvasPointerLeave}
                 onClick={handleCanvasClick}
               />
-              <DevelopCanvasOverlays
-                selectedPhoto={selectedPhoto} imageReady={isPhotoPixelsReady}
-                wbPickerMode={vp.wbPickerMode} wbLoupe={wbLoupe} tatHud={tatHud}
-                cropMode={vp.cropMode} maskMode={vp.maskMode}
-                maskColorPickerActive={vp.maskColorPickerActive} spotMode={vp.spotMode}
-                activeMask={activeMask} spotList={spotList}
-                rotWidth={dims.rotWidth} rotHeight={dims.rotHeight}
-                aspectPreset={aspectPreset} isSplit={isSplit} splitPosition={vp.splitPosition}
-                splitOrientation={vp.splitOrientation}
-                canvasRef={canvasRef} onSplitPositionChange={setSplitPosition}
-                onSplitRecenter={recenterSplitPosition}
-                onMaskDragStateChange={vp.setIsMaskDragging}
-              />
+              <div
+                style={
+                  spacePanActive
+                    ? { pointerEvents: "none", position: "absolute", inset: 0 }
+                    : { display: "contents" }
+                }
+              >
+                <DevelopCanvasOverlays
+                  selectedPhoto={selectedPhoto} imageReady={isPhotoPixelsReady}
+                  wbPickerMode={vp.wbPickerMode} wbLoupe={wbLoupe} tatHud={tatHud}
+                  cropMode={vp.cropMode} maskMode={vp.maskMode}
+                  maskColorPickerActive={vp.maskColorPickerActive} spotMode={vp.spotMode}
+                  activeMask={activeMask} spotList={spotList}
+                  rotWidth={dims.rotWidth} rotHeight={dims.rotHeight}
+                  aspectPreset={aspectPreset} isSplit={isSplit} splitPosition={vp.splitPosition}
+                  splitOrientation={vp.splitOrientation}
+                  canvasRef={canvasRef} onSplitPositionChange={setSplitPosition}
+                  onSplitRecenter={recenterSplitPosition}
+                  onMaskDragStateChange={vp.setIsMaskDragging}
+                />
+              </div>
             </div>
             {!selectedPhoto && (
               <div className="workspace-empty">
@@ -720,6 +1130,68 @@ const DevelopStageInner: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {surroundMenuPos && (
+        <div
+          data-testid="surround-context-menu"
+          role="menu"
+          aria-label="Canvas Surround Color"
+          style={{
+            ...SURROUND_MENU_STYLE,
+            left: `${Math.min(window.innerWidth - 170, Math.max(8, surroundMenuPos.x))}px`,
+            top: `${Math.min(window.innerHeight - 190, Math.max(8, surroundMenuPos.y))}px`,
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div style={{ fontSize: "10px", fontWeight: 600, color: "#9ca3af", padding: "3px 7px", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+            Canvas Surround
+          </div>
+          {STAGE_SURROUND_ORDER.map((item: StageSurround) => {
+            const active = surround === item;
+            return (
+              <button
+                key={item}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                data-testid={`surround-option-${item}`}
+                onClick={() => {
+                  setStageSurround(item);
+                  setSurroundMenuPos(null);
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  width: "100%",
+                  padding: "5px 8px",
+                  border: "none",
+                  borderRadius: "5px",
+                  background: active ? "rgba(76, 139, 245, 0.22)" : "transparent",
+                  color: active ? "#bfdbfe" : "#e5e7eb",
+                  fontSize: "11.5px",
+                  fontWeight: active ? 600 : 500,
+                  cursor: "pointer",
+                  textAlign: "left",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: "12px",
+                    height: "12px",
+                    borderRadius: "3px",
+                    backgroundColor: STAGE_SURROUND_HEX[item],
+                    border: "1px solid rgba(255, 255, 255, 0.35)",
+                  }}
+                />
+                <span>{STAGE_SURROUND_LABELS[item]}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {vp.cropMode && selectedPhoto && (
         <CropToolbar
           frameWidth={dims.rotWidth} frameHeight={dims.rotHeight}

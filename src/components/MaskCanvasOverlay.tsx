@@ -1,13 +1,18 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { MaskLayer } from "../types/darkknight";
+import { evaluateMaskAlphaPixel } from "../engine/colorPipeline";
+import { getSourceAnalysisBuffer } from "../services/sourceAnalysisChannel";
 import { useDevelop, useViewport } from "../store/useDarkKnightStore";
 import {
   BrushPoint,
   MAX_BRUSH_SEGMENTS,
   buildBrushStrokeSegments,
+  getBrushToolSettings,
   getMaskBrushStrokes,
   isBrushPaintActive,
   mergeBrushStrokes,
+  setBrushToolSettings,
   stepBrushRadius,
   useBrushToolSettings,
 } from "./brushPaintHelper";
@@ -31,6 +36,99 @@ export {
   snapLinearPoint45,
 };
 
+// ============================================================================
+// Shared pub/sub stores for Mask Overlay Mode & Overlay Pins Visibility (H)
+// ============================================================================
+
+export type MaskOverlayMode = "ruby" | "emerald" | "bwMatte";
+
+export const MASK_OVERLAY_MODES: readonly MaskOverlayMode[] = [
+  "ruby",
+  "emerald",
+  "bwMatte",
+];
+
+export const MASK_OVERLAY_LABELS: Record<MaskOverlayMode, string> = {
+  ruby: "Ruby Red",
+  emerald: "Emerald Green",
+  bwMatte: "B&W Matte",
+};
+
+export const MASK_OVERLAY_SWATCH_COLORS: Record<MaskOverlayMode, string> = {
+  ruby: "#ef4444",
+  emerald: "#10d676",
+  bwMatte: "#e5e7eb",
+};
+
+let maskOverlayModeState: MaskOverlayMode = "ruby";
+const maskOverlayModeListeners = new Set<() => void>();
+
+export function getMaskOverlayMode(): MaskOverlayMode {
+  return maskOverlayModeState;
+}
+
+export function setMaskOverlayMode(mode: MaskOverlayMode): void {
+  if (maskOverlayModeState === mode) return;
+  maskOverlayModeState = mode;
+  for (const fn of maskOverlayModeListeners) fn();
+}
+
+export function subscribeMaskOverlayMode(listener: () => void): () => void {
+  maskOverlayModeListeners.add(listener);
+  return () => {
+    maskOverlayModeListeners.delete(listener);
+  };
+}
+
+export function useMaskOverlayMode(): MaskOverlayMode {
+  return useSyncExternalStore(
+    subscribeMaskOverlayMode,
+    getMaskOverlayMode,
+    getMaskOverlayMode
+  );
+}
+
+// --- Hide / Show Overlay Pins (H key) shared by MaskCanvasOverlay & SpotOverlay ---
+let overlayPinsHiddenState = false;
+const overlayPinsHiddenListeners = new Set<() => void>();
+
+export function getOverlayPinsHidden(): boolean {
+  return overlayPinsHiddenState;
+}
+
+export function setOverlayPinsHidden(hidden: boolean): void {
+  if (overlayPinsHiddenState === hidden) return;
+  overlayPinsHiddenState = hidden;
+  for (const fn of overlayPinsHiddenListeners) fn();
+}
+
+export function toggleOverlayPinsHidden(): boolean {
+  const next = !overlayPinsHiddenState;
+  setOverlayPinsHidden(next);
+  return next;
+}
+
+export function subscribeOverlayPinsHidden(listener: () => void): () => void {
+  overlayPinsHiddenListeners.add(listener);
+  return () => {
+    overlayPinsHiddenListeners.delete(listener);
+  };
+}
+
+export function useOverlayPinsHidden(): boolean {
+  return useSyncExternalStore(
+    subscribeOverlayPinsHidden,
+    getOverlayPinsHidden,
+    getOverlayPinsHidden
+  );
+}
+
+/** Adjusts brush feather cleanly by `delta` (clamped 0..100). */
+export function stepBrushFeather(delta: number): void {
+  const cur = getBrushToolSettings();
+  setBrushToolSettings({ feather: cur.feather + delta });
+}
+
 export interface MaskCanvasOverlayProps {
   mask: MaskLayer;
   onDragStateChange?: (dragging: boolean) => void;
@@ -51,6 +149,35 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+const PINS_PILL_STYLE: React.CSSProperties = {
+  position: "absolute",
+  right: "10px",
+  bottom: "10px",
+  zIndex: 22,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "5px",
+  padding: "4px 9px",
+  borderRadius: "999px",
+  border: "1px solid rgba(255, 255, 255, 0.14)",
+  background: "rgba(18, 18, 22, 0.86)",
+  color: "#e5e7eb",
+  fontSize: "11px",
+  fontWeight: 500,
+  cursor: "pointer",
+  pointerEvents: "auto",
+  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.45)",
+};
+
+const MATTE_CANVAS_STYLE: React.CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  width: "100%",
+  height: "100%",
+  pointerEvents: "none",
+  zIndex: 2,
+};
+
 export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   mask,
   onDragStateChange,
@@ -59,9 +186,12 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const { updateMask } = useDevelop();
   const { showMaskOverlay, setIsMaskDragging } = useViewport();
   const brushSettings = useBrushToolSettings();
+  const overlayMode = useMaskOverlayMode();
+  const pinsHidden = useOverlayPinsHidden();
   const isBrushActive = isBrushPaintActive(mask, brushSettings);
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const matteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRectRef = useRef<DOMRect | null>(null);
   const cursorGroupRef = useRef<SVGGElement | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -79,6 +209,60 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const notifyDragState = onDragStateChange ?? setIsMaskDragging;
   const applyGeometry = onChangeGeometry ?? updateMask;
   const effectiveErase = brushSettings.erase || altHeld;
+  const showMatteOverlay =
+    (showMaskOverlay || draggingHandle !== null || liveStrokePoints !== null) &&
+    overlayMode !== "ruby";
+
+  // Render Emerald Green or B&W Matte overlay on a lightweight 160x160 canvas
+  useEffect(() => {
+    const canvas = matteCanvasRef.current;
+    if (!canvas || !showMatteOverlay) return;
+    const ctx = canvas.getContext?.("2d");
+    if (!ctx) return;
+
+    const mw = 160;
+    const mh = Math.max(64, Math.round((size.height / Math.max(1, size.width)) * mw));
+    if (canvas.width !== mw) canvas.width = mw;
+    if (canvas.height !== mh) canvas.height = mh;
+    const imgData = ctx.createImageData(mw, mh);
+    const data = imgData.data;
+    const srcBuf = getSourceAnalysisBuffer();
+    const aspect = size.width / Math.max(1, size.height);
+
+    for (let y = 0; y < mh; y++) {
+      const v = (y + 0.5) / mh;
+      const sy = srcBuf ? Math.min(srcBuf.height - 1, Math.floor(v * srcBuf.height)) : 0;
+      for (let x = 0; x < mw; x++) {
+        const u = (x + 0.5) / mw;
+        let r = 0.5;
+        let g = 0.5;
+        let b = 0.5;
+        if (srcBuf) {
+          const sx = Math.min(srcBuf.width - 1, Math.floor(u * srcBuf.width));
+          const si = (sy * srcBuf.width + sx) * 4;
+          r = srcBuf.data[si] / 255;
+          g = srcBuf.data[si + 1] / 255;
+          b = srcBuf.data[si + 2] / 255;
+        }
+        const a = evaluateMaskAlphaPixel(mask, u, v, r, g, b, aspect);
+        const idx = (y * mw + x) * 4;
+        if (overlayMode === "bwMatte") {
+          const lum = Math.round(clamp01(a) * 255);
+          data[idx] = lum;
+          data[idx + 1] = lum;
+          data[idx + 2] = lum;
+          data[idx + 3] = 255;
+        } else {
+          // Emerald Green
+          data[idx] = 16;
+          data[idx + 1] = 214;
+          data[idx + 2] = 118;
+          data[idx + 3] = Math.round(clamp01(a) * 148);
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }, [mask, overlayMode, showMatteOverlay, size.height, size.width]);
 
   const setCursorDomPosition = useCallback((pt: BrushPoint | null) => {
     const g = cursorGroupRef.current;
@@ -123,7 +307,28 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
     };
   }, []);
 
-  // Track Alt-held temporary Erase mode & standalone [ / ] brush size adjustment
+  // Standalone H shortcut fallback to toggle overlay pins
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isEditableTarget(e.target)
+      ) {
+        return;
+      }
+      if (e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        toggleOverlayPinsHidden();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Track Alt-held temporary Erase mode & [ / ] brush size + Shift+[ / Shift+] brush feather
   useEffect(() => {
     if (!isBrushActive) {
       altHeldRef.current = false;
@@ -137,11 +342,24 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
         setAltHeld(true);
         return;
       }
-      if (
-        (e.key === "[" || e.key === "]") &&
-        !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !isEditableTarget(e.target)
-      ) {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) {
+        return;
+      }
+      const isDecreaseFeather =
+        e.key === "{" || (e.shiftKey && (e.key === "[" || e.code === "BracketLeft"));
+      const isIncreaseFeather =
+        e.key === "}" || (e.shiftKey && (e.key === "]" || e.code === "BracketRight"));
+      if (isDecreaseFeather) {
+        e.preventDefault();
+        stepBrushFeather(-10);
+        return;
+      }
+      if (isIncreaseFeather) {
+        e.preventDefault();
+        stepBrushFeather(10);
+        return;
+      }
+      if (e.key === "[" || e.key === "]") {
         e.preventDefault();
         stepBrushRadius(e.key === "]" ? 1 : -1);
       }
@@ -169,6 +387,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const beginHandleDrag = useCallback(
     (kind: DragHandleKind) => (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
+      if (e.pointerType === "touch" && !e.isPrimary) return;
       e.preventDefault();
       e.stopPropagation();
       const overlay = overlayRef.current;
@@ -300,6 +519,8 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const handleBrushPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!isBrushActive || e.button !== 0) return;
+      if (e.pointerType === "touch" && !e.isPrimary) return;
+      if ((e.target as HTMLElement).closest("button")) return;
       const overlay = overlayRef.current;
       if (!overlay) return;
       const bounds = overlay.getBoundingClientRect();
@@ -329,7 +550,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       setCursorDomPosition(startPt);
       setLiveStrokeErase(erase);
       setLiveStrokePoints([startPt]);
-      setDragHudLabel(`${erase ? "Erase" : "Brush"} · Size ${brushSettings.radiusPct}%`);
+      setDragHudLabel(`${erase ? "Erase" : "Brush"} · Size ${brushSettings.radiusPct}% · Feather ${brushSettings.feather}%`);
       notifyDragState?.(true);
 
       const pushPreview = (pts: BrushPoint[]) => {
@@ -394,7 +615,6 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
         }
         const simplified = buildBrushStrokeSegments(rawPoints, strokeSettings);
         if (existingStrokes.length + simplified.length > MAX_BRUSH_SEGMENTS) {
-          // v0.57.0: Bake overflow brush strokes into an R8 alphaMap so ZERO old strokes are ever lost!
           const aspect = bounds.width / Math.max(bounds.height, 1);
           const baked = bakeMaskStrokesToAlphaMap(mask, simplified, aspect, 256);
           applyGeometry(
@@ -462,6 +682,9 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       data-testid="mask-canvas-overlay"
       data-mask-type={mask.type}
       data-mask-id={mask.id}
+      data-mask-overlay-mode={overlayMode}
+      data-pins-hidden={pinsHidden ? "true" : "false"}
+      data-brush-feather={String(brushSettings.feather)}
       data-brush-mode={isBrushActive ? (effectiveErase ? "erase" : "paint") : "off"}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={isBrushActive ? handleBrushPointerDown : undefined}
@@ -469,6 +692,16 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       onPointerMove={isBrushActive ? handleBrushHoverMove : undefined}
       onPointerLeave={isBrushActive ? handleBrushPointerLeave : undefined}
     >
+      {showMatteOverlay && (
+        <canvas
+          ref={matteCanvasRef}
+          data-testid="mask-overlay-matte-canvas"
+          data-overlay-mode={overlayMode}
+          style={MATTE_CANVAS_STYLE}
+          aria-hidden="true"
+        />
+      )}
+
       {dragHudLabel !== null && (
         <div className="mask-drag-hud tabular-nums" data-testid="mask-drag-hud" role="status" aria-live="polite">
           <span className="mask-drag-hud-dot" aria-hidden="true" />
@@ -476,7 +709,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
         </div>
       )}
 
-      {mask.type === "linear" && (
+      {!pinsHidden && mask.type === "linear" && (
         <>
           <svg className="mask-overlay-svg" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
             <line x1={sx - perpX * guideHalfLen} y1={sy - perpY * guideHalfLen} x2={sx + perpX * guideHalfLen} y2={sy + perpY * guideHalfLen} className="mask-guide-line mask-guide-strong" />
@@ -503,7 +736,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
         </>
       )}
 
-      {mask.type === "radial" && (
+      {!pinsHidden && mask.type === "radial" && (
         <>
           <svg className="mask-overlay-svg" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
             <ellipse cx={cx} cy={cy} rx={rxPx} ry={ryPx} className="mask-radial-ellipse" />
@@ -578,6 +811,22 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
           </g>
         </svg>
       )}
+
+      <button
+        type="button"
+        data-testid="btn-toggle-mask-pins"
+        aria-pressed={pinsHidden}
+        style={PINS_PILL_STYLE}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          toggleOverlayPinsHidden();
+        }}
+        title={pinsHidden ? "Show overlay pins (H)" : "Hide overlay pins (H)"}
+      >
+        {pinsHidden ? <Eye size={12} /> : <EyeOff size={12} />}
+        <span>{pinsHidden ? "Show Pins (H)" : "Hide Pins (H)"}</span>
+      </button>
     </div>
   );
 };

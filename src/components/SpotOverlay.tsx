@@ -1,8 +1,51 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Eye, EyeOff, ScanSearch } from "lucide-react";
 import { SpotRemoval } from "../types/darkknight";
 import { formatSpotModeLabel } from "../types/masteryTools";
 import { useDevelop, useViewport } from "../store/useDarkKnightStore";
 import { simplifyPolylineRdp } from "./brushPaintHelper";
+import {
+  toggleOverlayPinsHidden,
+  useOverlayPinsHidden,
+} from "./MaskCanvasOverlay";
+
+// ============================================================================
+// Shared pub/sub for "Visualize Spots" high-contrast edge/dust finder mode
+// ============================================================================
+
+let visualizeSpotsState = false;
+const visualizeSpotsListeners = new Set<() => void>();
+
+export function getVisualizeSpots(): boolean {
+  return visualizeSpotsState;
+}
+
+export function setVisualizeSpots(active: boolean): void {
+  if (visualizeSpotsState === active) return;
+  visualizeSpotsState = active;
+  for (const fn of visualizeSpotsListeners) fn();
+}
+
+export function toggleVisualizeSpots(): boolean {
+  const next = !visualizeSpotsState;
+  setVisualizeSpots(next);
+  return next;
+}
+
+export function subscribeVisualizeSpots(listener: () => void): () => void {
+  visualizeSpotsListeners.add(listener);
+  return () => {
+    visualizeSpotsListeners.delete(listener);
+  };
+}
+
+export function useVisualizeSpots(): boolean {
+  return useSyncExternalStore(
+    subscribeVisualizeSpots,
+    getVisualizeSpots,
+    getVisualizeSpots
+  );
+}
 
 interface SpotOverlayProps {
   spots: readonly SpotRemoval[];
@@ -12,9 +55,39 @@ function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+const HUD_TOGGLE_BTN_STYLE: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "4px",
+  padding: "2px 7px",
+  borderRadius: "999px",
+  border: "1px solid rgba(255, 255, 255, 0.14)",
+  background: "rgba(255, 255, 255, 0.06)",
+  color: "#e5e7eb",
+  fontSize: "10.5px",
+  fontWeight: 600,
+  cursor: "pointer",
+  pointerEvents: "auto",
+};
+
+const HUD_TOGGLE_BTN_ACTIVE_STYLE: React.CSSProperties = {
+  ...HUD_TOGGLE_BTN_STYLE,
+  background: "rgba(76, 139, 245, 0.28)",
+  borderColor: "rgba(76, 139, 245, 0.65)",
+  color: "#bfdbfe",
+};
+
 export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
   const { activeSpotId, spotToolDefaults, setActiveSpotId } = useViewport();
   const { addSpot, updateSpot } = useDevelop();
+  const pinsHidden = useOverlayPinsHidden();
+  const visualizeSpots = useVisualizeSpots();
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<{ width: number; height: number }>({
@@ -31,6 +104,33 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
   const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(
     null
   );
+
+  useEffect(() => {
+    return () => {
+      setVisualizeSpots(false);
+    };
+  }, []);
+
+  // Standalone H key fallback to toggle spot pins visibility
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isEditableTarget(e.target)
+      ) {
+        return;
+      }
+      if (e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        toggleOverlayPinsHidden();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     const el = overlayRef.current;
@@ -62,8 +162,9 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
+      if (e.pointerType === "touch" && !e.isPrimary) return;
       const target = e.target as HTMLElement;
-      if (target.closest(".spot-ring")) return;
+      if (target.closest(".spot-ring, .spot-hud, button")) return;
 
       e.preventDefault();
       e.stopPropagation();
@@ -76,7 +177,7 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
       const u = clamp01((e.clientX - bounds.left) / bounds.width);
       const v = clamp01((e.clientY - bounds.top) / bounds.height);
 
-      // v0.57.0: Click-and-drag freehand brush strokes in Content-Aware Remove mode
+      // Click-and-drag freehand brush strokes in Content-Aware Remove mode
       if (spotToolDefaults.mode === "remove") {
         const startX = e.clientX;
         const startY = e.clientY;
@@ -150,6 +251,7 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
     (spot: SpotRemoval, part: "target" | "source") =>
       (e: React.PointerEvent<HTMLDivElement>) => {
         if (e.button !== 0) return;
+        if (e.pointerType === "touch" && !e.isPrimary) return;
         e.preventDefault();
         e.stopPropagation();
 
@@ -211,20 +313,69 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
   return (
     <div
       ref={overlayRef}
-      className={`spot-canvas-overlay ${dragging ? "is-dragging" : ""}`}
+      className={`spot-canvas-overlay ${dragging ? "is-dragging" : ""} ${visualizeSpots ? "is-visualize-spots" : ""}`.trim()}
       data-testid="spot-canvas-overlay"
       data-spot-mode={spotToolDefaults.mode}
       data-spot-count={String(spots.length)}
+      data-pins-hidden={pinsHidden ? "true" : "false"}
+      data-visualize-spots={visualizeSpots ? "true" : "false"}
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handleCanvasPointerMove}
       onPointerLeave={() => setCursorUv(null)}
       onClick={(e) => e.stopPropagation()}
     >
+      {/* Hidden SVG filter definition for real-time high-contrast edge/dust detection */}
+      <svg width="0" height="0" style={{ position: "absolute", pointerEvents: "none" }} aria-hidden="true">
+        <defs>
+          <filter id="dk-visualize-spots-filter" colorInterpolationFilters="sRGB">
+            <feColorMatrix type="saturate" values="0" />
+            <feConvolveMatrix
+              order="3"
+              kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1"
+              divisor="1"
+              bias="0"
+              preserveAlpha="true"
+            />
+            <feComponentTransfer>
+              <feFuncR type="linear" slope="4.5" intercept="0" />
+              <feFuncG type="linear" slope="4.5" intercept="0" />
+              <feFuncB type="linear" slope="4.5" intercept="0" />
+            </feComponentTransfer>
+          </filter>
+        </defs>
+      </svg>
+
+      {visualizeSpots && (
+        <div
+          data-testid="visualize-spots-overlay"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "absolute",
+            top: "10px",
+            left: "10px",
+            pointerEvents: "none",
+            padding: "4px 10px",
+            borderRadius: "999px",
+            background: "rgba(24, 24, 24, 0.88)",
+            border: "1px solid rgba(255, 255, 255, 0.16)",
+            color: "#f5f5f5",
+            fontSize: "11px",
+            fontWeight: 600,
+            letterSpacing: "0.02em",
+            zIndex: 6,
+          }}
+        >
+          VISUALIZE SPOTS · DUST FINDER
+        </div>
+      )}
+
       <svg
         className="spot-overlay-svg"
         width={w}
         height={h}
         viewBox={`0 0 ${w} ${h}`}
+        style={{ position: "relative", zIndex: 2 }}
         aria-hidden="true"
       >
         <defs>
@@ -250,7 +401,7 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
           </marker>
         </defs>
 
-        {spots.map((spot) => {
+        {!pinsHidden && spots.map((spot) => {
           if (Array.isArray(spot.points) && spot.points.length >= 2) {
             const isActive = spot.id === activeSpotId;
             const strokeW = Math.max(8, spot.radius * h * 2);
@@ -344,11 +495,12 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
             top: `${cursorUv.y * 100}%`,
             width: `${brushRadiusPx * 2}px`,
             height: `${brushRadiusPx * 2}px`,
+            zIndex: 3,
           }}
         />
       )}
 
-      {spots.map((spot) => {
+      {!pinsHidden && spots.map((spot) => {
         const rPx = Math.max(8, spot.radius * h);
         const diameter = Math.round(rPx * 2);
         const isActive = spot.id === activeSpotId;
@@ -375,6 +527,7 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
                   top: `${spot.sourceY * 100}%`,
                   width: `${diameter}px`,
                   height: `${diameter}px`,
+                  zIndex: 4,
                 }}
                 onPointerDown={beginRingDrag(spot, "source")}
                 title={`Drag ${spot.mode} source patch`}
@@ -397,6 +550,7 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
                 top: `${spot.targetY * 100}%`,
                 width: `${targetDiameter}px`,
                 height: `${targetDiameter}px`,
+                zIndex: 4,
               }}
               onPointerDown={beginRingDrag(spot, "target")}
               title={`Drag ${spot.mode} target spot (Del to delete)`}
@@ -409,7 +563,12 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
         );
       })}
 
-      <div className="spot-hud tabular-nums">
+      <div
+        className="spot-hud tabular-nums"
+        style={{ zIndex: 10, pointerEvents: "auto" }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
         <span className="spot-hud-mode">
           {formatSpotModeLabel(spotToolDefaults.mode)}
         </span>
@@ -425,6 +584,29 @@ export const SpotOverlay: React.FC<SpotOverlayProps> = ({ spots }) => {
             <span>Drag rings</span>
           </>
         )}
+        <span className="spot-hud-sep">•</span>
+        <button
+          type="button"
+          data-testid="btn-visualize-spots"
+          aria-pressed={visualizeSpots}
+          style={visualizeSpots ? HUD_TOGGLE_BTN_ACTIVE_STYLE : HUD_TOGGLE_BTN_STYLE}
+          onClick={() => toggleVisualizeSpots()}
+          title="High-contrast inverted edge finder to reveal sensor dust spots"
+        >
+          <ScanSearch size={12} />
+          <span>Visualize Spots</span>
+        </button>
+        <button
+          type="button"
+          data-testid="btn-toggle-spot-pins"
+          aria-pressed={pinsHidden}
+          style={pinsHidden ? HUD_TOGGLE_BTN_ACTIVE_STYLE : HUD_TOGGLE_BTN_STYLE}
+          onClick={() => toggleOverlayPinsHidden()}
+          title={pinsHidden ? "Show spot pins (H)" : "Hide spot pins (H)"}
+        >
+          {pinsHidden ? <Eye size={12} /> : <EyeOff size={12} />}
+          <span>{pinsHidden ? "Show Pins (H)" : "Hide Pins (H)"}</span>
+        </button>
         <span className="spot-hud-sep">•</span>
         <span>Del remove</span>
         <span className="spot-hud-sep">•</span>

@@ -2,8 +2,9 @@ import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from "react";
 import {
-  EditClipboard, EditSettings, ExportPresetRecord, PhotoRecord, PresetRecord, SnapshotRecord,
-  areEditsEqual, createDefaultEditSettings, hasEdits, normalizeEditSettings,
+  BatchEditUpdateItem, CopyGroupKey, EditClipboard, EditSettingKey, EditSettings,
+  ExportPresetRecord, PhotoRecord, PresetRecord, SnapshotRecord,
+  applyClipboardToEdits, areEditsEqual, createDefaultEditSettings, hasEdits, normalizeEditSettings,
 } from "../types/darkknight";
 import { AutoStyle } from "../engine/sceneAutoEnhance";
 import { getPreferredAutoLook } from "../services/triageAutoEnhance";
@@ -18,8 +19,16 @@ import { useCatalog } from "./CatalogContext";
 import { createDevelopEditActions } from "./developEditActions";
 import { createDevelopMaskActions } from "./developMaskActions";
 import { ActivePresetRecord, createDevelopMasteryActions } from "./developMasteryActions";
-import { createDevelopWorkflowActions } from "./developWorkflowActions";
+import {
+  WorkflowCopyGroupKey,
+  buildWorkflowClipboardEdits,
+  createDevelopWorkflowActions,
+} from "./developWorkflowActions";
 import { createDevelopErgonomicsActions } from "./developErgonomicsActions";
+import {
+  getAutoSyncEnabled,
+  loadCopySettingsPrefs,
+} from "../components/CopySettingsModal";
 
 const DevelopContext = createContext<DevelopContextValue | null>(null);
 const EMPTY_HISTORY_ENTRIES: PhotoHistory["entries"] = [];
@@ -72,6 +81,7 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     Map<string, { timer: ReturnType<typeof setTimeout>; edits: EditSettings }>
   >(new Map());
   const pendingSliderRef = useRef<PendingSliderCommit | null>(null);
+  const autoSyncInFlightRef = useRef<boolean>(false);
 
   const getLivePhoto = useCallback(
     (photoId?: string | null): PhotoRecord | null => {
@@ -115,18 +125,101 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [setPhotoHistorySync]
   );
 
+  const propagateAutoSyncIfActive = useCallback(
+    (
+      sourcePhotoId: string,
+      prevEdits: EditSettings,
+      nextEdits: EditSettings,
+      label: string
+    ) => {
+      if (autoSyncInFlightRef.current || !getAutoSyncEnabled()) return;
+      const selectedIds = selectedPhotoIdsRef.current;
+      if (selectedIds.length < 2) return;
+
+      const seen = new Set<string>();
+      const targets: PhotoRecord[] = [];
+      for (const id of selectedIds) {
+        if (id && id !== sourcePhotoId && !seen.has(id)) {
+          seen.add(id);
+          const photo = getLivePhoto(id);
+          if (photo) targets.push(photo);
+        }
+      }
+      if (targets.length === 0) return;
+
+      const prefs = loadCopySettingsPrefs();
+      const prevNorm = normalizeEditSettings(prevEdits);
+      const nextNorm = normalizeEditSettings(nextEdits);
+
+      const changedKeys: EditSettingKey[] = prefs.keys.filter(
+        (key) => Math.abs(nextNorm[key] - prevNorm[key]) > 1e-4
+      );
+      const changedGroups: WorkflowCopyGroupKey[] = prefs.groups.filter((group) => {
+        const beforeSlice = buildWorkflowClipboardEdits(prevNorm, [], [group]);
+        const afterSlice = buildWorkflowClipboardEdits(nextNorm, [], [group]);
+        return JSON.stringify(beforeSlice) !== JSON.stringify(afterSlice);
+      });
+
+      if (changedKeys.length === 0 && changedGroups.length === 0) return;
+
+      const sourcePhoto = getLivePhoto(sourcePhotoId);
+      const clip: EditClipboard = {
+        sourcePhotoId,
+        sourcePhotoName: sourcePhoto?.fileName ?? sourcePhotoId,
+        selectedKeys: changedKeys,
+        selectedGroups:
+          changedGroups.length > 0
+            ? (changedGroups as CopyGroupKey[])
+            : undefined,
+        edits: buildWorkflowClipboardEdits(nextNorm, changedKeys, changedGroups),
+      };
+
+      const batchItems: BatchEditUpdateItem[] = [];
+      autoSyncInFlightRef.current = true;
+      try {
+        for (const target of targets) {
+          const merged = applyClipboardToEdits(target.edits, clip);
+          if (areEditsEqual(target.edits, merged)) continue;
+          bridgeRef.current.clearPendingEditsForPhoto(target.id);
+          bridgeRef.current.patchLocalPhoto({ ...target, edits: merged });
+          const baseHistory = ensurePhotoHistorySync(target);
+          const nextHistory = pushHistory(baseHistory, `Auto Sync: ${label}`, merged);
+          if (nextHistory !== baseHistory) setPhotoHistorySync(target.id, nextHistory);
+          batchItems.push({ photoId: target.id, edits: merged });
+        }
+        if (batchItems.length > 0) {
+          void backend
+            .syncPhotoEditsBatch(batchItems)
+            .then(() => {
+              void bridgeRef.current.refreshSmartCollections();
+            })
+            .catch((err) => console.error("Auto Sync batch persist failed:", err));
+        }
+      } finally {
+        autoSyncInFlightRef.current = false;
+      }
+    },
+    [backend, bridgeRef, ensurePhotoHistorySync, getLivePhoto, setPhotoHistorySync]
+  );
+
   const commitPendingSliderHistory = useCallback(() => {
     const pending = pendingSliderRef.current;
     if (!pending) return;
     clearTimeout(pending.timer);
     pendingSliderRef.current = null;
 
-    syncPhotoToCatalog(pending.photoId, pending.edits);
     const existing = historyMapRef.current[pending.photoId];
+    const prevEdits =
+      existing?.entries[existing.index]?.edits ??
+      bridgeRef.current.findPhotoById(pending.photoId)?.edits ??
+      createDefaultEditSettings();
+
+    syncPhotoToCatalog(pending.photoId, pending.edits);
     const base = existing ?? createInitialHistory(createDefaultEditSettings());
     const next = pushHistory(base, pending.label, pending.edits);
     if (next !== base || !existing) setPhotoHistorySync(pending.photoId, next);
-  }, [setPhotoHistorySync, syncPhotoToCatalog]);
+    propagateAutoSyncIfActive(pending.photoId, prevEdits, pending.edits, pending.label);
+  }, [bridgeRef, propagateAutoSyncIfActive, setPhotoHistorySync, syncPhotoToCatalog]);
 
   const inFlightPersistRef = useRef<Map<string, Promise<void>>>(new Map());
 
@@ -341,8 +434,9 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!current) return false;
 
       const baseHistory = ensurePhotoHistorySync(current);
+      const prevEdits = current.edits;
       const nextEdits = normalizeEditSettings(nextRawEdits);
-      const changed = !areEditsEqual(current.edits, nextEdits);
+      const changed = !areEditsEqual(prevEdits, nextEdits);
 
       if (bridgeRef.current.getSelectedPhotoId() === photoId) {
         setActiveEditsSync({ photoId, edits: nextEdits });
@@ -352,11 +446,15 @@ export const DevelopProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       const nextHistory = pushHistory(baseHistory, label, nextEdits);
       if (nextHistory !== baseHistory) setPhotoHistorySync(photoId, nextHistory);
+      if (changed) {
+        propagateAutoSyncIfActive(photoId, prevEdits, nextEdits, label);
+      }
       return changed;
     },
     [
       bridgeRef, commitPendingSliderHistory, ensurePhotoHistorySync,
-      getLivePhoto, persistEditsNow, setActiveEditsSync, setPhotoHistorySync,
+      getLivePhoto, persistEditsNow, propagateAutoSyncIfActive, setActiveEditsSync,
+      setPhotoHistorySync,
     ]
   );
 

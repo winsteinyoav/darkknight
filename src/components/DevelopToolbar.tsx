@@ -1,11 +1,20 @@
 import React from "react";
 import {
   AlertTriangle, CircleDot, Columns2, Crop, Eraser, Eye,
-  PanelLeft, Pipette, Printer, Sparkles, SplitSquareHorizontal,
+  LayoutPanelLeft, PanelLeft, Pipette, Printer, Sparkles, SplitSquareHorizontal,
   SplitSquareVertical, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { ZoomLevel, hasCropEdits } from "../types/darkknight";
 import { useDevelop, useUi, useViewport } from "../store/useDarkKnightStore";
+import {
+  STAGE_SURROUND_HEX,
+  STAGE_SURROUND_LABELS,
+  cycleStageSurround,
+  setSideBySideBeforeAfter,
+  toggleSideBySideBeforeAfter,
+  useSideBySideBeforeAfter,
+  useStageSurround,
+} from "./DevelopStageOverlays";
 
 export interface DevelopToolbarProps {
   rendererMode: "webgl2" | "canvas2d";
@@ -25,6 +34,8 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
     const { selectedPhoto, previewEdits } = useDevelop();
     const { openEnhanceModal } = useUi();
     const vp = useViewport();
+    const surround = useStageSurround();
+    const sideBySideActive = useSideBySideBeforeAfter();
 
     const effectiveEdits = previewEdits ?? selectedPhoto?.edits;
     const maskList = effectiveEdits?.masks ?? [];
@@ -149,24 +160,48 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
       {
         key: "before-after",
         testId: "btn-before-after",
-        className: toolBtnClass(vp.showBefore && !vp.cropMode),
+        className: toolBtnClass(vp.showBefore && !vp.cropMode && !sideBySideActive),
         disabled: noPhotoOrCrop,
-        onClick: vp.toggleShowBefore,
-        ariaLabel: "Toggle Before / After (\\)",
-        title: "Toggle Before / After (\\)",
+        onClick: () => {
+          if (sideBySideActive) setSideBySideBeforeAfter(false);
+          vp.toggleShowBefore();
+        },
+        ariaLabel: "Toggle Before / After (\\ — hold to peek)",
+        title: "Toggle Before / After (\\ — tap to toggle, hold >220ms to peek)",
         icon: <Columns2 size={15} />,
         label: "Before / After (\\)",
       },
       {
         key: "split",
         testId: "btn-split-view",
-        className: toolBtnClass(isSplit),
+        className: toolBtnClass(isSplit && !sideBySideActive),
         disabled: noPhotoOrCrop,
-        onClick: vp.toggleSplitView,
+        onClick: () => {
+          if (sideBySideActive) setSideBySideBeforeAfter(false);
+          vp.toggleSplitView();
+        },
         ariaLabel: "Toggle Split-Screen Before / After (Y)",
         title: "Toggle Split-Screen Before / After (Y)",
         icon: <SplitSquareHorizontal size={15} />,
         label: "Split (Y)",
+      },
+      {
+        key: "side-by-side",
+        testId: "btn-side-by-side",
+        className: toolBtnClass(sideBySideActive && !vp.cropMode),
+        disabled: noPhotoOrCrop,
+        onClick: () => {
+          const next = toggleSideBySideBeforeAfter();
+          if (next && vp.beforeAfterMode !== "off") {
+            vp.setShowBefore(false);
+          }
+        },
+        ariaPressed: sideBySideActive && !vp.cropMode,
+        dataActive: sideBySideActive && !vp.cropMode ? "true" : "false",
+        ariaLabel: "Toggle Side-by-Side Before / After",
+        title: "Toggle Side-by-Side Before / After Comparison",
+        icon: <LayoutPanelLeft size={15} />,
+        label: "Side-by-Side",
       },
       ...(isSplit
         ? [
@@ -295,6 +330,30 @@ export const DevelopToolbar: React.FC<DevelopToolbarProps> = React.memo(
                 <option value={zoomAttr}>{zoomAttr}%</option>
               )}
           </select>
+
+          <button
+            type="button"
+            data-testid="btn-surround-toggle"
+            data-surround={surround}
+            className="dk-btn dk-btn-sm dk-btn-secondary"
+            onClick={() => cycleStageSurround()}
+            aria-label={`Canvas surround: ${STAGE_SURROUND_LABELS[surround]} (click to cycle)`}
+            title={`Canvas Surround: ${STAGE_SURROUND_LABELS[surround]} (${STAGE_SURROUND_HEX[surround]}) — Click or right-click canvas to change`}
+            style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: "11px",
+                height: "11px",
+                borderRadius: "3px",
+                backgroundColor: STAGE_SURROUND_HEX[surround],
+                border: "1px solid rgba(255, 255, 255, 0.35)",
+                flexShrink: 0,
+              }}
+            />
+            <span className="toolbar-btn-label">{STAGE_SURROUND_LABELS[surround]}</span>
+          </button>
         </div>
 
         <div className="toolbar-spacer" />

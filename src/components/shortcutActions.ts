@@ -18,7 +18,16 @@ import {
   unstageFromCleanupTrash,
 } from "../services/cleanupTrashStore";
 import { isBrushMask, stepBrushRadius } from "./brushPaintHelper";
+import { cycleCropGuideMode, triggerCropAspectFlip } from "./CropOverlayGuides";
+import {
+  setSideBySideBeforeAfter,
+  toggleSideBySideBeforeAfter,
+} from "./DevelopStageOverlays";
+import { stepBrushFeather, toggleOverlayPinsHidden } from "./MaskCanvasOverlay";
 import { saveInboxResumePhotoId } from "./useInboxBackgroundCache";
+
+const HOLD_PEEK_THRESHOLD_MS = 220;
+let backslashHoldCleanup: (() => void) | null = null;
 
 const INBOX_RESUME_ANCHOR_KEY = "dk_inbox_resume_anchor_v1";
 
@@ -140,7 +149,8 @@ export type ShortcutDispatchContext = Pick<
   | "toggleClippingOverlays" | "toggleSoftProofMode" | "selectRelativePhoto"
   | "openExportModal" | "openCopySettingsModal" | "openSyncSettingsModal"
   | "openEnhanceModal" | "applyAutoEnhance" | "pasteSettings" | "undo" | "redo"
-> & Partial<Pick<DarkKnightContextValue, "photos" | "selectPhoto" | "canUndo" | "canRedo" | "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected" | "showToast" | "spotToolDefaults" | "setSpotToolDefaults">> & {
+> & Partial<Pick<DarkKnightContextValue, "photos" | "selectPhoto" | "canUndo" | "canRedo" | "updateEditPatch" | "cycleLightsOut" | "toggleStackSelected" | "showToast" | "spotToolDefaults" | "setSpotToolDefaults" | "setShowBefore">> & {
+  pastePreviousEdits?: (sourcePhotoId?: string) => boolean;
   flushPendingEdits?: (photoId?: string) => Promise<void>;
   findPhotoById?: (photoId: string | null) => PhotoRecord | null;
   onLeaveDevelop?: (targetModule: "inbox" | "library") => void | Promise<void>;
@@ -176,6 +186,13 @@ export function handleModifiedShortcut(
   }
   if (e.shiftKey && lower === "v") {
     if (ctx.selectedPhotoId && ctx.clipboard) { e.preventDefault(); ctx.pasteSettings(); }
+    return true;
+  }
+  if (e.altKey && !e.shiftKey && lower === "v") {
+    if (ctx.selectedPhotoId) {
+      e.preventDefault();
+      ctx.pastePreviousEdits?.();
+    }
     return true;
   }
   if (e.shiftKey && lower === "s") {
@@ -335,6 +352,11 @@ export function handleSingleKeyShortcut(
       }
       break;
     case "x":
+      if (inDevelop && ctx.cropMode) {
+        e.preventDefault();
+        triggerCropAspectFlip();
+        break;
+      }
       if (cullTargetId) {
         e.preventDefault();
         const targetId = cullTargetId;
@@ -375,8 +397,58 @@ export function handleSingleKeyShortcut(
     case "7": if (cullTargetId) { e.preventDefault(); void ctx.toggleColorLabel("yellow", cullTargetId); } break;
     case "8": if (cullTargetId) { e.preventDefault(); void ctx.toggleColorLabel("green", cullTargetId); } break;
     case "9": if (cullTargetId) { e.preventDefault(); void ctx.toggleColorLabel("blue", cullTargetId); } break;
-    case "\\": if (inDevelopNoCrop) { e.preventDefault(); ctx.toggleShowBefore(); } break;
-    case "y": if (inDevelopNoCrop) { e.preventDefault(); ctx.toggleSplitView(); } break;
+    case "\\":
+      if (inDevelopNoCrop) {
+        e.preventDefault();
+        if (e.repeat) break;
+        setSideBySideBeforeAfter(false);
+        backslashHoldCleanup?.();
+        const downAt = Date.now();
+        const toggleFn = ctx.toggleShowBefore;
+        toggleFn();
+        if (typeof window !== "undefined") {
+          const cleanup = () => {
+            window.removeEventListener("keyup", onKeyUp);
+            window.removeEventListener("blur", onBlur);
+            if (backslashHoldCleanup === cleanup) backslashHoldCleanup = null;
+          };
+          const onKeyUp = (upEvent: KeyboardEvent) => {
+            if (upEvent.key !== "\\" && upEvent.code !== "Backslash") return;
+            cleanup();
+            if (Date.now() - downAt > HOLD_PEEK_THRESHOLD_MS) {
+              toggleFn();
+            }
+          };
+          const onBlur = () => {
+            cleanup();
+            if (Date.now() - downAt > HOLD_PEEK_THRESHOLD_MS) {
+              toggleFn();
+            }
+          };
+          backslashHoldCleanup = cleanup;
+          window.addEventListener("keyup", onKeyUp);
+          window.addEventListener("blur", onBlur);
+        }
+      }
+      break;
+    case "h":
+      if (inDevelopNoCrop) {
+        e.preventDefault();
+        toggleOverlayPinsHidden();
+      }
+      break;
+    case "y":
+      if (inDevelopNoCrop) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          const next = toggleSideBySideBeforeAfter();
+          if (next) ctx.setShowBefore?.(false);
+        } else {
+          setSideBySideBeforeAfter(false);
+          ctx.toggleSplitView();
+        }
+      }
+      break;
     case "r":
       if (inDevelop) {
         e.preventDefault();
@@ -398,22 +470,40 @@ export function handleSingleKeyShortcut(
         );
       }
       break;
+    case "}":
     case "]":
       if (inDevelop) {
         e.preventDefault();
-        if (isBrushMaskActive(ctx)) stepBrushRadius(1);
-        else if (ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
+        const isShiftBracket = e.shiftKey || key === "}";
+        if (isShiftBracket && isBrushMaskActive(ctx)) {
+          stepBrushFeather(10);
+        } else if (isShiftBracket && ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
+          ctx.setSpotToolDefaults({ feather: Math.min(100, Math.round(ctx.spotToolDefaults.feather + 10)) });
+        } else if (isBrushMaskActive(ctx)) {
+          stepBrushRadius(1);
+        } else if (ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
           ctx.setSpotToolDefaults({ radius: Math.min(0.15, +(ctx.spotToolDefaults.radius + 0.006).toFixed(3)) });
-        } else ctx.rotate90CW();
+        } else {
+          ctx.rotate90CW();
+        }
       }
       break;
+    case "{":
     case "[":
       if (inDevelop) {
         e.preventDefault();
-        if (isBrushMaskActive(ctx)) stepBrushRadius(-1);
-        else if (ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
+        const isShiftBracket = e.shiftKey || key === "{";
+        if (isShiftBracket && isBrushMaskActive(ctx)) {
+          stepBrushFeather(-10);
+        } else if (isShiftBracket && ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
+          ctx.setSpotToolDefaults({ feather: Math.max(0, Math.round(ctx.spotToolDefaults.feather - 10)) });
+        } else if (isBrushMaskActive(ctx)) {
+          stepBrushRadius(-1);
+        } else if (ctx.spotMode && ctx.spotToolDefaults && ctx.setSpotToolDefaults) {
           ctx.setSpotToolDefaults({ radius: Math.max(0.005, +(ctx.spotToolDefaults.radius - 0.006).toFixed(3)) });
-        } else ctx.rotate90CCW();
+        } else {
+          ctx.rotate90CCW();
+        }
       }
       break;
     case "k":
@@ -432,7 +522,13 @@ export function handleSingleKeyShortcut(
         else ctx.toggleMaskMode();
       }
       break;
-    case "o": if (inDevelopNoCrop) { e.preventDefault(); ctx.toggleMaskOverlay(); } break;
+    case "o":
+      if (inDevelop) {
+        e.preventDefault();
+        if (ctx.cropMode) cycleCropGuideMode();
+        else ctx.toggleMaskOverlay();
+      }
+      break;
     case "q": if (inDevelop) { e.preventDefault(); ctx.toggleSpotMode(); } break;
     case "delete":
     case "backspace":

@@ -314,8 +314,10 @@ describe("Deepening Sprint D6 — Multi-Photo Batch Develop Sync & Modular Panel
         "2 selected photos"
       );
 
-      // Uncheck contrast so p-2 keeps its original contrast (-15)
+      // Uncheck contrast so p-2 keeps its original contrast (-15); explicitly opt in masks & spots (unchecked by default in v0.83.0)
       fireEvent.click(screen.getByTestId("copy-checkbox-contrast"));
+      fireEvent.click(screen.getByTestId("copy-checkbox-masks"));
+      fireEvent.click(screen.getByTestId("copy-checkbox-spots"));
 
       const confirmBtn = screen.getByTestId("btn-confirm-sync-settings");
       expect(confirmBtn.textContent).toContain("Synchronize");

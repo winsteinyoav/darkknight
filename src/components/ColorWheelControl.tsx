@@ -7,7 +7,7 @@ import {
 import { PrecisionSlider } from "./PrecisionSlider";
 import { DevelopSliderRow } from "./DevelopSliderRow";
 
-const WHEEL_RADIUS_PX = 38;
+const DEFAULT_WHEEL_SIZE_PX = 80;
 
 function formatSignedInt(value: number): string {
   const clean = Math.abs(value) < 1e-6 ? 0 : Math.round(value);
@@ -24,7 +24,7 @@ function formatDegrees(value: number): string {
   return `${clean}°`;
 }
 
-export type ColorWheelZone = "highlights" | "shadows" | "midtones";
+export type ColorWheelZone = "highlights" | "shadows" | "midtones" | "global";
 
 export interface ColorWheelControlProps {
   zone: ColorWheelZone;
@@ -36,6 +36,8 @@ export interface ColorWheelControlProps {
   lumFieldKey?: string;
   luminance?: number;
   disabled?: boolean;
+  wheelSizePx?: number;
+  expanded?: boolean;
   onHueChange: (nextHue: number) => void;
   onSaturationChange: (nextSat: number) => void;
   onWheelChange?: (nextHue: number, nextSat: number) => void;
@@ -57,6 +59,8 @@ export const ColorWheelControl: React.FC<ColorWheelControlProps> = ({
   lumFieldKey,
   luminance = 0,
   disabled = false,
+  wheelSizePx = DEFAULT_WHEEL_SIZE_PX,
+  expanded = false,
   onHueChange,
   onSaturationChange,
   onWheelChange,
@@ -78,12 +82,18 @@ export const ColorWheelControl: React.FC<ColorWheelControlProps> = ({
 
   const wheelRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<boolean>(false);
+  const dragAnchorRef = useRef<{ startHue: number; startSat: number } | null>(null);
 
+  const puckRadius = Math.max(12, wheelSizePx / 2 - 2);
   const hueRad = (safeHue * Math.PI) / 180;
-  const puckOffsetX = Math.cos(hueRad) * (safeSat / 100) * WHEEL_RADIUS_PX;
-  const puckOffsetY = Math.sin(hueRad) * (safeSat / 100) * WHEEL_RADIUS_PX;
+  const puckOffsetX = Math.cos(hueRad) * (safeSat / 100) * puckRadius;
+  const puckOffsetY = Math.sin(hueRad) * (safeSat / 100) * puckRadius;
 
-  const updateFromPointer = (clientX: number, clientY: number) => {
+  const updateFromPointer = (
+    clientX: number,
+    clientY: number,
+    mods: { shiftKey?: boolean; lockSat?: boolean } = {}
+  ) => {
     const el = wheelRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -93,9 +103,24 @@ export const ColorWheelControl: React.FC<ColorWheelControlProps> = ({
     const dx = clientX - cx;
     const dy = clientY - cy;
     const dist = Math.hypot(dx, dy);
-    const nextSat = clampPercent(Math.round(Math.min(1, dist / radius) * 100));
+    const rawSat = clampPercent(Math.round(Math.min(1, dist / radius) * 100));
     const rawDeg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
-    const nextHue = nextSat === 0 ? 0 : clampHue(Math.round(rawDeg) % 360);
+    const rawHue = clampHue(Math.round(rawDeg) % 360);
+
+    const anchor = dragAnchorRef.current;
+    let nextHue = rawSat === 0 ? 0 : rawHue;
+    let nextSat = rawSat;
+
+    if (mods.shiftKey && anchor) {
+      // Shift locks hue along the current hue ray (varying saturation only)
+      nextHue = anchor.startHue > 0 || anchor.startSat > 0 ? anchor.startHue : rawHue;
+      nextSat = rawSat;
+    } else if (mods.lockSat && anchor) {
+      // Ctrl/Alt locks saturation on a fixed circle (varying hue only)
+      nextSat = anchor.startSat;
+      nextHue = rawHue;
+    }
+
     if (onWheelChange) {
       onWheelChange(nextHue, nextSat);
     } else {
@@ -107,22 +132,30 @@ export const ColorWheelControl: React.FC<ColorWheelControlProps> = ({
   const handleWheelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled || e.button !== 0) return;
     draggingRef.current = true;
+    dragAnchorRef.current = { startHue: safeHue, startSat: safeSat };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // Ignore in jsdom / environments without pointer capture
     }
-    updateFromPointer(e.clientX, e.clientY);
+    updateFromPointer(e.clientX, e.clientY, {
+      shiftKey: e.shiftKey,
+      lockSat: e.ctrlKey || e.altKey,
+    });
   };
 
   const handleWheelPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled || !draggingRef.current) return;
-    updateFromPointer(e.clientX, e.clientY);
+    updateFromPointer(e.clientX, e.clientY, {
+      shiftKey: e.shiftKey,
+      lockSat: e.ctrlKey || e.altKey,
+    });
   };
 
   const handleWheelPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
+    dragAnchorRef.current = null;
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -156,15 +189,17 @@ export const ColorWheelControl: React.FC<ColorWheelControlProps> = ({
         />
       </div>
 
-      <div className="grading-wheel-layout">
+      <div className={`grading-wheel-layout ${expanded ? "is-expanded" : ""}`.trim()}>
         <div
           ref={wheelRef}
-          className={`grading-wheel-disc ${disabled ? "is-disabled" : ""}`}
+          className={`grading-wheel-disc ${expanded ? "is-expanded" : ""} ${disabled ? "is-disabled" : ""}`.trim()}
           data-testid={`wheel-disc-${zone}`}
+          data-wheel-size={String(wheelSizePx)}
+          style={{ width: wheelSizePx, height: wheelSizePx }}
           role="group"
           aria-label={`${title} interactive color wheel (Hue ${formatDegrees(safeHue)}, Saturation ${formatUnsignedInt(safeSat)})`}
           tabIndex={disabled ? -1 : 0}
-          title={`Drag to tint ${title} • Double-click to reset`}
+          title={`Drag to tint ${title} • Shift: lock hue • Alt/Ctrl: lock sat • Double-click to reset`}
           onPointerDown={handleWheelPointerDown}
           onPointerMove={handleWheelPointerMove}
           onPointerUp={handleWheelPointerUp}

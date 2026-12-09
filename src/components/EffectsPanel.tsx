@@ -72,7 +72,13 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               disabled={disabled}
               commitLabel={spec.label}
               showCenterTick
-              trackClass={spec.key === "vignette" ? "slider-track-vignette" : ""}
+              trackClass={
+                spec.key === "vignette"
+                  ? "slider-track-vignette"
+                  : spec.key === "dehaze"
+                    ? "slider-track-dehaze"
+                    : ""
+              }
               onChange={(raw) => onChange({ [spec.key]: clampSigned100(raw) })}
               onCommit={onCommit}
               onReset={() => resetSingleEffect(spec.key, spec.label)}

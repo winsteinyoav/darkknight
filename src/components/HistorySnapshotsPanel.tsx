@@ -1,18 +1,22 @@
 import React, { useMemo, useState } from "react";
 import {
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  Pencil,
   Plus,
   Redo2,
   Trash2,
   Undo2,
   X,
 } from "lucide-react";
+import { SnapshotRecord, areEditsEqual } from "../types/darkknight";
 import { useDevelop } from "../store/useDarkKnightStore";
 
 export const HistorySnapshotsPanel: React.FC = () => {
+  const develop = useDevelop();
   const {
     selectedPhoto,
     snapshots,
@@ -20,19 +24,31 @@ export const HistorySnapshotsPanel: React.FC = () => {
     historyIndex,
     canUndo,
     canRedo,
+    setPreviewEdits,
     createPhotoSnapshot,
     deletePhotoSnapshot,
     applySnapshot,
     undo,
     redo,
     jumpToHistory,
-  } = useDevelop();
+  } = develop;
+  const renamePhotoSnapshot = (
+    develop as unknown as {
+      renamePhotoSnapshot?: (
+        snapshotId: string,
+        newName: string
+      ) => Promise<SnapshotRecord | null>;
+    }
+  ).renamePhotoSnapshot;
 
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [creatingSnapshot, setCreatingSnapshot] = useState(false);
   const [snapshotName, setSnapshotName] = useState("");
   const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
 
   // Reverse chronological view (newest on top) while keeping original 0-based chronological index
   const reversedHistory = useMemo(
@@ -63,6 +79,33 @@ export const HistorySnapshotsPanel: React.FC = () => {
       }
     } finally {
       setSavingSnapshot(false);
+    }
+  };
+
+  const handleStartRename = (e: React.MouseEvent, snap: SnapshotRecord) => {
+    e.stopPropagation();
+    setPreviewEdits(null);
+    setRenamingId(snap.id);
+    setRenameDraft(snap.name);
+  };
+
+  const handleCommitRename = async (e: React.FormEvent, snap: SnapshotRecord) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const trimmed = renameDraft.trim();
+    if (!trimmed || savingRename) return;
+    if (trimmed === snap.name) {
+      setRenamingId(null);
+      return;
+    }
+    setSavingRename(true);
+    try {
+      if (renamePhotoSnapshot) {
+        await renamePhotoSnapshot(snap.id, trimmed);
+      }
+      setRenamingId(null);
+    } finally {
+      setSavingRename(false);
     }
   };
 
@@ -103,7 +146,7 @@ export const HistorySnapshotsPanel: React.FC = () => {
         </div>
 
         {snapshotsOpen && (
-          <div className="accordion-body">
+          <div className="accordion-body" onMouseLeave={() => setPreviewEdits(null)}>
             {creatingSnapshot && (
               <form
                 className="inline-create-form"
@@ -143,36 +186,113 @@ export const HistorySnapshotsPanel: React.FC = () => {
             {snapshots.length === 0 ? (
               <div className="sidebar-empty-hint">No snapshots saved</div>
             ) : (
-              snapshots.map((snap) => (
-                <div
-                  key={snap.id}
-                  data-testid={`snapshot-item-${snap.id}`}
-                  className="sidebar-list-row snapshot-row"
-                  onClick={() => applySnapshot(snap)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") applySnapshot(snap);
-                  }}
-                >
-                  <span className="sidebar-row-label truncate" title={snap.name}>
-                    {snap.name}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid={`btn-delete-snapshot-${snap.id}`}
-                    className="row-delete-btn"
-                    title={`Delete snapshot "${snap.name}"`}
-                    aria-label={`Delete snapshot ${snap.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void deletePhotoSnapshot(snap.id);
+              snapshots.map((snap) => {
+                const isActive =
+                  selectedPhoto != null && areEditsEqual(selectedPhoto.edits, snap.edits);
+                const isRenaming = renamingId === snap.id;
+                if (isRenaming) {
+                  return (
+                    <form
+                      key={snap.id}
+                      data-testid={`snapshot-item-${snap.id}`}
+                      data-active={isActive ? "true" : "false"}
+                      className="inline-create-form snapshot-rename-form"
+                      onSubmit={(e) => void handleCommitRename(e, snap)}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="text"
+                        data-testid={`snapshot-rename-input-${snap.id}`}
+                        className="inline-create-input"
+                        maxLength={64}
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenamingId(null);
+                          }
+                        }}
+                        autoFocus
+                      />
+                      <div className="inline-create-actions">
+                        <button
+                          type="submit"
+                          data-testid={`btn-save-rename-snapshot-${snap.id}`}
+                          className="dk-btn dk-btn-primary dk-btn-xs"
+                          disabled={!renameDraft.trim() || savingRename}
+                          aria-label="Save snapshot name"
+                        >
+                          <Check size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="dk-btn dk-btn-ghost dk-btn-xs"
+                          onClick={() => setRenamingId(null)}
+                          aria-label="Cancel snapshot rename"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
+                return (
+                  <div
+                    key={snap.id}
+                    data-testid={`snapshot-item-${snap.id}`}
+                    data-active={isActive ? "true" : "false"}
+                    className={`sidebar-list-row snapshot-row ${isActive ? "is-active" : ""}`}
+                    onMouseEnter={() => {
+                      if (selectedPhoto) setPreviewEdits(snap.edits);
+                    }}
+                    onMouseLeave={() => setPreviewEdits(null)}
+                    onClick={() => {
+                      setPreviewEdits(null);
+                      applySnapshot(snap);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.target === e.currentTarget && e.key === "Enter") {
+                        setPreviewEdits(null);
+                        applySnapshot(snap);
+                      }
                     }}
                   >
-                    <Trash2 size={11} />
-                  </button>
-                </div>
-              ))
+                    <span className="sidebar-row-label truncate" title={snap.name}>
+                      {snap.name}
+                    </span>
+                    <div className="preset-row-actions">
+                      <button
+                        type="button"
+                        data-testid={`btn-rename-snapshot-${snap.id}`}
+                        className="row-export-btn"
+                        title={`Rename snapshot "${snap.name}"`}
+                        aria-label={`Rename snapshot ${snap.name}`}
+                        onClick={(e) => handleStartRename(e, snap)}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`btn-delete-snapshot-${snap.id}`}
+                        className="row-delete-btn"
+                        title={`Delete snapshot "${snap.name}"`}
+                        aria-label={`Delete snapshot ${snap.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPreviewEdits(null);
+                          void deletePhotoSnapshot(snap.id);
+                        }}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
             )}
           </div>
         )}
@@ -230,7 +350,10 @@ export const HistorySnapshotsPanel: React.FC = () => {
         </div>
 
         {historyOpen && (
-          <div className="accordion-body history-list-body">
+          <div
+            className="accordion-body history-list-body"
+            onMouseLeave={() => setPreviewEdits(null)}
+          >
             {reversedHistory.length === 0 ? (
               <div className="sidebar-empty-hint">No edit history</div>
             ) : (
@@ -247,7 +370,14 @@ export const HistorySnapshotsPanel: React.FC = () => {
                     className={`sidebar-list-row history-row ${
                       isActive ? "is-active" : ""
                     } ${isFuture ? "is-redo-future" : ""}`}
-                    onClick={() => jumpToHistory(chronoIndex)}
+                    onMouseEnter={() => {
+                      if (selectedPhoto) setPreviewEdits(entry.edits);
+                    }}
+                    onMouseLeave={() => setPreviewEdits(null)}
+                    onClick={() => {
+                      setPreviewEdits(null);
+                      jumpToHistory(chronoIndex);
+                    }}
                   >
                     <span className="sidebar-row-label truncate">
                       {entry.label}

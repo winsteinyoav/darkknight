@@ -14,6 +14,13 @@ import {
 import { MaskLayerList } from "./MaskLayerList";
 import { MaskIntersectControls } from "./MaskIntersectControls";
 import { MaskRangeControls, MaskSliderRow } from "./MaskRangeControls";
+import {
+  MASK_OVERLAY_LABELS,
+  MASK_OVERLAY_MODES,
+  MASK_OVERLAY_SWATCH_COLORS,
+  setMaskOverlayMode,
+  useMaskOverlayMode,
+} from "./MaskCanvasOverlay";
 
 export interface MasksPanelProps {
   masks: readonly MaskLayer[];
@@ -90,6 +97,7 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState<boolean>(defaultOpen);
   const viewportCtx = useOptionalViewport();
+  const overlayMode = useMaskOverlayMode();
   const overlayVisibleRef = useRef(showMaskOverlay);
   overlayVisibleRef.current = showMaskOverlay;
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -188,7 +196,7 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
             <div className="mask-active-editor">
               <label
                 className={`mask-overlay-row ${showMaskOverlay ? "is-overlay-active" : ""}`}
-                title="Toggle Ruby-Red Mask Overlay preview (O)"
+                title={`Toggle ${MASK_OVERLAY_LABELS[overlayMode]} Mask Overlay preview (O)`}
               >
                 <input
                   type="checkbox"
@@ -203,10 +211,80 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
                     onToggleOverlay();
                   }}
                 />
-                <span className="mask-overlay-swatch" aria-hidden="true" />
-                <span className="mask-overlay-label">Show Red Overlay</span>
+                <span
+                  className="mask-overlay-swatch"
+                  style={{ backgroundColor: MASK_OVERLAY_SWATCH_COLORS[overlayMode] }}
+                  aria-hidden="true"
+                />
+                <span className="mask-overlay-label">
+                  Show {MASK_OVERLAY_LABELS[overlayMode]} Overlay
+                </span>
                 <kbd className="mask-shortcut-kbd">O</kbd>
               </label>
+
+              <div
+                className="mask-overlay-mode-selector"
+                data-testid="mask-overlay-mode-selector"
+                role="group"
+                aria-label="Mask Overlay Mode"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                  gap: "3px",
+                  marginTop: "4px",
+                  marginBottom: "6px",
+                  padding: "2px",
+                  borderRadius: "6px",
+                  background: "rgba(255, 255, 255, 0.04)",
+                  border: "1px solid rgba(255, 255, 255, 0.08)",
+                }}
+              >
+                {MASK_OVERLAY_MODES.map((mode) => {
+                  const active = overlayMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      data-testid={`mask-overlay-mode-${mode}`}
+                      aria-pressed={active}
+                      disabled={disabled}
+                      onClick={() => setMaskOverlayMode(mode)}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: "4px",
+                        height: "22px",
+                        padding: "0 4px",
+                        border: "none",
+                        borderRadius: "4px",
+                        fontSize: "10px",
+                        fontWeight: active ? 600 : 500,
+                        cursor: disabled ? "not-allowed" : "pointer",
+                        background: active ? "var(--accent, #3b82f6)" : "transparent",
+                        color: active ? "#ffffff" : "var(--text-secondary, #a3a3a3)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                      title={`Mask Overlay: ${MASK_OVERLAY_LABELS[mode]}`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: "7px",
+                          height: "7px",
+                          borderRadius: "999px",
+                          backgroundColor: MASK_OVERLAY_SWATCH_COLORS[mode],
+                          border: "1px solid rgba(0, 0, 0, 0.45)",
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span>{MASK_OVERLAY_LABELS[mode]}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
               <MaskRangeControls
                 activeMask={activeMask}

@@ -1,8 +1,9 @@
 import React from "react";
 import {
-  BatchExportOptions, BatchExportResult, CopyGroupKey, EditClipboard, EditSettingKey,
-  EditSettings, ExportOptions, ExportResult, PhotoRecord, PresetRecord, SnapshotRecord,
-  XmpSidecarResult, applyClipboardToEdits, normalizeEditSettings,
+  BatchEditUpdateItem, BatchExportOptions, BatchExportResult, CopyGroupKey, EditClipboard,
+  EditSettingKey, EditSettings, ExportOptions, ExportResult, PhotoRecord, PresetRecord,
+  SnapshotRecord, applyClipboardToEdits, cloneBwMix, cloneLut3d, cloneMaskLayers,
+  cloneSpotRemovals, normalizeEditSettings, XmpSidecarResult,
 } from "../types/darkknight";
 import { computeAutoEnhanceWithScene, computeAutoTone } from "../engine/autoTone";
 import { AUTO_STYLE_LABELS, AutoStyle } from "../engine/sceneAutoEnhance";
@@ -29,6 +30,165 @@ import {
 } from "./developBatchSyncActions";
 
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+export type WorkflowCopyGroupKey =
+  | ExtendedCopyGroupKey
+  | "bwMix"
+  | "cameraProfile"
+  | "halation"
+  | "lut3d";
+
+/**
+ * Local geometry & retouching keys preserved when hovering or applying presets
+ * (and stripped by default when saving a custom user preset).
+ */
+export const PRESET_PRESERVED_LOCAL_KEYS = [
+  "cropX",
+  "cropY",
+  "cropW",
+  "cropH",
+  "rotation",
+  "flipH",
+  "flipV",
+  "straighten",
+  "perspectiveHorizontal",
+  "perspectiveVertical",
+  "spots",
+  "masks",
+] as const;
+
+export type PresetPreservedLocalKey = (typeof PRESET_PRESERVED_LOCAL_KEYS)[number];
+
+export interface CreateUserPresetOptions {
+  includeCropTransform?: boolean;
+  includeSpots?: boolean;
+  includeMasks?: boolean;
+}
+
+/**
+ * Merges preset tone/color/curve/HSL/grading/effects/detail/LUT/calibration edits
+ * ON TOP OF the current photo's crop, transform, perspective, spots, and masks.
+ */
+export function mergePresetEditsWithLocal(
+  currentEdits: EditSettings,
+  presetEdits: EditSettings
+): EditSettings {
+  const cur = normalizeEditSettings(currentEdits);
+  const preset = normalizeEditSettings(presetEdits);
+  return normalizeEditSettings({
+    ...preset,
+    cropX: cur.cropX,
+    cropY: cur.cropY,
+    cropW: cur.cropW,
+    cropH: cur.cropH,
+    rotation: cur.rotation,
+    flipH: cur.flipH,
+    flipV: cur.flipV,
+    straighten: cur.straighten,
+    perspectiveHorizontal: cur.perspectiveHorizontal,
+    perspectiveVertical: cur.perspectiveVertical,
+    spots: cloneSpotRemovals(cur.spots, false),
+    masks: cloneMaskLayers(cur.masks, false),
+  });
+}
+
+/**
+ * Strips crop/transform/perspective, spots, and masks from edits by default when
+ * saving a custom user preset, unless explicitly opted in via `options`.
+ */
+export function stripLocalEditsForPreset(
+  edits: EditSettings,
+  options: CreateUserPresetOptions = {}
+): EditSettings {
+  const src = normalizeEditSettings(edits);
+  const next: EditSettings = {
+    ...src,
+    spots: options.includeSpots ? cloneSpotRemovals(src.spots, false) : [],
+    masks: options.includeMasks ? cloneMaskLayers(src.masks, false) : [],
+  };
+  if (!options.includeCropTransform) {
+    next.cropX = 0;
+    next.cropY = 0;
+    next.cropW = 1;
+    next.cropH = 1;
+    next.rotation = 0;
+    next.flipH = false;
+    next.flipV = false;
+    next.straighten = 0;
+    next.perspectiveHorizontal = 0;
+    next.perspectiveVertical = 0;
+  }
+  return normalizeEditSettings(next);
+}
+
+/**
+ * Copies tone/color/curve/HSL/grading/effects/detail/LUT/calibration from the
+ * previous edited photo while preserving the current photo's local geometry, spots, and masks.
+ */
+export function buildPastePreviousEdits(
+  currentEdits: EditSettings,
+  previousEdits: EditSettings
+): EditSettings {
+  return mergePresetEditsWithLocal(currentEdits, previousEdits);
+}
+
+/**
+ * Builds clipboard edits supporting explicit granular groups (`bwMix`,
+ * `cameraProfile`, `halation`, `lut3d`) in addition to all standard Sprint 1-8 groups.
+ */
+export function buildWorkflowClipboardEdits(
+  sourceEdits: EditSettings,
+  selectedKeys: readonly EditSettingKey[],
+  selectedGroups: readonly WorkflowCopyGroupKey[] = []
+): Partial<EditSettings> {
+  const src = normalizeEditSettings(sourceEdits);
+  const groupSet = new Set<WorkflowCopyGroupKey>(selectedGroups);
+  const baseGroups = selectedGroups.filter(
+    (g): g is ExtendedCopyGroupKey =>
+      g !== "bwMix" && g !== "cameraProfile" && g !== "halation" && g !== "lut3d"
+  );
+  const partial = buildSprint1To8ClipboardEdits(src, selectedKeys, baseGroups);
+
+  // When hsl is selected without explicit bwMix/cameraProfile, don't secretly copy them
+  if (groupSet.has("hsl")) {
+    if (!groupSet.has("bwMix")) {
+      delete partial.bwEnabled;
+      delete partial.bwMix;
+    }
+    if (!groupSet.has("cameraProfile")) {
+      delete partial.cameraProfile;
+    }
+  }
+  if (groupSet.has("bwMix")) {
+    partial.bwEnabled = src.bwEnabled;
+    partial.bwMix = cloneBwMix(src.bwMix);
+  }
+  if (groupSet.has("cameraProfile")) {
+    partial.cameraProfile = src.cameraProfile;
+  }
+
+  // When effects is selected without explicit halation/lut3d, don't secretly copy them
+  if (groupSet.has("effects")) {
+    if (!groupSet.has("halation")) {
+      delete partial.halationAmount;
+      delete partial.halationThreshold;
+      delete partial.halationSpread;
+    }
+    if (!groupSet.has("lut3d")) {
+      delete partial.lut3d;
+    }
+  }
+  if (groupSet.has("halation")) {
+    partial.halationAmount = src.halationAmount;
+    partial.halationThreshold = src.halationThreshold;
+    partial.halationSpread = src.halationSpread;
+  }
+  if (groupSet.has("lut3d")) {
+    partial.lut3d = cloneLut3d(src.lut3d);
+  }
+
+  return partial;
+}
 
 export type { ExtendedCopyGroupKey };
 export {
@@ -83,11 +243,93 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     setAutoEnhanceStyleState,
   } = deps;
 
-  const { syncSettingsToSelectedPhotos } = createDevelopBatchSyncActions({
+  const { syncSettingsToSelectedPhotos: rawSyncSettingsToSelectedPhotos } = createDevelopBatchSyncActions({
     backend, bridgeRef, setCopySettingsModalOpenRaw, setPhotoHistorySync,
     ensurePhotoHistorySync, getLivePhoto, commitPendingSliderHistory,
     flushPendingEdits, showToast,
   });
+
+  const syncSettingsToSelectedPhotos = async (
+    selectedKeys: EditSettingKey[],
+    selectedGroups: readonly WorkflowCopyGroupKey[] = []
+  ): Promise<number> => {
+    const groupSet = new Set<WorkflowCopyGroupKey>(selectedGroups);
+    const hasGranularOnly =
+      groupSet.has("bwMix") !== groupSet.has("hsl") ||
+      groupSet.has("cameraProfile") !== groupSet.has("hsl") ||
+      groupSet.has("halation") !== groupSet.has("effects") ||
+      groupSet.has("lut3d") !== groupSet.has("effects");
+
+    if (!hasGranularOnly) {
+      const canonicalGroups = selectedGroups.filter(
+        (g): g is ExtendedCopyGroupKey =>
+          g !== "bwMix" && g !== "cameraProfile" && g !== "halation" && g !== "lut3d"
+      );
+      return rawSyncSettingsToSelectedPhotos(selectedKeys, canonicalGroups);
+    }
+
+    commitPendingSliderHistory();
+    const source = getLivePhoto();
+    const totalSelected = selectedKeys.length + selectedGroups.length;
+    if (!source || totalSelected === 0) return 0;
+
+    const seen = new Set<string>();
+    const targetPhotos: PhotoRecord[] = [];
+    for (const id of bridgeRef.current.getSelectedPhotoIds()) {
+      if (id && id !== source.id && !seen.has(id)) {
+        seen.add(id);
+        const live = getLivePhoto(id);
+        if (live) targetPhotos.push(live);
+      }
+    }
+    if (targetPhotos.length === 0) {
+      setCopySettingsModalOpenRaw(false);
+      showToast("Select 2 or more photos to Sync Settings", "No other target photos selected", "info");
+      return 0;
+    }
+
+    await flushPendingEdits(source.id);
+    const templateClipboard: EditClipboard = {
+      sourcePhotoId: source.id,
+      sourcePhotoName: source.fileName,
+      selectedKeys: [...selectedKeys],
+      selectedGroups: selectedGroups.length > 0 ? ([...selectedGroups] as CopyGroupKey[]) : undefined,
+      edits: buildWorkflowClipboardEdits(source.edits, selectedKeys, selectedGroups),
+    };
+    const items: BatchEditUpdateItem[] = [];
+    const targetSnapshots: Array<{ photo: PhotoRecord; nextEdits: EditSettings }> = [];
+    for (const targetPhoto of targetPhotos) {
+      ensurePhotoHistorySync(targetPhoto);
+      const nextEdits = applyClipboardToEdits(targetPhoto.edits, templateClipboard);
+      items.push({ photoId: targetPhoto.id, edits: nextEdits });
+      targetSnapshots.push({ photo: targetPhoto, nextEdits });
+    }
+
+    try {
+      const res = await backend.syncPhotoEditsBatch(items);
+      const updatedMap = new Map(res.photos.map((p) => [p.id, p]));
+      for (const { photo, nextEdits } of targetSnapshots) {
+        const finalRecord = updatedMap.get(photo.id) ?? { ...photo, edits: nextEdits };
+        bridgeRef.current.clearPendingEditsForPhoto(photo.id);
+        bridgeRef.current.patchLocalPhoto(finalRecord);
+        const baseHistory = ensurePhotoHistorySync(photo);
+        const nextHistory = pushHistory(baseHistory, "Sync Settings", finalRecord.edits);
+        if (nextHistory !== baseHistory) setPhotoHistorySync(photo.id, nextHistory);
+      }
+      void bridgeRef.current.refreshSmartCollections();
+      setCopySettingsModalOpenRaw(false);
+      const syncedCount = res.updatedCount > 0 ? res.updatedCount : targetSnapshots.length;
+      showToast(
+        `Synced settings to ${syncedCount} photo${syncedCount === 1 ? "" : "s"}`,
+        `${totalSelected} setting${totalSelected === 1 ? "" : "s"} from ${source.fileName}`,
+        "success"
+      );
+      return syncedCount;
+    } catch (err) {
+      showToast("Failed to sync settings", errMsg(err), "error");
+      return 0;
+    }
+  };
 
   const applyTransform = (label: string, fn: (edits: EditSettings) => EditSettings | null) => {
     const current = getLivePhoto();
@@ -97,18 +339,23 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
   };
 
   const applyPreset = (preset: PresetRecord) => {
-    const id = bridgeRef.current.getSelectedPhotoId();
-    if (!id) return;
-    onPresetApplied(id, preset);
-    applyDiscreteEdit(id, `Preset: ${preset.name}`, preset.edits);
+    const current = getLivePhoto();
+    if (!current) return;
+    const merged = mergePresetEditsWithLocal(current.edits, preset.edits);
+    onPresetApplied(current.id, { ...preset, edits: merged });
+    applyDiscreteEdit(current.id, `Preset: ${preset.name}`, merged);
   };
 
-  const createUserPreset = async (name: string): Promise<PresetRecord | null> => {
+  const createUserPreset = async (
+    name: string,
+    options?: CreateUserPresetOptions
+  ): Promise<PresetRecord | null> => {
     const current = getLivePhoto();
     if (!current) return null;
     await flushPendingEdits(current.id);
     try {
-      const created = await backend.createPreset({ name, category: "User", edits: current.edits });
+      const presetEdits = stripLocalEditsForPreset(current.edits, options);
+      const created = await backend.createPreset({ name, category: "User", edits: presetEdits });
       await refreshPresets();
       showToast(`Saved preset "${created.name}"`, undefined, "success");
       return created;
@@ -168,6 +415,33 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
   const applySnapshot = (snapshot: SnapshotRecord) => {
     const id = bridgeRef.current.getSelectedPhotoId();
     if (id) applyDiscreteEdit(id, `Snapshot: ${snapshot.name}`, snapshot.edits);
+  };
+
+  const renamePhotoSnapshot = async (
+    snapshotId: string,
+    newName: string
+  ): Promise<SnapshotRecord | null> => {
+    const photoId = bridgeRef.current.getSelectedPhotoId();
+    const trimmed = newName.trim();
+    if (!photoId || !trimmed) return null;
+    try {
+      const list = await backend.listSnapshots(photoId);
+      const existing = list.find((s) => s.id === snapshotId);
+      if (!existing) return null;
+      if (existing.name === trimmed) return existing;
+      const recreated = await backend.createSnapshot({
+        photoId,
+        name: trimmed,
+        edits: existing.edits,
+      });
+      await backend.deleteSnapshot(snapshotId);
+      await refreshSnapshots(photoId);
+      showToast(`Renamed snapshot to "${recreated.name}"`, undefined, "success");
+      return recreated;
+    } catch (err) {
+      showToast("Failed to rename snapshot", errMsg(err), "error");
+      return null;
+    }
   };
 
   const applyAutoTone = () => {
@@ -279,7 +553,7 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
 
   const copySettings = (
     selectedKeys: EditSettingKey[],
-    selectedGroups: readonly ExtendedCopyGroupKey[] = []
+    selectedGroups: readonly WorkflowCopyGroupKey[] = []
   ) => {
     const current = getLivePhoto();
     const totalSelected = selectedKeys.length + selectedGroups.length;
@@ -290,7 +564,7 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
       sourcePhotoName: current.fileName,
       selectedKeys: [...selectedKeys],
       selectedGroups: selectedGroups.length > 0 ? ([...selectedGroups] as CopyGroupKey[]) : undefined,
-      edits: buildSprint1To8ClipboardEdits(current.edits, selectedKeys, selectedGroups),
+      edits: buildWorkflowClipboardEdits(current.edits, selectedKeys, selectedGroups),
     };
     clipboardRef.current = nextClipboard;
     setClipboard(nextClipboard);
@@ -316,6 +590,33 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
       `From ${clip.sourcePhotoName}`,
       "success"
     );
+  };
+
+  const pastePreviousEdits = (sourcePhotoId?: string): boolean => {
+    const current = getLivePhoto();
+    if (!current) return false;
+    let prevPhoto: PhotoRecord | null = null;
+    if (sourcePhotoId && sourcePhotoId !== current.id) {
+      prevPhoto = getLivePhoto(sourcePhotoId);
+    } else {
+      const ordered = bridgeRef.current.getOrderedPhotoIds();
+      const idx = ordered.indexOf(current.id);
+      if (idx > 0) {
+        prevPhoto = getLivePhoto(ordered[idx - 1]);
+      }
+    }
+    if (!prevPhoto) {
+      showToast("No previous photo available", "Select a photo after an edited frame", "info");
+      return false;
+    }
+    const merged = buildPastePreviousEdits(current.edits, prevPhoto.edits);
+    applyDiscreteEdit(current.id, `Paste Previous (${prevPhoto.fileName})`, merged);
+    showToast(
+      `Pasted previous settings onto ${current.fileName}`,
+      `From ${prevPhoto.fileName} (crop, masks & spots preserved)`,
+      "success"
+    );
+    return true;
   };
 
   const exportSelectedPhoto = async (options: ExportOptions): Promise<ExportResult | null> => {
@@ -427,9 +728,9 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
 
   return {
     applyPreset, createUserPreset, deleteUserPreset,
-    createPhotoSnapshot, deletePhotoSnapshot, applySnapshot,
+    createPhotoSnapshot, deletePhotoSnapshot, applySnapshot, renamePhotoSnapshot,
     applyAutoTone, applyAutoEnhance, setAutoEnhanceAmount, setAutoEnhanceStyle,
-    copySettings, pasteSettings, syncSettingsToSelectedPhotos,
+    copySettings, pasteSettings, pastePreviousEdits, syncSettingsToSelectedPhotos,
     exportSelectedPhoto, exportBatchPhotos, exportPhotoXmp, importPhotoXmp,
     rotate90CW: () => applyTransform("Rotate 90° CW", (e) => buildRotatedEdits(e, 90)),
     rotate90CCW: () => applyTransform("Rotate 90° CCW", (e) => buildRotatedEdits(e, -90)),
@@ -441,7 +742,27 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     resetToneCurve: () => applyTransform("Reset Tone Curve", buildResetToneCurveEdits),
     resetHsl: () => applyTransform("Reset HSL", buildResetHslEdits),
     resetEffects: () => applyTransform("Reset Effects", buildResetEffectsEdits),
-    resetColorGrading: () => applyTransform("Reset Color Grading", buildResetColorGradingEdits),
+    resetColorGrading: () =>
+      applyTransform("Reset Color Grading", (e) => {
+        const base = buildResetColorGradingEdits(e);
+        const hasExtra =
+          Math.abs(e.splitMidtoneHue) > 1e-4 ||
+          Math.abs(e.splitMidtoneSat) > 1e-4 ||
+          Math.abs(e.splitShadowLum) > 1e-4 ||
+          Math.abs(e.splitMidtoneLum) > 1e-4 ||
+          Math.abs(e.splitHighlightLum) > 1e-4 ||
+          Math.abs(e.splitBlending - 50) > 1e-4;
+        if (!base && !hasExtra) return null;
+        return normalizeEditSettings({
+          ...(base ?? e),
+          splitMidtoneHue: 0,
+          splitMidtoneSat: 0,
+          splitShadowLum: 0,
+          splitMidtoneLum: 0,
+          splitHighlightLum: 0,
+          splitBlending: 50,
+        });
+      }),
     resetDetailGrain: () => applyTransform("Reset Detail & Grain", buildResetDetailGrainEdits),
     resetLensCorrections: () => applyTransform("Reset Lens Corrections", buildResetLensCorrectionsEdits),
   };

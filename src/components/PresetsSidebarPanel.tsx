@@ -4,7 +4,12 @@ import {
 } from "lucide-react";
 import { PresetRecord, areEditsEqual } from "../types/darkknight";
 import { safeReadJson, safeWriteJson } from "../store/storageGuard";
+import {
+  CreateUserPresetOptions,
+  mergePresetEditsWithLocal,
+} from "../store/developWorkflowActions";
 import { useDevelop } from "../store/useDarkKnightStore";
+import { PrecisionSlider } from "./PrecisionSlider";
 
 export const PRESET_FAVORITES_STORAGE_KEY = "dk_preset_favorites_v1";
 
@@ -56,6 +61,9 @@ export const PresetsSidebarPanel: React.FC = () => {
   const [collapsedGroups, setCollapsedGroups] = useState<Partial<Record<PresetCategoryKey, boolean>>>({});
   const [creatingPreset, setCreatingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
+  const [includeCropTransform, setIncludeCropTransform] = useState(false);
+  const [includeMasks, setIncludeMasks] = useState(false);
+  const [includeSpots, setIncludeSpots] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const importPresetInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -84,6 +92,9 @@ export const PresetsSidebarPanel: React.FC = () => {
     e.stopPropagation();
     setPresetsOpen(true);
     setPresetName("");
+    setIncludeCropTransform(false);
+    setIncludeMasks(false);
+    setIncludeSpots(false);
     setCreatingPreset(true);
   };
 
@@ -93,7 +104,15 @@ export const PresetsSidebarPanel: React.FC = () => {
     if (!trimmed || savingPreset) return;
     setSavingPreset(true);
     try {
-      const created = await createUserPreset(trimmed);
+      const createWithOpts = createUserPreset as (
+        name: string,
+        options?: CreateUserPresetOptions
+      ) => Promise<PresetRecord | null>;
+      const created = await createWithOpts(trimmed, {
+        includeCropTransform,
+        includeMasks,
+        includeSpots,
+      });
       if (created) {
         setPresetName("");
         setCreatingPreset(false);
@@ -196,23 +215,22 @@ export const PresetsSidebarPanel: React.FC = () => {
 
           {activePresetId && selectedPhoto && (
             <div className="preset-amount-box">
-              <div className="preset-amount-top">
-                <span className="preset-amount-label" onDoubleClick={resetAmount} title="Double-click to reset preset strength to 100%">
-                  Amount
-                </span>
-                <span className="preset-amount-val tabular-nums" data-testid="slider-value-preset-amount" onDoubleClick={resetAmount}>
-                  {presetAmount}%
-                </span>
-              </div>
-              <div className="slider-track-wrap">
-                <div className="slider-center-tick" />
-                <input
-                  type="range" data-testid="slider-preset-amount" className="dk-slider"
-                  min={0} max={200} step={1} value={presetAmount} aria-label="Preset Amount"
-                  onChange={(e) => setPresetAmount(Number(e.target.value))}
-                  onPointerUp={commitSliderEdit} onBlur={commitSliderEdit}
-                />
-              </div>
+              <PrecisionSlider
+                id="dk-slider-preset-amount"
+                sliderKey="preset-amount"
+                label="Amount"
+                value={presetAmount}
+                min={0}
+                max={200}
+                step={1}
+                defaultValue={100}
+                formatValue={(v) => `${Math.round(v)}%`}
+                labelTitle="Double-click to reset preset strength to 100%"
+                sliderTitle="Preset Amount (0% to 200%, Hold Shift for fine precision)"
+                onChange={(v) => setPresetAmount(v)}
+                onCommit={() => commitSliderEdit()}
+                onReset={resetAmount}
+              />
             </div>
           )}
 
@@ -223,6 +241,35 @@ export const PresetsSidebarPanel: React.FC = () => {
                 placeholder="Preset name..." maxLength={64} value={presetName}
                 onChange={(e) => setPresetName(e.target.value)} autoFocus
               />
+              <div className="preset-save-local-opts" data-testid="preset-save-local-options">
+                <label className="preset-save-opt">
+                  <input
+                    type="checkbox"
+                    data-testid="preset-include-crop"
+                    checked={includeCropTransform}
+                    onChange={(e) => setIncludeCropTransform(e.target.checked)}
+                  />
+                  <span>Crop</span>
+                </label>
+                <label className="preset-save-opt">
+                  <input
+                    type="checkbox"
+                    data-testid="preset-include-masks"
+                    checked={includeMasks}
+                    onChange={(e) => setIncludeMasks(e.target.checked)}
+                  />
+                  <span>Masks</span>
+                </label>
+                <label className="preset-save-opt">
+                  <input
+                    type="checkbox"
+                    data-testid="preset-include-spots"
+                    checked={includeSpots}
+                    onChange={(e) => setIncludeSpots(e.target.checked)}
+                  />
+                  <span>Spots</span>
+                </label>
+              </div>
               <div className="inline-create-actions">
                 <button type="submit" data-testid="btn-save-preset" className="dk-btn dk-btn-primary dk-btn-xs" disabled={!presetName.trim() || savingPreset}>
                   Save
@@ -260,13 +307,21 @@ export const PresetsSidebarPanel: React.FC = () => {
                       const isFav = favoriteSet.has(preset.id);
                       const isActive =
                         activePresetId === preset.id ||
-                        (selectedPhoto != null && areEditsEqual(selectedPhoto.edits, preset.edits));
+                        (selectedPhoto != null &&
+                          areEditsEqual(
+                            selectedPhoto.edits,
+                            mergePresetEditsWithLocal(selectedPhoto.edits, preset.edits)
+                          ));
                       return (
                         <div
                           key={preset.id}
                           data-testid={`preset-item-${preset.id}`}
                           className={`sidebar-list-row preset-row ${isActive ? "is-active" : ""}`}
-                          onMouseEnter={() => { if (selectedPhoto) setPreviewEdits(preset.edits); }}
+                          onMouseEnter={() => {
+                            if (selectedPhoto) {
+                              setPreviewEdits(mergePresetEditsWithLocal(selectedPhoto.edits, preset.edits));
+                            }
+                          }}
                           onMouseLeave={() => setPreviewEdits(null)}
                           onClick={() => { if (selectedPhoto) applyPreset(preset); }}
                           role="button" tabIndex={0}

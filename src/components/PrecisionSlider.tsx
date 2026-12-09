@@ -4,18 +4,78 @@ import { RotateCcw } from "lucide-react";
 const ARROW_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
 const NUMERIC_INPUT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 
+// Single shared ref-counted Shift key listener across all mounted PrecisionSliders
+let sharedShiftHeld = false;
+let shiftListenerRefCount = 0;
+const shiftBlurCallbacks = new Set<() => void>();
+
+function onSharedWindowKeyDown(e: KeyboardEvent): void {
+  if (e.key === "Shift") sharedShiftHeld = true;
+}
+
+function onSharedWindowKeyUp(e: KeyboardEvent): void {
+  if (e.key === "Shift") sharedShiftHeld = false;
+}
+
+function onSharedWindowBlur(): void {
+  sharedShiftHeld = false;
+  for (const cb of shiftBlurCallbacks) cb();
+}
+
+function acquireSharedShiftListener(onBlur: () => void): () => void {
+  shiftBlurCallbacks.add(onBlur);
+  if (shiftListenerRefCount === 0 && typeof window !== "undefined") {
+    window.addEventListener("keydown", onSharedWindowKeyDown);
+    window.addEventListener("keyup", onSharedWindowKeyUp);
+    window.addEventListener("blur", onSharedWindowBlur);
+  }
+  shiftListenerRefCount += 1;
+  return () => {
+    shiftBlurCallbacks.delete(onBlur);
+    shiftListenerRefCount = Math.max(0, shiftListenerRefCount - 1);
+    if (shiftListenerRefCount === 0 && typeof window !== "undefined") {
+      window.removeEventListener("keydown", onSharedWindowKeyDown);
+      window.removeEventListener("keyup", onSharedWindowKeyUp);
+      window.removeEventListener("blur", onSharedWindowBlur);
+      sharedShiftHeld = false;
+    }
+  };
+}
+
+export function getActiveShiftListenerCount(): number {
+  return shiftListenerRefCount > 0 ? 1 : 0;
+}
+
+interface DragAnchorState {
+  lastRaw: number;
+  accum: number;
+  shiftAtStart: boolean;
+  lastEmitted: number;
+}
+
 export interface PrecisionSliderProps {
   id?: string;
   sliderKey: string;
   label: string;
+  labelNode?: React.ReactNode;
   value: number;
   min: number;
   max: number;
   step: number;
   defaultValue?: number;
+  modified?: boolean;
+  showCenterTick?: boolean;
   formatValue?: (value: number) => string;
   disabled?: boolean;
   trackClass?: string;
+  rowClassName?: string;
+  labelClassName?: string;
+  labelTestId?: string;
+  valueTestId?: string;
+  inputTestId?: string;
+  inputStyle?: React.CSSProperties;
+  commitLabel?: string;
+  commitOnArrowKeyUp?: boolean;
   labelTitle?: string;
   sliderTitle?: string;
   onChange: (value: number) => void;
@@ -28,6 +88,8 @@ export interface PrecisionSliderProps {
   onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
   onKeyUp?: React.KeyboardEventHandler<HTMLInputElement>;
   onBlur?: React.FocusEventHandler<HTMLInputElement>;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
 }
 
 const clampVal = (v: number, min: number, max: number): number =>
@@ -57,14 +119,25 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   id,
   sliderKey,
   label,
+  labelNode,
   value,
   min,
   max,
   step,
   defaultValue = 0,
+  modified,
+  showCenterTick,
   formatValue,
   disabled = false,
   trackClass,
+  rowClassName,
+  labelClassName,
+  labelTestId,
+  valueTestId,
+  inputTestId,
+  inputStyle,
+  commitLabel,
+  commitOnArrowKeyUp = false,
   labelTitle,
   sliderTitle,
   onChange,
@@ -77,8 +150,11 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   onKeyDown,
   onKeyUp,
   onBlur,
+  onMouseEnter,
+  onMouseLeave,
 }) => {
   const inputId = id ?? `dk-slider-${sliderKey}`;
+  const effectiveCommitLabel = commitLabel ?? label;
   const isInteger = step >= 1;
   // Guardrail #3B: step=0.01 for floats so exact values like 1.37 are never snapped back to 1.35.
   const htmlStep = isInteger ? 1 : 0.01;
@@ -88,8 +164,7 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   const [draft, setDraft] = useState("");
   const textInputRef = useRef<HTMLInputElement | null>(null);
   const editHandledRef = useRef(false);
-  const shiftHeldRef = useRef(false);
-  const dragAnchorRef = useRef<{ startVal: number } | null>(null);
+  const dragAnchorRef = useRef<DragAnchorState | null>(null);
   const dirtyRef = useRef(false);
 
   useEffect(() => {
@@ -100,25 +175,17 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   }, [isEditing]);
 
   useEffect(() => {
-    const onKD = (e: KeyboardEvent) => { if (e.key === "Shift") shiftHeldRef.current = true; };
-    const onKU = (e: KeyboardEvent) => { if (e.key === "Shift") shiftHeldRef.current = false; };
-    const onWB = () => { shiftHeldRef.current = false; dragAnchorRef.current = null; };
-    window.addEventListener("keydown", onKD);
-    window.addEventListener("keyup", onKU);
-    window.addEventListener("blur", onWB);
-    return () => {
-      window.removeEventListener("keydown", onKD);
-      window.removeEventListener("keyup", onKU);
-      window.removeEventListener("blur", onWB);
-    };
+    return acquireSharedShiftListener(() => {
+      dragAnchorRef.current = null;
+    });
   }, []);
 
   const commitPending = useCallback(() => {
     if (dirtyRef.current) {
       dirtyRef.current = false;
-      onCommit?.(label);
+      onCommit?.(effectiveCommitLabel);
     }
-  }, [label, onCommit]);
+  }, [effectiveCommitLabel, onCommit]);
 
   const startEdit = useCallback(() => {
     if (disabled) return;
@@ -137,13 +204,13 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
     if (editHandledRef.current) return;
     editHandledRef.current = true;
     setIsEditing(false);
-    const cleaned = draft.trim().replace(/°$/, "");
+    const cleaned = draft.trim().replace(/[°%]$/, "");
     if (!NUMERIC_INPUT_RE.test(cleaned)) return;
     const parsed = Number(cleaned);
     if (!Number.isFinite(parsed)) return;
     onChange(sanitizeSliderValue(parsed, min, max, step));
-    onCommit?.(label);
-  }, [draft, label, max, min, onChange, onCommit, step]);
+    onCommit?.(effectiveCommitLabel);
+  }, [draft, effectiveCommitLabel, max, min, onChange, onCommit, step]);
 
   const handleReset = useCallback(() => {
     if (disabled) return;
@@ -163,7 +230,7 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   }, []);
   const lockMobileSheetScroll = useCallback((el: HTMLElement | null) => {
     unlockMobileSheetScroll();
-    const sheet = el?.closest(".mobile-sheet-content") as HTMLElement | null;
+    const sheet = el?.closest(".mobile-sheet-content, .mobile-category-body") as HTMLElement | null;
     if (sheet) {
       sheet.setAttribute("data-slider-scrubbing", "true");
       scrubSheetRef.current = sheet;
@@ -188,11 +255,11 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   useEffect(() => unlockMobileSheetScroll, [unlockMobileSheetScroll]);
 
   const handleRangeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Shift") shiftHeldRef.current = true;
+    if (e.key === "Shift") sharedShiftHeld = true;
     if (!disabled && ARROW_KEYS.has(e.key)) {
       e.preventDefault();
       const dir = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : -1;
-      const next = (e.shiftKey || shiftHeldRef.current)
+      const next = (e.shiftKey || sharedShiftHeld)
         ? sanitizeSliderValue(value + dir * fineStep, min, max, step)
         : snapToNormalStep(value + dir * step, min, max, step);
       dirtyRef.current = true;
@@ -202,30 +269,62 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   };
 
   const handleRangeKeyUp = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Shift") shiftHeldRef.current = false;
-    if (ARROW_KEYS.has(e.key)) commitPending();
+    if (e.key === "Shift") {
+      sharedShiftHeld = false;
+      if (dragAnchorRef.current) dragAnchorRef.current.shiftAtStart = false;
+    }
+    if (ARROW_KEYS.has(e.key)) {
+      if (dirtyRef.current) commitPending();
+      else if (commitOnArrowKeyUp && !disabled) onCommit?.(effectiveCommitLabel);
+    }
     onKeyUp?.(e);
   };
 
   const handleRangeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = Number(e.target.value);
     if (!Number.isFinite(raw)) return;
-    const next = shiftHeldRef.current && !isInteger && dragAnchorRef.current
-      ? sanitizeSliderValue(dragAnchorRef.current.startVal + (raw - dragAnchorRef.current.startVal) * 0.2, min, max, step)
-      : shiftHeldRef.current
-        ? sanitizeSliderValue(raw, min, max, step)
-        : snapToNormalStep(raw, min, max, step);
+
+    const isShift = sharedShiftHeld || (dragAnchorRef.current?.shiftAtStart ?? false);
+    if (isShift) {
+      if (!dragAnchorRef.current) {
+        dragAnchorRef.current = {
+          lastRaw: value,
+          accum: value,
+          shiftAtStart: true,
+          lastEmitted: value,
+        };
+      }
+      const anchor = dragAnchorRef.current;
+      const delta = raw - anchor.lastRaw;
+      anchor.lastRaw = raw;
+      anchor.accum = clampVal(anchor.accum + delta * 0.2, min, max);
+      const next = sanitizeSliderValue(anchor.accum, min, max, step);
+      dirtyRef.current = true;
+      if (next !== anchor.lastEmitted) {
+        anchor.lastEmitted = next;
+        onChange(next);
+      }
+      return;
+    }
+
+    const next = snapToNormalStep(raw, min, max, step);
+    if (dragAnchorRef.current) {
+      dragAnchorRef.current.lastRaw = raw;
+      dragAnchorRef.current.accum = next;
+      dragAnchorRef.current.lastEmitted = next;
+    }
     dirtyRef.current = true;
     onChange(next);
   };
 
-  const isModified = Math.abs(value - defaultValue) > 1e-4;
+  const isModified = modified ?? Math.abs(value - defaultValue) > 1e-4;
   const displayText = formatValue ? formatValue(value) : defaultFormat(value, step);
   const span = Math.max(1e-6, max - min);
   const originPct = ((clampVal(defaultValue, min, max) - min) / span) * 100;
   const valuePct = ((clampVal(value, min, max) - min) / span) * 100;
   const fillStart = Math.min(originPct, valuePct);
   const fillEnd = Math.max(originPct, valuePct);
+  const hasOriginTick = showCenterTick || (originPct > 1 && originPct < 99);
 
   const trackStyle = {
     "--slider-fill-start": `${fillStart.toFixed(2)}%`,
@@ -235,16 +334,20 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   } as React.CSSProperties;
 
   return (
-    <div className={`slider-row precision-slider-row ${isModified ? "is-modified" : ""}`}>
+    <div
+      className={`slider-row precision-slider-row ${isModified ? "is-modified" : ""} ${rowClassName ?? ""}`.trim()}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+    >
       <div className="slider-row-top">
         <label
           htmlFor={inputId}
-          data-testid={`slider-label-${sliderKey}`}
-          className="slider-label"
+          data-testid={labelTestId ?? `slider-label-${sliderKey}`}
+          className={`slider-label ${labelClassName ?? ""}`.trim()}
           onDoubleClick={handleReset}
           title={labelTitle ?? `Double-click to reset ${label}`}
         >
-          {label}
+          {labelNode ?? label}
         </label>
 
         {isEditing ? (
@@ -279,17 +382,16 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
               </button>
             )}
             <span
-              data-testid={`slider-value-${sliderKey}`}
+              data-testid={valueTestId ?? `slider-value-${sliderKey}`}
               className="slider-value tabular-nums precision-slider-value"
               role="button"
               tabIndex={disabled ? -1 : 0}
               aria-label={`Edit ${label} value (${displayText})`}
               onClick={startEdit}
-              onDoubleClick={handleReset}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startEdit(); }
               }}
-              title={disabled ? undefined : `Click to type exact ${label} • Double-click to reset`}
+              title={disabled ? undefined : `Click to type exact ${label}`}
             >
               {displayText}
             </span>
@@ -297,29 +399,51 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
         )}
       </div>
 
-      <div className="slider-track-wrap precision-slider-track-wrap" data-testid={`slider-track-${sliderKey}`} style={trackStyle}>
-        {originPct > 1 && originPct < 99 && (
+      <div
+        className="slider-track-wrap precision-slider-track-wrap"
+        data-testid={`slider-track-${sliderKey}`}
+        style={trackStyle}
+        onDoubleClick={handleReset}
+      >
+        {hasOriginTick && (
           <div className="slider-center-tick precision-slider-origin-tick" aria-hidden="true" />
         )}
         <div className="precision-slider-fill" aria-hidden="true" />
         <input
           id={inputId}
           type="range"
-          data-testid={`slider-${sliderKey}`}
+          data-testid={inputTestId ?? `slider-${sliderKey}`}
           min={min}
           max={max}
           step={htmlStep}
           value={value}
           disabled={disabled}
-          className={`dk-range develop-range precision-slider-range ${trackClass ?? ""}`}
-          title={sliderTitle ?? `${label} (Hold Shift for fine precision)`}
+          style={inputStyle}
+          className={`dk-range develop-range precision-slider-range ${trackClass ?? ""}`.trim()}
+          title={sliderTitle ?? `${label} (Hold Shift for fine precision • Double-click track to reset)`}
           onPointerDown={(e) => {
-            if (e.shiftKey) shiftHeldRef.current = true;
             if (e.pointerType === "touch") lockMobileSheetScroll(e.currentTarget);
-            dragAnchorRef.current = { startVal: value };
+            dragAnchorRef.current = {
+              lastRaw: value,
+              accum: value,
+              shiftAtStart: e.shiftKey,
+              lastEmitted: value,
+            };
             onPointerDown?.(e);
           }}
-          onMouseDown={(e) => { if (e.shiftKey) shiftHeldRef.current = true; if (!dragAnchorRef.current) dragAnchorRef.current = { startVal: value }; onMouseDown?.(e); }}
+          onMouseDown={(e) => {
+            if (!dragAnchorRef.current) {
+              dragAnchorRef.current = {
+                lastRaw: value,
+                accum: value,
+                shiftAtStart: e.shiftKey,
+                lastEmitted: value,
+              };
+            } else if (e.shiftKey) {
+              dragAnchorRef.current.shiftAtStart = true;
+            }
+            onMouseDown?.(e);
+          }}
           onChange={handleRangeChange}
           onPointerUp={(e) => { dragAnchorRef.current = null; unlockMobileSheetScroll(); onPointerUp?.(e); commitPending(); }}
           onPointerCancel={() => { dragAnchorRef.current = null; unlockMobileSheetScroll(); commitPending(); }}
@@ -327,7 +451,6 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
           onBlur={(e) => { dragAnchorRef.current = null; unlockMobileSheetScroll(); onBlur?.(e); commitPending(); }}
           onKeyDown={handleRangeKeyDown}
           onKeyUp={handleRangeKeyUp}
-          onDoubleClick={handleReset}
         />
       </div>
     </div>

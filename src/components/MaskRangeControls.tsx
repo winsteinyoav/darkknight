@@ -21,8 +21,6 @@ import {
   useBrushToolSettings,
 } from "./brushPaintHelper";
 
-const ARROW_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
-
 export interface MaskSliderRowProps {
   id: string;
   testKey: string;
@@ -62,49 +60,29 @@ export const MaskSliderRow: React.FC<MaskSliderRowProps> = ({
   onCommit,
   onReset,
 }) => (
-  <div className={`slider-row ${rowClassName} ${modified ? "is-modified" : ""}`.trim()}>
-    <div className="slider-row-top">
-      <label
-        htmlFor={id}
-        data-testid={`slider-label-mask-${testKey}`}
-        className="slider-label"
-        onDoubleClick={onReset}
-        title={`Double-click to reset ${label}`}
-      >
-        {label}
-      </label>
-      <span
-        data-testid={`slider-value-mask-${testKey}`}
-        className="slider-value tabular-nums"
-        onDoubleClick={onReset}
-        title="Double-click to reset"
-      >
-        {displayValue}
-      </span>
-    </div>
-    <div className="slider-track-wrap">
-      {isBipolar && <div className="slider-center-tick" aria-hidden="true" />}
-      <input
-        id={id}
-        type="range"
-        data-testid={`slider-mask-${testKey}`}
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        disabled={disabled}
-        className={`dk-range develop-range ${trackClass}`.trim()}
-        onChange={(e) => onChange(Number(e.target.value))}
-        onPointerUp={() => onCommit(commitLabel)}
-        onMouseUp={() => onCommit(commitLabel)}
-        onBlur={() => onCommit(commitLabel)}
-        onKeyUp={(e) => {
-          if (ARROW_KEYS.has(e.key)) onCommit(commitLabel);
-        }}
-        onDoubleClick={onReset}
-      />
-    </div>
-  </div>
+  <PrecisionSlider
+    id={id}
+    sliderKey={`mask-${testKey}`}
+    label={label}
+    value={value}
+    min={min}
+    max={max}
+    step={step}
+    defaultValue={isBipolar ? 0 : min}
+    modified={modified}
+    showCenterTick={isBipolar}
+    disabled={disabled}
+    formatValue={() => displayValue}
+    commitLabel={commitLabel}
+    rowClassName={rowClassName}
+    trackClass={trackClass}
+    labelTestId={`slider-label-mask-${testKey}`}
+    valueTestId={`slider-value-mask-${testKey}`}
+    inputTestId={`slider-mask-${testKey}`}
+    onChange={onChange}
+    onCommit={() => onCommit(commitLabel)}
+    onReset={onReset}
+  />
 );
 
 export interface MaskRangeControlsProps {

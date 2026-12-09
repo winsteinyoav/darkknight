@@ -1,6 +1,6 @@
 /*
  * DarkKnight Darkroom Stylesheets — Modular Entry Barrel (ARCH-012)
- * Calibrated neutral darkroom palette (#1a1a1a / #242424 / #2e2e2e / #3a3a3a)
+ * Calibrated achromatic neutral darkroom palette (#1e1e1e / #242424 / #2c2c2c / #353535)
  */
 @import "./tokens.css";
 @import "./controls.css";

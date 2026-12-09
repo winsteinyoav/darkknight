@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Copy, RefreshCw, X } from "lucide-react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
+import { Copy, History, RefreshCw, X } from "lucide-react";
 import {
   EDIT_SLIDER_SPECS,
   EditSettingKey,
@@ -21,7 +21,11 @@ import {
   hasPointCurveEdits,
 } from "../types/darkknight";
 import { MaskLayer } from "../types/maskTypes";
+import { safeReadJson, safeWriteJson } from "../store/storageGuard";
+import { WorkflowCopyGroupKey } from "../store/developWorkflowActions";
 import { useCatalog, useDevelop, useUi } from "../store/useDarkKnightStore";
+
+export const COPY_SETTINGS_PREFS_STORAGE_KEY = "dk-copy-settings-prefs-v1";
 
 const GROUPS: ReadonlyArray<SliderSpec["group"]> = [
   "White Balance",
@@ -34,7 +38,11 @@ const ALL_KEYS: EditSettingKey[] = EDIT_SLIDER_SPECS.map((s) => s.key);
 export type CopyGroupKey =
   | "toneCurve"
   | "hsl"
+  | "bwMix"
+  | "cameraProfile"
   | "effects"
+  | "halation"
+  | "lut3d"
   | "colorGrading"
   | "detail"
   | "cropTransform"
@@ -68,14 +76,34 @@ export const COPY_GROUP_SPECS: readonly CopyGroupSpec[] = [
     description: "8-band Hue, Saturation & Luminance mixer",
   },
   {
+    key: "bwMix",
+    label: "B&W Mix",
+    description: "Black & White mode and 8-channel B&W luminance mix",
+  },
+  {
+    key: "cameraProfile",
+    label: "Camera Profile",
+    description: "RAW & Camera color profile rendering intent",
+  },
+  {
     key: "effects",
     label: "Effects",
     description: "Texture, Clarity, Dehaze & Post-Crop Vignette",
   },
   {
+    key: "halation",
+    label: "Halation",
+    description: "Physical film halation amount, threshold & spread",
+  },
+  {
+    key: "lut3d",
+    label: "3D LUT",
+    description: "Active 3D color lookup table & intensity",
+  },
+  {
     key: "colorGrading",
     label: "Color Grading",
-    description: "Split Toning highlights, shadows & balance",
+    description: "3-Way Shadows, Midtones & Highlights grading, Blending & Balance",
   },
   {
     key: "calibration",
@@ -100,7 +128,7 @@ export const COPY_GROUP_SPECS: readonly CopyGroupSpec[] = [
   {
     key: "cropTransform",
     label: "Crop & Transform",
-    description: "Crop rect, Straighten, Rotation & Flip",
+    description: "Crop rect, Straighten, Rotation, Flip & Perspective",
   },
   {
     key: "spots",
@@ -115,6 +143,99 @@ export const COPY_GROUP_SPECS: readonly CopyGroupSpec[] = [
 ] as const;
 
 const ALL_GROUP_KEYS: CopyGroupKey[] = COPY_GROUP_SPECS.map((g) => g.key);
+const VALID_KEY_SET = new Set<string>(ALL_KEYS);
+const VALID_GROUP_SET = new Set<string>(ALL_GROUP_KEYS);
+
+export const DEFAULT_UNCHECKED_COPY_GROUPS: ReadonlySet<CopyGroupKey> = new Set([
+  "cropTransform",
+  "spots",
+  "masks",
+]);
+
+export const DEFAULT_CHECKED_COPY_GROUPS: readonly CopyGroupKey[] = ALL_GROUP_KEYS.filter(
+  (g) => !DEFAULT_UNCHECKED_COPY_GROUPS.has(g)
+);
+
+interface CopySettingsPrefs {
+  keys: EditSettingKey[];
+  groups: CopyGroupKey[];
+  autoSync: boolean;
+}
+
+function getSafeStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidCopySettingsPrefs(v: unknown): v is CopySettingsPrefs {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const obj = v as Record<string, unknown>;
+  return (
+    Array.isArray(obj.keys) &&
+    obj.keys.every((k) => typeof k === "string" && VALID_KEY_SET.has(k)) &&
+    Array.isArray(obj.groups) &&
+    obj.groups.every((g) => typeof g === "string" && VALID_GROUP_SET.has(g)) &&
+    (obj.autoSync === undefined || typeof obj.autoSync === "boolean")
+  );
+}
+
+export function loadCopySettingsPrefs(): CopySettingsPrefs {
+  const fallback: CopySettingsPrefs = {
+    keys: [...ALL_KEYS],
+    groups: [...DEFAULT_CHECKED_COPY_GROUPS],
+    autoSync: false,
+  };
+  const result = safeReadJson<CopySettingsPrefs>(
+    getSafeStorage(),
+    COPY_SETTINGS_PREFS_STORAGE_KEY,
+    isValidCopySettingsPrefs,
+    fallback
+  );
+  return {
+    keys: result.value.keys,
+    groups: result.value.groups,
+    autoSync: Boolean(result.value.autoSync),
+  };
+}
+
+const autoSyncListeners = new Set<() => void>();
+
+function notifyAutoSyncListeners(): void {
+  for (const fn of autoSyncListeners) fn();
+}
+
+export function getAutoSyncEnabled(): boolean {
+  return loadCopySettingsPrefs().autoSync;
+}
+
+export function setAutoSyncEnabled(enabled: boolean): void {
+  const current = loadCopySettingsPrefs();
+  if (current.autoSync === enabled) return;
+  saveCopySettingsPrefs({ ...current, autoSync: enabled });
+}
+
+export function subscribeAutoSync(listener: () => void): () => void {
+  autoSyncListeners.add(listener);
+  return () => {
+    autoSyncListeners.delete(listener);
+  };
+}
+
+export function useAutoSyncEnabled(): boolean {
+  return useSyncExternalStore(
+    subscribeAutoSync,
+    getAutoSyncEnabled,
+    getAutoSyncEnabled
+  );
+}
+
+export function saveCopySettingsPrefs(prefs: CopySettingsPrefs): void {
+  safeWriteJson(getSafeStorage(), COPY_SETTINGS_PREFS_STORAGE_KEY, prefs);
+  notifyAutoSyncListeners();
+}
 
 type EditSettingsWithOptionalCollections = EditSettings & {
   masks?: readonly MaskLayer[];
@@ -146,23 +267,24 @@ export function isCopyGroupModified(
     case "pointCurves":
       return hasPointCurveEdits(edits);
     case "hsl":
-      return (
-        hasHslEdits(edits.hsl) ||
-        edits.bwEnabled ||
-        hasBwMixEdits(edits.bwMix) ||
-        edits.cameraProfile !== "standard"
-      );
+      return hasHslEdits(edits.hsl);
+    case "bwMix":
+      return edits.bwEnabled || hasBwMixEdits(edits.bwMix);
+    case "cameraProfile":
+      return edits.cameraProfile !== "standard";
     case "effects": {
       const tex = (edits as EditSettings & { texture?: number }).texture ?? 0;
       return (
         Math.abs(tex) > 1e-4 ||
         Math.abs(edits.clarity) > 1e-4 ||
         Math.abs(edits.dehaze) > 1e-4 ||
-        Math.abs(edits.vignette) > 1e-4 ||
-        hasHalationEdits(edits) ||
-        hasLut3dEdits(edits.lut3d)
+        Math.abs(edits.vignette) > 1e-4
       );
     }
+    case "halation":
+      return hasHalationEdits(edits);
+    case "lut3d":
+      return hasLut3dEdits(edits.lut3d);
     case "colorGrading":
       return hasColorGradingEdits(edits);
     case "calibration":
@@ -203,21 +325,29 @@ export const CopySettingsModal: React.FC = () => {
     closeCopySettingsModal,
   } = useUi();
   const { selectedPhotoIds } = useCatalog();
-  const { selectedPhoto, copySettings, syncSettingsToSelectedPhotos } =
-    useDevelop();
+  const develop = useDevelop();
+  const { selectedPhoto, copySettings, syncSettingsToSelectedPhotos } = develop;
+  const pastePreviousEdits = (
+    develop as unknown as { pastePreviousEdits?: () => boolean }
+  ).pastePreviousEdits;
 
   const [selected, setSelected] = useState<Set<EditSettingKey>>(
-    () => new Set(ALL_KEYS)
+    () => new Set(loadCopySettingsPrefs().keys)
   );
   const [selectedGroups, setSelectedGroups] = useState<Set<CopyGroupKey>>(
-    () => new Set(ALL_GROUP_KEYS)
+    () => new Set(loadCopySettingsPrefs().groups)
+  );
+  const [autoSync, setAutoSync] = useState<boolean>(
+    () => loadCopySettingsPrefs().autoSync
   );
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   useEffect(() => {
     if (copySettingsModalOpen) {
-      setSelected(new Set(ALL_KEYS));
-      setSelectedGroups(new Set(ALL_GROUP_KEYS));
+      const prefs = loadCopySettingsPrefs();
+      setSelected(new Set(prefs.keys));
+      setSelectedGroups(new Set(prefs.groups));
+      setAutoSync(prefs.autoSync);
       setIsSyncing(false);
     }
   }, [copySettingsModalOpen]);
@@ -229,11 +359,24 @@ export const CopySettingsModal: React.FC = () => {
     (id) => id !== selectedPhoto.id
   ).length;
 
+  const persistSelection = (
+    nextKeys: Set<EditSettingKey>,
+    nextGroups: Set<CopyGroupKey>,
+    nextAutoSync: boolean
+  ) => {
+    saveCopySettingsPrefs({
+      keys: Array.from(nextKeys),
+      groups: Array.from(nextGroups),
+      autoSync: nextAutoSync,
+    });
+  };
+
   const toggleKey = (key: EditSettingKey) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
+      persistSelection(next, selectedGroups, autoSync);
       return next;
     });
   };
@@ -243,18 +386,33 @@ export const CopySettingsModal: React.FC = () => {
       const next = new Set(prev);
       if (next.has(group)) next.delete(group);
       else next.add(group);
+      persistSelection(selected, next, autoSync);
+      return next;
+    });
+  };
+
+  const toggleAutoSync = () => {
+    setAutoSync((prev) => {
+      const next = !prev;
+      persistSelection(selected, selectedGroups, next);
       return next;
     });
   };
 
   const checkAll = () => {
-    setSelected(new Set(ALL_KEYS));
-    setSelectedGroups(new Set(ALL_GROUP_KEYS));
+    const nextKeys = new Set(ALL_KEYS);
+    const nextGroups = new Set(ALL_GROUP_KEYS);
+    setSelected(nextKeys);
+    setSelectedGroups(nextGroups);
+    persistSelection(nextKeys, nextGroups, autoSync);
   };
 
   const checkNone = () => {
-    setSelected(new Set());
-    setSelectedGroups(new Set());
+    const nextKeys = new Set<EditSettingKey>();
+    const nextGroups = new Set<CopyGroupKey>();
+    setSelected(nextKeys);
+    setSelectedGroups(nextGroups);
+    persistSelection(nextKeys, nextGroups, autoSync);
   };
 
   const checkModified = () => {
@@ -264,8 +422,18 @@ export const CopySettingsModal: React.FC = () => {
     const modifiedGroups = ALL_GROUP_KEYS.filter((g) =>
       isCopyGroupModified(selectedPhoto.edits, g)
     );
-    setSelected(new Set(modifiedBasic));
-    setSelectedGroups(new Set(modifiedGroups));
+    const nextKeys = new Set(modifiedBasic);
+    const nextGroups = new Set(modifiedGroups);
+    setSelected(nextKeys);
+    setSelectedGroups(nextGroups);
+    persistSelection(nextKeys, nextGroups, autoSync);
+  };
+
+  const handlePastePrevious = () => {
+    if (isSyncing) return;
+    if (pastePreviousEdits?.()) {
+      closeCopySettingsModal();
+    }
   };
 
   const totalSelected = selected.size + selectedGroups.size;
@@ -276,19 +444,30 @@ export const CopySettingsModal: React.FC = () => {
 
     const keys = Array.from(selected);
     const groups = Array.from(selectedGroups);
+    persistSelection(selected, selectedGroups, autoSync);
 
     if (isSyncMode) {
       if (targetCount === 0) return;
       setIsSyncing(true);
       try {
-        await syncSettingsToSelectedPhotos(keys, groups);
+        await (
+          syncSettingsToSelectedPhotos as (
+            k: EditSettingKey[],
+            g?: readonly WorkflowCopyGroupKey[]
+          ) => Promise<number>
+        )(keys, groups);
       } finally {
         setIsSyncing(false);
       }
       return;
     }
 
-    copySettings(keys, groups);
+    (
+      copySettings as (
+        k: EditSettingKey[],
+        g?: readonly WorkflowCopyGroupKey[]
+      ) => void
+    )(keys, groups);
   };
 
   return (
@@ -373,6 +552,32 @@ export const CopySettingsModal: React.FC = () => {
                 onClick={checkModified}
               >
                 Modified Only
+              </button>
+              {pastePreviousEdits && (
+                <button
+                  type="button"
+                  data-testid="btn-paste-previous"
+                  className="dk-btn dk-btn-subtle"
+                  disabled={isSyncing}
+                  onClick={handlePastePrevious}
+                  title="Copy tone & color edits from the previous photo (preserves crop, spots & masks)"
+                >
+                  <History size={12} />
+                  <span>Paste Previous</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoSync}
+                data-testid="toggle-auto-sync"
+                className={`dk-btn dk-btn-subtle copy-autosync-toggle ${autoSync ? "is-active" : ""}`}
+                onClick={toggleAutoSync}
+                title="Automatically sync develop changes across multi-selected photos"
+                style={{ marginLeft: "auto" }}
+              >
+                <RefreshCw size={11} />
+                <span>Auto Sync: {autoSync ? "On" : "Off"}</span>
               </button>
             </div>
 

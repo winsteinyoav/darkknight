@@ -37,14 +37,14 @@ export interface SliderSpec {
 export const EDIT_SLIDER_SPECS: readonly SliderSpec[] = [
   { key: "temperature", label: "Temp", group: "White Balance", min: -100, max: 100, step: 1, decimals: 0, trackClass: "slider-track-temperature" },
   { key: "tint", label: "Tint", group: "White Balance", min: -100, max: 100, step: 1, decimals: 0, trackClass: "slider-track-tint" },
-  { key: "exposure", label: "Exposure", group: "Tone", min: -5.0, max: 5.0, step: 0.05, decimals: 2 },
+  { key: "exposure", label: "Exposure", group: "Tone", min: -5.0, max: 5.0, step: 0.05, decimals: 2, trackClass: "slider-track-exposure" },
   { key: "contrast", label: "Contrast", group: "Tone", min: -100, max: 100, step: 1, decimals: 0 },
-  { key: "highlights", label: "Highlights", group: "Tone", min: -100, max: 100, step: 1, decimals: 0 },
-  { key: "shadows", label: "Shadows", group: "Tone", min: -100, max: 100, step: 1, decimals: 0 },
+  { key: "highlights", label: "Highlights", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, trackClass: "slider-track-highlights" },
+  { key: "shadows", label: "Shadows", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, trackClass: "slider-track-shadows" },
   { key: "whites", label: "Whites", group: "Tone", min: -100, max: 100, step: 1, decimals: 0 },
   { key: "blacks", label: "Blacks", group: "Tone", min: -100, max: 100, step: 1, decimals: 0 },
-  { key: "vibrance", label: "Vibrance", group: "Presence", min: -100, max: 100, step: 1, decimals: 0 },
-  { key: "saturation", label: "Saturation", group: "Presence", min: -100, max: 100, step: 1, decimals: 0 },
+  { key: "vibrance", label: "Vibrance", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, trackClass: "slider-track-vibrance" },
+  { key: "saturation", label: "Saturation", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, trackClass: "slider-track-saturation" },
 ] as const;
 
 function normalizeHslBand(band?: Partial<HslBandValues> | null): HslBandValues {

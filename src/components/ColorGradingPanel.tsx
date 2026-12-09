@@ -21,6 +21,17 @@ import { DetailGrainSection } from "./DetailGrainSection";
 import { PrecisionSlider } from "./PrecisionSlider";
 
 const DEFAULT_SPLIT_BLENDING = 50;
+const FOCUS_WHEEL_SIZE_PX = 140;
+
+export type GradingViewMode = "three-up" | "shadows" | "midtones" | "highlights" | "global";
+
+const GRADING_VIEW_OPTIONS: ReadonlyArray<{ mode: GradingViewMode; label: string; title: string }> = [
+  { mode: "three-up", label: "3-Up", title: "Show Shadows, Midtones & Highlights wheels together" },
+  { mode: "shadows", label: "Shad", title: "Focus Shadows wheel (140px)" },
+  { mode: "midtones", label: "Mid", title: "Focus Midtones wheel (140px)" },
+  { mode: "highlights", label: "High", title: "Focus Highlights wheel (140px)" },
+  { mode: "global", label: "Global", title: "Global color tint across Shadows, Midtones & Highlights (140px)" },
+];
 
 export interface ThreeWayGradingExtraFields {
   splitMidtoneHue?: number;
@@ -112,6 +123,7 @@ export const ColorGradingPanel: React.FC<ColorGradingPanelProps> = ({
   const [detailOpen, setDetailOpen] = useState<boolean>(
     Boolean(defaultOpen?.detail)
   );
+  const [viewMode, setViewMode] = useState<GradingViewMode>("three-up");
   const [localGrainSize, setLocalGrainSize] =
     useState<number>(DEFAULT_GRAIN_SIZE);
 
@@ -156,7 +168,6 @@ export const ColorGradingPanel: React.FC<ColorGradingPanelProps> = ({
     }
     emitPatch({ ...DEFAULT_SPLIT_TONING, ...DEFAULT_THREE_WAY_EXTRA });
     onCommit("Reset Color Grading");
-    if (onResetGrading) onResetGrading();
   };
 
   const handleResetDetail = () => {
@@ -197,6 +208,41 @@ export const ColorGradingPanel: React.FC<ColorGradingPanelProps> = ({
     onCommit(`Reset ${title}`);
   };
 
+  // Global wheel aggregates & drives Shadows, Midtones, and Highlights uniformly
+  const globalSat = clampPercent(
+    Math.round(
+      (clampPercent(edits.splitShadowSat) +
+        midtoneSat +
+        clampPercent(edits.splitHighlightSat)) /
+        3
+    )
+  );
+  const globalLum = clampBalance(
+    Math.round((shadowLum + midtoneLum + highlightLum) / 3)
+  );
+  const globalHue = (() => {
+    const zones = [
+      { h: clampHue(edits.splitShadowHue), s: clampPercent(edits.splitShadowSat) },
+      { h: midtoneHue, s: midtoneSat },
+      { h: clampHue(edits.splitHighlightHue), s: clampPercent(edits.splitHighlightSat) },
+    ].filter((z) => z.s > 0);
+    if (zones.length === 0) return midtoneHue;
+    let sumX = 0;
+    let sumY = 0;
+    for (const z of zones) {
+      const rad = (z.h * Math.PI) / 180;
+      sumX += Math.cos(rad) * z.s;
+      sumY += Math.sin(rad) * z.s;
+    }
+    if (Math.hypot(sumX, sumY) < 1e-4) return zones[0].h;
+    return clampHue(Math.round(((Math.atan2(sumY, sumX) * 180) / Math.PI + 360) % 360));
+  })();
+
+  const visibleZones =
+    viewMode === "three-up"
+      ? GRADING_ZONES
+      : GRADING_ZONES.filter((z) => z.zone === viewMode);
+
   return (
     <div className="develop-grading-accordion">
       <section
@@ -235,7 +281,27 @@ export const ColorGradingPanel: React.FC<ColorGradingPanelProps> = ({
         {gradingOpen && (
           <div className="color-panel-body grading-panel">
             <div className="color-panel-toolbar">
-              <span className="color-panel-subtitle">3-Way Grading</span>
+              <div
+                className="grading-view-selector"
+                role="tablist"
+                aria-label="Color Grading View"
+                data-testid="grading-view-selector"
+              >
+                {GRADING_VIEW_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === opt.mode}
+                    data-testid={`grading-view-${opt.mode}`}
+                    className={`grading-view-btn ${viewMode === opt.mode ? "is-active" : ""}`}
+                    onClick={() => setViewMode(opt.mode)}
+                    title={opt.title}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 data-testid="btn-reset-grading"
@@ -250,29 +316,106 @@ export const ColorGradingPanel: React.FC<ColorGradingPanelProps> = ({
               </button>
             </div>
 
-            {GRADING_ZONES.map(({ zone, title, hueKey, satKey, lumKey }) => (
+            {viewMode === "global" ? (
               <ColorWheelControl
-                key={zone}
-                zone={zone}
-                title={title}
-                hueFieldKey={hueKey}
-                satFieldKey={satKey}
-                lumFieldKey={lumKey}
-                hue={clampHue(edits[hueKey] ?? 0)}
-                saturation={clampPercent(edits[satKey] ?? 0)}
-                luminance={clampBalance(edits[lumKey] ?? 0)}
+                zone="global"
+                title="Global"
+                hueFieldKey="splitGlobalHue"
+                satFieldKey="splitGlobalSat"
+                lumFieldKey="splitGlobalLum"
+                hue={globalHue}
+                saturation={globalSat}
+                luminance={globalLum}
+                wheelSizePx={FOCUS_WHEEL_SIZE_PX}
+                expanded
                 disabled={disabled}
-                onHueChange={(next) => emitPatch({ [hueKey]: next })}
-                onSaturationChange={(next) => emitPatch({ [satKey]: next })}
-                onWheelChange={(h, s) => emitPatch({ [hueKey]: h, [satKey]: s })}
-                onLuminanceChange={(next) => emitPatch({ [lumKey]: next })}
+                onHueChange={(next) =>
+                  emitPatch({
+                    splitShadowHue: next,
+                    splitMidtoneHue: next,
+                    splitHighlightHue: next,
+                  })
+                }
+                onSaturationChange={(next) =>
+                  emitPatch({
+                    splitShadowSat: next,
+                    splitMidtoneSat: next,
+                    splitHighlightSat: next,
+                  })
+                }
+                onWheelChange={(h, s) =>
+                  emitPatch({
+                    splitShadowHue: h,
+                    splitMidtoneHue: h,
+                    splitHighlightHue: h,
+                    splitShadowSat: s,
+                    splitMidtoneSat: s,
+                    splitHighlightSat: s,
+                  })
+                }
+                onLuminanceChange={(next) =>
+                  emitPatch({
+                    splitShadowLum: next,
+                    splitMidtoneLum: next,
+                    splitHighlightLum: next,
+                  })
+                }
                 onCommit={onCommit}
-                onResetHue={() => resetField(hueKey, 0, `${title} Hue`)}
-                onResetSaturation={() => resetField(satKey, 0, `${title} Saturation`)}
-                onResetWheel={() => resetWheelZone(hueKey, satKey, title)}
-                onResetLuminance={() => resetField(lumKey, 0, `${title} Luminance`)}
+                onResetHue={() => {
+                  if (disabled) return;
+                  emitPatch({ splitShadowHue: 0, splitMidtoneHue: 0, splitHighlightHue: 0 });
+                  onCommit("Reset Global Hue");
+                }}
+                onResetSaturation={() => {
+                  if (disabled) return;
+                  emitPatch({ splitShadowSat: 0, splitMidtoneSat: 0, splitHighlightSat: 0 });
+                  onCommit("Reset Global Saturation");
+                }}
+                onResetWheel={() => {
+                  if (disabled) return;
+                  emitPatch({
+                    splitShadowHue: 0,
+                    splitMidtoneHue: 0,
+                    splitHighlightHue: 0,
+                    splitShadowSat: 0,
+                    splitMidtoneSat: 0,
+                    splitHighlightSat: 0,
+                  });
+                  onCommit("Reset Global Grading");
+                }}
+                onResetLuminance={() => {
+                  if (disabled) return;
+                  emitPatch({ splitShadowLum: 0, splitMidtoneLum: 0, splitHighlightLum: 0 });
+                  onCommit("Reset Global Luminance");
+                }}
               />
-            ))}
+            ) : (
+              visibleZones.map(({ zone, title, hueKey, satKey, lumKey }) => (
+                <ColorWheelControl
+                  key={zone}
+                  zone={zone}
+                  title={title}
+                  hueFieldKey={hueKey}
+                  satFieldKey={satKey}
+                  lumFieldKey={lumKey}
+                  hue={clampHue(edits[hueKey] ?? 0)}
+                  saturation={clampPercent(edits[satKey] ?? 0)}
+                  luminance={clampBalance(edits[lumKey] ?? 0)}
+                  wheelSizePx={viewMode === "three-up" ? 80 : FOCUS_WHEEL_SIZE_PX}
+                  expanded={viewMode !== "three-up"}
+                  disabled={disabled}
+                  onHueChange={(next) => emitPatch({ [hueKey]: next })}
+                  onSaturationChange={(next) => emitPatch({ [satKey]: next })}
+                  onWheelChange={(h, s) => emitPatch({ [hueKey]: h, [satKey]: s })}
+                  onLuminanceChange={(next) => emitPatch({ [lumKey]: next })}
+                  onCommit={onCommit}
+                  onResetHue={() => resetField(hueKey, 0, `${title} Hue`)}
+                  onResetSaturation={() => resetField(satKey, 0, `${title} Saturation`)}
+                  onResetWheel={() => resetWheelZone(hueKey, satKey, title)}
+                  onResetLuminance={() => resetField(lumKey, 0, `${title} Luminance`)}
+                />
+              ))
+            )}
 
             <div className="grading-controls-footer">
               <PrecisionSlider

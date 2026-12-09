@@ -664,7 +664,7 @@ describe("Sprint 2 (v0.82.0) — Spatial Multi-Scale Filters, Scale Invariance, 
     applyFullPipelineToRgba(src, w, h, dst, w, h, DEFAULT_EDIT_SETTINGS, { applyCrop: false });
     expect(Array.from(dst)).toEqual(Array.from(src));
 
-    expect(swText).toContain('const CACHE_VERSION = "v0.82.0";');
+    expect(swText).toMatch(/const CACHE_VERSION = "v0\.(8[2-9]|9\d)\.\d+";/);
   });
 
   it("9. Wires fullImageWidth/Height in DetailLoupePreview.tsx & routes WebGL2 Denoise -> Sharpness through post-Denoise ping-pong FBO", () => {

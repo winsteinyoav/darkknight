@@ -1,17 +1,296 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlertTriangle, MoveHorizontal, MoveVertical, RotateCcw } from "lucide-react";
-import { computeNeutralizingWb } from "../engine/colorPipeline";
+import { computeNeutralizingWb, getOutputDimensions } from "../engine/colorPipeline";
+import { computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
+import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import {
   applyCurveTatDelta, applyHslTatDelta, computeCurveTatWeights, computeHslTatWeights,
   formatCurveTatHudLabel, formatHslTatHudLabel,
 } from "../engine/tatMath";
 import {
-  ClippingThresholdMode, CropAspectPreset, EditSettings, HslChannel, MaskLayer, PhotoRecord, SpotRemoval,
+  ClippingThresholdMode, CropAspectPreset, EditSettings, HslChannel, MaskLayer, PhotoRecord, SpotRemoval, ZoomLevel,
 } from "../types/darkknight";
 import { SplitOrientation } from "../store/storeTypes";
+import { usePhotoPreview } from "../services/mediaCache";
+import { useMediaCache } from "../store/useDarkKnightStore";
 import { CropOverlay } from "./CropOverlay";
 import { MaskCanvasOverlay } from "./MaskCanvasOverlay";
 import { SpotOverlay } from "./SpotOverlay";
+
+// ============================================================================
+// Stage Surround Gray & Side-by-Side Before/After Pub/Sub Stores
+// ============================================================================
+
+export type StageSurround =
+  | "dark-gray"
+  | "black"
+  | "mid-gray"
+  | "light-gray"
+  | "white";
+
+export const STAGE_SURROUND_STORAGE_KEY = "dk-stage-surround";
+
+export const STAGE_SURROUND_ORDER: readonly StageSurround[] = [
+  "dark-gray",
+  "black",
+  "mid-gray",
+  "light-gray",
+  "white",
+];
+
+export const STAGE_SURROUND_HEX: Record<StageSurround, string> = {
+  "dark-gray": "#1e1e1e",
+  black: "#0c0c0c",
+  "mid-gray": "#555555",
+  "light-gray": "#a0a0a0",
+  white: "#e8e8e8",
+};
+
+export const STAGE_SURROUND_LABELS: Record<StageSurround, string> = {
+  "dark-gray": "Dark Gray",
+  black: "Black",
+  "mid-gray": "Mid Gray",
+  "light-gray": "Light Gray",
+  white: "White",
+};
+
+function readInitialStageSurround(): StageSurround {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const saved = localStorage.getItem(STAGE_SURROUND_STORAGE_KEY);
+      if (saved && (STAGE_SURROUND_ORDER as readonly string[]).includes(saved)) {
+        return saved as StageSurround;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "dark-gray";
+}
+
+function syncStageSurroundDom(surround: StageSurround): void {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  document.documentElement.setAttribute("data-surround", surround);
+  document.documentElement.style.setProperty(
+    "--dk-stage-surround",
+    STAGE_SURROUND_HEX[surround]
+  );
+}
+
+let stageSurroundState: StageSurround = readInitialStageSurround();
+syncStageSurroundDom(stageSurroundState);
+const stageSurroundListeners = new Set<() => void>();
+
+export function getStageSurround(): StageSurround {
+  return stageSurroundState;
+}
+
+export function setStageSurround(surround: StageSurround): void {
+  if (!(STAGE_SURROUND_ORDER as readonly string[]).includes(surround)) return;
+  stageSurroundState = surround;
+  syncStageSurroundDom(surround);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(STAGE_SURROUND_STORAGE_KEY, surround);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  for (const fn of stageSurroundListeners) fn();
+}
+
+export function cycleStageSurround(): StageSurround {
+  const idx = STAGE_SURROUND_ORDER.indexOf(stageSurroundState);
+  const next = STAGE_SURROUND_ORDER[(idx + 1) % STAGE_SURROUND_ORDER.length];
+  setStageSurround(next);
+  return next;
+}
+
+export function subscribeStageSurround(listener: () => void): () => void {
+  stageSurroundListeners.add(listener);
+  return () => {
+    stageSurroundListeners.delete(listener);
+  };
+}
+
+export function useStageSurround(): StageSurround {
+  return useSyncExternalStore(
+    subscribeStageSurround,
+    getStageSurround,
+    getStageSurround
+  );
+}
+
+// --- Side-by-Side Before/After mode ---
+let sideBySideBeforeAfterState = false;
+const sideBySideListeners = new Set<() => void>();
+
+export function getSideBySideBeforeAfter(): boolean {
+  return sideBySideBeforeAfterState;
+}
+
+export function setSideBySideBeforeAfter(active: boolean): void {
+  if (sideBySideBeforeAfterState === active) return;
+  sideBySideBeforeAfterState = active;
+  for (const fn of sideBySideListeners) fn();
+}
+
+export function toggleSideBySideBeforeAfter(): boolean {
+  const next = !sideBySideBeforeAfterState;
+  setSideBySideBeforeAfter(next);
+  return next;
+}
+
+export function subscribeSideBySideBeforeAfter(listener: () => void): () => void {
+  sideBySideListeners.add(listener);
+  return () => {
+    sideBySideListeners.delete(listener);
+  };
+}
+
+export function useSideBySideBeforeAfter(): boolean {
+  return useSyncExternalStore(
+    subscribeSideBySideBeforeAfter,
+    getSideBySideBeforeAfter,
+    getSideBySideBeforeAfter
+  );
+}
+
+export interface BeforeSideBySidePaneProps {
+  photo: PhotoRecord;
+  zoomLevel: ZoomLevel;
+  panOffset: { x: number; y: number };
+  surround: StageSurround;
+}
+
+export const BeforeSideBySidePane: React.FC<BeforeSideBySidePaneProps> = React.memo(
+  ({ photo, zoomLevel, panOffset, surround }) => {
+    const cache = useMediaCache();
+    const preview = usePhotoPreview(photo.id, cache);
+    const previewUrl = preview?.dataUrl?.trim() || "";
+    const dpr = getEffectiveDpr();
+
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const rendererRef = useRef<DevelopRenderer | null>(null);
+    const loadedKeyRef = useRef<string>("");
+    const [ready, setReady] = useState(false);
+    const [srcDims, setSrcDims] = useState({ width: photo.width || 1200, height: photo.height || 800 });
+
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const renderer = new DevelopRenderer(canvas);
+      rendererRef.current = renderer;
+      loadedKeyRef.current = "";
+      setReady(false);
+      return () => {
+        renderer.dispose(true);
+        rendererRef.current = null;
+        loadedKeyRef.current = "";
+      };
+    }, []);
+
+    useEffect(() => {
+      const renderer = rendererRef.current;
+      if (!renderer || !previewUrl) return;
+      const key = `${photo.id}:${previewUrl}`;
+      if (loadedKeyRef.current === key) return;
+      let cancelled = false;
+      setReady(false);
+      loadCachedPreviewImage(previewUrl)
+        .then(({ img }) => {
+          if (cancelled || !rendererRef.current) return;
+          rendererRef.current.setImage(img, 1200, null);
+          setSrcDims({
+            width: rendererRef.current.imageWidth,
+            height: rendererRef.current.imageHeight,
+          });
+          loadedKeyRef.current = key;
+          rendererRef.current.render(photo.edits, true, -1, {
+            applyCrop: true,
+            showShadowClipping: false,
+            showHighlightClipping: false,
+            showMaskOverlay: false,
+            activeMaskId: null,
+          });
+          setReady(true);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [photo.id, photo.edits, previewUrl]);
+
+    useEffect(() => {
+      const renderer = rendererRef.current;
+      if (!renderer || !ready) return;
+      renderer.render(photo.edits, true, -1, {
+        applyCrop: true,
+        showShadowClipping: false,
+        showHighlightClipping: false,
+        showMaskOverlay: false,
+        activeMaskId: null,
+      });
+    }, [photo.edits, ready]);
+
+    const isZoomed = zoomLevel !== "fit";
+    const dims = getOutputDimensions(srcDims.width, srcDims.height, photo.edits, true);
+    const true1to1 = computeTrue1to1CssSize(dims.width, dims.height, dpr);
+    const zoomAttr = zoomLevel === "fit" ? "fit" : String(Math.round(Number(zoomLevel) * 100));
+    const frameStyle: React.CSSProperties = isZoomed
+      ? {
+          display: "inline-flex",
+          width: `${Math.round(true1to1.cssWidth * Number(zoomLevel))}px`,
+          height: `${Math.round(true1to1.cssHeight * Number(zoomLevel))}px`,
+          transform: `translate(${panOffset.x}px, ${panOffset.y}px)`,
+        }
+      : {
+          display: "inline-flex",
+          maxWidth: "100%",
+          maxHeight: "100%",
+        };
+
+    return (
+      <div
+        className="develop-reference-pane develop-side-by-side-before-pane"
+        data-testid="before-side-by-side-pane"
+        data-zoom-level={zoomAttr}
+        data-pan-x={String(Math.round(panOffset.x))}
+        data-pan-y={String(Math.round(panOffset.y))}
+        data-surround={surround}
+      >
+        <div className="reference-pane-header">
+          <span className="reference-badge" data-testid="side-by-side-before-badge">
+            BEFORE
+          </span>
+          <span className="reference-filename truncate">{photo.fileName}</span>
+        </div>
+        <div
+          className="reference-canvas-stage"
+          style={{
+            position: "relative",
+            overflow: "hidden",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: STAGE_SURROUND_HEX[surround],
+          }}
+        >
+          <div style={frameStyle}>
+            <canvas
+              ref={canvasRef}
+              data-testid="before-side-by-side-canvas"
+              data-photo-id={photo.id}
+              className="stage-canvas reference-canvas"
+              style={isZoomed ? { width: "100%", height: "100%" } : undefined}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+BeforeSideBySidePane.displayName = "BeforeSideBySidePane";
 
 const PREVIEW_ERROR_STYLE: React.CSSProperties = {
   position: "absolute", inset: 0, zIndex: 25, display: "flex",
@@ -278,6 +557,7 @@ export function startTatDragSession(opts: StartTatDragOptions): () => void {
 export interface DevelopStageHudBadgesProps {
   selectedPhoto: PhotoRecord | null;
   showReferenceSplit: boolean;
+  showSideBySide?: boolean;
   showBefore: boolean;
   cropMode: boolean;
   effectiveSoftProof: boolean;
@@ -287,7 +567,7 @@ export interface DevelopStageHudBadgesProps {
 }
 
 export const DevelopStageHudBadges: React.FC<DevelopStageHudBadgesProps> = ({
-  selectedPhoto, showReferenceSplit, showBefore, cropMode,
+  selectedPhoto, showReferenceSplit, showSideBySide = false, showBefore, cropMode,
   effectiveSoftProof, effectiveThresholdMode, previewError, onRetryPreview,
 }) => {
   if (!selectedPhoto) return null;
@@ -297,6 +577,13 @@ export const DevelopStageHudBadges: React.FC<DevelopStageHudBadgesProps> = ({
       {showReferenceSplit && (
         <div className="reference-pane-header active-pane-header">
           <span className="active-pane-badge">ACTIVE</span>
+          <span className="reference-filename truncate">{selectedPhoto.fileName}</span>
+        </div>
+      )}
+
+      {showSideBySide && !showReferenceSplit && (
+        <div className="reference-pane-header active-pane-header">
+          <span className="active-pane-badge" data-testid="side-by-side-after-badge">AFTER</span>
           <span className="reference-filename truncate">{selectedPhoto.fileName}</span>
         </div>
       )}

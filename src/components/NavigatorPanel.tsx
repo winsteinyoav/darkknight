@@ -5,6 +5,14 @@ import { computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
 import { usePhotoPreview, usePhotoThumbnail } from "../services/mediaCache";
 import { useDevelop, useMediaCache, useViewport } from "../store/useDarkKnightStore";
 import { SafeImage } from "./SafeImage";
+import {
+  STAGE_SURROUND_HEX,
+  STAGE_SURROUND_LABELS,
+  STAGE_SURROUND_ORDER,
+  setStageSurround,
+  useStageSurround,
+} from "./DevelopStageOverlays";
+import { setAutoSyncEnabled, useAutoSyncEnabled } from "./CopySettingsModal";
 
 export interface NavigatorViewportRect {
   visible: boolean;
@@ -87,33 +95,67 @@ export function computePanFromNavigatorPoint(
   return { x: Math.round(shiftX * rect.panSpanX), y: Math.round(shiftY * rect.panSpanY) };
 }
 
-function readStageSize(): { width: number; height: number } {
-  if (typeof document === "undefined") return { width: 720, height: 500 };
-  const el = document.querySelector('[data-testid="develop-stage-viewport"]');
+function measureStageElement(el: Element | null): { width: number; height: number } {
   if (el instanceof HTMLElement) {
     const r = el.getBoundingClientRect();
-    if (r.width >= 160 && r.height >= 120) return { width: r.width, height: r.height };
+    if (r.width >= 160 && r.height >= 120) {
+      return { width: Math.round(r.width), height: Math.round(r.height) };
+    }
   }
   return { width: 720, height: 500 };
 }
 
 export const NavigatorPanel: React.FC = React.memo(() => {
-  const { selectedPhoto } = useDevelop();
+  const { selectedPhoto, selectedPhotoCount } = useDevelop();
   const { zoomLevel, panOffset, cropMode, setZoomLevel, setPanOffset } = useViewport();
   const cache = useMediaCache();
   const thumb = usePhotoThumbnail(selectedPhoto?.id, cache);
   const preview = usePhotoPreview(selectedPhoto?.id, cache);
+  const surroundMode = useStageSurround();
+  const autoSyncEnabled = useAutoSyncEnabled();
 
   const [isOpen, setIsOpen] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
+  const [stageDims, setStageDims] = useState<{ width: number; height: number }>({
+    width: 720,
+    height: 500,
+  });
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => () => { dragCleanupRef.current?.(); dragCleanupRef.current = null; }, []);
 
+  // Cache stage viewport dimensions via ResizeObserver instead of querying DOM on every pan frame
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    const stageEl = document.querySelector('[data-testid="develop-stage-viewport"]');
+    const syncDims = () => {
+      const next = measureStageElement(stageEl);
+      setStageDims((prev) =>
+        prev.width === next.width && prev.height === next.height ? prev : next
+      );
+    };
+    syncDims();
+    if (stageEl && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (entry && entry.contentRect.width >= 160 && entry.contentRect.height >= 120) {
+          const w = Math.round(entry.contentRect.width);
+          const h = Math.round(entry.contentRect.height);
+          setStageDims((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+        } else {
+          syncDims();
+        }
+      });
+      ro.observe(stageEl);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", syncDims);
+    return () => window.removeEventListener("resize", syncDims);
+  }, []);
+
   const photoW = selectedPhoto?.width ?? 1200;
   const photoH = selectedPhoto?.height ?? 800;
-  const stageDims = readStageSize();
   const effectiveZoom: ZoomLevel = cropMode ? "fit" : zoomLevel;
   const navRect = computeNavigatorViewportRect(
     effectiveZoom, panOffset, photoW, photoH, stageDims.width, stageDims.height, getEffectiveDpr()
@@ -235,6 +277,41 @@ export const NavigatorPanel: React.FC = React.memo(() => {
             </div>
           ) : (
             <div className="navigator-empty-state">No photo selected</div>
+          )}
+          <div className="surround-selector-row" data-testid="surround-gray-selector">
+            <span className="surround-selector-label">Surround</span>
+            <div className="surround-swatch-group" role="radiogroup" aria-label="Canvas Surround Gray">
+              {STAGE_SURROUND_ORDER.map((mode) => {
+                const isSelected = surroundMode === mode;
+                const label = STAGE_SURROUND_LABELS[mode];
+                const hex = STAGE_SURROUND_HEX[mode];
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    data-testid={`btn-surround-${mode}`}
+                    className={`surround-swatch-btn ${isSelected ? "is-active" : ""}`}
+                    style={{ backgroundColor: hex }}
+                    title={`Surround: ${label} (${hex})`}
+                    aria-label={`Surround ${label}`}
+                    onClick={() => setStageSurround(mode)}
+                  />
+                );
+              })}
+            </div>
+          </div>
+          {autoSyncEnabled && selectedPhotoCount >= 2 && (
+            <button
+              type="button"
+              data-testid="auto-sync-indicator"
+              className="auto-sync-indicator-pill tabular-nums"
+              title="Auto Sync is active — committed edits propagate to all selected photos. Click to turn off."
+              onClick={() => setAutoSyncEnabled(false)}
+            >
+              AUTO SYNC ({selectedPhotoCount})
+            </button>
           )}
         </div>
       )}

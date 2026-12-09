@@ -1,16 +1,18 @@
 :root {
   color-scheme: dark;
-  --bg-canvas: #0e0e11;
-  --bg-panel: #141418;
-  --bg-elevated: #1c1c22;
-  --bg-hover: #25252d;
-  --border-subtle: rgba(255, 255, 255, 0.045);
-  --text-primary: #d8d8de;
-  --text-secondary: #83838e;
+  /* Calibrated achromatic neutral darkroom grays (R === G === B) */
+  --bg-canvas: #1e1e1e;
+  --bg-panel: #242424;
+  --bg-elevated: #2c2c2c;
+  --bg-hover: #353535;
+  --dk-stage-surround: #1e1e1e;
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --text-primary: #d8d8d8;
+  --text-secondary: #8a8a8a;
   --accent: #4c8bf5;
   --accent-hover: #6099f7;
-  --flag-pick: #d8d8de;
-  --flag-reject: #6e6e78;
+  --flag-pick: #d8d8d8;
+  --flag-reject: #707070;
   --danger: #d94a4a;
   --danger-hover: #e55c5c;
   --success: #4caf6e;
@@ -28,6 +30,26 @@
   --sab: env(safe-area-inset-bottom, 0px);
   --sal: env(safe-area-inset-left, 0px);
   --sar: env(safe-area-inset-right, 0px);
+}
+
+/* Calibrated Neutral Surround Gray Presets */
+[data-surround="black"] {
+  --dk-stage-surround: #0c0c0c;
+}
+[data-surround="dark"],
+[data-surround="dark-gray"] {
+  --dk-stage-surround: #1e1e1e;
+}
+[data-surround="mid"],
+[data-surround="mid-gray"] {
+  --dk-stage-surround: #555555;
+}
+[data-surround="light"],
+[data-surround="light-gray"] {
+  --dk-stage-surround: #a0a0a0;
+}
+[data-surround="white"] {
+  --dk-stage-surround: #e8e8e8;
 }
 
 *,
@@ -95,11 +117,11 @@ select {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #24242c;
+  background: #303030;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #33333e;
+  background: #3e3e3e;
 }
 

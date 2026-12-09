@@ -20,13 +20,16 @@ import {
 } from "./PointCurveSvgCanvas";
 
 const DRAG_MIN_X_GAP = 0.015;
+const DRAG_OUT_REMOVE_MARGIN_PX = 18;
 
 interface DragSession {
   pointerId: number;
   pointIndex: number;
+  originPoints: CurvePoint[];
   points: CurvePoint[];
   inserted: boolean;
   didMove: boolean;
+  draggedOutOfBounds: boolean;
   startClientX: number;
   startClientY: number;
 }
@@ -99,6 +102,7 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
 
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  const [dragRemoving, setDragRemoving] = useState<boolean>(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<DragSession | null>(null);
@@ -106,6 +110,7 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
   const setChannel = (next: PointCurveChannel) => {
     setSelectedIndex(null);
     setDraggingIndex(null);
+    setDragRemoving(false);
     dragRef.current = null;
     if (controlledChannel === undefined) setInternalChannel(next);
     onChannelChange?.(next);
@@ -169,16 +174,20 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
     pointsSnapshot: CurvePoint[],
     inserted: boolean
   ) => {
+    const cloned = pointsSnapshot.map((p) => ({ ...p }));
     dragRef.current = {
       pointerId: e.pointerId,
       pointIndex: index,
-      points: pointsSnapshot.map((p) => ({ ...p })),
+      originPoints: cloned.map((p) => ({ ...p })),
+      points: cloned,
       inserted,
       didMove: false,
+      draggedOutOfBounds: false,
       startClientX: e.clientX,
       startClientY: e.clientY,
     };
     setSelectedIndex(index);
+    setDragRemoving(false);
     if (inserted) {
       setDraggingIndex(index);
       try { svgRef.current?.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -223,9 +232,35 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
     }
     if (!session.didMove && !session.inserted) return;
 
+    const idx = session.pointIndex;
+    const isInterior = idx > 0 && idx < session.originPoints.length - 1;
+    const rect = svgRef.current?.getBoundingClientRect();
+    const isOutsideBox =
+      isInterior &&
+      rect != null &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      (e.clientX < rect.left - DRAG_OUT_REMOVE_MARGIN_PX ||
+        e.clientX > rect.right + DRAG_OUT_REMOVE_MARGIN_PX ||
+        e.clientY < rect.top - DRAG_OUT_REMOVE_MARGIN_PX ||
+        e.clientY > rect.bottom + DRAG_OUT_REMOVE_MARGIN_PX);
+
+    if (isOutsideBox) {
+      if (!session.draggedOutOfBounds) {
+        session.draggedOutOfBounds = true;
+        setDragRemoving(true);
+        emitPoints(session.originPoints.filter((_, i) => i !== idx));
+      }
+      return;
+    }
+
+    if (session.draggedOutOfBounds) {
+      session.draggedOutOfBounds = false;
+      setDragRemoving(false);
+    }
+
     const { nx, ny } = clientToNormalized(e.clientX, e.clientY);
     const pts = session.points;
-    const idx = session.pointIndex;
     let clampedX = nx;
     if (idx === 0) {
       const upper = pts.length > 1 ? pts[1].x - DRAG_MIN_X_GAP : 0.95;
@@ -247,11 +282,23 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
     if (!session || session.pointerId !== e.pointerId) return;
     dragRef.current = null;
     setDraggingIndex(null);
+    setDragRemoving(false);
     try {
       if (svgRef.current?.hasPointerCapture(e.pointerId)) {
         svgRef.current.releasePointerCapture(e.pointerId);
       }
     } catch { /* ignore */ }
+
+    if (
+      session.draggedOutOfBounds &&
+      session.pointIndex > 0 &&
+      session.pointIndex < session.originPoints.length - 1
+    ) {
+      setSelectedIndex(null);
+      emitPoints(session.originPoints.filter((_, i) => i !== session.pointIndex));
+      onCommit(`Remove Point Curve Node (${activeMeta.label})`);
+      return;
+    }
 
     if (session.inserted) {
       onCommit(session.didMove ? `Point Curve (${activeMeta.label})` : `Add Point Curve Node (${activeMeta.label})`);
@@ -278,7 +325,7 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
       if (index > 0 && index < activePoints.length - 1) { e.preventDefault(); handleDeleteNode(index); }
       return;
     }
-    const step = e.shiftKey ? 0.05 : 0.01;
+    const step = e.shiftKey ? 0.005 : 0.02;
     let dx = 0;
     let dy = 0;
     if (e.key === "ArrowUp") dy = step;
@@ -330,6 +377,28 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
     selectedIndex !== null && selectedIndex < activePoints.length
       ? activePoints[selectedIndex]
       : null;
+
+  const handleNumericCoordChange = (axis: "x" | "y", rawText: string) => {
+    if (disabled || selectedIndex === null || selectedIndex >= activePoints.length) return;
+    const parsed = Number(rawText);
+    if (!Number.isFinite(parsed)) return;
+    const norm = clampUnit(Math.round(parsed) / 255);
+    const idx = selectedIndex;
+    const cur = activePoints[idx];
+    const minX = idx === 0 ? 0 : activePoints[idx - 1].x + DRAG_MIN_X_GAP;
+    const maxX = idx === activePoints.length - 1 ? 1 : activePoints[idx + 1].x - DRAG_MIN_X_GAP;
+    const nextPt: CurvePoint =
+      axis === "x"
+        ? { x: roundCoord(Math.min(maxX, Math.max(minX, norm))), y: cur.y }
+        : { x: cur.x, y: roundCoord(norm) };
+    const nextPoints = activePoints.map((p, i) => (i === idx ? nextPt : p));
+    emitPoints(nextPoints);
+  };
+
+  const commitNumericCoord = () => {
+    if (disabled || selectedIndex === null) return;
+    onCommit(`Point Curve (${activeMeta.label})`);
+  };
 
   return (
     <div className="color-panel-body point-curve-panel" data-testid={testId} data-channel={activeChannel}>
@@ -426,17 +495,59 @@ export const PointCurveEditor: React.FC<PointCurveEditorProps> = ({
         <span className="point-curve-coords tabular-nums">
           {activePoint ? (
             <>
-              <span className="point-curve-coord-label">In</span>{" "}
-              <span className="point-curve-coord-val">{Math.round(activePoint.x * 255)}</span>
+              <label className="point-curve-coord-label" htmlFor="dk-curve-in-input">In</label>{" "}
+              <input
+                id="dk-curve-in-input"
+                type="number"
+                data-testid="point-curve-in-input"
+                aria-label="Curve point input value (0 to 255)"
+                className="point-curve-coord-input tabular-nums"
+                min={0}
+                max={255}
+                step={1}
+                disabled={disabled}
+                value={Math.round(activePoint.x * 255)}
+                onChange={(e) => handleNumericCoordChange("x", e.target.value)}
+                onBlur={commitNumericCoord}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitNumericCoord();
+                  }
+                }}
+              />
               <span className="point-curve-coord-sep">·</span>
-              <span className="point-curve-coord-label">Out</span>{" "}
-              <span className="point-curve-coord-val">{Math.round(activePoint.y * 255)}</span>
+              <label className="point-curve-coord-label" htmlFor="dk-curve-out-input">Out</label>{" "}
+              <input
+                id="dk-curve-out-input"
+                type="number"
+                data-testid="point-curve-out-input"
+                aria-label="Curve point output value (0 to 255)"
+                className="point-curve-coord-input tabular-nums"
+                min={0}
+                max={255}
+                step={1}
+                disabled={disabled}
+                value={Math.round(activePoint.y * 255)}
+                onChange={(e) => handleNumericCoordChange("y", e.target.value)}
+                onBlur={commitNumericCoord}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitNumericCoord();
+                  }
+                }}
+              />
             </>
           ) : (
             `${activeMeta.label} Curve · ${activePoints.length} pts`
           )}
         </span>
-        <span className="point-curve-hint">Click to add · Dbl-click node to remove</span>
+        <span className="point-curve-hint">
+          {dragRemoving ? "Release to remove node" : "Drag off or dbl-click to remove"}
+        </span>
       </div>
 
       <PointCurveSvgCanvas

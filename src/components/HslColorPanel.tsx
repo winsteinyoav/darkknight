@@ -52,6 +52,19 @@ function channelHasEdits(hsl: HslSettings, channel: HslChannel): boolean {
   return false;
 }
 
+export function buildHslTrackGradient(centerHue: number, channel: HslChannel): string {
+  const h = ((centerHue % 360) + 360) % 360;
+  if (channel === "h") {
+    const low = (h - 32 + 360) % 360;
+    const high = (h + 32) % 360;
+    return `linear-gradient(90deg, hsl(${low}, 52%, 40%) 0%, hsl(${h}, 56%, 44%) 50%, hsl(${high}, 52%, 40%) 100%)`;
+  }
+  if (channel === "s") {
+    return `linear-gradient(90deg, #3c3c3c 0%, hsl(${h}, 28%, 42%) 50%, hsl(${h}, 76%, 48%) 100%)`;
+  }
+  return `linear-gradient(90deg, hsl(${h}, 34%, 18%) 0%, hsl(${h}, 44%, 44%) 50%, hsl(${h}, 52%, 76%) 100%)`;
+}
+
 export const HslColorPanel: React.FC<HslColorPanelProps> = ({
   hsl,
   disabled = false,
@@ -190,6 +203,8 @@ export const HslColorPanel: React.FC<HslColorPanelProps> = ({
                     disabled={disabled}
                     commitLabel={`HSL ${band.label} ${ch.label}`}
                     showCenterTick
+                    trackClass={`slider-track-hsl slider-track-hsl-${ch.key}`}
+                    inputStyle={{ background: buildHslTrackGradient(band.centerHue, ch.key) }}
                     onChange={(nextVal) =>
                       handleSliderChange(band.key, ch.key, nextVal)
                     }

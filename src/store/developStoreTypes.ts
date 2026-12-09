@@ -206,6 +206,10 @@ export interface DevelopActions {
   createPhotoSnapshot: (name: string) => Promise<SnapshotRecord | null>;
   deletePhotoSnapshot: (snapshotId: string) => Promise<boolean>;
   applySnapshot: (snapshot: SnapshotRecord) => void;
+  renamePhotoSnapshot: (
+    snapshotId: string,
+    newName: string
+  ) => Promise<SnapshotRecord | null>;
   applyAutoTone: () => void;
   applyAutoEnhance: () => void;
   setAutoEnhanceAmount: (amount: number, commit?: boolean) => void;
@@ -215,6 +219,7 @@ export interface DevelopActions {
     selectedGroups?: readonly ExtendedCopyGroupKey[]
   ) => void;
   pasteSettings: () => void;
+  pastePreviousEdits: (sourcePhotoId?: string) => boolean;
   syncSettingsToSelectedPhotos: (
     selectedKeys: EditSettingKey[],
     selectedGroups?: readonly ExtendedCopyGroupKey[]

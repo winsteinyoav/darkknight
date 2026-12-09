@@ -10,19 +10,23 @@
 .darkknight-shell .side-panel,
 .darkknight-shell .filmstrip,
 .darkknight-shell .panel-edge-toggle,
+.darkknight-shell .stage-bottom-toolbar,
 .darkknight-shell .develop-toolbar {
   transition: opacity 180ms ease, background-color 180ms ease;
 }
 
 .darkknight-shell[data-lights-out="dimmed"] {
   background: #0b0b0b;
+  --dk-stage-surround: #0b0b0b;
 }
 
 .darkknight-shell[data-lights-out="dimmed"] .workspace-body,
 .darkknight-shell[data-lights-out="dimmed"] .center-stage,
 .darkknight-shell[data-lights-out="dimmed"] .develop-stage,
+.darkknight-shell[data-lights-out="dimmed"] .develop-canvas-wrap,
 .darkknight-shell[data-lights-out="dimmed"] .develop-stage-viewport,
-.darkknight-shell[data-lights-out="dimmed"] .loupe-stage {
+.darkknight-shell[data-lights-out="dimmed"] .loupe-stage,
+.darkknight-shell[data-lights-out="dimmed"] .loupe-canvas-wrap {
   background: #0b0b0b;
 }
 
@@ -31,19 +35,23 @@
 .darkknight-shell[data-lights-out="dimmed"] .side-panel,
 .darkknight-shell[data-lights-out="dimmed"] .filmstrip,
 .darkknight-shell[data-lights-out="dimmed"] .panel-edge-toggle,
+.darkknight-shell[data-lights-out="dimmed"] .stage-bottom-toolbar,
 .darkknight-shell[data-lights-out="dimmed"] .develop-toolbar {
   opacity: 0.25;
 }
 
 .darkknight-shell[data-lights-out="black"] {
   background: #000000;
+  --dk-stage-surround: #000000;
 }
 
 .darkknight-shell[data-lights-out="black"] .workspace-body,
 .darkknight-shell[data-lights-out="black"] .center-stage,
 .darkknight-shell[data-lights-out="black"] .develop-stage,
+.darkknight-shell[data-lights-out="black"] .develop-canvas-wrap,
 .darkknight-shell[data-lights-out="black"] .develop-stage-viewport,
-.darkknight-shell[data-lights-out="black"] .loupe-stage {
+.darkknight-shell[data-lights-out="black"] .loupe-stage,
+.darkknight-shell[data-lights-out="black"] .loupe-canvas-wrap {
   background: #000000;
 }
 
@@ -52,6 +60,7 @@
 .darkknight-shell[data-lights-out="black"] .side-panel,
 .darkknight-shell[data-lights-out="black"] .filmstrip,
 .darkknight-shell[data-lights-out="black"] .panel-edge-toggle,
+.darkknight-shell[data-lights-out="black"] .stage-bottom-toolbar,
 .darkknight-shell[data-lights-out="black"] .develop-toolbar {
   opacity: 0.04;
 }
@@ -66,6 +75,8 @@
 .darkknight-shell[data-lights-out="dimmed"] .filmstrip:focus-within,
 .darkknight-shell[data-lights-out="dimmed"] .panel-edge-toggle:hover,
 .darkknight-shell[data-lights-out="dimmed"] .panel-edge-toggle:focus-within,
+.darkknight-shell[data-lights-out="dimmed"] .stage-bottom-toolbar:hover,
+.darkknight-shell[data-lights-out="dimmed"] .stage-bottom-toolbar:focus-within,
 .darkknight-shell[data-lights-out="dimmed"] .develop-toolbar:hover,
 .darkknight-shell[data-lights-out="dimmed"] .develop-toolbar:focus-within,
 .darkknight-shell[data-lights-out="black"] .top-bar:hover,
@@ -78,6 +89,8 @@
 .darkknight-shell[data-lights-out="black"] .filmstrip:focus-within,
 .darkknight-shell[data-lights-out="black"] .panel-edge-toggle:hover,
 .darkknight-shell[data-lights-out="black"] .panel-edge-toggle:focus-within,
+.darkknight-shell[data-lights-out="black"] .stage-bottom-toolbar:hover,
+.darkknight-shell[data-lights-out="black"] .stage-bottom-toolbar:focus-within,
 .darkknight-shell[data-lights-out="black"] .develop-toolbar:hover,
 .darkknight-shell[data-lights-out="black"] .develop-toolbar:focus-within {
   opacity: 1;

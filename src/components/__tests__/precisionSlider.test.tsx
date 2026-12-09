@@ -310,11 +310,11 @@ describe("PrecisionSlider (D3 Craft & Guardrails #3A/#3B)", () => {
     expect(onMouseUp).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith(1.2);
 
-    // Double-click reset on label, value, and range input
+    // Double-click reset on label and track/range input (value pill is click-to-edit only)
     fireEvent.doubleClick(screen.getByTestId("slider-label-exposure"));
     fireEvent.doubleClick(screen.getByTestId("slider-value-exposure"));
     fireEvent.doubleClick(slider);
-    expect(onReset).toHaveBeenCalledTimes(3);
+    expect(onReset).toHaveBeenCalledTimes(2);
   });
 
   it("computes accurate origin-fill CSS variables for bipolar and unipolar tracks", () => {

@@ -46,7 +46,7 @@
   position: fixed;
   inset: 0;
   z-index: 220;
-  background: rgba(6, 6, 8, 0.65);
+  background: rgba(12, 12, 12, 0.65);
   backdrop-filter: blur(4px);
   display: flex;
 }
@@ -62,7 +62,7 @@
 .mobile-drawer-panel {
   width: min(310px, 86vw);
   height: 100%;
-  background: #141418;
+  background: var(--bg-panel);
   display: flex;
   flex-direction: column;
   padding-top: var(--sat, 0px);
@@ -107,7 +107,7 @@
   justify-content: space-between;
   gap: 4px;
   padding: 6px max(6px, var(--sar, 0px)) calc(6px + var(--sab, 0px)) max(6px, var(--sal, 0px));
-  background: #121216;
+  background: var(--bg-panel);
   box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.05);
   flex-shrink: 0;
 }
@@ -190,7 +190,7 @@
   height: 48px;
   border-radius: 0 8px 8px 0;
   border: none;
-  background: rgba(22, 22, 28, 0.85);
+  background: rgba(28, 28, 28, 0.88);
   color: var(--text-primary);
   display: inline-flex;
   align-items: center;
@@ -203,7 +203,7 @@
 .mobile-develop-sheet {
   display: flex;
   flex-direction: column;
-  background: #141418;
+  background: var(--bg-panel);
   border-radius: 14px 14px 0 0;
   box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.65);
   padding-bottom: var(--sab, 0px);
@@ -217,11 +217,13 @@
 }
 
 .mobile-develop-sheet.is-half {
-  flex: 0 0 46%;
+  flex: 0 0 34%;
+  max-height: 34%;
 }
 
 .mobile-develop-sheet.is-tall {
   flex: 0 0 64%;
+  max-height: 68%;
 }
 
 .mobile-sheet-grip-bar {
@@ -321,7 +323,7 @@
   height: 44px;
   border-radius: 8px;
   border: none;
-  background: rgba(16, 16, 20, 0.62);
+  background: rgba(24, 24, 24, 0.66);
   color: rgba(236, 236, 242, 0.9);
   display: inline-flex;
   align-items: center;
