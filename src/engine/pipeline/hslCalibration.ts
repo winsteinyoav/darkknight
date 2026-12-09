@@ -4,6 +4,7 @@ import {
   EditSettings,
   HslAdjustments,
   HslBandValues,
+  ProcessVersion,
 } from "../../types/darkknight";
 import { clamp01, smoothstep } from "./luts";
 
@@ -143,7 +144,8 @@ export function applyHslToRgb(
   r: number,
   g: number,
   b: number,
-  hsl: HslAdjustments
+  hsl: HslAdjustments,
+  processVersion: ProcessVersion = 2
 ): [number, number, number] {
   const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
   const [h, s, l] = rgbToHsl(cr, cg, cb);
@@ -159,9 +161,13 @@ export function applyHslToRgb(
   else if (h < 315.0) { b0 = hsl.purple; b1 = hsl.magenta; t = (h - 275.0) / 40.0; }
   else { b0 = hsl.magenta; b1 = hsl.red; t = (h - 315.0) / 45.0; }
 
-  const dHNorm = (b0.h + (b1.h - b0.h) * t) / 100.0;
-  const dSNorm = (b0.s + (b1.s - b0.s) * t) / 100.0;
-  const dLNorm = (b0.l + (b1.l - b0.l) * t) / 100.0;
+  const isV2 = processVersion >= 2;
+  const w1 = isV2 ? 0.5 * (1.0 - Math.cos(3.14159265 * t)) : t;
+  const satGate = isV2 ? smoothstep(0.0, 0.10, s) : 1.0;
+
+  const dHNorm = ((b0.h + (b1.h - b0.h) * w1) / 100.0) * satGate;
+  const dSNorm = ((b0.s + (b1.s - b0.s) * w1) / 100.0) * satGate;
+  const dLNorm = ((b0.l + (b1.l - b0.l) * w1) / 100.0) * satGate;
 
   return hslToRgb(
     (((h + dHNorm * 30.0) % 360.0) + 360.0) % 360.0,
@@ -178,7 +184,8 @@ export function applyBwMixToRgb(
   r: number,
   g: number,
   b: number,
-  bwMix: BwMixAdjustments
+  bwMix: BwMixAdjustments,
+  processVersion: ProcessVersion = 2
 ): [number, number, number] {
   const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
   const y = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
@@ -206,8 +213,12 @@ export function applyBwMixToRgb(
   else if (hue < 315.0) { w0 = bwMix.purple; w1 = bwMix.magenta; t = (hue - 275.0) / 40.0; }
   else { w0 = bwMix.magenta; w1 = bwMix.red; t = (hue - 315.0) / 45.0; }
 
-  const mixNorm = (w0 + (w1 - w0) * t) / 100.0;
-  const deltaL = mixNorm * 0.45 * Math.pow(clamp01(sat), 0.75);
+  const isV2 = processVersion >= 2;
+  const weight1 = isV2 ? 0.5 * (1.0 - Math.cos(3.14159265 * t)) : t;
+  const satGate = isV2 ? smoothstep(0.0, 0.10, sat) : 1.0;
+
+  const mixNorm = (w0 + (w1 - w0) * weight1) / 100.0;
+  const deltaL = mixNorm * 0.45 * Math.pow(clamp01(sat), 0.75) * satGate;
   const bwY = clamp01(y + deltaL);
   return [bwY, bwY, bwY];
 }
@@ -242,7 +253,8 @@ export function applySplitToningToRgb(
   splitShadowLum = 0,
   splitMidtoneLum = 0,
   splitHighlightLum = 0,
-  splitBlending = 50
+  splitBlending = 50,
+  processVersion: ProcessVersion = 1
 ): [number, number, number] {
   const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
   const hasShadow = splitShadowSat > 1e-4;
@@ -260,6 +272,7 @@ export function applySplitToningToRgb(
   const shadowWeight = 1.0 - smoothstep(Math.max(0.0, pivot - halfSpan), pivot + halfSpan, lum);
   const highlightWeight = 1.0 - shadowWeight;
   const midtoneWeight = clamp01(4.0 * shadowWeight * highlightWeight);
+  const isV2 = processVersion >= 2;
 
   let nr = cr, ng = cg, nb = cb;
   if (hasShadow) {
@@ -272,9 +285,18 @@ export function applySplitToningToRgb(
   if (hasHighlight) {
     const [htR, htG, htB] = hueToTintRgb(splitHighlightHue);
     const hMix = (splitHighlightSat / 100.0) * 0.45 * highlightWeight;
-    nr += (htR - nr) * 0.45 * hMix;
-    ng += (htG - ng) * 0.45 * hMix;
-    nb += (htB - nb) * 0.45 * hMix;
+    if (isV2) {
+      const maxT = Math.max(0.01, htR, htG, htB);
+      const tR = htR / maxT, tG = htG / maxT, tB = htB / maxT;
+      const amt = hMix * 0.45;
+      nr *= 1.0 + (tR - 1.0) * amt;
+      ng *= 1.0 + (tG - 1.0) * amt;
+      nb *= 1.0 + (tB - 1.0) * amt;
+    } else {
+      nr += (htR - nr) * 0.45 * hMix;
+      ng += (htG - ng) * 0.45 * hMix;
+      nb += (htB - nb) * 0.45 * hMix;
+    }
   }
   if (hasMidtone) {
     const [mtR, mtG, mtB] = hueToTintRgb(splitMidtoneHue);
@@ -284,19 +306,32 @@ export function applySplitToningToRgb(
     nb += (mtB - nb) * 0.4 * mMix;
   }
   if (hasLum) {
-    const lumDelta =
-      (splitShadowLum / 100.0) * 0.22 * shadowWeight +
-      (splitMidtoneLum / 100.0) * 0.22 * midtoneWeight +
-      (splitHighlightLum / 100.0) * 0.22 * highlightWeight;
-    nr += lumDelta;
-    ng += lumDelta;
-    nb += lumDelta;
+    if (isV2) {
+      const lumExp =
+        ((splitShadowLum / 100.0) * shadowWeight +
+          (splitMidtoneLum / 100.0) * midtoneWeight +
+          (splitHighlightLum / 100.0) * highlightWeight) *
+        0.45;
+      const lumGain = Math.pow(2.0, lumExp);
+      nr *= lumGain;
+      ng *= lumGain;
+      nb *= lumGain;
+    } else {
+      const lumDelta =
+        (splitShadowLum / 100.0) * 0.22 * shadowWeight +
+        (splitMidtoneLum / 100.0) * 0.22 * midtoneWeight +
+        (splitHighlightLum / 100.0) * 0.22 * highlightWeight;
+      nr += lumDelta;
+      ng += lumDelta;
+      nb += lumDelta;
+    }
   }
   return [clamp01(nr), clamp01(ng), clamp01(nb)];
 }
 
 export interface SplitTonePrecomp {
   active: boolean;
+  isV2: boolean;
   hasShadow: boolean;
   hasHighlight: boolean;
   hasMidtone: boolean;
@@ -310,6 +345,9 @@ export interface SplitTonePrecomp {
   htR: number;
   htG: number;
   htB: number;
+  htNormR: number;
+  htNormG: number;
+  htNormB: number;
   hSat45: number;
   mtR: number;
   mtG: number;
@@ -318,12 +356,16 @@ export interface SplitTonePrecomp {
   sLum22: number;
   mLum22: number;
   hLum22: number;
+  sLumNorm: number;
+  mLumNorm: number;
+  hLumNorm: number;
 }
 
 export function precomputeSplitToneParams(
   edits: EditSettings,
   showBefore: boolean
 ): SplitTonePrecomp {
+  const isV2 = edits.processVersion >= 2;
   const hasShadow = !showBefore && edits.splitShadowSat > 1e-4;
   const hasHighlight = !showBefore && edits.splitHighlightSat > 1e-4;
   const hasMidtone = !showBefore && edits.splitMidtoneSat > 1e-4;
@@ -340,17 +382,22 @@ export function precomputeSplitToneParams(
   const [stR, stG, stB] = hasShadow ? hueToTintRgb(edits.splitShadowHue) : [0, 0, 0];
   const [htR, htG, htB] = hasHighlight ? hueToTintRgb(edits.splitHighlightHue) : [0, 0, 0];
   const [mtR, mtG, mtB] = hasMidtone ? hueToTintRgb(edits.splitMidtoneHue) : [0, 0, 0];
+  const maxHt = Math.max(0.01, htR, htG, htB);
   return {
-    active, hasShadow, hasHighlight, hasMidtone, hasLum, lo,
+    active, isV2, hasShadow, hasHighlight, hasMidtone, hasLum, lo,
     invRange: 1.0 / Math.max(1e-6, hi - lo),
     stMulR: 0.65 + 0.7 * stR, stMulG: 0.65 + 0.7 * stG, stMulB: 0.65 + 0.7 * stB,
     sSat45: (edits.splitShadowSat / 100.0) * 0.45,
     htR, htG, htB,
+    htNormR: htR / maxHt, htNormG: htG / maxHt, htNormB: htB / maxHt,
     hSat45: (edits.splitHighlightSat / 100.0) * 0.45,
     mtR, mtG, mtB,
     mSat45: (edits.splitMidtoneSat / 100.0) * 0.45,
     sLum22: (edits.splitShadowLum / 100.0) * 0.22,
     mLum22: (edits.splitMidtoneLum / 100.0) * 0.22,
     hLum22: (edits.splitHighlightLum / 100.0) * 0.22,
+    sLumNorm: (edits.splitShadowLum / 100.0) * 0.45,
+    mLumNorm: (edits.splitMidtoneLum / 100.0) * 0.45,
+    hLumNorm: (edits.splitHighlightLum / 100.0) * 0.45,
   };
 }

@@ -39,8 +39,22 @@ export {
 
 export {
   applyBasicStagesToRgb,
+  applyV2StageBToneToRgb,
+  applyV2VibranceToRgb,
   precomputeBasicParams,
 } from "./pipeline/basic";
+
+export {
+  applyTpdfDitherChannel,
+  buildBradfordWbMatrix,
+  buildBradfordWbMatrixColMajor,
+  computeBradfordWbMaxGain,
+  computeTpdfDitherOffset,
+  evalParametricCurveMonotonic,
+  hasToneOrColorEditsForDither,
+  linearToSrgb,
+  srgbToLinear,
+} from "./pipeline/colorScience";
 
 export {
   CAMERA_PROFILE_PARAMS,
@@ -97,9 +111,12 @@ export {
 } from "./pipeline/masks";
 
 export {
+  POINT_CURVE_LUT_SIZE_F16,
+  POINT_CURVE_LUT_SIZE_U8,
   applyCameraCalibrationToRgb,
   buildPointCurveLutFloat,
   buildPointCurveLutRgba8,
+  buildPointCurveLutRgbaFloat,
   computeCalibrationMatrixColMajor,
   computeCalibrationMatrixRowMajor,
   computePointCurveSignature,

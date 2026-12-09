@@ -42,8 +42,10 @@ import {
   buildPointCurveLutFloat,
   computeCalibrationMatrixRowMajor,
   evaluateMonotonicSpline,
+  POINT_CURVE_LUT_SIZE_F16,
   runSpotRemovalStage,
 } from "./mastery";
+import { hasToneOrColorEditsForDither } from "./colorScience";
 import {
   applyGrainToRgb,
   applyHalationToRgb,
@@ -61,6 +63,7 @@ import { FullPipelineOptions, HistogramData } from "./types";
 
 export * from "./types";
 export * from "./luts";
+export * from "./colorScience";
 export * from "./geometry";
 export * from "./basic";
 export * from "./color";
@@ -109,9 +112,10 @@ export function applyEditSettingsToRgb(
     edits.curveLights !== 0 ||
     edits.curveHighlights !== 0
   ) {
-    r = applyToneCurveChannel(r, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights);
-    g = applyToneCurveChannel(g, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights);
-    b = applyToneCurveChannel(b, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights);
+    const pv = edits.processVersion === 1 ? 1 : 2;
+    r = applyToneCurveChannel(r, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights, pv);
+    g = applyToneCurveChannel(g, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights, pv);
+    b = applyToneCurveChannel(b, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights, pv);
   }
 
   if (hasPointCurveEdits(edits)) {
@@ -123,8 +127,9 @@ export function applyEditSettingsToRgb(
     b = evaluateMonotonicSpline(edits.pointCurveBlue, mb);
   }
 
-  if (hasHslEdits(edits.hsl)) [r, g, b] = applyHslToRgb(r, g, b, edits.hsl);
-  if (edits.bwEnabled) [r, g, b] = applyBwMixToRgb(r, g, b, edits.bwMix);
+  const pvStage = edits.processVersion === 1 ? 1 : 2;
+  if (hasHslEdits(edits.hsl)) [r, g, b] = applyHslToRgb(r, g, b, edits.hsl, pvStage);
+  if (edits.bwEnabled) [r, g, b] = applyBwMixToRgb(r, g, b, edits.bwMix, pvStage);
   if (edits.dehaze !== 0) {
     if (edits.processVersion <= 1) {
       [r, g, b] = applyDehazeToRgb(r, g, b, edits.dehaze);
@@ -151,7 +156,8 @@ export function applyEditSettingsToRgb(
       edits.splitBalance,
       edits.splitMidtoneHue, edits.splitMidtoneSat,
       edits.splitShadowLum, edits.splitMidtoneLum, edits.splitHighlightLum,
-      edits.splitBlending
+      edits.splitBlending,
+      pvStage
     );
   }
   if (hasLut3dEdits(edits.lut3d)) {
@@ -296,10 +302,12 @@ export function applyFullPipelineToRgba(
     edits.curveDarks !== 0 ||
     edits.curveLights !== 0 ||
     edits.curveHighlights !== 0;
+  const pv = edits.processVersion === 1 ? 1 : 2;
   if (!showBefore && hasCurve) {
-    buildToneCurveLut(CURVE_LUT, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights);
+    buildToneCurveLut(CURVE_LUT, edits.curveShadows, edits.curveDarks, edits.curveLights, edits.curveHighlights, pv);
   }
   const basic = precomputeBasicParams(edits);
+  const ditherEnabled = !showBefore && !hasThresholdMask && hasToneOrColorEditsForDither(edits);
   const useHsl = hasHslEdits(edits.hsl);
   const useDehaze = edits.processVersion <= 1 && Math.abs(edits.dehaze) > 1e-4;
   const hasCameraProfile = !showBefore && edits.cameraProfile !== "standard";
@@ -312,7 +320,8 @@ export function applyFullPipelineToRgba(
         edits.pointCurveRgb,
         edits.pointCurveRed,
         edits.pointCurveGreen,
-        edits.pointCurveBlue
+        edits.pointCurveBlue,
+        new Float32Array(POINT_CURVE_LUT_SIZE_F16 * 3)
       )
     : null;
 
@@ -332,7 +341,7 @@ export function applyFullPipelineToRgba(
     runDirectBasicCurveDehazePass(
       src, dst, unclippedDst, outW, outH, startX,
       basic, hasCurve, edits.dehaze, useDehaze,
-      showShadowClipping, showHighlightClipping
+      showShadowClipping, showHighlightClipping, ditherEnabled
     );
     finalizeThreshold();
     return;
@@ -372,7 +381,7 @@ export function applyFullPipelineToRgba(
   if (!needPostColor) {
     packRgbToRgbaOutput(
       curRgb, dst, unclippedDst, outW, outH,
-      startX, showShadowClipping, showHighlightClipping
+      startX, showShadowClipping, showHighlightClipping, ditherEnabled
     );
     finalizeThreshold();
     return;
@@ -383,7 +392,7 @@ export function applyFullPipelineToRgba(
     applyCrop, edits, dcpMinPlane, hasDcpDehaze, hasTexture, hasClarity,
     hasVignette, split, hasLut3d, hasHalation, hasDenoise, hasSharpness,
     hasGrain, activeMasks, activeMaskIndex, showMaskOverlay, runMasks,
-    showShadowClipping, showHighlightClipping, finalizeThreshold,
+    showShadowClipping, showHighlightClipping, ditherEnabled, finalizeThreshold,
   });
 }
 

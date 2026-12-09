@@ -1,32 +1,92 @@
 ﻿use image::{DynamicImage, RgbImage, RgbaImage};
 use rayon::prelude::*;
 
-use crate::imaging::color_math::{
-    apply_color_stages_clamped, smoothstep, SplitTonePrecomp, CURVE_LUT_LEN,
-};
-use crate::imaging::dehaze_dcp;
-use crate::imaging::denoise;
+use crate::imaging::color_math::smoothstep;
 use crate::imaging::geometry::apply_geometry_owned;
-use crate::imaging::halation;
 use crate::imaging::lens::apply_lens_corrections_owned;
-use crate::imaging::lut3d::{apply_lut3d_pixel, resolve_active_lut3d};
-use crate::imaging::masks;
-use crate::imaging::mastery::{self, build_point_curve_luts, CalibrationPrecomp};
+use crate::imaging::pipeline_hdr16::run_f32_pipeline_stages;
 use crate::models::EditSettings;
 
 pub use crate::imaging::color_math::{
     apply_adaptive_c1_shoulder, apply_bw_mix, apply_camera_profile, apply_color_grading_3way,
-    apply_dehaze, apply_edits_to_rgb, apply_hsl_adjustments, apply_split_toning,
-    apply_tone_curve_channel, hsl_to_rgb, rgb_to_hsl,
+    apply_dehaze, apply_edits_to_rgb, apply_hsl_adjustments, apply_hsl_adjustments_v2,
+    apply_split_toning, apply_tone_curve_channel, build_bradford_wb_matrix, hsl_to_rgb,
+    linear_to_srgb, rgb_to_hsl, srgb_to_linear,
 };
 pub use crate::imaging::geometry::{perspective_rgb16, warp_perspective_uv};
-pub use crate::imaging::pipeline_hdr16::{apply_edits_to_dynamic_image_u16, apply_edits_to_rgb16};
+pub use crate::imaging::pipeline_hdr16::{
+    apply_edits_f32_linear, apply_edits_f32_linear_to_rgb16, apply_edits_to_dynamic_image_u16,
+    apply_edits_to_rgb16,
+};
 
 const INV_255: f32 = 1.0 / 255.0;
 
+/// Deterministic integer hash in `[0, 1)` matching TS `hashDitherU01` and WebGL2 GLSL.
 #[inline]
-fn to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+fn hash_dither_u01(px: u32, py: u32, salt: u32) -> f32 {
+    let mut h = px
+        .wrapping_mul(374_761_393)
+        .wrapping_add(py.wrapping_mul(668_265_263))
+        .wrapping_add(salt.wrapping_mul(1_442_695_041));
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    h ^= h >> 16;
+    (h & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+/// Deterministic zero-mean achromatic TPDF dither offset `(h1 - h2) / 255.0` in `(-1/255, +1/255)`
+/// matching TS `computeTpdfDitherOffset` and WebGL2 Pass 2 GLSL.
+#[inline]
+pub fn compute_tpdf_dither_offset(x: usize, y: usize) -> f32 {
+    (hash_dither_u01(x as u32, y as u32, 1) - hash_dither_u01(x as u32, y as u32, 2)) * INV_255
+}
+
+/// Returns `true` when `process_version >= 2` and any GLOBAL tone/color/curve/grading/vignette/
+/// dehaze/calibration/LUT/halation edit is active.
+#[inline]
+fn has_global_tone_or_color_edits_for_dither(e: &EditSettings) -> bool {
+    if e.process_version <= 1 {
+        return false;
+    }
+    e.has_camera_profile_edit()
+        || e.has_basic_edits()
+        || e.has_calibration_edits()
+        || e.has_curve_edits()
+        || e.has_point_curve_edits()
+        || e.has_hsl_edits()
+        || e.bw_enabled
+        || e.dehaze.abs() > 1e-4
+        || e.clarity.abs() > 1e-4
+        || e.texture.abs() > 1e-4
+        || e.vignette.abs() > 1e-4
+        || e.has_split_toning_edits()
+        || e.has_lut3d_edits()
+        || e.has_halation_edits()
+}
+
+/// Returns `true` when `process_version >= 2` and any tone/color/curve/grading/vignette/
+/// dehaze/calibration/LUT/halation/mask edit is active (exact parity with TS `hasToneOrColorEditsForDither`).
+#[inline]
+pub fn has_tone_or_color_edits_for_dither(e: &EditSettings) -> bool {
+    if e.process_version <= 1 {
+        return false;
+    }
+    has_global_tone_or_color_edits_for_dither(e) || e.has_active_masks()
+}
+
+#[inline]
+fn quantize_f32_to_u8_dithered(v: f32, tpdf_offset: f32) -> u8 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    if v >= 1.0 {
+        return 255;
+    }
+    let dithered = if v > 0.002 && v < 0.998 {
+        (v + tpdf_offset).clamp(0.0, 1.0)
+    } else {
+        v
+    };
+    (dithered * 255.0).round() as u8
 }
 
 /// Resolution-normalized Clarity spatial radius matching WebGL2 Pass 2 and TS CPU:
@@ -178,294 +238,67 @@ pub(crate) fn sample_cross_blur(
     (br, bg, bb)
 }
 
-#[inline]
-fn sample_cross_blur_5tap(
-    src: &[u8],
-    row: usize,
-    row_up: usize,
-    row_dn: usize,
-    i: usize,
-    il: usize,
-    ir: usize,
-) -> (f32, f32, f32) {
-    const INV_6_255: f32 = 1.0 / (6.0 * 255.0);
-    let br = (2.0 * src[row + i] as f32
-        + src[row + il] as f32
-        + src[row + ir] as f32
-        + src[row_up + i] as f32
-        + src[row_dn + i] as f32)
-        * INV_6_255;
-    let bg = (2.0 * src[row + i + 1] as f32
-        + src[row + il + 1] as f32
-        + src[row + ir + 1] as f32
-        + src[row_up + i + 1] as f32
-        + src[row_dn + i + 1] as f32)
-        * INV_6_255;
-    let bb = (2.0 * src[row + i + 2] as f32
-        + src[row + il + 2] as f32
-        + src[row + ir + 2] as f32
-        + src[row_up + i + 2] as f32
-        + src[row_dn + i + 2] as f32)
-        * INV_6_255;
-    (br, bg, bb)
-}
-
+/// Single-conversion full-`f32` pixel pipeline (v0.81.0): converts input `u8` RGB/RGBA to a
+/// single working `Vec<f32>` RGB buffer ONCE, runs ALL spot/color/curve/HSL/grading/spatial/mask
+/// stages in `f32` with ZERO intermediate `u8` round-trips, and quantizes back to `u8` ONCE at
+/// the very end with deterministic TPDF dithering (preserving alpha verbatim when `ch == 4`).
 fn process_pixels_parallel(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &EditSettings) {
-    if w == 0 || h == 0 {
+    if w == 0 || h == 0 || ch < 3 {
         return;
     }
 
-    // Pass 0 (Sprint 7): Spot Removal â€” Heal & Clone (post-geometry, pre-color grading)
-    if e.has_spot_edits() {
-        mastery::apply_spots_in_place(raw, w, h, ch, &e.spots);
+    let expected = w.saturating_mul(h).saturating_mul(ch);
+    if raw.len() < expected {
+        return;
     }
 
-    let stride = w * ch;
-    let curve_lut = if e.has_curve_edits() {
-        let mut lut = [0.0_f32; CURVE_LUT_LEN];
-        for (i, slot) in lut.iter_mut().enumerate() {
-            *slot = apply_tone_curve_channel(i as f32 / ((CURVE_LUT_LEN - 1) as f32), e);
-        }
-        Some(lut)
-    } else {
-        None
-    };
-    let cal = if e.has_calibration_edits() {
-        Some(CalibrationPrecomp::from_edits(e))
-    } else {
-        None
-    };
-    let point_lut = if e.has_point_curve_edits() {
-        Some(build_point_curve_luts(e))
-    } else {
-        None
-    };
-
-    // Pass 1 (in-place): Camera Profile -> Extended HDR Basic & C1 Shoulder (v2) / Legacy (v1) ->
-    // Camera Calibration -> Parametric & Point Curve -> HSL -> Legacy Dehaze (v1 only)
-    if e.has_camera_profile_edit()
-        || e.has_basic_edits()
-        || e.has_calibration_edits()
-        || e.has_curve_edits()
-        || e.has_point_curve_edits()
-        || e.has_hsl_edits()
-        || e.bw_enabled
-        || (e.dehaze != 0.0 && e.process_version <= 1)
-    {
-        raw.par_chunks_mut(stride).for_each(|row| {
-            for px in row.chunks_exact_mut(ch) {
-                let (r, g, b) = apply_color_stages_clamped(
-                    px[0] as f32 * INV_255,
-                    px[1] as f32 * INV_255,
-                    px[2] as f32 * INV_255,
-                    e,
-                    curve_lut.as_ref(),
-                    cal.as_ref(),
-                    point_lut.as_ref(),
-                );
-                px[0] = to_u8(r);
-                px[1] = to_u8(g);
-                px[2] = to_u8(b);
-            }
+    // 1. Convert input u8 RGB/RGBA -> single working f32 RGB buffer ONCE
+    let mut buf = vec![0.0_f32; w * h * 3];
+    buf.par_chunks_exact_mut(3)
+        .zip(raw[..expected].par_chunks_exact(ch))
+        .for_each(|(dst, src)| {
+            dst[0] = src[0] as f32 * INV_255;
+            dst[1] = src[1] as f32 * INV_255;
+            dst[2] = src[2] as f32 * INV_255;
         });
-    }
 
-    // Pass 2.0 (ARCH-050): Spatial Dark Channel Prior Atmospheric Dehaze (v2+, right before Clarity/Texture)
-    if e.process_version >= 2 && e.dehaze != 0.0 {
-        dehaze_dcp::apply_dcp_dehaze_u8(raw, w, h, ch, e.dehaze as f32);
-    }
+    // 2. Execute ALL stages end-to-end in f32 (zero intermediate u8 round-trips!)
+    run_f32_pipeline_stages(&mut buf, w, h, e, false);
 
-    let split = SplitTonePrecomp::from_edits(e);
-    let active_lut = resolve_active_lut3d(&e.lut3d);
-    let vig = (e.vignette as f32) / 100.0;
-    let inv_w = 1.0 / (w as f32);
-    let inv_h = 1.0 / (h as f32);
-    let radius = spatial_radius_px(w, h);
-    let (tex_r1, tex_r2) = texture_radii_px(w, h);
-    let has_clarity = e.clarity != 0.0;
-    let has_texture = e.texture.abs() > 1e-4;
-    let (w_max, h_max) = (w - 1, h - 1);
-
-    // Pass 2a: Resolution-Normalized Clarity + Band-Pass Edge-Stopped Texture
-    // (+ fused Post-Crop Vignette, 3-Way Color Grading & True 3D LUT)
-    if has_clarity || has_texture {
-        let cl = (e.clarity as f32) / 100.0;
-        let tex = e.texture as f32;
-        let src: &[u8] = raw;
-        let mut dst = vec![0u8; raw.len()];
-        dst.par_chunks_mut(stride)
-            .enumerate()
-            .for_each(|(y, dst_row)| {
-                let v = (y as f32 + 0.5) * inv_h;
-                let row = y * stride;
-                let row_up = y.saturating_sub(radius) * stride;
-                let row_dn = (y + radius).min(h_max) * stride;
-                let row_u1 = y.saturating_sub(tex_r1) * stride;
-                let row_d1 = (y + tex_r1).min(h_max) * stride;
-                let row_u2 = y.saturating_sub(tex_r2) * stride;
-                let row_d2 = (y + tex_r2).min(h_max) * stride;
-                for x in 0..w {
-                    let i = x * ch;
-                    let (mut r, mut g, mut b) = (
-                        src[row + i] as f32 * INV_255,
-                        src[row + i + 1] as f32 * INV_255,
-                        src[row + i + 2] as f32 * INV_255,
-                    );
-                    if has_clarity {
-                        let il = x.saturating_sub(radius) * ch;
-                        let ir = (x + radius).min(w_max) * ch;
-                        let (br, bg, bb) = sample_cross_blur(src, row, row_up, row_dn, i, il, ir);
-                        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                        let gain = cl * 0.85 * (4.0 * lum * (1.0 - lum));
-                        r = (r + (r - br) * gain).clamp(0.0, 1.0);
-                        g = (g + (g - bg) * gain).clamp(0.0, 1.0);
-                        b = (b + (b - bb) * gain).clamp(0.0, 1.0);
-                    }
-                    if has_texture {
-                        let il1 = x.saturating_sub(tex_r1) * ch;
-                        let ir1 = (x + tex_r1).min(w_max) * ch;
-                        let il2 = x.saturating_sub(tex_r2) * ch;
-                        let ir2 = (x + tex_r2).min(w_max) * ch;
-                        let blur1 = sample_cross_blur_5tap(src, row, row_u1, row_d1, i, il1, ir1);
-                        let blur2 = sample_cross_blur_5tap(src, row, row_u2, row_d2, i, il2, ir2);
-                        (r, g, b) = apply_texture_px(r, g, b, blur1, blur2, tex);
-                    }
-                    if vig != 0.0 {
-                        (r, g, b) = apply_vignette_px(r, g, b, (x as f32 + 0.5) * inv_w, v, vig);
-                    }
-                    if split.active {
-                        (r, g, b) = split.apply(r, g, b);
-                    }
-                    if let Some((ref lut, intensity)) = active_lut {
-                        (r, g, b) = apply_lut3d_pixel(r, g, b, lut.as_cube(), intensity);
-                    }
-                    dst_row[i] = to_u8(r);
-                    dst_row[i + 1] = to_u8(g);
-                    dst_row[i + 2] = to_u8(b);
-                    if ch == 4 {
-                        dst_row[i + 3] = src[row + i + 3];
-                    }
-                }
-            });
-        *raw = dst;
-    } else if vig != 0.0 || split.active || active_lut.is_some() {
-        raw.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
-            let v = (y as f32 + 0.5) * inv_h;
+    // 3. Quantize ONCE to u8 with deterministic TPDF dithering `(h1 - h2) / 255.0`
+    //    for interior pixels when non-identity v2 tone/color edits are active (zero dither on identity,
+    //    and zero dither on untouched pixels outside local masks when only local masks are active!).
+    let apply_global_tpdf = has_global_tone_or_color_edits_for_dither(e);
+    let apply_masked_tpdf = !apply_global_tpdf && e.process_version >= 2 && e.has_active_masks();
+    let dst_stride = w * ch;
+    let src_stride = w * 3;
+    raw[..expected]
+        .par_chunks_exact_mut(dst_stride)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let src_row = &buf[y * src_stride..(y + 1) * src_stride];
             for x in 0..w {
-                let i = x * ch;
-                let (mut r, mut g, mut b) = (
-                    row[i] as f32 * INV_255,
-                    row[i + 1] as f32 * INV_255,
-                    row[i + 2] as f32 * INV_255,
-                );
-                if vig != 0.0 {
-                    (r, g, b) = apply_vignette_px(r, g, b, (x as f32 + 0.5) * inv_w, v, vig);
-                }
-                if split.active {
-                    (r, g, b) = split.apply(r, g, b);
-                }
-                if let Some((ref lut, intensity)) = active_lut {
-                    (r, g, b) = apply_lut3d_pixel(r, g, b, lut.as_cube(), intensity);
-                }
-                row[i] = to_u8(r);
-                row[i + 1] = to_u8(g);
-                row[i + 2] = to_u8(b);
+                let si = x * 3;
+                let di = x * ch;
+                let dither = if apply_global_tpdf {
+                    compute_tpdf_dither_offset(x, y)
+                } else if apply_masked_tpdf {
+                    let changed = (src_row[si] - dst_row[di] as f32 * INV_255).abs() > 1e-6
+                        || (src_row[si + 1] - dst_row[di + 1] as f32 * INV_255).abs() > 1e-6
+                        || (src_row[si + 2] - dst_row[di + 2] as f32 * INV_255).abs() > 1e-6;
+                    if changed {
+                        compute_tpdf_dither_offset(x, y)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                dst_row[di] = quantize_f32_to_u8_dithered(src_row[si], dither);
+                dst_row[di + 1] = quantize_f32_to_u8_dithered(src_row[si + 1], dither);
+                dst_row[di + 2] = quantize_f32_to_u8_dithered(src_row[si + 2], dither);
             }
         });
-    }
-
-    // Pass 2a.2 (ARCH-074): Physical 35mm Film Halation & Highlight Bloom (after 3D LUT, before Grain/Masks)
-    if e.has_halation_edits() {
-        halation::apply_halation_in_place(
-            raw,
-            w,
-            h,
-            ch,
-            e.halation_amount as f32,
-            e.halation_threshold as f32,
-            e.halation_spread as f32,
-        );
-    }
-
-    // Pass 2a.5 (Sprint 8 + Sprint 10): Edge-Preserving Noise Reduction & Multi-Scale Night Denoise
-    // Applied in Spatial Stage immediately before Sharpness & Film Grain per Section 4.3.
-    if e.has_active_denoise() {
-        denoise::apply_denoise_in_place_with_options(
-            raw,
-            w,
-            h,
-            ch,
-            e.nr_luminance as f32,
-            e.nr_color as f32,
-            e.nr_detail as f32,
-            e.nr_smoothness as f32,
-            e.nr_night_mode,
-        );
-    }
-
-    // Pass 2b: Resolution-Normalized Sharpness (+ fused Deterministic Film Grain)
-    let grain_strength = (e.grain_amount as f32 / 100.0) * 0.14;
-    let grain_cell = grain_cell_size_px(w, h);
-    if e.sharpness > 0.0 {
-        let sharp_radius = sharpness_radius_px(w, h);
-        let gain = (e.sharpness as f32 / 100.0) * 1.2;
-        let src: &[u8] = raw;
-        let mut dst = vec![0u8; raw.len()];
-        dst.par_chunks_mut(stride)
-            .enumerate()
-            .for_each(|(y, dst_row)| {
-                let row = y * stride;
-                let row_up = y.saturating_sub(sharp_radius) * stride;
-                let row_dn = (y + sharp_radius).min(h_max) * stride;
-                for x in 0..w {
-                    let i = x * ch;
-                    let il = x.saturating_sub(sharp_radius) * ch;
-                    let ir = (x + sharp_radius).min(w_max) * ch;
-                    let (p0, p1, p2) = (
-                        src[row + i] as f32 * INV_255,
-                        src[row + i + 1] as f32 * INV_255,
-                        src[row + i + 2] as f32 * INV_255,
-                    );
-                    let (br, bg, bb) = sample_cross_blur(src, row, row_up, row_dn, i, il, ir);
-                    let mut r = (p0 + (p0 - br) * gain).clamp(0.0, 1.0);
-                    let mut g = (p1 + (p1 - bg) * gain).clamp(0.0, 1.0);
-                    let mut b = (p2 + (p2 - bb) * gain).clamp(0.0, 1.0);
-                    if grain_strength > 0.0 {
-                        (r, g, b) = apply_grain_px(r, g, b, x, y, grain_strength, grain_cell);
-                    }
-                    dst_row[i] = to_u8(r);
-                    dst_row[i + 1] = to_u8(g);
-                    dst_row[i + 2] = to_u8(b);
-                    if ch == 4 {
-                        dst_row[i + 3] = src[row + i + 3];
-                    }
-                }
-            });
-        *raw = dst;
-    } else if grain_strength > 0.0 {
-        raw.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
-            for x in 0..w {
-                let i = x * ch;
-                let (r, g, b) = apply_grain_px(
-                    row[i] as f32 * INV_255,
-                    row[i + 1] as f32 * INV_255,
-                    row[i + 2] as f32 * INV_255,
-                    x,
-                    y,
-                    grain_strength,
-                    grain_cell,
-                );
-                row[i] = to_u8(r);
-                row[i + 1] = to_u8(g);
-                row[i + 2] = to_u8(b);
-            }
-        });
-    }
-
-    // Pass 3 (Sprint 5): Local Adjustment Masks in post-crop normalized UV
-    if e.has_active_masks() {
-        masks::apply_masks_in_place(raw, w, h, ch, &e.masks);
-    }
 }
 
 /// Consuming variant of `apply_edits_to_image` avoiding redundant full-frame clones on export

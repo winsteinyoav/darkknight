@@ -36,7 +36,9 @@ uniform sampler2D u_pass1Tex;
 uniform vec4 u_tileFboRect;
 uniform vec4 u_tileOutRect;
 
-// Before / Split
+// Before / Split / Process Version / Output Dither
+uniform int u_processVersion;
+uniform int u_ditherEnabled;
 uniform int u_showBefore;
 uniform float u_splitX;
 ${SPLIT_BEFORE_UNIFORMS_GLSL}
@@ -222,17 +224,29 @@ void main() {
     }
     if (u_splitHighlightSat > 0.0001) {
       float hMix = (u_splitHighlightSat / 100.0) * 0.45 * highlightWeight;
-      rgb = mix(rgb, mix(rgb, u_splitHighlightTint, 0.45), hMix);
+      if (u_processVersion >= 2) {
+        vec3 tintNorm = u_splitHighlightTint / max(0.01, max(u_splitHighlightTint.r, max(u_splitHighlightTint.g, u_splitHighlightTint.b)));
+        rgb *= mix(vec3(1.0), tintNorm, hMix * 0.45);
+      } else {
+        rgb = mix(rgb, mix(rgb, u_splitHighlightTint, 0.45), hMix);
+      }
     }
     if (u_splitMidtoneSat > 0.0001) {
       float mMix = (u_splitMidtoneSat / 100.0) * 0.45 * midtoneWeight;
       rgb = mix(rgb, mix(rgb, u_splitMidtoneTint, 0.40), mMix);
     }
     if (abs(u_splitShadowLum) > 0.0001 || abs(u_splitMidtoneLum) > 0.0001 || abs(u_splitHighlightLum) > 0.0001) {
-      float lumDelta = (u_splitShadowLum / 100.0) * 0.22 * shadowWeight
-                     + (u_splitMidtoneLum / 100.0) * 0.22 * midtoneWeight
-                     + (u_splitHighlightLum / 100.0) * 0.22 * highlightWeight;
-      rgb = clamp(rgb + vec3(lumDelta), 0.0, 1.0);
+      if (u_processVersion >= 2) {
+        float lumExp = ((u_splitShadowLum / 100.0) * shadowWeight
+                      + (u_splitMidtoneLum / 100.0) * midtoneWeight
+                      + (u_splitHighlightLum / 100.0) * highlightWeight) * 0.45;
+        rgb = clamp(rgb * exp2(lumExp), 0.0, 1.0);
+      } else {
+        float lumDelta = (u_splitShadowLum / 100.0) * 0.22 * shadowWeight
+                       + (u_splitMidtoneLum / 100.0) * 0.22 * midtoneWeight
+                       + (u_splitHighlightLum / 100.0) * 0.22 * highlightWeight;
+        rgb = clamp(rgb + vec3(lumDelta), 0.0, 1.0);
+      }
     } else {
       rgb = clamp(rgb, 0.0, 1.0);
     }
@@ -281,6 +295,23 @@ ${SPATIAL_PASS_DENOISE_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
   }
 
 ${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
+
+  // Stage F.6 — Deterministic Achromatic TPDF 8-Bit Output Dithering (processVersion >= 2 active edits ONLY)
+  if (u_ditherEnabled == 1 && u_clippingThresholdMode == 0) {
+    vec2 dPx = floor(outUv * u_outputSize);
+    uint dx = uint(max(0.0, dPx.x));
+    uint dy = uint(max(0.0, dPx.y));
+    uint h1 = dx * 374761393u + dy * 668265263u + 1442695041u;
+    h1 = (h1 ^ (h1 >> 13u)) * 1274126177u;
+    h1 = h1 ^ (h1 >> 16u);
+    uint h2 = dx * 374761393u + dy * 668265263u + 2885390082u;
+    h2 = (h2 ^ (h2 >> 13u)) * 1274126177u;
+    h2 = h2 ^ (h2 >> 16u);
+    float tpdf = (float(h1 & 0x00FFFFFFu) - float(h2 & 0x00FFFFFFu)) / (16777216.0 * 255.0);
+    if (rgb.r > 0.002 && rgb.r < 0.998) rgb.r = clamp(rgb.r + tpdf, 0.0, 1.0);
+    if (rgb.g > 0.002 && rgb.g < 0.998) rgb.g = clamp(rgb.g + tpdf, 0.0, 1.0);
+    if (rgb.b > 0.002 && rgb.b < 0.998) rgb.b = clamp(rgb.b + tpdf, 0.0, 1.0);
+  }
 
 #ifdef ENABLE_SOFT_PROOF
   // Stage G.15 — Display-Only Print-CMYK Gamut Warning (Preview ONLY; lazy-compiled, 0 during Histogram FBO & export)

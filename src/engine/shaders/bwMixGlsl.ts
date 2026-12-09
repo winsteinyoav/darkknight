@@ -50,7 +50,9 @@ export const BW_MIX_FUNCTIONS_GLSL = `vec3 applyBwMix(vec3 rgb) {
     w0 = u_bwMix[7]; w1 = u_bwMix[0]; t = (H - 315.0) / 45.0;
   }
 
-  float mixNorm = mix(w0, w1, t) / 100.0;
-  float deltaL = mixNorm * 0.45 * pow(clamp(S, 0.0, 1.0), 0.75);
+  float weight1 = (u_processVersion >= 2) ? (0.5 * (1.0 - cos(3.14159265 * t))) : t;
+  float satGate = (u_processVersion >= 2) ? smoothstep(0.0, 0.10, S) : 1.0;
+  float mixNorm = mix(w0, w1, weight1) / 100.0;
+  float deltaL = mixNorm * 0.45 * pow(clamp(S, 0.0, 1.0), 0.75) * satGate;
   return vec3(clamp(Y + deltaL, 0.0, 1.0));
 }`;

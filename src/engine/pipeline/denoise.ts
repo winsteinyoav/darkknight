@@ -1,10 +1,11 @@
 import { acquireFloat32Scratch } from "../scratchBufferPool";
+import { buildBradfordWbMatrix, linearToSrgb, srgbToLinear } from "./colorScience";
 import { clamp01 } from "./luts";
 import { computeStarEdgeProtection } from "./spatial";
 
 // ============================================================================
-// Sprint 8 — Noise Reduction (BT.601 YCbCr Color NR + Bilateral Luminance NR)
-// and White Balance Eyedropper Neutralization (Section 4.1 & 4.2)
+// Sprint 8 & Sprint 1 (v0.81.0) — Noise Reduction (BT.601 YCbCr Color NR +
+// Bilateral Luminance NR) and Bradford White Balance Eyedropper Neutralization
 // ============================================================================
 
 export function getDenoiseRadius(width: number, height: number): number {
@@ -13,27 +14,101 @@ export function getDenoiseRadius(width: number, height: number): number {
 
 /**
  * Computes neutralizing White Balance Temperature & Tint from a sampled
- * unmodified source RGB triplet (channels in [0.0, 1.0]) per Section 4.2.
+ * unmodified source sRGB triplet (channels in [0.0, 1.0]) by inverting
+ * `buildBradfordWbMatrix(temp, tint)` in linear light so warm tungsten
+ * casts like `[230, 185, 130]` neutralize to `< 2 LSB` residual chroma.
  */
 export function computeNeutralizingWb(
   r: number,
   g: number,
   b: number
 ): { temperature: number; tint: number } {
-  const rc = Math.max(Number.isFinite(r) ? clamp01(r) : 0.5, 0.02);
-  const gc = Math.max(Number.isFinite(g) ? clamp01(g) : 0.5, 0.02);
-  const bc = Math.max(Number.isFinite(b) ? clamp01(b) : 0.5, 0.02);
+  const safeR = Number.isFinite(r) ? clamp01(r) : 0.5;
+  const safeG = Number.isFinite(g) ? clamp01(g) : 0.5;
+  const safeB = Number.isFinite(b) ? clamp01(b) : 0.5;
 
-  const rawTemp = Math.round(((bc - rc) / (rc + bc)) * 140);
-  const temperature = Math.max(-100, Math.min(100, rawTemp));
+  const rc = Math.max(safeR, 0.01);
+  const gc = Math.max(safeG, 0.01);
+  const bc = Math.max(safeB, 0.01);
 
-  const rbMean = 0.5 * (rc + bc);
-  const rawTint = Math.round(((gc - rbMean) / (gc + rbMean)) * 150);
-  const tint = Math.max(-100, Math.min(100, rawTint));
+  const rl = srgbToLinear(rc);
+  const gl = srgbToLinear(gc);
+  const bl = srgbToLinear(bc);
+
+  if (Math.max(rl, gl, bl) - Math.min(rl, gl, bl) < 1e-6) {
+    return { temperature: 0, tint: 0 };
+  }
+
+  const mat = new Float32Array(9);
+  const evalCost = (temp: number, tint: number): number => {
+    buildBradfordWbMatrix(temp, tint, mat);
+    const or = Math.max(0.0, mat[0] * rl + mat[1] * gl + mat[2] * bl);
+    const og = Math.max(0.0, mat[3] * rl + mat[4] * gl + mat[5] * bl);
+    const ob = Math.max(0.0, mat[6] * rl + mat[7] * gl + mat[8] * bl);
+    const sr = linearToSrgb(or);
+    const sg = linearToSrgb(og);
+    const sb = linearToSrgb(ob);
+    return Math.abs(sr - sg) + Math.abs(sb - sg) + Math.abs(sr - sb);
+  };
+
+  // Pure green/magenta tint casts (R === B) keep temperature anchored at 0 and solve 1D tint
+  if (Math.abs(rc - bc) < 1e-6) {
+    let bestTi = 0;
+    let bestCost = evalCost(0, 0);
+    for (let ti = -100; ti <= 100; ti += 1) {
+      const c = evalCost(0, ti);
+      if (c < bestCost) {
+        bestCost = c;
+        bestTi = ti;
+      }
+    }
+    return { temperature: 0, tint: bestTi === 0 ? 0 : bestTi };
+  }
+
+  let bestT = 0;
+  let bestTi = 0;
+  let bestCost = evalCost(0, 0);
+
+  // Coarse 11x11 global search over [-100, +100]^2
+  for (let t = -100; t <= 100; t += 20) {
+    for (let ti = -100; ti <= 100; ti += 20) {
+      const c = evalCost(t, ti);
+      if (c < bestCost) {
+        bestCost = c;
+        bestT = t;
+        bestTi = ti;
+      }
+    }
+  }
+
+  // Multi-scale coordinate/diagonal refinement down to 1-unit integer slider precision
+  const steps = [10, 4, 2, 1];
+  const dirs: ReadonlyArray<readonly [number, number]> = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [1, -1], [-1, 1], [-1, -1],
+  ];
+  for (let s = 0; s < steps.length; s++) {
+    const step = steps[s];
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let d = 0; d < dirs.length; d++) {
+        const nt = Math.max(-100, Math.min(100, bestT + dirs[d][0] * step));
+        const nti = Math.max(-100, Math.min(100, bestTi + dirs[d][1] * step));
+        const c = evalCost(nt, nti);
+        if (c < bestCost - 1e-9) {
+          bestCost = c;
+          bestT = nt;
+          bestTi = nti;
+          improved = true;
+        }
+      }
+    }
+  }
 
   return {
-    temperature: temperature === 0 ? 0 : temperature,
-    tint: tint === 0 ? 0 : tint,
+    temperature: bestT === 0 ? 0 : bestT,
+    tint: bestTi === 0 ? 0 : bestTi,
   };
 }
 

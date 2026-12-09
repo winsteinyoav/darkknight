@@ -11,6 +11,22 @@ import { BW_MIX_FUNCTIONS_GLSL } from "./bwMixGlsl";
  */
 export const COLOR_PASS_HELPERS_GLSL = `const float PI = 3.141592653589793;
 
+// Sprint 1 (v0.81.0): Exact IEC 61966-2-1 sRGB EOTF / OETF (smoothly extended for > 1.0 HDR)
+float srgbToLinear1(float c) {
+  if (c <= 0.0) return 0.0;
+  return (c <= 0.04045) ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4);
+}
+vec3 srgbToLinear3(vec3 c) {
+  return vec3(srgbToLinear1(c.r), srgbToLinear1(c.g), srgbToLinear1(c.b));
+}
+float linearToSrgb1(float c) {
+  if (c <= 0.0) return 0.0;
+  return (c <= 0.0031308) ? (12.92 * c) : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+vec3 linearToSrgb3(vec3 c) {
+  return vec3(linearToSrgb1(c.r), linearToSrgb1(c.g), linearToSrgb1(c.b));
+}
+
 // Sprint Q5 (v0.80.3): Pass 1 Tiled Export & Generalized Source-Rect Slicing Uniforms.
 // Default to (0, 0, 0, 0) in full-frame render() so full-frame behavior stays 100% identical.
 uniform vec4 u_p1TileRect;    // (p1NormX, p1NormY, p1NormW, p1NormH) in full post-crop [0..1]
@@ -76,26 +92,111 @@ vec2 mapOutputToSourceUv(vec2 outUv) {
   return mapPreCropToSourceUv(uv);
 }
 
+float evalRawCurveKnot(float xk) {
+  float sinEnv = sin(PI * xk);
+  float dSh = (xk - 0.15) / 0.16;
+  float dDk = (xk - 0.38) / 0.18;
+  float dLt = (xk - 0.62) / 0.18;
+  float dHi = (xk - 0.85) / 0.16;
+  float delta = 0.25 * (
+    (u_curve.x / 100.0) * exp(-(dSh * dSh)) +
+    (u_curve.y / 100.0) * exp(-(dDk * dDk)) +
+    (u_curve.z / 100.0) * exp(-(dLt * dLt)) +
+    (u_curve.w / 100.0) * exp(-(dHi * dHi))
+  ) * sinEnv;
+  return clamp(xk + delta, 0.0, 1.0);
+}
+
+vec2 clampMonoTangents(float dk, float ma, float mb) {
+  if (dk < 1e-6) return vec2(0.0);
+  float a = ma / dk;
+  float b = mb / dk;
+  float hyp = sqrt(a * a + b * b);
+  if (hyp > 3.0) {
+    float tau = 3.0 / hyp;
+    return vec2(tau * a * dk, tau * b * dk);
+  }
+  return vec2(ma, mb);
+}
+
 float evalCurveChannel(float x) {
   float xc = clamp(x, 0.0, 1.0);
-  float sinEnv = sin(PI * xc);
-  float dSh = (xc - 0.15) / 0.16;
-  float dDk = (xc - 0.38) / 0.18;
-  float dLt = (xc - 0.62) / 0.18;
-  float dHi = (xc - 0.85) / 0.16;
+  if (u_processVersion <= 1) {
+    float sinEnv = sin(PI * xc);
+    float dSh = (xc - 0.15) / 0.16;
+    float dDk = (xc - 0.38) / 0.18;
+    float dLt = (xc - 0.62) / 0.18;
+    float dHi = (xc - 0.85) / 0.16;
 
-  float wSh = exp(-(dSh * dSh)) * sinEnv;
-  float wDk = exp(-(dDk * dDk)) * sinEnv;
-  float wLt = exp(-(dLt * dLt)) * sinEnv;
-  float wHi = exp(-(dHi * dHi)) * sinEnv;
+    float wSh = exp(-(dSh * dSh)) * sinEnv;
+    float wDk = exp(-(dDk * dDk)) * sinEnv;
+    float wLt = exp(-(dLt * dLt)) * sinEnv;
+    float wHi = exp(-(dHi * dHi)) * sinEnv;
 
-  float delta = 0.25 * (
-    (u_curve.x / 100.0) * wSh +
-    (u_curve.y / 100.0) * wDk +
-    (u_curve.z / 100.0) * wLt +
-    (u_curve.w / 100.0) * wHi
+    float delta = 0.25 * (
+      (u_curve.x / 100.0) * wSh +
+      (u_curve.y / 100.0) * wDk +
+      (u_curve.z / 100.0) * wLt +
+      (u_curve.w / 100.0) * wHi
+    );
+    return clamp(xc + delta, 0.0, 1.0);
+  }
+
+  if (xc <= 0.0) return 0.0;
+  if (xc >= 1.0) return 1.0;
+
+  float y1 = evalRawCurveKnot(0.15);
+  float y2 = evalRawCurveKnot(0.38);
+  float y3 = evalRawCurveKnot(0.62);
+  float y4 = evalRawCurveKnot(0.85);
+  for (int pass = 0; pass < 4; pass++) {
+    if (y2 < y1) { float m = 0.5 * (y1 + y2); y1 = m; y2 = m; }
+    if (y3 < y2) { float m = 0.5 * (y2 + y3); y2 = m; y3 = m; }
+    if (y4 < y3) { float m = 0.5 * (y3 + y4); y3 = m; y4 = m; }
+  }
+
+  float d0 = y1 / 0.15;
+  float d1 = (y2 - y1) / 0.23;
+  float d2 = (y3 - y2) / 0.24;
+  float d3 = (y4 - y3) / 0.23;
+  float d4 = (1.0 - y4) / 0.15;
+
+  float m0 = d0;
+  float m1 = (d0 * d1 <= 0.0) ? 0.0 : 0.5 * (d0 + d1);
+  float m2 = (d1 * d2 <= 0.0) ? 0.0 : 0.5 * (d1 + d2);
+  float m3 = (d2 * d3 <= 0.0) ? 0.0 : 0.5 * (d2 + d3);
+  float m4 = (d3 * d4 <= 0.0) ? 0.0 : 0.5 * (d3 + d4);
+  float m5 = d4;
+
+  vec2 c0 = clampMonoTangents(d0, m0, m1); m0 = c0.x; m1 = c0.y;
+  vec2 c1 = clampMonoTangents(d1, m1, m2); m1 = c1.x; m2 = c1.y;
+  vec2 c2 = clampMonoTangents(d2, m2, m3); m2 = c2.x; m3 = c2.y;
+  vec2 c3 = clampMonoTangents(d3, m3, m4); m3 = c3.x; m4 = c3.y;
+  vec2 c4 = clampMonoTangents(d4, m4, m5); m4 = c4.x; m5 = c4.y;
+
+  float xa; float h; float ya; float yb; float ma; float mb;
+  if (xc <= 0.15) {
+    xa = 0.0; h = 0.15; ya = 0.0; yb = y1; ma = m0; mb = m1;
+  } else if (xc <= 0.38) {
+    xa = 0.15; h = 0.23; ya = y1; yb = y2; ma = m1; mb = m2;
+  } else if (xc <= 0.62) {
+    xa = 0.38; h = 0.24; ya = y2; yb = y3; ma = m2; mb = m3;
+  } else if (xc <= 0.85) {
+    xa = 0.62; h = 0.23; ya = y3; yb = y4; ma = m3; mb = m4;
+  } else {
+    xa = 0.85; h = 0.15; ya = y4; yb = 1.0; ma = m4; mb = m5;
+  }
+  float t = (xc - xa) / h;
+  float t2 = t * t;
+  float t3 = t2 * t;
+  return clamp(
+    (2.0 * t3 - 3.0 * t2 + 1.0) * ya +
+    (t3 - 2.0 * t2 + t) * h * ma +
+    (-2.0 * t3 + 3.0 * t2) * yb +
+    (t3 - t2) * h * mb,
+    0.0,
+    1.0
   );
-  return clamp(xc + delta, 0.0, 1.0);
 }
 
 vec3 rgbToHsl(vec3 c) {
@@ -168,7 +269,9 @@ vec3 applyHsl(vec3 rgb) {
     b0 = u_hsl[7]; b1 = u_hsl[0]; t = (h - 315.0) / 45.0;
   }
 
-  vec3 adj = mix(b0, b1, t) / 100.0;
+  float w1 = (u_processVersion >= 2) ? (0.5 * (1.0 - cos(3.14159265 * t))) : t;
+  float satGate = (u_processVersion >= 2) ? smoothstep(0.0, 0.10, hsl.y) : 1.0;
+  vec3 adj = (mix(b0, b1, w1) / 100.0) * satGate;
   float hPrime = mod(h + adj.x * 30.0 + 360.0, 360.0);
   float sPrime = clamp(hsl.y * (1.0 + adj.y), 0.0, 1.0);
   float lPrime = clamp(hsl.z + adj.z * 0.35 * hsl.y, 0.0, 1.0);

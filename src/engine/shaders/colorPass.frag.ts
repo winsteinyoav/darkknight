@@ -36,6 +36,7 @@ uniform int u_processVersion;
 // Stage B: Basic
 uniform float u_temperature;
 uniform float u_tint;
+uniform mat3 u_wbMatrix; // Sprint 1 (v0.81.0): Linear-light Bradford chromatic adaptation matrix
 uniform float u_exposure;
 uniform float u_contrast;
 uniform float u_highlights;
@@ -93,8 +94,9 @@ uniform int u_hasCalibration;
 uniform float u_calShadowTint;
 uniform mat3 u_calMatrix;
 
-// Stage C.2: Sprint 7 Composed RGB / R / G / B Point Curve 256x1 LUT
+// Stage C.2: Sprint 7 & v0.81.0 Composed RGB / R / G / B Point Curve LUT (1024x1 RGBA16F or 256x1 RGBA8)
 uniform int u_hasPointCurve;
+uniform float u_pointCurveLutSize;
 
 ${COLOR_PASS_HELPERS_GLSL}
 
@@ -238,15 +240,15 @@ void main() {
     rgb = applyCameraProfile(rgb, u_cameraProfile);
   }
 
-  // Stage B.1 - B.4: Basic Tone Pipeline (v1 legacy vs v2 Extended HDR + C1 Filmic Shoulder)
-  float t = u_temperature / 100.0;
-  float gShift = u_tint / 100.0;
-  float rWb = 1.0 + t * 0.25 + gShift * 0.05;
-  float gWb = 1.0 - gShift * 0.20;
-  float bWb = 1.0 - t * 0.25 + gShift * 0.05;
-
+  // Stage B.1 - B.4: Basic Tone Pipeline (v1 legacy vs v2 Linear-Light Color Science & Filmic Core)
   if (u_processVersion == 1) {
     // Legacy Sprint 1-10 Stage B (exact 54-vector v1 compatibility)
+    float t = u_temperature / 100.0;
+    float gShift = u_tint / 100.0;
+    float rWb = 1.0 + t * 0.25 + gShift * 0.05;
+    float gWb = 1.0 - gShift * 0.20;
+    float bWb = 1.0 - t * 0.25 + gShift * 0.05;
+
     rgb.r *= rWb;
     rgb.g *= gWb;
     rgb.b *= bWb;
@@ -280,89 +282,134 @@ void main() {
       rgb = clamp(rgb + vec3(delta), 0.0, 1.0);
     }
   } else {
-    // processVersion >= 2: ARCH-021 Extended-Headroom HDR + Adaptive C1 Filmic Shoulder
-    // 1. White Balance (lower-clamp >= 0 ONLY; keep highlights unclamped above 1.0)
-    rgb = max(vec3(0.0), rgb * vec3(rWb, gWb, bWb));
+    // processVersion >= 2: Sprint 1 (v0.81.0) Linear-Light Bradford WB, Filmic Tone & Ratio-Preserving Rolloff
+    bool hasStageBTone = (
+      abs(u_temperature) + abs(u_tint) + abs(u_exposure) +
+      abs(u_highlights) + abs(u_shadows) + abs(u_whites) +
+      abs(u_blacks) + abs(u_contrast)
+    ) > 0.0001;
 
-    // 2. Exposure (lower-clamp >= 0 ONLY)
-    if (abs(u_exposure) > 0.0001) {
-      float expGain = pow(2.0, u_exposure / 2.2);
-      rgb = max(vec3(0.0), rgb * expGain);
-    }
+    if (hasStageBTone) {
+      const vec3 REC709 = vec3(0.2126, 0.7152, 0.0722);
+      rgb = srgbToLinear3(rgb);
 
-    // 3. Multiplicative Highlights & Black-Anchored Shadows
-    if (abs(u_highlights) + abs(u_shadows) > 0.0001) {
-      float L = max(1e-5, 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b);
-      float wH = smoothstep(0.38, 1.15, L);
-      float gainH = pow(2.0, (u_highlights / 100.0) * 0.85 * wH);
-      float wS = (1.0 - smoothstep(0.0, 0.52, L)) * smoothstep(0.0, 0.015, L);
-      float gainS = pow(2.0, (u_shadows / 100.0) * 1.15 * wS);
-      rgb *= (gainH * gainS);
-    }
+      // 1. Linear-Light Bradford Chromatic Adaptation WB (100% luminance-conserving)
+      if (abs(u_temperature) > 0.0001 || abs(u_tint) > 0.0001) {
+        rgb = max(vec3(0.0), u_wbMatrix * rgb);
+      }
 
-    // 4. Whites & Blacks
-    if (abs(u_whites) + abs(u_blacks) > 0.0001) {
-      float L2 = max(1e-5, 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b);
-      float whiteMask = smoothstep(0.50, 1.20, L2);
-      float blackBase = clamp(1.0 - L2 * 2.0, 0.0, 1.0);
-      float blackMask = blackBase * blackBase;
-      rgb = max(
-        vec3(0.0),
-        rgb * pow(2.0, (u_whites / 100.0) * 0.55 * whiteMask)
-          + vec3((u_blacks / 100.0) * 0.22 * blackMask)
-      );
-    }
+      // 2. True Linear EV Stops Exposure
+      if (abs(u_exposure) > 0.0001) {
+        rgb = max(vec3(0.0), rgb * exp2(u_exposure));
+      }
 
-    // 5. Contrast (lower-clamp >= 0 ONLY)
-    if (abs(u_contrast) > 0.0001) {
-      float slope = 1.0 + (u_contrast / 100.0) * 0.5;
-      rgb = max(vec3(0.0), (rgb - 0.5) * slope + 0.5);
-    }
+      // 3. Strictly Monotonic Log2-Luminance Highlights & Smooth Perceptual-Toe Shadows
+      if (abs(u_highlights) + abs(u_shadows) > 0.0001) {
+        float Y = max(1e-6, dot(rgb, REC709));
+        float gainH = 1.0;
+        if (u_highlights < -0.0001) {
+          float ev = log2(max(Y, 1e-6));
+          float wH_sdr = smoothstep(-2.8, -0.35, ev) * (1.0 - 0.62 * smoothstep(-0.38, 0.08, ev));
+          float wH_hdr = smoothstep(-0.35, 2.20, ev);
+          float wH = max(wH_sdr, wH_hdr);
+          gainH = exp2((u_highlights / 100.0) * 1.05 * wH);
+        } else if (u_highlights > 0.0001) {
+          float ev = log2(max(Y, 1e-6));
+          float wH = smoothstep(-2.8, 0.0, ev);
+          gainH = exp2((u_highlights / 100.0) * 0.90 * wH);
+        }
+        float gainS = 1.0;
+        if (abs(u_shadows) > 0.0001) {
+          float pL = linearToSrgb1(min(Y, 1.0));
+          float wS = (1.0 - smoothstep(0.0, 0.56, pL)) * smoothstep(0.0, 0.14, pL);
+          gainS = exp2((u_shadows / 100.0) * 1.35 * wS);
+        }
+        rgb *= (gainH * gainS);
+      }
 
-    // 6. Adaptive Headroom Ceiling & Chromatic Convergence + C1 Hyperbolic Shoulder
-    float maxWb = max(1.0, max(rWb, max(gWb, bWb)));
-    float expGainPos = pow(2.0, max(0.0, u_exposure) / 2.2);
-    float whiteGainPos = pow(2.0, (max(0.0, u_whites) / 100.0) * 0.55);
-    float contrastPos = 1.0 + (max(0.0, u_contrast) / 100.0) * 0.5;
-    // Cap filmic headroom at 2.0 (~+2.2 EV) so moderate highlight recovery stays silky
-    // while extreme +3..+5 EV overexposure genuinely clips past 1.0 for J / Alt-drag clipping warnings.
-    float H = clamp(maxWb * expGainPos * whiteGainPos * contrastPos, 1.0, 2.0);
+      // 4. Decoupled Whites & Blacks
+      if (abs(u_whites) + abs(u_blacks) > 0.0001) {
+        float Y2 = max(1e-6, dot(rgb, REC709));
+        float whiteMask = smoothstep(0.15, 0.65, Y2);
+        float gainW = (abs(u_whites) > 0.0001) ? exp2((u_whites / 100.0) * 1.10 * whiteMask) : 1.0;
+        float blackBase = clamp(1.0 - Y2 / 0.18, 0.0, 1.0);
+        float blackMask = blackBase * blackBase;
+        rgb = max(vec3(0.0), rgb * gainW + vec3((u_blacks / 100.0) * 0.045 * blackMask));
+      }
 
-    float L3 = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
-    float peak = max(rgb.r, max(rgb.g, rgb.b));
-    if (H > 1.0001 && peak > 0.82) {
-      float desat = clamp((peak - 0.82) / 1.8, 0.0, 0.85);
-      rgb = mix(rgb, vec3(L3), desat * desat);
-    }
+      // 5. Luminance-Preserving Filmic Log S-Curve Contrast pivoted at 18% middle gray (0.18 linear)
+      if (abs(u_contrast) > 0.0001) {
+        float Y_c = dot(rgb, REC709);
+        if (Y_c > 1e-6) {
+          float p = (u_contrast >= 0.0)
+            ? (1.0 + (u_contrast / 100.0) * 0.65)
+            : (1.0 / (1.0 + (-u_contrast / 100.0) * 0.55));
+          float Y_out = 0.18 * pow(Y_c / 0.18, p);
+          rgb *= (Y_out / Y_c);
+        }
+      }
 
-    float k = 0.78;
-    float m = 0.22;
-    float W = max(H - k, m);
-    float a = 1.0 - m / W;
-    if (rgb.r > k) {
-      float u = rgb.r - k;
-      rgb.r = k + (m * u) / (m + a * u);
-    }
-    if (rgb.g > k) {
-      float u = rgb.g - k;
-      rgb.g = k + (m * u) / (m + a * u);
-    }
-    if (rgb.b > k) {
-      float u = rgb.b - k;
-      rgb.b = k + (m * u) / (m + a * u);
-    }
+      // 6. Ratio-Preserving Filmic Highlight Rolloff (fixed per-frame H_lin, strictly monotonic)
+      float peak = max(rgb.r, max(rgb.g, rgb.b));
+      float expPos = exp2(max(0.0, u_exposure));
+      float whitePos = exp2((max(0.0, u_whites) / 100.0) * 1.10);
+      float pPos = (u_contrast > 0.0) ? (1.0 + (u_contrast / 100.0) * 0.65) : 1.0;
+      float contrastPos = (u_contrast > 0.0) ? (0.18 * pow(1.0 / 0.18, pPos)) : 1.0;
+      vec3 wbWhite = u_wbMatrix * vec3(1.0);
+      float wbMax = max(1.0, max(wbWhite.r, max(wbWhite.g, wbWhite.b)));
+      float H_lin = clamp(wbMax * expPos * whitePos * contrastPos, 1.0, 4.0);
+      if (H_lin > 1.0001 && peak > 0.72) {
+        float k_lin = 0.72;
+        float m_lin = 0.28;
+        float W = max(H_lin - k_lin, m_lin);
+        float a = 1.0 - m_lin / W;
+        float u = peak - k_lin;
+        float peakOut = min(1.0, k_lin + (m_lin * u) / (m_lin + a * u));
+        rgb *= (peakOut / peak);
+        if (peak > 1.0) {
+          float d = smoothstep(1.0, 3.5, peak) * 0.55;
+          rgb = mix(rgb, vec3(peakOut), d);
+        }
+      }
 
-    rgb = clamp(rgb, 0.0, 1.0);
+      rgb = clamp(linearToSrgb3(max(rgb, vec3(0.0))), 0.0, 1.0);
+    } else {
+      rgb = clamp(rgb, 0.0, 1.0);
+    }
   }
 
-  // Stage B.5 — Vibrance
+  // Stage B.5 — Vibrance (skin-tone protected on processVersion >= 2)
   if (abs(u_vibrance) > 0.0001) {
     float maxC = max(rgb.r, max(rgb.g, rgb.b));
     float minC = min(rgb.r, min(rgb.g, rgb.b));
     float sat = maxC - minC;
-    float vibAmt = (u_vibrance / 100.0) * (1.0 - sat);
+    float vibAmt;
+    if (u_processVersion == 1) {
+      vibAmt = (u_vibrance / 100.0) * (1.0 - sat);
+    } else if (u_vibrance > 0.0) {
+      float skinProtect = 0.0;
+      if (sat > 1e-6) {
+        float hDeg = 0.0;
+        if (maxC == rgb.r) {
+          hDeg = ((rgb.g - rgb.b) / sat + (rgb.g < rgb.b ? 6.0 : 0.0)) * 60.0;
+        } else if (maxC == rgb.g) {
+          hDeg = ((rgb.b - rgb.r) / sat + 2.0) * 60.0;
+        } else {
+          hDeg = ((rgb.r - rgb.g) / sat + 4.0) * 60.0;
+        }
+        hDeg = mod(hDeg + 360.0, 360.0);
+        float dSkin = min(abs(hDeg - 24.0), 360.0 - abs(hDeg - 24.0));
+        skinProtect = 1.0 - smoothstep(14.0, 34.0, dSkin);
+      }
+      vibAmt = (u_vibrance / 100.0) * (1.0 - sat) * (1.0 - 0.72 * skinProtect);
+    } else {
+      vibAmt = (u_vibrance / 100.0) * (1.0 - sat * 0.5);
+    }
     float lum2 = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
     rgb = mix(vec3(lum2), rgb, 1.0 + vibAmt);
+    if (u_processVersion >= 2) {
+      rgb = clamp(rgb, 0.0, 1.0);
+    }
   }
 
   // Stage B.6 — Saturation
@@ -393,11 +440,13 @@ void main() {
     );
   }
 
-  // Stage C.2 — Composed RGB / R / G / B Point Curve 256x1 LUT
+  // Stage C.2 — Composed RGB / R / G / B Point Curve LUT (1024x1 RGBA16F or 256x1 RGBA8)
   if (u_hasPointCurve == 1) {
-    float ur = (clamp(rgb.r, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-    float ug = (clamp(rgb.g, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-    float ub = (clamp(rgb.b, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+    float lutN = max(u_pointCurveLutSize, 2.0);
+    float lutMax = lutN - 1.0;
+    float ur = (clamp(rgb.r, 0.0, 1.0) * lutMax + 0.5) / lutN;
+    float ug = (clamp(rgb.g, 0.0, 1.0) * lutMax + 0.5) / lutN;
+    float ub = (clamp(rgb.b, 0.0, 1.0) * lutMax + 0.5) / lutN;
     rgb = vec3(
       texture(u_pointCurveLut, vec2(ur, 0.5)).r,
       texture(u_pointCurveLut, vec2(ug, 0.5)).g,

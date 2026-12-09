@@ -832,7 +832,12 @@ export async function resolveBrowserFullResZoomPreview(
 
     if (isOriginalRaw) {
       // Instant 2ms full-sensor 6000×4000 / 8192×5464 JPEG extraction for local Canon .CR3!
-      if (effectiveExt === "cr3") {
+      // Preserves 100% WYSIWYG Preview-vs-Export color parity: if preview already fell back to
+      // WASM `rawler` (e.g. a CR3 without valid trak[0] or legacy cache), export via WASM too.
+      const previewUsesWasmRaw =
+        imported.previewSource === "wasm-raw-half8" ||
+        imported.previewSource === "wasm-raw-full8";
+      if (effectiveExt === "cr3" && !previewUsesWasmRaw) {
         const extracted = await tryExtractCr3FullJpegFromBlob(
           original.blob,
           imported.orientation ?? 1,

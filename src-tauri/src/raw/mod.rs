@@ -5,15 +5,16 @@ pub mod preview_extract;
 
 pub use color_matrix::{
     apply_matrix_3x3, apply_matrix_3x3_unclamped, compute_as_shot_kelvin,
-    compute_cam_to_srgb_from_xyz_to_cam, compute_canon_eos_r50_cam_to_srgb, invert_3x3,
-    invert_3x3_f64, is_canon_eos_r50_model, linear_to_srgb, linear_to_srgb_u8, matmul_3x3,
-    row_normalize_3x3, srgb_lut, BRADFORD_D50_TO_D65, CANON_EOS_R50_COLOR_MATRIX_2,
+    compute_cam_to_srgb_from_xyz_d65_to_cam, compute_cam_to_srgb_from_xyz_to_cam,
+    compute_cam_to_srgb_from_xyz_to_cam_with_illuminant, compute_canon_eos_r50_cam_to_srgb,
+    invert_3x3, invert_3x3_f64, is_canon_eos_r50_model, linear_to_srgb, linear_to_srgb_u8,
+    matmul_3x3, row_normalize_3x3, srgb_lut, BRADFORD_D50_TO_D65, CANON_EOS_R50_COLOR_MATRIX_2,
     CANON_EOS_R50_COLOR_MATRIX_2_F64, IDENTITY_3X3, SRGB_LUT_LEN, XYZ_D65_TO_LINEAR_SRGB,
 };
 pub use demosaic::{
     demosaic_bayer_bilinear, demosaic_bayer_mhc_linear, demosaic_bayer_with_matrix,
-    demosaic_bayer_with_matrix as demosaic_bayer_mhc_to_rgb8, demosaic_bayer_with_matrix_rgb16,
-    demosaic_u16_bayer_bilinear,
+    demosaic_bayer_with_matrix as demosaic_bayer_mhc_to_rgb8, demosaic_bayer_with_matrix_f32_linear,
+    demosaic_bayer_with_matrix_rgb16, demosaic_u16_bayer_bilinear,
 };
 pub use highlight_recovery::{
     apply_wb_and_highlight_recovery_in_place, normalize_wb_coeffs, recover_highlight_pixel,
@@ -71,24 +72,48 @@ pub fn is_raw_path(path: &Path) -> bool {
     raw_format_for_path(path).is_some()
 }
 
-fn extract_xyz_to_cam_3x3(raw: &RawImage) -> Option<[[f32; 3]; 3]> {
-    let flat_opt = raw
+fn parse_valid_3x3(flat: &[f32]) -> Option<[[f32; 3]; 3]> {
+    if flat.len() >= 9 && flat[..9].iter().all(|v| v.is_finite()) {
+        let energy: f32 = flat[..9].iter().map(|v| v.abs()).sum();
+        if energy > 1e-4 {
+            return Some([
+                [flat[0], flat[1], flat[2]],
+                [flat[3], flat[4], flat[5]],
+                [flat[6], flat[7], flat[8]],
+            ]);
+        }
+    }
+    None
+}
+
+/// Extracts `(xyz_to_cam_3x3, illuminant_is_d65)` from a decoded `RawImage`.
+/// Tracks whether the selected matrix is already D65-referenced (`Illuminant::D65`) so
+/// callers NEVER double-apply Bradford `D50 -> D65` chromatic adaptation.
+fn extract_xyz_to_cam_3x3(raw: &RawImage) -> Option<([[f32; 3]; 3], bool)> {
+    if let Some(m) = raw
         .color_matrix
         .get(&Illuminant::D65)
-        .or_else(|| raw.color_matrix.get(&Illuminant::D50))
-        .or_else(|| raw.color_matrix.get(&Illuminant::Daylight))
-        .or_else(|| raw.color_matrix.values().next());
-
-    if let Some(flat) = flat_opt {
-        if flat.len() >= 9 && flat[..9].iter().all(|v| v.is_finite()) {
-            let energy: f32 = flat[..9].iter().map(|v| v.abs()).sum();
-            if energy > 1e-4 {
-                return Some([
-                    [flat[0], flat[1], flat[2]],
-                    [flat[3], flat[4], flat[5]],
-                    [flat[6], flat[7], flat[8]],
-                ]);
-            }
+        .and_then(|flat| parse_valid_3x3(flat))
+    {
+        return Some((m, true));
+    }
+    if let Some(m) = raw
+        .color_matrix
+        .get(&Illuminant::D50)
+        .and_then(|flat| parse_valid_3x3(flat))
+    {
+        return Some((m, false));
+    }
+    if let Some(m) = raw
+        .color_matrix
+        .get(&Illuminant::Daylight)
+        .and_then(|flat| parse_valid_3x3(flat))
+    {
+        return Some((m, false));
+    }
+    for (illum, flat) in &raw.color_matrix {
+        if let Some(m) = parse_valid_3x3(flat) {
+            return Some((m, *illum == Illuminant::D65));
         }
     }
 
@@ -96,7 +121,7 @@ fn extract_xyz_to_cam_3x3(raw: &RawImage) -> Option<[[f32; 3]; 3]> {
     if m.iter().flatten().all(|v| v.is_finite())
         && m.iter().flatten().map(|v| v.abs()).sum::<f32>() > 1e-4
     {
-        Some(m)
+        Some((m, false))
     } else {
         None
     }
@@ -104,13 +129,14 @@ fn extract_xyz_to_cam_3x3(raw: &RawImage) -> Option<[[f32; 3]; 3]> {
 
 /// Selects the calibrated `Camera RGB -> Linear sRGB` matrix for a decoded `RawImage`.
 /// Automatically applies the canonical Canon EOS R50 DNG `ColorMatrix2` + Bradford D50->D65
-/// matrix when `model` or `clean_model` contains `"EOS R50"`.
+/// matrix when `model` or `clean_model` contains `"EOS R50"`, and only applies Bradford
+/// `D50 -> D65` for other cameras when their selected matrix is non-D65 (never double-adapting D65!).
 pub(crate) fn compute_cam_to_srgb_matrix(raw: &RawImage) -> [[f32; 3]; 3] {
     if is_canon_eos_r50_model(&raw.model) || is_canon_eos_r50_model(&raw.clean_model) {
         return compute_canon_eos_r50_cam_to_srgb();
     }
     extract_xyz_to_cam_3x3(raw)
-        .map(compute_cam_to_srgb_from_xyz_to_cam)
+        .map(|(mat, is_d65)| compute_cam_to_srgb_from_xyz_to_cam_with_illuminant(mat, is_d65))
         .unwrap_or(IDENTITY_3X3)
 }
 
@@ -127,7 +153,7 @@ pub(crate) fn compute_wb_coeffs(raw: &RawImage) -> [f32; 4] {
         if is_canon_eos_r50_model(&raw.model) || is_canon_eos_r50_model(&raw.clean_model) {
             Some(CANON_EOS_R50_COLOR_MATRIX_2)
         } else {
-            extract_xyz_to_cam_3x3(raw)
+            extract_xyz_to_cam_3x3(raw).map(|(m, _)| m)
         };
 
     if let Some(xyz_to_cam) = xyz_to_cam {
@@ -191,7 +217,7 @@ pub fn compute_raw_image_as_shot_kelvin(raw: &RawImage) -> Option<u32> {
     {
         CANON_EOS_R50_COLOR_MATRIX_2
     } else {
-        extract_xyz_to_cam_3x3(raw)?
+        extract_xyz_to_cam_3x3(raw)?.0
     };
     let mat_f64 = [
         [
@@ -344,6 +370,113 @@ pub fn decode_raw_image(path: &Path) -> Result<DynamicImage, String> {
 /// (zero 8-bit quantization) so RAW exports preserve full 14/16-bit dynamic range end-to-end.
 pub fn decode_raw_image_u16(path: &Path) -> Result<DynamicImage, String> {
     decode_raw_image_inner(path, true)
+}
+
+/// Unclamped linear `f32` RAW decoder (v0.81.0): demosaics sensor data via 5×5 MHC + Pre-WB
+/// Highlight Recovery + calibrated `Camera RGB -> Linear sRGB` matrix WITHOUT upper `[0, 1]`
+/// clamping or sRGB gamma baking, preserving true `> 1.0` 14-bit sensor highlight headroom
+/// directly into `pipeline_hdr16` / `apply_edits_f32_linear_to_rgb16`.
+pub fn decode_raw_image_f32_linear(path: &Path) -> Result<(Vec<f32>, u32, u32), String> {
+    let is_cr3 = raw_format_for_path(path) == Some("cr3");
+    let raw = match decode_raw_file_safe(path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            if is_cr3 {
+                if let Some(fallback_img) = decode_cr3_preview_fallback(path, &err) {
+                    let rgb8 = fallback_img.into_rgb8();
+                    let (w, h) = rgb8.dimensions();
+                    let lin: Vec<f32> = rgb8
+                        .into_raw()
+                        .par_iter()
+                        .map(|&v| crate::imaging::color_space::srgb_to_linear(v as f32 / 255.0))
+                        .collect();
+                    return Ok((lin, w, h));
+                }
+            }
+            return Err(err);
+        }
+    };
+
+    if raw.width == 0 || raw.height == 0 {
+        return Err(format!(
+            "RAW file '{}' has empty dimensions",
+            path.display()
+        ));
+    }
+
+    let raw_bl = raw.blacklevel.as_bayer_array();
+    let raw_wl = raw.whitelevel.as_bayer_array();
+
+    let (samples, bl, wl): (Vec<f32>, [f32; 4], [f32; 4]) = match &raw.data {
+        RawImageData::Integer(data) => {
+            let samples = data.par_iter().map(|&v| v as f32).collect();
+            (samples, raw_bl, raw_wl)
+        }
+        RawImageData::Float(data) => {
+            let max_sample = data
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold(0.0_f32, f32::max);
+            if max_sample <= 2.0 && raw_wl[1] > 1.0 {
+                (data.clone(), [0.0; 4], [1.0; 4])
+            } else {
+                (data.clone(), raw_bl, raw_wl)
+            }
+        }
+    };
+
+    let wb = compute_wb_coeffs(&raw);
+    let cam_to_srgb = compute_cam_to_srgb_matrix(&raw);
+
+    let cfa_opt = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(cfg) => Some(&cfg.cfa),
+        RawPhotometricInterpretation::BlackIsZero | RawPhotometricInterpretation::LinearRaw => None,
+    };
+
+    let lin_buf = if raw.cpp == 1 {
+        demosaic_bayer_with_matrix_f32_linear(
+            &samples,
+            raw.width,
+            raw.height,
+            cfa_opt,
+            bl,
+            wl,
+            wb,
+            cam_to_srgb,
+        )?
+    } else if raw.cpp >= 3 {
+        highlight_recovery::convert_linear_rgb_samples_f32_linear(
+            &samples,
+            raw.width,
+            raw.height,
+            raw.cpp,
+            bl,
+            wl,
+            wb,
+            cam_to_srgb,
+        )?
+    } else {
+        return Err(format!(
+            "Unsupported RAW components-per-pixel ({}) in '{}'",
+            raw.cpp,
+            path.display()
+        ));
+    };
+
+    let (mut cur, mut cw, mut ch) = (lin_buf, raw.width as u32, raw.height as u32);
+    if let Some((x, y, w, h)) = resolve_crop_rect(&raw) {
+        if x > 0 || y > 0 || w < cw || h < ch {
+            (cur, cw, ch) = crate::imaging::hdr_raw::crop_f32_rgb(&cur, cw, ch, x, y, w, h);
+        }
+    }
+    let orientation = resolve_raw_orientation(path, &raw);
+    Ok(crate::imaging::hdr_raw::orient_f32_rgb(
+        cur,
+        cw,
+        ch,
+        orientation,
+    ))
 }
 
 fn decode_raw_image_inner(path: &Path, high_bit_depth: bool) -> Result<DynamicImage, String> {

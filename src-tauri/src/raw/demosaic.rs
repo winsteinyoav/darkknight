@@ -6,7 +6,8 @@ pub use super::color_matrix::{linear_to_srgb, IDENTITY_3X3};
 pub use super::highlight_recovery::normalize_wb_coeffs;
 
 use super::color_matrix::{
-    apply_matrix_3x3, linear_to_srgb_u16, linear_to_srgb_u8, srgb16_lut, srgb_lut, SRGB16_LUT_LEN,
+    apply_matrix_3x3, apply_matrix_3x3_unclamped, linear_to_srgb_u16, linear_to_srgb_u8,
+    srgb16_lut, srgb_lut, SRGB16_LUT_LEN,
 };
 use super::highlight_recovery::recover_highlight_pixel;
 
@@ -440,6 +441,94 @@ pub fn demosaic_bayer_with_matrix_rgb16(
             );
         });
     })
+}
+
+/// Unclamped linear `f32` RAW Bayer pipeline (v0.81.0): fused `rayon`-parallel 5×5 MHC demosaic +
+/// Pre-WB Highlight Magenta Recovery + unclamped 3×3 `Camera RGB -> Linear sRGB` matrix.
+/// Preserves true linear sensor highlight headroom (`> 1.0`) with ZERO `[0, 1]` clipping and ZERO
+/// sRGB gamma baking so `pipeline_hdr16` / `apply_edits_f32_linear` can genuinely recover highlights.
+#[allow(clippy::too_many_arguments)]
+pub fn demosaic_bayer_with_matrix_f32_linear(
+    samples: &[f32],
+    w: usize,
+    h: usize,
+    cfa: Option<&CFA>,
+    bl: [f32; 4],
+    wl: [f32; 4],
+    wb_coeffs: [f32; 4],
+    cam_to_srgb: [[f32; 3]; 3],
+) -> Result<Vec<f32>, String> {
+    let active = cfa.filter(|c| c.width > 0 && c.height > 0);
+    let mosaic = normalize_mosaic(samples, w, h, active, bl, wl)?;
+    let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
+    let mut out = vec![0.0_f32; w * h * 3];
+
+    let Some(cfa) = active else {
+        out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let v = mosaic[y * w + x].max(0.0);
+                let o = x * 3;
+                row[o] = v;
+                row[o + 1] = v;
+                row[o + 2] = v;
+            }
+        });
+        return Ok(out);
+    };
+
+    let Some(pat) = bayer_2x2(cfa) else {
+        let mut norm = mosaic;
+        norm.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = (*v * wb[cfa.color_at(y, x).min(3)]).max(0.0);
+            }
+        });
+        let (w_max, h_max) = (w - 1, h - 1);
+        out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let (own, own_val) = (cfa_rgb(cfa.color_at(y, x)), norm[y * w + x]);
+                let (mut sums, mut cnts) = ([0.0_f32; 3], [0_u32; 3]);
+                for ny in y.saturating_sub(1)..=(y + 1).min(h_max) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(w_max) {
+                        let c = cfa_rgb(cfa.color_at(ny, nx));
+                        sums[c] += norm[ny * w + nx];
+                        cnts[c] += 1;
+                    }
+                }
+                let mut lin = [0, 1, 2].map(|c| {
+                    if c == own {
+                        own_val
+                    } else if cnts[c] > 0 {
+                        sums[c] / cnts[c] as f32
+                    } else {
+                        own_val
+                    }
+                });
+                if use_mat {
+                    lin = apply_matrix_3x3_unclamped(&cam_to_srgb, lin);
+                }
+                let o = x * 3;
+                row[o] = lin[0];
+                row[o + 1] = lin[1];
+                row[o + 2] = lin[2];
+            }
+        });
+        return Ok(out);
+    };
+
+    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        mhc_row(&mosaic, w, h, &pat, y, |x, cam_rgb| {
+            let mut lin = recover_highlight_pixel(cam_rgb, wb);
+            if use_mat {
+                lin = apply_matrix_3x3_unclamped(&cam_to_srgb, lin);
+            }
+            let o = x * 3;
+            row[o] = lin[0];
+            row[o + 1] = lin[1];
+            row[o + 2] = lin[2];
+        });
+    });
+    Ok(out)
 }
 
 /// `rayon`-parallel 5×5 Malvar–He–Cutler (MHC) Bayer demosaicing returning unclamped linear camera RGB.

@@ -27,7 +27,9 @@ use crate::imaging::metadata_preserve::{
     OriginalMetadataPacket, SpliceMetadataOptions,
 };
 use crate::imaging::pipeline::apply_edits_to_image_owned;
-use crate::imaging::pipeline_hdr16::{apply_edits_to_dynamic_image_u16, rgb16_to_rgb8_dithered};
+use crate::imaging::pipeline_hdr16::{
+    apply_edits_f32_linear_to_rgb16, apply_edits_to_dynamic_image_u16, rgb16_to_rgb8_dithered,
+};
 use crate::imaging::watermark::apply_watermark_in_place;
 use crate::imaging::{
     encode_avif_bytes, encode_jpeg_bytes, encode_png_bytes, encode_webp_bytes, normalize_path,
@@ -147,8 +149,6 @@ fn render_and_encode_photo(
         return passthrough;
     }
 
-    let original = open_dynamic_image_hdr(source_path)?;
-
     let source_packet: Option<OriginalMetadataPacket> = if params.include_exif
         && matches!(
             params.format,
@@ -168,6 +168,7 @@ fn render_and_encode_photo(
         params.format,
         ExportFormat::Tiff32f | ExportFormat::UltraHdrJpeg | ExportFormat::HdrAvif
     ) {
+        let original = open_dynamic_image_hdr(source_path)?;
         let (hdr_raw, sdr_raw, rw, rh) =
             crate::imaging::hdr_raw::render_linear_rec2020_hdr_from_path(
                 source_path,
@@ -242,6 +243,67 @@ fn render_and_encode_photo(
         };
         return Ok((encoded, width, height));
     }
+
+    // Sprint 1 (v0.81.0): True Unclamped Linear f32 RAW Export Pipeline!
+    // Preserves genuine `> 1.0` 14-bit sensor highlight headroom straight into Linear Stage B
+    // so `Highlights -100` / `Exposure -2.0` recovers real highlight detail before OETF & 16-bit encode.
+    if crate::raw::is_raw_path(source_path) {
+        let (lin_rgb, raw_w, raw_h) = crate::raw::decode_raw_image_f32_linear(source_path)?;
+        let (mut rgb16, mut width, mut height) =
+            apply_edits_f32_linear_to_rgb16(lin_rgb, raw_w, raw_h, &photo.edits);
+        if let Some(edge) = params.max_edge {
+            if edge > 0 && width.max(height) > edge {
+                if let Some(buf) = ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(width, height, rgb16)
+                {
+                    let resized = resize_down_only_owned(
+                        DynamicImage::ImageRgb16(buf),
+                        edge,
+                        FilterType::Lanczos3,
+                    )
+                    .into_rgb16();
+                    width = resized.width();
+                    height = resized.height();
+                    rgb16 = resized.into_raw();
+                } else {
+                    return Err("HDR16 resize buffer size mismatch".to_string());
+                }
+            }
+        }
+        if let Some(sharpen) = params.output_sharpening {
+            apply_output_sharpening_rgb16(&mut rgb16, width, height, sharpen);
+        }
+        if let Some(wm) = params.watermark {
+            apply_watermark_rgb16(&mut rgb16, width, height, wm);
+        }
+        if let Some(b) = params.border {
+            let ex = Some(&photo.exif);
+            (rgb16, width, height) =
+                apply_frame_border_u16(&rgb16, width, height, b, ex, photo.iptc.as_ref());
+        }
+        convert_rgb16_color_space(&mut rgb16, params.color_space);
+        if params.format == ExportFormat::Tiff16 {
+            let encoded = encode_tiff16_bytes_with_preserved_metadata(
+                &rgb16,
+                width,
+                height,
+                source_packet.as_ref(),
+                Some(&photo.exif),
+                photo.captured_at.as_deref(),
+                photo.iptc.as_ref(),
+                params.include_exif,
+                params.color_space,
+            )?;
+            return Ok((encoded, width, height));
+        }
+
+        let final_8bit = DynamicImage::ImageRgb8(rgb16_to_rgb8_dithered(&rgb16, width, height));
+        drop(rgb16);
+        let encoded_bytes =
+            encode_8bit_with_metadata(&final_8bit, photo, source_packet.as_ref(), params)?;
+        return Ok((encoded_bytes, width, height));
+    }
+
+    let original = open_dynamic_image_hdr(source_path)?;
 
     // End-to-end 16-bit / f32 HDR pipeline (v0.48.0):
     // Used for ALL Tiff16 exports AND all high-bit-depth sources (RAW .CR3/.DNG/.ARW/.NEF/.RAF/...

@@ -193,6 +193,29 @@ pub fn is_canon_eos_r50_model(model: &str) -> bool {
     model.to_ascii_lowercase().contains("eos r50")
 }
 
+/// Computes a row-normalized `Camera RGB -> Linear sRGB` 3×3 matrix from an `XYZ -> Cam`
+/// matrix using exact matrix inversion, optional Bradford `D50 -> D65` chromatic adaptation
+/// (applied ONLY when `!illuminant_is_d65`, never double-adapting an already-D65 matrix!),
+/// and IEC 61966-2-1 `XYZ_D65 -> Linear sRGB`.
+///
+/// Guarantees neutral camera white `(1.0, 1.0, 1.0)` maps to `(1.0, 1.0, 1.0)` within `<= 1e-4`.
+/// Falls back to `IDENTITY_3X3` if the matrix is singular or non-finite.
+pub fn compute_cam_to_srgb_from_xyz_to_cam_with_illuminant(
+    xyz_to_cam: [[f32; 3]; 3],
+    illuminant_is_d65: bool,
+) -> [[f32; 3]; 3] {
+    let Some(cam_to_xyz) = invert_3x3(xyz_to_cam) else {
+        return IDENTITY_3X3;
+    };
+    let cam_to_xyz_d65 = if illuminant_is_d65 {
+        cam_to_xyz
+    } else {
+        matmul_3x3(BRADFORD_D50_TO_D65, cam_to_xyz)
+    };
+    let cam_to_srgb_raw = matmul_3x3(XYZ_D65_TO_LINEAR_SRGB, cam_to_xyz_d65);
+    row_normalize_3x3(cam_to_srgb_raw).unwrap_or(IDENTITY_3X3)
+}
+
 /// Computes a row-normalized `Camera RGB -> Linear sRGB` 3×3 matrix from a DNG `XYZ_D50 -> Cam`
 /// matrix using exact matrix inversion, Bradford `D50 -> D65` chromatic adaptation, and IEC
 /// 61966-2-1 `XYZ_D65 -> Linear sRGB`.
@@ -200,12 +223,13 @@ pub fn is_canon_eos_r50_model(model: &str) -> bool {
 /// Guarantees neutral camera white `(1.0, 1.0, 1.0)` maps to `(1.0, 1.0, 1.0)` within `<= 1e-4`.
 /// Falls back to `IDENTITY_3X3` if the matrix is singular or non-finite.
 pub fn compute_cam_to_srgb_from_xyz_to_cam(xyz_to_cam_d50: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
-    let Some(cam_to_xyz_d50) = invert_3x3(xyz_to_cam_d50) else {
-        return IDENTITY_3X3;
-    };
-    let cam_to_xyz_d65 = matmul_3x3(BRADFORD_D50_TO_D65, cam_to_xyz_d50);
-    let cam_to_srgb_raw = matmul_3x3(XYZ_D65_TO_LINEAR_SRGB, cam_to_xyz_d65);
-    row_normalize_3x3(cam_to_srgb_raw).unwrap_or(IDENTITY_3X3)
+    compute_cam_to_srgb_from_xyz_to_cam_with_illuminant(xyz_to_cam_d50, false)
+}
+
+/// Computes a row-normalized `Camera RGB -> Linear sRGB` 3×3 matrix from an already-D65
+/// `XYZ_D65 -> Cam` matrix WITHOUT applying Bradford `D50 -> D65` double-adaptation.
+pub fn compute_cam_to_srgb_from_xyz_d65_to_cam(xyz_to_cam_d65: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    compute_cam_to_srgb_from_xyz_to_cam_with_illuminant(xyz_to_cam_d65, true)
 }
 
 /// Computes the canonical row-normalized `Camera RGB -> Linear sRGB` matrix for Canon EOS R50.

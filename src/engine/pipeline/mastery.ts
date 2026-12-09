@@ -72,6 +72,9 @@ export function evaluateMonotonicSpline(
   );
 }
 
+export const POINT_CURVE_LUT_SIZE_U8 = 256;
+export const POINT_CURVE_LUT_SIZE_F16 = 1024;
+
 export function buildPointCurveLutFloat(
   rgbPts: readonly CurvePoint[],
   redPts: readonly CurvePoint[],
@@ -81,12 +84,40 @@ export function buildPointCurveLutFloat(
 ): Float32Array {
   const sRgb = sanitizeCurvePoints(rgbPts), sRed = sanitizeCurvePoints(redPts);
   const sGreen = sanitizeCurvePoints(greenPts), sBlue = sanitizeCurvePoints(bluePts);
-  for (let i = 0; i < 256; i++) {
-    const mid = evaluateMonotonicSpline(sRgb, i / 255.0);
+  const count = Math.max(2, Math.floor(out.length / 3));
+  const invMax = 1.0 / (count - 1);
+  for (let i = 0; i < count; i++) {
+    const mid = evaluateMonotonicSpline(sRgb, i * invMax);
     const o = i * 3;
     out[o] = evaluateMonotonicSpline(sRed, mid);
     out[o + 1] = evaluateMonotonicSpline(sGreen, mid);
     out[o + 2] = evaluateMonotonicSpline(sBlue, mid);
+  }
+  return out;
+}
+
+/**
+ * Sprint 1 (v0.81.0): 1024x1 RGBA16F Point-Curve LUT builder for WebGL2 GPU
+ * (eliminates 8-bit curve quantization banding in lifted shadows).
+ */
+export function buildPointCurveLutRgbaFloat(
+  rgbPts: readonly CurvePoint[],
+  redPts: readonly CurvePoint[],
+  greenPts: readonly CurvePoint[],
+  bluePts: readonly CurvePoint[],
+  out: Float32Array = new Float32Array(POINT_CURVE_LUT_SIZE_F16 * 4)
+): Float32Array {
+  const sRgb = sanitizeCurvePoints(rgbPts), sRed = sanitizeCurvePoints(redPts);
+  const sGreen = sanitizeCurvePoints(greenPts), sBlue = sanitizeCurvePoints(bluePts);
+  const count = Math.max(2, Math.floor(out.length / 4));
+  const invMax = 1.0 / (count - 1);
+  for (let i = 0; i < count; i++) {
+    const mid = evaluateMonotonicSpline(sRgb, i * invMax);
+    const o4 = i * 4;
+    out[o4] = clamp01(evaluateMonotonicSpline(sRed, mid));
+    out[o4 + 1] = clamp01(evaluateMonotonicSpline(sGreen, mid));
+    out[o4 + 2] = clamp01(evaluateMonotonicSpline(sBlue, mid));
+    out[o4 + 3] = 1.0;
   }
   return out;
 }
@@ -114,8 +145,9 @@ export function samplePointCurveLut256(
   val: number,
   channelOffset: 0 | 1 | 2
 ): number {
-  const scaled = clamp01(val) * 255.0;
-  const i0 = scaled | 0, i1 = i0 < 255 ? i0 + 1 : 255;
+  const maxIdx = Math.max(1, Math.floor(lut.length / 3) - 1);
+  const scaled = clamp01(val) * maxIdx;
+  const i0 = scaled | 0, i1 = i0 < maxIdx ? i0 + 1 : maxIdx;
   const v0 = lut[i0 * 3 + channelOffset];
   return v0 + (lut[i1 * 3 + channelOffset] - v0) * (scaled - i0);
 }

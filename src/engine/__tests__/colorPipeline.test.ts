@@ -115,12 +115,22 @@ describe("colorPipeline (7-step Section 4 math)", () => {
     expect(greenG).toBeGreaterThan(0.5);
   });
 
-  it("adjusts contrast around 0.5 mid-gray and targets shadows vs highlights", () => {
-    const [midR] = applyEditSettingsToRgb(0.5, 0.5, 0.5, {
+  it("adjusts contrast around 18% middle gray (v2) / 0.5 (v1) and targets shadows vs highlights", () => {
+    // v2 linear-light log S-curve pivots cleanly at 18% linear middle gray (sRGB ~0.461356)
+    const mid18Srgb = 1.055 * Math.pow(0.18, 1 / 2.4) - 0.055;
+    const [midR] = applyEditSettingsToRgb(mid18Srgb, mid18Srgb, mid18Srgb, {
       ...createDefaultEditSettings(),
       contrast: 100,
     });
-    expect(midR).toBeCloseTo(0.5, 5);
+    expect(midR).toBeCloseTo(mid18Srgb, 4);
+
+    // v1 legacy pivots cleanly at 0.5 sRGB
+    const [v1MidR] = applyEditSettingsToRgb(0.5, 0.5, 0.5, {
+      ...createDefaultEditSettings(),
+      processVersion: 1,
+      contrast: 100,
+    });
+    expect(v1MidR).toBeCloseTo(0.5, 5);
 
     const [hiC] = applyEditSettingsToRgb(0.75, 0.75, 0.75, {
       ...createDefaultEditSettings(),

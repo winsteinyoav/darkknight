@@ -104,36 +104,126 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
 /**
  * Populates the 2049-entry parametric tone-curve LUT once per frame
  * (replaces 3M sin + 12M exp calls per 1MP frame).
+ *
+ * - `processVersion === 1`: exact legacy Sprint 1-10 Gaussian-sine curve.
+ * - `processVersion >= 2`: monotonic 6-knot Fritsch-Carlson cubic Hermite spline (zero solarization).
  */
 export function buildToneCurveLut(
   lut: Float32Array,
   curveShadows: number,
   curveDarks: number,
   curveLights: number,
-  curveHighlights: number
+  curveHighlights: number,
+  processVersion: number = 2
 ): void {
-  const cSh = curveShadows * 0.0025;
-  const cDk = curveDarks * 0.0025;
-  const cLt = curveLights * 0.0025;
-  const cHi = curveHighlights * 0.0025;
   const invMax = 1.0 / CURVE_LUT_MAX;
 
   lut[0] = 0;
   lut[CURVE_LUT_MAX] = 1;
+
+  if (processVersion === 1) {
+    const cSh = curveShadows * 0.0025;
+    const cDk = curveDarks * 0.0025;
+    const cLt = curveLights * 0.0025;
+    const cHi = curveHighlights * 0.0025;
+
+    for (let i = 1; i < CURVE_LUT_MAX; i++) {
+      const xc = i * invMax;
+      const sinEnv = Math.sin(Math.PI * xc);
+      const dSh = (xc - 0.15) * 6.25;
+      const dDk = (xc - 0.38) * (1.0 / 0.18);
+      const dLt = (xc - 0.62) * (1.0 / 0.18);
+      const dHi = (xc - 0.85) * 6.25;
+      const delta =
+        (cSh * Math.exp(-(dSh * dSh)) +
+          cDk * Math.exp(-(dDk * dDk)) +
+          cLt * Math.exp(-(dLt * dLt)) +
+          cHi * Math.exp(-(dHi * dHi))) *
+        sinEnv;
+      const v = xc + delta;
+      lut[i] = v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+    return;
+  }
+
+  // processVersion >= 2: 6-knot monotonic Fritsch-Carlson cubic Hermite spline
+  const evalRawKnot = (xk: number): number => {
+    const sinEnv = Math.sin(Math.PI * xk);
+    const dSh = (xk - 0.15) / 0.16;
+    const dDk = (xk - 0.38) / 0.18;
+    const dLt = (xk - 0.62) / 0.18;
+    const dHi = (xk - 0.85) / 0.16;
+    const delta =
+      0.25 *
+      ((curveShadows / 100.0) * Math.exp(-(dSh * dSh)) +
+        (curveDarks / 100.0) * Math.exp(-(dDk * dDk)) +
+        (curveLights / 100.0) * Math.exp(-(dLt * dLt)) +
+        (curveHighlights / 100.0) * Math.exp(-(dHi * dHi))) *
+      sinEnv;
+    return clamp01(xk + delta);
+  };
+
+  let y1 = evalRawKnot(0.15);
+  let y2 = evalRawKnot(0.38);
+  let y3 = evalRawKnot(0.62);
+  let y4 = evalRawKnot(0.85);
+  for (let pass = 0; pass < 4; pass++) {
+    if (y2 < y1) { const m = 0.5 * (y1 + y2); y1 = m; y2 = m; }
+    if (y3 < y2) { const m = 0.5 * (y2 + y3); y2 = m; y3 = m; }
+    if (y4 < y3) { const m = 0.5 * (y3 + y4); y3 = m; y4 = m; }
+  }
+  const d0 = y1 / 0.15;
+  const d1 = (y2 - y1) / 0.23;
+  const d2 = (y3 - y2) / 0.24;
+  const d3 = (y4 - y3) / 0.23;
+  const d4 = (1.0 - y4) / 0.15;
+
+  let m0 = d0;
+  let m1 = d0 * d1 <= 0.0 ? 0.0 : 0.5 * (d0 + d1);
+  let m2 = d1 * d2 <= 0.0 ? 0.0 : 0.5 * (d1 + d2);
+  let m3 = d2 * d3 <= 0.0 ? 0.0 : 0.5 * (d2 + d3);
+  let m4 = d3 * d4 <= 0.0 ? 0.0 : 0.5 * (d3 + d4);
+  let m5 = d4;
+
+  const clampSeg = (dk: number, ma: number, mb: number): [number, number] => {
+    if (dk < 1e-6) return [0.0, 0.0];
+    const alpha = ma / dk;
+    const beta = mb / dk;
+    const hyp = Math.hypot(alpha, beta);
+    if (hyp > 3.0) {
+      const tau = 3.0 / hyp;
+      return [tau * alpha * dk, tau * beta * dk];
+    }
+    return [ma, mb];
+  };
+  [m0, m1] = clampSeg(d0, m0, m1);
+  [m1, m2] = clampSeg(d1, m1, m2);
+  [m2, m3] = clampSeg(d2, m2, m3);
+  [m3, m4] = clampSeg(d3, m3, m4);
+  [m4, m5] = clampSeg(d4, m4, m5);
+
   for (let i = 1; i < CURVE_LUT_MAX; i++) {
     const xc = i * invMax;
-    const sinEnv = Math.sin(Math.PI * xc);
-    const dSh = (xc - 0.15) * 6.25;
-    const dDk = (xc - 0.38) * (1.0 / 0.18);
-    const dLt = (xc - 0.62) * (1.0 / 0.18);
-    const dHi = (xc - 0.85) * 6.25;
-    const delta =
-      (cSh * Math.exp(-(dSh * dSh)) +
-        cDk * Math.exp(-(dDk * dDk)) +
-        cLt * Math.exp(-(dLt * dLt)) +
-        cHi * Math.exp(-(dHi * dHi))) *
-      sinEnv;
-    const v = xc + delta;
+    let xa: number, h: number, ya: number, yb: number, ma: number, mb: number;
+    if (xc <= 0.15) {
+      xa = 0.0; h = 0.15; ya = 0.0; yb = y1; ma = m0; mb = m1;
+    } else if (xc <= 0.38) {
+      xa = 0.15; h = 0.23; ya = y1; yb = y2; ma = m1; mb = m2;
+    } else if (xc <= 0.62) {
+      xa = 0.38; h = 0.24; ya = y2; yb = y3; ma = m2; mb = m3;
+    } else if (xc <= 0.85) {
+      xa = 0.62; h = 0.23; ya = y3; yb = y4; ma = m3; mb = m4;
+    } else {
+      xa = 0.85; h = 0.15; ya = y4; yb = 1.0; ma = m4; mb = m5;
+    }
+    const t = (xc - xa) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const v =
+      (2.0 * t3 - 3.0 * t2 + 1.0) * ya +
+      (t3 - 2.0 * t2 + t) * h * ma +
+      (-2.0 * t3 + 3.0 * t2) * yb +
+      (t3 - t2) * h * mb;
     lut[i] = v < 0 ? 0 : v > 1 ? 1 : v;
   }
 }

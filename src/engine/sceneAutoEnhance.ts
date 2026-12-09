@@ -1,4 +1,5 @@
-import { EditSettings, clampEditSettings } from "../types/darkknight";
+import { EditSettings, clampEditSettings, createDefaultEditSettings } from "../types/darkknight";
+import { applyV2StageBToneToRgb, applyV2VibranceToRgb, precomputeBasicParams } from "./pipeline/basic";
 
 export type SceneClass = "monochrome" | "night" | "sunset" | "backlit" | "flat" | "well-exposed" | "general";
 export type AutoStyle = "balanced" | "natural" | "vivid" | "filmic" | "portrait";
@@ -287,57 +288,44 @@ function evaluateProjectedClip(a: InternalAnalysis, p: ToneParams, isV2: boolean
   const rWb = 1.0 + t * 0.25 + gS * 0.05, gWb = 1.0 - gS * 0.2, bWb = 1.0 - t * 0.25 + gS * 0.05;
   const expG = Math.pow(2.0, p.exp / 2.2), slope = 1.0 + p.con * 0.005;
   const shA = p.sh * 0.0045, hiA = p.hi * 0.0045, blA = p.bl * 0.0035, whA = p.wh * 0.0035;
-  const hiS = p.hi * 0.0085, shS = p.sh * 0.0115, whS = p.wh * 0.0055, blS = p.bl * 0.0022;
-  const H = clamp(
-    Math.max(1.0, rWb, gWb, bWb) * (p.exp > 0 ? expG : 1.0) * (p.wh > 0 ? Math.pow(2.0, whS) : 1.0) * (1.0 + (p.con > 0 ? p.con * 0.005 : 0.0)),
-    1.0, 2.0
-  );
-  const shoulderA = 1.0 - 0.22 / Math.max(H - 0.78, 0.22);
   const vibB = p.vib * 0.01, dh = p.dh * 0.01, dh14 = dh * 0.14, dhG = 1.0 + dh * 0.28, dhL = dh * 0.04, dhS = 1.0 + dh * 0.22;
+  const v2Params = isV2
+    ? precomputeBasicParams({
+        ...createDefaultEditSettings(),
+        processVersion: 2,
+        temperature: p.temp,
+        tint: p.tint,
+        exposure: p.exp,
+        contrast: p.con,
+        highlights: p.hi,
+        shadows: p.sh,
+        whites: p.wh,
+        blacks: p.bl,
+        vibrance: p.vib,
+      })
+    : null;
   const { sampleR, sampleG, sampleB } = a;
   let clipAny = 0, clipLuma = 0;
 
   for (let i = 0; i < n; i++) {
     let r = sampleR[i], g = sampleG[i], b = sampleB[i];
-    if (!isV2) {
+    if (!isV2 || !v2Params) {
       r = clamp(r * rWb * expG, 0, 1); g = clamp(g * gWb * expG, 0, 1); b = clamp(b * bWb * expG, 0, 1);
       if (p.con !== 0) { r = clamp((r - 0.5) * slope + 0.5, 0, 1); g = clamp((g - 0.5) * slope + 0.5, 0, 1); b = clamp((b - 0.5) * slope + 0.5, 0, 1); }
       const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b, oml = 1.0 - lum;
       const bb = lum < 0.5 ? 1.0 - lum * 2.0 : 0, wb = lum > 0.5 ? (lum - 0.5) * 2.0 : 0;
       const d = shA * oml * oml + hiA * lum * lum + blA * bb * bb + whA * wb * wb;
       r = clamp(r + d, 0, 1); g = clamp(g + d, 0, 1); b = clamp(b + d, 0, 1);
+      if (p.vib !== 0) {
+        const mx = r > g ? (r > b ? r : b) : g > b ? g : b, mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+        const vs = 1.0 + vibB * (1.0 - (mx - mn)), l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = clamp(l2 + (r - l2) * vs, 0, 1); g = clamp(l2 + (g - l2) * vs, 0, 1); b = clamp(l2 + (b - l2) * vs, 0, 1);
+      }
     } else {
-      r = Math.max(0, r * rWb * expG); g = Math.max(0, g * gWb * expG); b = Math.max(0, b * bWb * expG);
-      if (p.hi !== 0 || p.sh !== 0) {
-        const L = Math.max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-        const gHS = Math.pow(2.0, hiS * ss(0.38, 1.15, L) + shS * (1.0 - ss(0.0, 0.52, L)) * ss(0.0, 0.015, L));
-        r *= gHS; g *= gHS; b *= gHS;
+      [r, g, b] = applyV2StageBToneToRgb(r, g, b, v2Params);
+      if (p.vib !== 0) {
+        [r, g, b] = applyV2VibranceToRgb(r, g, b, v2Params.vibBase);
       }
-      if (p.wh !== 0 || p.bl !== 0) {
-        const L2 = Math.max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-        const wG = p.wh !== 0 ? Math.pow(2.0, whS * ss(0.50, 1.20, L2)) : 1.0;
-        const bB = clamp(1.0 - L2 * 2.0, 0, 1), bO = blS * bB * bB;
-        r = Math.max(0, r * wG + bO); g = Math.max(0, g * wG + bO); b = Math.max(0, b * wG + bO);
-      }
-      if (p.con !== 0) { r = Math.max(0, (r - 0.5) * slope + 0.5); g = Math.max(0, (g - 0.5) * slope + 0.5); b = Math.max(0, (b - 0.5) * slope + 0.5); }
-      if (H > 1.0001) {
-        const peak = r > g ? (r > b ? r : b) : g > b ? g : b;
-        if (peak > 0.82) {
-          const L3 = 0.2126 * r + 0.7152 * g + 0.0722 * b, ds = Math.min(0.85, (peak - 0.82) / 1.8), d2 = ds * ds;
-          r += (L3 - r) * d2; g += (L3 - g) * d2; b += (L3 - b) * d2;
-        }
-      }
-      if (shoulderA > 0) {
-        if (r > 0.78) { const u = r - 0.78; r = 0.78 + (0.22 * u) / (0.22 + shoulderA * u); }
-        if (g > 0.78) { const u = g - 0.78; g = 0.78 + (0.22 * u) / (0.22 + shoulderA * u); }
-        if (b > 0.78) { const u = b - 0.78; b = 0.78 + (0.22 * u) / (0.22 + shoulderA * u); }
-      }
-      r = clamp(r, 0, 1); g = clamp(g, 0, 1); b = clamp(b, 0, 1);
-    }
-    if (p.vib !== 0) {
-      const mx = r > g ? (r > b ? r : b) : g > b ? g : b, mn = r < g ? (r < b ? r : b) : g < b ? g : b;
-      const vs = 1.0 + vibB * (1.0 - (mx - mn)), l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      r = clamp(l2 + (r - l2) * vs, 0, 1); g = clamp(l2 + (g - l2) * vs, 0, 1); b = clamp(l2 + (b - l2) * vs, 0, 1);
     }
     if (p.dh !== 0) {
       const sub = dh14 * (1.0 - (r < g ? (r < b ? r : b) : g < b ? g : b));

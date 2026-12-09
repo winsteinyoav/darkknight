@@ -643,8 +643,8 @@ export function guardAutoLookEditsAgainstClipAndCrush(
       if (chromaBlackCrush && work.dehaze > 0) {
         work.dehaze = Math.max(0, work.dehaze - 3);
         changed = true;
-      } else if (chromaBlackCrush && work.saturation > 0) {
-        work.saturation = Math.max(0, work.saturation - 2);
+      } else if (chromaBlackCrush && work.saturation > 1) {
+        work.saturation = Math.max(1, work.saturation - 2);
         changed = true;
       } else if (chromaBlackCrush && work.vibrance > 0) {
         work.vibrance = Math.max(0, work.vibrance - 4);
@@ -697,8 +697,8 @@ export function guardAutoLookEditsAgainstClipAndCrush(
       if (chromaWhiteClip && work.dehaze > 0) {
         work.dehaze = Math.max(0, work.dehaze - 3);
         changed = true;
-      } else if (chromaWhiteClip && work.saturation > 0) {
-        work.saturation = Math.max(0, work.saturation - 2);
+      } else if (chromaWhiteClip && work.saturation > 1) {
+        work.saturation = Math.max(1, work.saturation - 2);
         changed = true;
       } else if (chromaWhiteClip && work.vibrance > 0) {
         work.vibrance = Math.max(0, work.vibrance - 4);
@@ -708,6 +708,9 @@ export function guardAutoLookEditsAgainstClipAndCrush(
         changed = true;
       } else if (work.whites > 0) {
         work.whites = Math.max(0, work.whites - 4);
+        changed = true;
+      } else if (work.saturation > 0) {
+        work.saturation = Math.max(0, work.saturation - 1);
         changed = true;
       } else if (work.clarity > 0) {
         work.clarity = Math.max(0, work.clarity - 3);
@@ -868,29 +871,29 @@ export function shapeInboxLookEdits(
             : isMono
               ? clampVal(Math.max(e.contrast + 6, 12), -10, 18)
               : hasSkin
-                ? clampVal(Math.max(e.contrast + 10, 18), -10, 26)
+                ? clampVal(Math.max(e.contrast + 12, 22), -10, 28)
                 : clampVal(Math.max(e.contrast + 12, 20), -10, 42),
       highlights: isHighKey
         ? clampVal(Math.min(e.highlights, -4), -22, 0)
         : clampVal(Math.min(e.highlights - 8, -10), -80, 10),
       shadows: clampVal(
-        e.shadows + (isNight || noisy || isDarkScene ? 0 : 10),
+        e.shadows + (isNight || noisy || isDarkScene ? 0 : hasSkin ? 28 : 10),
         -15,
         veryNoisy ? 8 : 58
       ),
       whites: isHighKey
         ? clampVal(Math.min(e.whites, 0), -20, 0)
-        : clampVal(e.whites + (hasSkin ? 4 : 10), -20, hasSkin ? 20 : 40),
+        : clampVal(e.whites + (hasSkin ? 12 : 10), -20, hasSkin ? 24 : 40),
       blacks:
         isDarkScene || veryNoisy
           ? clampVal(Math.max(e.blacks, 0), 0, 12)
           : noisy
             ? clampVal(Math.max(e.blacks, -6), -6, 12)
             : hasSkin
-              ? clampVal(e.blacks - (isHighKey ? 2 : 8), -20, 12)
+              ? clampVal(e.blacks - (isHighKey ? 2 : 3), -12, 12)
               : clampVal(e.blacks - (isHighKey ? 2 : 10), -42, 12),
       curveHighlights: hasSkin ? 0 : -6,
-      curveLights: isHighKey ? 0 : isMono ? 7 : hasSkin ? 4 : 16,
+      curveLights: isHighKey ? 0 : isMono ? 7 : hasSkin ? 16 : 16,
       curveDarks: isDarkScene || veryNoisy ? 0 : isMono ? -6 : noisy ? -5 : hasSkin ? -4 : -14,
       curveShadows: isDarkScene || veryNoisy || noisy || hasSkin || isMono ? 0 : -4,
       vibrance:

@@ -1,9 +1,15 @@
 import { EditSettings, ProcessVersion } from "../../types/darkknight";
 import {
+  applyTpdfDitherChannel,
+  buildBradfordWbMatrix,
+  computeBradfordWbMaxGain,
+  computeTpdfDitherOffset,
+  linearToSrgb,
+  srgbToLinear,
+} from "./colorScience";
+import {
   CURVE_LUT,
   CURVE_LUT_MAX,
-  POW2_LUT,
-  POW2_LUT_SCALE,
   U8_TO_F32,
   clamp01,
   smoothstep,
@@ -11,42 +17,46 @@ import {
 
 // ============================================================================
 // Stage B — Basic Color Pipeline
-//   processVersion === 1 (Legacy Sprint 1-10):
+//   processVersion === 1 (Legacy Sprint 1-10 — 100% bit-exact 54-vector parity):
 //     B.1 WB -> B.2 Exposure -> clamp -> B.3 Contrast -> B.4 Tone Regions ->
 //     B.5 Vibrance -> B.6 Saturation
-//   processVersion === 2 (ARCH-021 Extended HDR + Adaptive C1 Filmic Shoulder):
-//     B.1 WB (unclamped >=0) -> B.2 Exposure (unclamped >=0) ->
-//     B.3 Multiplicative Highlights & Black-Anchored Shadows ->
-//     B.4 Whites & Blacks -> B.5 Contrast ->
-//     B.6 Adaptive Headroom Chromatic Convergence & C1 Hyperbolic Shoulder ->
-//     clamp [0,1] -> Vibrance -> Saturation
+//   processVersion >= 2 (Sprint 1 v0.81.0 Linear-Light Color Science & Filmic Core):
+//     sRGB EOTF -> B.1 Linear Bradford WB -> B.2 Linear EV Exposure ->
+//     B.3 White-Point-Anchored Highlights & Black-Anchored Shadows ->
+//     B.4 Decoupled Whites & Blacks -> B.5 18%-Gray Luminance Log S-Curve Contrast ->
+//     B.6 Ratio-Preserving Filmic Highlight Rolloff + Overexposure White Convergence ->
+//     sRGB OETF -> B.7 Skin-Tone Protected Vibrance -> B.8 Saturation
 // ============================================================================
 
 export interface BasicPrecomp {
   processVersion: ProcessVersion;
   hasAny: boolean;
   hasWb: boolean;
+  // v1 legacy per-channel WB gains
   rWb: number;
   gWb: number;
   bWb: number;
+  // v2 linear-light Bradford 3x3 WB matrix (row-major) & max whitepoint gain
+  wbMatrix: Float32Array;
+  wbMaxGain: number;
   hasExposure: boolean;
-  expGain: number;
+  expGain: number;     // v1 gamma-2.2 gain 2^(ev/2.2)
+  expGainLin: number;  // v2 true linear EV gain 2^ev
   hasContrast: boolean;
-  contrastSlope: number;
+  contrastSlope: number; // v1 slope
+  contrastPow: number;   // v2 log S-curve exponent around 0.18 linear
   hasToneRegions: boolean;
   shadowsAmt: number;
   highlightsAmt: number;
   blacksAmt: number;
   whitesAmt: number;
   hasHighlightsShadows: boolean;
-  highlightsScale: number;
-  shadowsScale: number;
+  highlightsVal: number;
+  shadowsVal: number;
   hasWhitesBlacks: boolean;
-  whitesScale: number;
-  blacksScale: number;
-  hdrHeadroom: number;
-  hasHdrHeadroom: boolean;
-  shoulderA: number;
+  whitesVal: number;
+  blacksVal: number;
+  hdrHeadroomLin: number;
   hasVibrance: boolean;
   vibBase: number;
   hasSaturation: boolean;
@@ -60,9 +70,17 @@ export function precomputeBasicParams(edits: EditSettings): BasicPrecomp {
   const rWb = 1.0 + t * 0.25 + gShift * 0.05;
   const gWb = 1.0 - gShift * 0.2;
   const bWb = 1.0 - t * 0.25 + gShift * 0.05;
-  const hasWb = edits.temperature !== 0 || edits.tint !== 0;
-  const hasExposure = edits.exposure !== 0;
-  const hasContrast = edits.contrast !== 0;
+  const hasWb = Math.abs(edits.temperature) > 1e-4 || Math.abs(edits.tint) > 1e-4;
+  const wbMatrix = buildBradfordWbMatrix(edits.temperature, edits.tint);
+  const wbMaxGain = hasWb ? computeBradfordWbMaxGain(wbMatrix) : 1.0;
+
+  const hasExposure = Math.abs(edits.exposure) > 1e-4;
+  const hasContrast = Math.abs(edits.contrast) > 1e-4;
+  const contrastPow =
+    edits.contrast >= 0.0
+      ? 1.0 + (edits.contrast / 100.0) * 0.65
+      : 1.0 / (1.0 + (-edits.contrast / 100.0) * 0.55);
+
   const shadowsAmt = (edits.shadows / 100.0) * 0.45;
   const highlightsAmt = (edits.highlights / 100.0) * 0.45;
   const blacksAmt = (edits.blacks / 100.0) * 0.35;
@@ -72,29 +90,22 @@ export function precomputeBasicParams(edits: EditSettings): BasicPrecomp {
     highlightsAmt !== 0 ||
     blacksAmt !== 0 ||
     whitesAmt !== 0;
-  const hasHighlightsShadows = edits.highlights !== 0 || edits.shadows !== 0;
-  const hasWhitesBlacks = edits.whites !== 0 || edits.blacks !== 0;
-  const highlightsScale = (edits.highlights / 100.0) * 0.85;
-  const shadowsScale = (edits.shadows / 100.0) * 1.15;
-  const whitesScale = (edits.whites / 100.0) * 0.55;
-  const blacksScale = (edits.blacks / 100.0) * 0.22;
+  const hasHighlightsShadows =
+    Math.abs(edits.highlights) > 1e-4 || Math.abs(edits.shadows) > 1e-4;
+  const hasWhitesBlacks =
+    Math.abs(edits.whites) > 1e-4 || Math.abs(edits.blacks) > 1e-4;
 
-  const maxWb = Math.max(1.0, rWb, gWb, bWb);
-  const expGainPos = edits.exposure > 0 ? Math.pow(2.0, edits.exposure / 2.2) : 1.0;
-  const whiteGainPos =
-    edits.whites > 0 ? Math.pow(2.0, (edits.whites / 100.0) * 0.55) : 1.0;
+  const expPos = edits.exposure > 0 ? Math.pow(2.0, edits.exposure) : 1.0;
+  const whitePos =
+    edits.whites > 0 ? Math.pow(2.0, (edits.whites / 100.0) * 1.1) : 1.0;
+  const pPos = edits.contrast > 0 ? 1.0 + (edits.contrast / 100.0) * 0.65 : 1.0;
   const contrastPos =
-    1.0 + (edits.contrast > 0 ? (edits.contrast / 100.0) * 0.5 : 0.0);
-  const rawH = maxWb * expGainPos * whiteGainPos * contrastPos;
-  // Cap filmic headroom at 2.0 (~+2.2 EV) so moderate highlight recovery stays silky
-  // while extreme +3..+5 EV overexposure genuinely clips past 1.0 for J / Alt-drag clipping warnings.
-  const hdrHeadroom = rawH < 1.0 ? 1.0 : rawH > 2.0 ? 2.0 : rawH;
-  const hasHdrHeadroom = hdrHeadroom > 1.0001;
-  const shoulderW = Math.max(hdrHeadroom - 0.78, 0.22);
-  const shoulderA = 1.0 - 0.22 / shoulderW;
+    edits.contrast > 0 ? 0.18 * Math.pow(1.0 / 0.18, pPos) : 1.0;
+  const rawHLin = wbMaxGain * expPos * whitePos * contrastPos;
+  const hdrHeadroomLin = rawHLin < 1.0 ? 1.0 : rawHLin > 4.0 ? 4.0 : rawHLin;
 
-  const hasVibrance = edits.vibrance !== 0;
-  const hasSaturation = edits.saturation !== 0;
+  const hasVibrance = Math.abs(edits.vibrance) > 1e-4;
+  const hasSaturation = Math.abs(edits.saturation) > 1e-4;
 
   return {
     processVersion,
@@ -109,25 +120,26 @@ export function precomputeBasicParams(edits: EditSettings): BasicPrecomp {
     rWb,
     gWb,
     bWb,
+    wbMatrix,
+    wbMaxGain,
     hasExposure,
-    // Exact algebraic identity: ((c^2.2) * 2^ev)^(1/2.2) === c * 2^(ev / 2.2)
     expGain: hasExposure ? Math.pow(2.0, edits.exposure / 2.2) : 1.0,
+    expGainLin: hasExposure ? Math.pow(2.0, edits.exposure) : 1.0,
     hasContrast,
     contrastSlope: 1.0 + (edits.contrast / 100.0) * 0.5,
+    contrastPow,
     hasToneRegions,
     shadowsAmt,
     highlightsAmt,
     blacksAmt,
     whitesAmt,
     hasHighlightsShadows,
-    highlightsScale,
-    shadowsScale,
+    highlightsVal: edits.highlights,
+    shadowsVal: edits.shadows,
     hasWhitesBlacks,
-    whitesScale,
-    blacksScale,
-    hdrHeadroom,
-    hasHdrHeadroom,
-    shoulderA,
+    whitesVal: edits.whites,
+    blacksVal: edits.blacks,
+    hdrHeadroomLin,
     hasVibrance,
     vibBase: edits.vibrance / 100.0,
     hasSaturation,
@@ -136,8 +148,192 @@ export function precomputeBasicParams(edits: EditSettings): BasicPrecomp {
 }
 
 /**
+ * Shared v2 Linear-Light Stage B Tone Core (WB -> Exposure -> Highlights/Shadows ->
+ * Whites/Blacks -> 18%-Gray Luminance S-Curve Contrast -> Ratio-Preserving Filmic Rolloff).
+ * Expects clamped sRGB [0, 1] inputs; returns clamped sRGB [0, 1].
+ */
+export function applyV2StageBToneToRgb(
+  inR: number,
+  inG: number,
+  inB: number,
+  basic: BasicPrecomp
+): [number, number, number] {
+  const {
+    hasWb,
+    wbMatrix,
+    hasExposure,
+    expGainLin,
+    hasHighlightsShadows,
+    highlightsVal,
+    shadowsVal,
+    hasWhitesBlacks,
+    whitesVal,
+    blacksVal,
+    hasContrast,
+    contrastPow,
+    hdrHeadroomLin,
+  } = basic;
+
+  if (!hasWb && !hasExposure && !hasHighlightsShadows && !hasWhitesBlacks && !hasContrast) {
+    return [clamp01(inR), clamp01(inG), clamp01(inB)];
+  }
+
+  // Enter linear light via exact sRGB EOTF
+  let r = srgbToLinear(inR);
+  let g = srgbToLinear(inG);
+  let b = srgbToLinear(inB);
+
+  // 1. Linear-Light Bradford Chromatic Adaptation WB (luminance-conserving)
+  if (hasWb) {
+    const nr = wbMatrix[0] * r + wbMatrix[1] * g + wbMatrix[2] * b;
+    const ng = wbMatrix[3] * r + wbMatrix[4] * g + wbMatrix[5] * b;
+    const nb = wbMatrix[6] * r + wbMatrix[7] * g + wbMatrix[8] * b;
+    r = nr > 0.0 ? nr : 0.0;
+    g = ng > 0.0 ? ng : 0.0;
+    b = nb > 0.0 ? nb : 0.0;
+  }
+
+  // 2. True Linear EV Stops Exposure
+  if (hasExposure) {
+    r = r > 0.0 ? r * expGainLin : 0.0;
+    g = g > 0.0 ? g * expGainLin : 0.0;
+    b = b > 0.0 ? b * expGainLin : 0.0;
+  }
+
+  // 3. Strictly Monotonic Log2-Luminance Highlights & Smooth Perceptual-Toe Shadows
+  if (hasHighlightsShadows) {
+    const yRaw = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const Y = yRaw > 1e-6 ? yRaw : 1e-6;
+    let gainH = 1.0;
+    if (highlightsVal < -1e-4) {
+      const ev = Math.log2(Y);
+      const wHSdr = smoothstep(-2.8, -0.35, ev) * (1.0 - 0.62 * smoothstep(-0.38, 0.08, ev));
+      const wHHdr = smoothstep(-0.35, 2.2, ev);
+      const wH = wHSdr > wHHdr ? wHSdr : wHHdr;
+      gainH = Math.pow(2.0, (highlightsVal / 100.0) * 1.05 * wH);
+    } else if (highlightsVal > 1e-4) {
+      const ev = Math.log2(Y);
+      const wH = smoothstep(-2.8, 0.0, ev);
+      gainH = Math.pow(2.0, (highlightsVal / 100.0) * 0.9 * wH);
+    }
+    let gainS = 1.0;
+    if (Math.abs(shadowsVal) > 1e-4) {
+      const pL = linearToSrgb(Y < 1.0 ? Y : 1.0);
+      const wS = (1.0 - smoothstep(0.0, 0.56, pL)) * smoothstep(0.0, 0.14, pL);
+      gainS = Math.pow(2.0, (shadowsVal / 100.0) * 1.35 * wS);
+    }
+    const gainHS = gainH * gainS;
+    r *= gainHS;
+    g *= gainHS;
+    b *= gainHS;
+  }
+
+  // 4. Decoupled Whites & Blacks
+  if (hasWhitesBlacks) {
+    const y2Raw = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const Y2 = y2Raw > 1e-6 ? y2Raw : 1e-6;
+    const whiteMask = smoothstep(0.15, 0.65, Y2);
+    const gainW =
+      Math.abs(whitesVal) > 1e-4
+        ? Math.pow(2.0, (whitesVal / 100.0) * 1.1 * whiteMask)
+        : 1.0;
+    const blackBase = clamp01(1.0 - Y2 / 0.18);
+    const blackMask = blackBase * blackBase;
+    const blackOff = (blacksVal / 100.0) * 0.045 * blackMask;
+    r = r * gainW + blackOff; if (r < 0.0) r = 0.0;
+    g = g * gainW + blackOff; if (g < 0.0) g = 0.0;
+    b = b * gainW + blackOff; if (b < 0.0) b = 0.0;
+  }
+
+  // 5. Luminance-Preserving Filmic Log S-Curve Contrast pivoted at 18% middle gray (0.18 linear)
+  if (hasContrast) {
+    const ycRaw = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (ycRaw > 1e-6) {
+      const yOut = 0.18 * Math.pow(ycRaw / 0.18, contrastPow);
+      const scale = yOut / ycRaw;
+      r *= scale;
+      g *= scale;
+      b *= scale;
+    }
+  }
+
+  // 6. Ratio-Preserving Filmic Highlight Rolloff (fixed per-frame H_lin, strictly monotonic)
+  const peak = r > g ? (r > b ? r : b) : g > b ? g : b;
+  if (hdrHeadroomLin > 1.0001 && peak > 0.72) {
+    const kLin = 0.72;
+    const mLin = 0.28;
+    const wSpan = Math.max(hdrHeadroomLin - kLin, mLin);
+    const a = 1.0 - mLin / wSpan;
+    const u = peak - kLin;
+    const rawPeakOut = kLin + (mLin * u) / (mLin + a * u);
+    const peakOut = rawPeakOut < 1.0 ? rawPeakOut : 1.0;
+    const sc = peakOut / peak;
+    r *= sc;
+    g *= sc;
+    b *= sc;
+    if (peak > 1.0) {
+      const d = smoothstep(1.0, 3.5, peak) * 0.55;
+      r += (peakOut - r) * d;
+      g += (peakOut - g) * d;
+      b += (peakOut - b) * d;
+    }
+  }
+
+  // Exit linear light via exact sRGB OETF
+  return [
+    clamp01(linearToSrgb(r > 0.0 ? r : 0.0)),
+    clamp01(linearToSrgb(g > 0.0 ? g : 0.0)),
+    clamp01(linearToSrgb(b > 0.0 ? b : 0.0)),
+  ];
+}
+
+/**
+ * Skin-tone protected Vibrance (processVersion >= 2).
+ * Protects hues around 24 deg (human skin tones) by 72% on positive boost.
+ */
+export function applyV2VibranceToRgb(
+  r: number,
+  g: number,
+  b: number,
+  vibBase: number
+): [number, number, number] {
+  const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+  const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+  const sat = maxC - minC;
+  let vibAmt: number;
+  if (vibBase > 0.0) {
+    let skinProtect = 0.0;
+    if (sat > 1e-6) {
+      let hDeg: number;
+      if (maxC === r) {
+        hDeg = ((g - b) / sat + (g < b ? 6.0 : 0.0)) * 60.0;
+      } else if (maxC === g) {
+        hDeg = ((b - r) / sat + 2.0) * 60.0;
+      } else {
+        hDeg = ((r - g) / sat + 4.0) * 60.0;
+      }
+      if (hDeg >= 360.0) hDeg -= 360.0;
+      else if (hDeg < 0.0) hDeg += 360.0;
+      const diff = Math.abs(hDeg - 24.0);
+      const dSkin = diff < 360.0 - diff ? diff : 360.0 - diff;
+      skinProtect = 1.0 - smoothstep(14.0, 34.0, dSkin);
+    }
+    vibAmt = vibBase * (1.0 - sat) * (1.0 - 0.72 * skinProtect);
+  } else {
+    vibAmt = vibBase * (1.0 - sat * 0.5);
+  }
+  const lum2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const scale = 1.0 + vibAmt;
+  return [
+    clamp01(lum2 + (r - lum2) * scale),
+    clamp01(lum2 + (g - lum2) * scale),
+    clamp01(lum2 + (b - lum2) * scale),
+  ];
+}
+
+/**
  * Reference single-pixel Stage B (White Balance, Exposure, Highlights/Shadows,
- * Whites/Blacks, Contrast, Adaptive C1 Filmic Shoulder [v2], Vibrance, Saturation)
+ * Whites/Blacks, Contrast, Filmic Highlight Rolloff [v2], Vibrance, Saturation)
  * on normalized sRGB channels in [0, 1].
  */
 export function applyBasicStagesToRgb(
@@ -150,13 +346,13 @@ export function applyBasicStagesToRgb(
   let g = clamp01(inG);
   let b = clamp01(inB);
 
-  const t = edits.temperature / 100.0;
-  const gShift = edits.tint / 100.0;
-  const rWb = 1.0 + t * 0.25 + gShift * 0.05;
-  const gWb = 1.0 - gShift * 0.2;
-  const bWb = 1.0 - t * 0.25 + gShift * 0.05;
-
   if (edits.processVersion === 1) {
+    const t = edits.temperature / 100.0;
+    const gShift = edits.tint / 100.0;
+    const rWb = 1.0 + t * 0.25 + gShift * 0.05;
+    const gWb = 1.0 - gShift * 0.2;
+    const bWb = 1.0 - t * 0.25 + gShift * 0.05;
+
     r *= rWb;
     g *= gWb;
     b *= bWb;
@@ -194,109 +390,39 @@ export function applyBasicStagesToRgb(
     r = clamp01(r + delta);
     g = clamp01(g + delta);
     b = clamp01(b + delta);
-  } else {
-    // processVersion >= 2: Extended-Headroom HDR Stage B + Adaptive C1 Filmic Shoulder
-    // 1. White Balance (lower-clamp >= 0 ONLY, no upper 1.0 clamp)
-    r = Math.max(0.0, r * rWb);
-    g = Math.max(0.0, g * gWb);
-    b = Math.max(0.0, b * bWb);
 
-    // 2. Exposure (lower-clamp >= 0 ONLY)
-    if (edits.exposure !== 0) {
-      const expGain = Math.pow(2.0, edits.exposure / 2.2);
-      r = Math.max(0.0, r * expGain);
-      g = Math.max(0.0, g * expGain);
-      b = Math.max(0.0, b * expGain);
-    }
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    const sat = maxC - minC;
+    const vibScale = 1.0 + (edits.vibrance / 100.0) * (1.0 - sat);
+    const lum2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = lum2 + (r - lum2) * vibScale;
+    g = lum2 + (g - lum2) * vibScale;
+    b = lum2 + (b - lum2) * vibScale;
 
-    // 3. Multiplicative Highlights & Black-Anchored Shadows
-    if (edits.highlights !== 0 || edits.shadows !== 0) {
-      const L = Math.max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-      const wH = smoothstep(0.38, 1.15, L);
-      const gainH = Math.pow(2.0, (edits.highlights / 100.0) * 0.85 * wH);
-      const wS = (1.0 - smoothstep(0.0, 0.52, L)) * smoothstep(0.0, 0.015, L);
-      const gainS = Math.pow(2.0, (edits.shadows / 100.0) * 1.15 * wS);
-      const gainHS = gainH * gainS;
-      r *= gainHS;
-      g *= gainHS;
-      b *= gainHS;
-    }
+    const lum3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const satScale = 1.0 + edits.saturation / 100.0;
+    r = clamp01(lum3 + (r - lum3) * satScale);
+    g = clamp01(lum3 + (g - lum3) * satScale);
+    b = clamp01(lum3 + (b - lum3) * satScale);
 
-    // 4. Whites & Blacks
-    if (edits.whites !== 0 || edits.blacks !== 0) {
-      const L2 = Math.max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-      const whiteMask = smoothstep(0.50, 1.20, L2);
-      const blackBase = clamp01(1.0 - L2 * 2.0);
-      const blackMask = blackBase * blackBase;
-      const whiteGain = Math.pow(2.0, (edits.whites / 100.0) * 0.55 * whiteMask);
-      const blackOffset = (edits.blacks / 100.0) * 0.22 * blackMask;
-      r = Math.max(0.0, r * whiteGain + blackOffset);
-      g = Math.max(0.0, g * whiteGain + blackOffset);
-      b = Math.max(0.0, b * whiteGain + blackOffset);
-    }
-
-    // 5. Contrast (lower-clamp >= 0 ONLY)
-    if (edits.contrast !== 0) {
-      const slope = 1.0 + (edits.contrast / 100.0) * 0.5;
-      r = Math.max(0.0, (r - 0.5) * slope + 0.5);
-      g = Math.max(0.0, (g - 0.5) * slope + 0.5);
-      b = Math.max(0.0, (b - 0.5) * slope + 0.5);
-    }
-
-    // 6. Adaptive Headroom Ceiling & Chromatic Convergence + C1 Shoulder
-    const maxWb = Math.max(1.0, rWb, gWb, bWb);
-    const expGainPos = Math.pow(2.0, Math.max(0.0, edits.exposure) / 2.2);
-    const whiteGainPos = Math.pow(2.0, (Math.max(0.0, edits.whites) / 100.0) * 0.55);
-    const contrastPos = 1.0 + (Math.max(0.0, edits.contrast) / 100.0) * 0.5;
-    const H = Math.min(2.0, Math.max(1.0, maxWb * expGainPos * whiteGainPos * contrastPos));
-
-    const L3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const peak = Math.max(r, g, b);
-    if (H > 1.0001 && peak > 0.82) {
-      const desat = Math.min(0.85, Math.max(0.0, (peak - 0.82) / 1.8));
-      const d2 = desat * desat;
-      r += (L3 - r) * d2;
-      g += (L3 - g) * d2;
-      b += (L3 - b) * d2;
-    }
-
-    const k = 0.78;
-    const m = 0.22;
-    const W = Math.max(H - k, m);
-    const a = 1.0 - m / W;
-    if (r > k) {
-      const u = r - k;
-      r = k + (m * u) / (m + a * u);
-    }
-    if (g > k) {
-      const u = g - k;
-      g = k + (m * u) / (m + a * u);
-    }
-    if (b > k) {
-      const u = b - k;
-      b = k + (m * u) / (m + a * u);
-    }
-
-    r = clamp01(r);
-    g = clamp01(g);
-    b = clamp01(b);
+    return [r, g, b];
   }
 
-  const maxC = Math.max(r, g, b);
-  const minC = Math.min(r, g, b);
-  const sat = maxC - minC;
-  const vibScale = 1.0 + (edits.vibrance / 100.0) * (1.0 - sat);
-  const lum2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  r = lum2 + (r - lum2) * vibScale;
-  g = lum2 + (g - lum2) * vibScale;
-  b = lum2 + (b - lum2) * vibScale;
+  // processVersion >= 2: Linear-Light Bradford WB, Filmic Tone & Skin-Protected Vibrance
+  const basic = precomputeBasicParams(edits);
+  [r, g, b] = applyV2StageBToneToRgb(r, g, b, basic);
 
-  const lum3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const satScale = 1.0 + edits.saturation / 100.0;
-  r = clamp01(lum3 + (r - lum3) * satScale);
-  g = clamp01(lum3 + (g - lum3) * satScale);
-  b = clamp01(lum3 + (b - lum3) * satScale);
-
+  if (basic.hasVibrance) {
+    [r, g, b] = applyV2VibranceToRgb(r, g, b, basic.vibBase);
+  }
+  if (basic.hasSaturation) {
+    const lum3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const satScale = basic.satScale;
+    r = clamp01(lum3 + (r - lum3) * satScale);
+    g = clamp01(lum3 + (g - lum3) * satScale);
+    b = clamp01(lum3 + (b - lum3) * satScale);
+  }
   return [r, g, b];
 }
 
@@ -316,7 +442,8 @@ export function runDirectBasicCurveDehazePass(
   dehaze: number,
   useDehaze: boolean,
   showShadowClipping: boolean,
-  showHighlightClipping: boolean
+  showHighlightClipping: boolean,
+  ditherEnabled = false
 ): void {
   const {
     processVersion,
@@ -324,9 +451,8 @@ export function runDirectBasicCurveDehazePass(
     hasExposure, expGain,
     hasContrast, contrastSlope,
     hasToneRegions, shadowsAmt, highlightsAmt, blacksAmt, whitesAmt,
-    hasHighlightsShadows, highlightsScale, shadowsScale,
-    hasWhitesBlacks, whitesScale, blacksScale,
-    hasHdrHeadroom, shoulderA,
+    hasHighlightsShadows,
+    hasWhitesBlacks,
     hasVibrance, vibBase,
     hasSaturation, satScale,
   } = basic;
@@ -335,7 +461,7 @@ export function runDirectBasicCurveDehazePass(
     hasWb || hasExposure || hasHighlightsShadows || hasWhitesBlacks || hasContrast;
   const dh = dehaze * 0.01, dh14 = dh * 0.14, dhGain = 1.0 + dh * 0.28;
   const dhLift = dh * 0.04, dhSat = 1.0 + dh * 0.22;
-  const u8Lut = U8_TO_F32, curveLut = CURVE_LUT, pow2Lut = POW2_LUT;
+  const u8Lut = U8_TO_F32, curveLut = CURVE_LUT;
   const checkClip = showShadowClipping || showHighlightClipping;
   const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
 
@@ -386,109 +512,26 @@ export function runDirectBasicCurveDehazePass(
           if (g > 1) g = 1; else if (g < 0) g = 0;
           if (b > 1) b = 1; else if (b < 0) b = 0;
         }
-      } else if (hasStageBTone) {
-        if (hasWb) {
-          r *= rWb; if (r < 0) r = 0;
-          g *= gWb; if (g < 0) g = 0;
-          b *= bWb; if (b < 0) b = 0;
+        if (hasVibrance) {
+          const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+          const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+          const vibScale = 1.0 + vibBase * (1.0 - (maxC - minC));
+          const lum2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          r = lum2 + (r - lum2) * vibScale;
+          g = lum2 + (g - lum2) * vibScale;
+          b = lum2 + (b - lum2) * vibScale;
         }
-        if (hasExposure) {
-          r *= expGain; if (r < 0) r = 0;
-          g *= expGain; if (g < 0) g = 0;
-          b *= expGain; if (b < 0) b = 0;
+      } else {
+        if (hasStageBTone) {
+          const v2 = applyV2StageBToneToRgb(r, g, b, basic);
+          r = v2[0]; g = v2[1]; b = v2[2];
         }
-        if (hasHighlightsShadows) {
-          const lRaw = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-          const L = lRaw > 1e-5 ? lRaw : 1e-5;
-          let expHS = 0.0;
-          if (highlightsScale !== 0) {
-            let tH = (L - 0.38) * (1.0 / 0.77);
-            if (tH > 0) {
-              if (tH > 1) tH = 1;
-              expHS += highlightsScale * tH * tH * (3.0 - 2.0 * tH);
-            }
-          }
-          if (shadowsScale !== 0) {
-            let tS1 = L * (1.0 / 0.52);
-            if (tS1 < 1) {
-              if (tS1 < 0) tS1 = 0;
-              const s1 = tS1 * tS1 * (3.0 - 2.0 * tS1);
-              let tS2 = L * (1.0 / 0.015);
-              if (tS2 > 1) tS2 = 1; else if (tS2 < 0) tS2 = 0;
-              const s2 = tS2 * tS2 * (3.0 - 2.0 * tS2);
-              const wS = (1.0 - s1) * s2;
-              if (wS > 0) expHS += shadowsScale * wS;
-            }
-          }
-          if (expHS !== 0) {
-            const pIdx = (expHS + 2.0) * POW2_LUT_SCALE;
-            const pi = pIdx | 0;
-            const gainHS = pow2Lut[pi] + (pow2Lut[pi + 1] - pow2Lut[pi]) * (pIdx - pi);
-            r *= gainHS; g *= gainHS; b *= gainHS;
-          }
+        if (hasVibrance) {
+          const vv = applyV2VibranceToRgb(r, g, b, vibBase);
+          r = vv[0]; g = vv[1]; b = vv[2];
         }
-        if (hasWhitesBlacks) {
-          const l2Raw = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-          const L2 = l2Raw > 1e-5 ? l2Raw : 1e-5;
-          let whiteGain = 1.0;
-          if (whitesScale !== 0) {
-            let tW = (L2 - 0.50) * (1.0 / 0.70);
-            if (tW > 0) {
-              if (tW > 1) tW = 1;
-              const expW = whitesScale * tW * tW * (3.0 - 2.0 * tW);
-              const pIdx = (expW + 2.0) * POW2_LUT_SCALE;
-              const pi = pIdx | 0;
-              whiteGain = pow2Lut[pi] + (pow2Lut[pi + 1] - pow2Lut[pi]) * (pIdx - pi);
-            }
-          }
-          let blackOffset = 0.0;
-          if (blacksScale !== 0) {
-            let bBase = 1.0 - L2 * 2.0;
-            if (bBase > 0) {
-              if (bBase > 1) bBase = 1;
-              blackOffset = blacksScale * bBase * bBase;
-            }
-          }
-          r = r * whiteGain + blackOffset; if (r < 0) r = 0;
-          g = g * whiteGain + blackOffset; if (g < 0) g = 0;
-          b = b * whiteGain + blackOffset; if (b < 0) b = 0;
-        }
-        if (hasContrast) {
-          r = (r - 0.5) * contrastSlope + 0.5; if (r < 0) r = 0;
-          g = (g - 0.5) * contrastSlope + 0.5; if (g < 0) g = 0;
-          b = (b - 0.5) * contrastSlope + 0.5; if (b < 0) b = 0;
-        }
-        if (hasHdrHeadroom) {
-          const peak = r > g ? (r > b ? r : b) : g > b ? g : b;
-          if (peak > 0.82) {
-            const L3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let desat = (peak - 0.82) / 1.8;
-            if (desat > 0.85) desat = 0.85;
-            const d2 = desat * desat;
-            r += (L3 - r) * d2;
-            g += (L3 - g) * d2;
-            b += (L3 - b) * d2;
-          }
-        }
-        if (shoulderA > 0) {
-          if (r > 0.78) { const u = r - 0.78; r = 0.78 + (0.22 * u) / (0.22 + shoulderA * u); }
-          if (g > 0.78) { const u = g - 0.78; g = 0.78 + (0.22 * u) / (0.22 + shoulderA * u); }
-          if (b > 0.78) { const u = b - 0.78; b = 0.78 + (0.22 * u) / (0.22 + shoulderA * u); }
-        }
-        if (r > 1) r = 1; else if (r < 0) r = 0;
-        if (g > 1) g = 1; else if (g < 0) g = 0;
-        if (b > 1) b = 1; else if (b < 0) b = 0;
       }
 
-      if (hasVibrance) {
-        const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
-        const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
-        const vibScale = 1.0 + vibBase * (1.0 - (maxC - minC));
-        const lum2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        r = lum2 + (r - lum2) * vibScale;
-        g = lum2 + (g - lum2) * vibScale;
-        b = lum2 + (b - lum2) * vibScale;
-      }
       if (hasSaturation) {
         const lum3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         r = lum3 + (r - lum3) * satScale;
@@ -497,7 +540,7 @@ export function runDirectBasicCurveDehazePass(
         if (r > 1) r = 1; else if (r < 0) r = 0;
         if (g > 1) g = 1; else if (g < 0) g = 0;
         if (b > 1) b = 1; else if (b < 0) b = 0;
-      } else if (hasVibrance) {
+      } else if (isV1 && hasVibrance) {
         if (r > 1) r = 1; else if (r < 0) r = 0;
         if (g > 1) g = 1; else if (g < 0) g = 0;
         if (b > 1) b = 1; else if (b < 0) b = 0;
@@ -523,6 +566,13 @@ export function runDirectBasicCurveDehazePass(
         if (r > 1) r = 1; else if (r < 0) r = 0;
         if (g > 1) g = 1; else if (g < 0) g = 0;
         if (b > 1) b = 1; else if (b < 0) b = 0;
+      }
+
+      if (ditherEnabled) {
+        const tpdf = computeTpdfDitherOffset(x, y);
+        r = applyTpdfDitherChannel(r, tpdf);
+        g = applyTpdfDitherChannel(g, tpdf);
+        b = applyTpdfDitherChannel(b, tpdf);
       }
 
       const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;

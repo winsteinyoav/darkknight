@@ -70,7 +70,7 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     )
 }
 
-/// Stage D — 8-Channel piecewise-linear circular HSL adjustment.
+/// Stage D (v1 legacy) — 8-Channel piecewise-linear circular HSL adjustment.
 pub fn apply_hsl_adjustments(r: f32, g: f32, b: f32, hsl: &HslAdjustments) -> (f32, f32, f32) {
     if hsl.is_identity() {
         return (r, g, b);
@@ -110,6 +110,55 @@ pub fn apply_hsl_adjustments(r: f32, g: f32, b: f32, hsl: &HslAdjustments) -> (f
     )
 }
 
+/// Stage D (`process_version >= 2`) — Smooth C¹ raised-cosine 8-Channel HSL adjustment
+/// (`w0 = 0.5 * (1 + cos(PI * d / span))`, `w1 = 1 - w0`) with smooth low-saturation neutral
+/// rolloff `smoothstep(0.0, 0.10, sat)` eliminating derivative kinks and neutral noise.
+pub fn apply_hsl_adjustments_v2(r: f32, g: f32, b: f32, hsl: &HslAdjustments) -> (f32, f32, f32) {
+    if hsl.is_identity() {
+        return (r, g, b);
+    }
+    let (h, s, l) = rgb_to_hsl(r, g, b);
+    if s <= 1e-6 {
+        return (r, g, b);
+    }
+    let sat_gate = smoothstep(0.0, 0.10, s);
+    if sat_gate <= 1e-6 {
+        return (r, g, b);
+    }
+    const CENTERS: [f32; 9] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 315.0, 360.0];
+    let bands = [
+        hsl.red,
+        hsl.orange,
+        hsl.yellow,
+        hsl.green,
+        hsl.aqua,
+        hsl.blue,
+        hsl.purple,
+        hsl.magenta,
+        hsl.red,
+    ];
+    let mut idx = 7usize;
+    for k in 0..8 {
+        if h >= CENTERS[k] && h < CENTERS[k + 1] {
+            idx = k;
+            break;
+        }
+    }
+    let span = CENTERS[idx + 1] - CENTERS[idx];
+    let d = (h - CENTERS[idx]).clamp(0.0, span);
+    let w0 = 0.5 * (1.0 + (std::f32::consts::PI * d / span).cos());
+    let w1 = 1.0 - w0;
+    let (b0, b1) = (bands[idx], bands[idx + 1]);
+    let dh_norm = ((b0.h as f32 * w0 + b1.h as f32 * w1) / 100.0) * sat_gate;
+    let ds_norm = ((b0.s as f32 * w0 + b1.s as f32 * w1) / 100.0) * sat_gate;
+    let dl_norm = ((b0.l as f32 * w0 + b1.l as f32 * w1) / 100.0) * sat_gate;
+    hsl_to_rgb(
+        (h + dh_norm * 30.0).rem_euclid(360.0),
+        (s * (1.0 + ds_norm)).clamp(0.0, 1.0),
+        (l + dl_norm * 0.35 * s).clamp(0.0, 1.0),
+    )
+}
+
 #[inline]
 fn clamp_f32_or(v: f64, lo: f32, hi: f32, fallback: f32) -> f32 {
     if v.is_finite() {
@@ -121,12 +170,14 @@ fn clamp_f32_or(v: f64, lo: f32, hi: f32, fallback: f32) -> f32 {
 
 pub(crate) struct SplitTonePrecomp {
     pub(crate) active: bool,
+    is_v2: bool,
     lo: f32,
     hi: f32,
     sat: [f32; 3], // [shadow, midtone, highlight]
     lum: [f32; 3], // [shadow, midtone, highlight]
     has_lum: bool,
     rgb: [(f32, f32, f32); 3], // [shadow, midtone, highlight]
+    hi_norm: (f32, f32, f32),  // peak-normalized highlight tint for v2 Gain
 }
 
 impl SplitTonePrecomp {
@@ -154,18 +205,23 @@ impl SplitTonePrecomp {
                 (0.0, 0.0, 0.0)
             }
         };
+        let rgb = [
+            tint(sat_raw[0], e.split_shadow_hue),
+            tint(sat_raw[1], e.split_midtone_hue),
+            tint(sat_raw[2], e.split_highlight_hue),
+        ];
+        let (hr, hg, hb) = rgb[2];
+        let max_t = hr.max(hg).max(hb).max(0.01);
         Self {
             active,
+            is_v2: e.process_version >= 2,
             lo: (pivot - half_span).max(0.0),
             hi: pivot + half_span,
             sat: sat_raw.map(|s| if s > 0.0001 { s / 100.0 } else { 0.0 }),
             lum: lum_raw.map(|l| l / 100.0),
             has_lum,
-            rgb: [
-                tint(sat_raw[0], e.split_shadow_hue),
-                tint(sat_raw[1], e.split_midtone_hue),
-                tint(sat_raw[2], e.split_highlight_hue),
-            ],
+            rgb,
+            hi_norm: (hr / max_t, hg / max_t, hb / max_t),
         }
     }
 
@@ -183,6 +239,8 @@ impl SplitTonePrecomp {
         let shadow_w = 1.0 - smoothstep(self.lo, self.hi, lum);
         let highlight_w = 1.0 - shadow_w;
         let midtone_w = (4.0 * shadow_w * highlight_w).clamp(0.0, 1.0);
+
+        // Shadows (black-preserving multiplicative Lift)
         if self.sat[0] > 0.0 {
             let s_mix = self.sat[0] * 0.45 * shadow_w;
             let (sr, sg, sb) = self.rgb[0];
@@ -190,13 +248,23 @@ impl SplitTonePrecomp {
             g = mix(g, g * (0.65 + 0.70 * sg), s_mix);
             b = mix(b, b * (0.65 + 0.70 * sb), s_mix);
         }
+        // Highlights (v2: peak-white-preserving multiplicative Gain; v1: legacy mix)
         if self.sat[2] > 0.0 {
             let h_mix = self.sat[2] * 0.45 * highlight_w;
-            let (hr, hg, hb) = self.rgb[2];
-            r = mix(r, mix(r, hr, 0.45), h_mix);
-            g = mix(g, mix(g, hg, 0.45), h_mix);
-            b = mix(b, mix(b, hb, 0.45), h_mix);
+            if self.is_v2 {
+                let (tr, tg, tb) = self.hi_norm;
+                let amt = h_mix * 0.45;
+                r *= 1.0 + (tr - 1.0) * amt;
+                g *= 1.0 + (tg - 1.0) * amt;
+                b *= 1.0 + (tb - 1.0) * amt;
+            } else {
+                let (hr, hg, hb) = self.rgb[2];
+                r = mix(r, mix(r, hr, 0.45), h_mix);
+                g = mix(g, mix(g, hg, 0.45), h_mix);
+                b = mix(b, mix(b, hb, 0.45), h_mix);
+            }
         }
+        // Midtones (black- & white-anchored)
         if self.sat[1] > 0.0 {
             let m_mix = self.sat[1] * 0.45 * midtone_w;
             let (mr, mg, mb) = self.rgb[1];
@@ -204,13 +272,25 @@ impl SplitTonePrecomp {
             g = mix(g, mix(g, mg, 0.40), m_mix);
             b = mix(b, mix(b, mb, 0.40), m_mix);
         }
+        // Per-zone luminance (v2: multiplicative exposure stops; v1: legacy additive)
         if self.has_lum {
-            let lum_delta = self.lum[0] * 0.22 * shadow_w
-                + self.lum[1] * 0.22 * midtone_w
-                + self.lum[2] * 0.22 * highlight_w;
-            r = (r + lum_delta).clamp(0.0, 1.0);
-            g = (g + lum_delta).clamp(0.0, 1.0);
-            b = (b + lum_delta).clamp(0.0, 1.0);
+            if self.is_v2 {
+                let lum_exp = (self.lum[0] * shadow_w
+                    + self.lum[1] * midtone_w
+                    + self.lum[2] * highlight_w)
+                    * 0.45;
+                let lum_gain = 2.0_f32.powf(lum_exp);
+                r = (r * lum_gain).clamp(0.0, 1.0);
+                g = (g * lum_gain).clamp(0.0, 1.0);
+                b = (b * lum_gain).clamp(0.0, 1.0);
+            } else {
+                let lum_delta = self.lum[0] * 0.22 * shadow_w
+                    + self.lum[1] * 0.22 * midtone_w
+                    + self.lum[2] * 0.22 * highlight_w;
+                r = (r + lum_delta).clamp(0.0, 1.0);
+                g = (g + lum_delta).clamp(0.0, 1.0);
+                b = (b + lum_delta).clamp(0.0, 1.0);
+            }
         }
         (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0))
     }

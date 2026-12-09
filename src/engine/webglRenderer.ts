@@ -675,7 +675,13 @@ export class DevelopRenderer {
       });
       if (!gl || (typeof gl.isContextLost === "function" && gl.isContextLost())) return;
       if (!this.programCache.initBase(gl)) return;
-      if (!this.fboManager.init(gl, this.uniformScratch.pointCurveLutBuffer)) {
+      if (
+        !this.fboManager.init(
+          gl,
+          this.uniformScratch.pointCurveLutBuffer,
+          this.uniformScratch.pointCurveLutFloatBuffer
+        )
+      ) {
         this.programCache.dispose(gl);
         return;
       }
@@ -971,7 +977,10 @@ export class DevelopRenderer {
         gl.viewport(0, 0, outW, outH);
         bindPass1Uniforms({
           gl, program: activePass1.program, vao, sourceTexture,
-          pointCurveLutTex: this.fboManager.getPointCurveLutTex(), u1: activePass1.uniforms,
+          pointCurveLutTex: this.fboManager.getPointCurveLutTex(),
+          pointCurveLutSize: this.fboManager.getPointCurveLutSize(),
+          pointCurveLutIsFloat: this.fboManager.isPointCurveLutFloat(),
+          u1: activePass1.uniforms,
           scratch: this.uniformScratch, edits: pass1Edits, showBefore, applyCrop, outW, outH, rotWidth, rotHeight,
         });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1048,7 +1057,7 @@ export class DevelopRenderer {
         outW: w, outH: h, rotWidth, rotHeight, targetW: HISTOGRAM_FBO_WIDTH, targetH: HISTOGRAM_FBO_HEIGHT,
         showShadowClipping: false, showHighlightClipping: false, clippingThresholdMode: "off",
         showMaskOverlay: false, activeMaskId: null, softProofMode: false,
-        lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture,
+        lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture, ditherEnabled: false,
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.readPixels(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, readback);
@@ -1268,6 +1277,8 @@ export class DevelopRenderer {
       vao,
       sourceTexture,
       pointCurveLutTex: this.fboManager.getPointCurveLutTex(),
+      pointCurveLutSize: this.fboManager.getPointCurveLutSize(),
+      pointCurveLutIsFloat: this.fboManager.isPointCurveLutFloat(),
       u1: activePass1.uniforms,
       scratch: this.uniformScratch,
       edits: pass1Edits,

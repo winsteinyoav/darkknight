@@ -62,7 +62,7 @@ impl SrcViewF32<'_> {
                 fx,
             );
         }
-        catmull_rom_monotonic(col[0], col[1], col[2], col[3], fy).clamp(0.0, 1.0)
+        catmull_rom_monotonic(col[0], col[1], col[2], col[3], fy).max(0.0)
     }
 
     #[inline]

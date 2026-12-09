@@ -5,6 +5,9 @@ use std::path::Path;
 use image::{DynamicImage, RgbImage};
 use tempfile::TempDir;
 
+use darkknight_lib::imaging::pipeline_hdr16::{
+    apply_edits_f32_linear, apply_edits_f32_linear_to_rgb16,
+};
 use darkknight_lib::imaging::{
     apply_camera_profile, build_synthetic_cr3_fixture, build_synthetic_cr3_fixture_with_mdat,
     builtin_lens_profiles, export_photo_file, extract_cr3_preview_jpeg, extract_cr3_thumbnail_jpeg,
@@ -20,13 +23,15 @@ use darkknight_lib::models::{
     ExportOptions, Flag, PhotoRecord,
 };
 use darkknight_lib::raw::{
-    apply_matrix_3x3, compute_as_shot_kelvin, compute_cam_to_srgb_from_xyz_to_cam,
+    apply_matrix_3x3, compute_as_shot_kelvin, compute_cam_to_srgb_from_xyz_d65_to_cam,
+    compute_cam_to_srgb_from_xyz_to_cam, compute_cam_to_srgb_from_xyz_to_cam_with_illuminant,
     compute_canon_eos_r50_cam_to_srgb, decode_raw_image, decode_worldwide_raw_preview_image,
-    demosaic_u16_bayer_bilinear, demosaic_u16_bayer_mhc,
+    demosaic_bayer_with_matrix_f32_linear, demosaic_u16_bayer_bilinear, demosaic_u16_bayer_mhc,
     extract_raw_preview_jpeg_with_orientation_from_path,
-    extract_raw_preview_jpeg_with_orientation_from_reader, is_canon_eos_r50_model,
-    is_raw_extension, is_raw_path, linear_to_srgb, normalize_wb_coeffs, raw_format_for_path,
-    read_raw_dimensions, recover_highlight_pixel, CANON_EOS_R50_COLOR_MATRIX_2_F64, IDENTITY_3X3,
+    extract_raw_preview_jpeg_with_orientation_from_reader, invert_3x3, is_canon_eos_r50_model,
+    is_raw_extension, is_raw_path, linear_to_srgb, matmul_3x3, normalize_wb_coeffs,
+    raw_format_for_path, read_raw_dimensions, recover_highlight_pixel, row_normalize_3x3,
+    CANON_EOS_R50_COLOR_MATRIX_2_F64, IDENTITY_3X3, XYZ_D65_TO_LINEAR_SRGB,
 };
 use darkknight_lib::xmp::{parse_xmp_sidecar, serialize_xmp_sidecar};
 
@@ -1662,5 +1667,276 @@ fn test_desktop_jpeg_exif_orientation_and_cr3_portrait_thumbnail_orientation() {
         "Portrait CR3 thumbnail (orientation=8) must be upright (height > width), got {}x{}",
         thumb.width,
         thumb.height
+    );
+}
+
+#[test]
+fn test_v081_d65_raw_matrix_no_double_adaptation_and_unclamped_linear_headroom() {
+    // 1. D65 camera matrix MUST NOT be double-adapted by Bradford D50 -> D65!
+    //    For an ideal D65 sRGB camera whose `XYZ_D65 -> Cam` matrix is `XYZ_D65_TO_LINEAR_SRGB`,
+    //    the calibrated `Cam -> Linear sRGB` matrix MUST be exact IDENTITY_3X3!
+    let ideal_d65 = compute_cam_to_srgb_from_xyz_d65_to_cam(XYZ_D65_TO_LINEAR_SRGB);
+    let ideal_d65_flag =
+        compute_cam_to_srgb_from_xyz_to_cam_with_illuminant(XYZ_D65_TO_LINEAR_SRGB, true);
+    assert_eq!(ideal_d65, ideal_d65_flag);
+    for r in 0..3 {
+        for c in 0..3 {
+            let expected = if r == c { 1.0 } else { 0.0 };
+            assert!(
+                (ideal_d65[r][c] - expected).abs() < 1e-4,
+                "D65 camera matrix must NOT double-adapt D50->D65: entry ({r},{c}) got {:.6}, expected {:.6}",
+                ideal_d65[r][c],
+                expected
+            );
+        }
+    }
+
+    // In contrast, passing `illuminant_is_d65 = false` (D50 matrix path) DOES apply Bradford D50->D65,
+    // which shifts non-D50 matrices cool/blue (proving the two paths are strictly distinguished).
+    let d50_adapted = compute_cam_to_srgb_from_xyz_to_cam(XYZ_D65_TO_LINEAR_SRGB);
+    let blue_shift = (d50_adapted[2][2] - ideal_d65[2][2]).abs()
+        + (d50_adapted[0][0] - ideal_d65[0][0]).abs()
+        + (d50_adapted[0][2] - ideal_d65[0][2]).abs();
+    assert!(
+        blue_shift > 0.05,
+        "D50 path must apply Bradford D50->D65 while D65 path skips it (diff={:.4})",
+        blue_shift
+    );
+
+    // Real non-R50 D65 camera matrix (Sony A7 IV style XYZ_D65 -> Cam): exact row-normalized
+    // `XYZ_D65_TO_LINEAR_SRGB * inv(xyz_to_cam)` with zero D50->D65 double-shift.
+    let sony_d65_xyz_to_cam = [
+        [0.8492_f32, -0.2588, -0.0736],
+        [-0.4810, 1.2584, 0.2448],
+        [-0.0894, 0.1942, 0.6512],
+    ];
+    let cam_to_srgb_d65 = compute_cam_to_srgb_from_xyz_d65_to_cam(sony_d65_xyz_to_cam);
+    let direct_ref = row_normalize_3x3(matmul_3x3(
+        XYZ_D65_TO_LINEAR_SRGB,
+        invert_3x3(sony_d65_xyz_to_cam).unwrap(),
+    ))
+    .unwrap();
+    for r in 0..3 {
+        for c in 0..3 {
+            assert!(
+                (cam_to_srgb_d65[r][c] - direct_ref[r][c]).abs() < 1e-5,
+                "D65 matrix mismatch at ({r},{c}): got {:.6} vs direct {:.6}",
+                cam_to_srgb_d65[r][c],
+                direct_ref[r][c]
+            );
+        }
+    }
+
+    // 2. Unclamped linear f32 14-bit RAW headroom (> 1.0) recovers highlight detail under
+    //    `Exposure -2.0` and `Highlights -100` instead of flat-clipping at 1.0!
+    let (w, h) = (32usize, 16usize);
+    let black = [512.0_f32; 4];
+    let white = [16_383.0_f32; 4];
+    let span = 16_383.0_f32 - 512.0;
+    let wb = [2.1_f32, 1.0, 1.6, 1.0];
+    let cfa = rawler::CFA::new("RGGB");
+
+    // Left half: raw sensor level 0.56 (after WB R=1.176 > 1.0)
+    // Right half: raw sensor level 0.84 (after WB R=1.764 > 1.0, B=1.344 > 1.0)
+    let mut samples = vec![0.0_f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let level = if x < w / 2 { 0.56 } else { 0.84 };
+            samples[y * w + x] = 512.0 + level * span;
+        }
+    }
+
+    let lin_rgb = demosaic_bayer_with_matrix_f32_linear(
+        &samples,
+        w,
+        h,
+        Some(&cfa),
+        black,
+        white,
+        wb,
+        IDENTITY_3X3,
+    )
+    .expect("unclamped linear f32 Bayer demosaic must succeed");
+
+    let left_idx = (8 * w + 6) * 3;
+    let right_idx = (8 * w + 24) * 3;
+    assert!(
+        lin_rgb[left_idx] > 1.12 && lin_rgb[right_idx] > 1.70,
+        "Linear f32 RAW demosaic MUST preserve > 1.0 highlight headroom (left R={:.3}, right R={:.3})",
+        lin_rgb[left_idx],
+        lin_rgb[right_idx]
+    );
+    assert!(
+        lin_rgb[right_idx] > lin_rgb[left_idx] + 0.50,
+        "Right highlight must remain cleanly separated above left highlight in linear f32"
+    );
+
+    // (a) Exposure -2.0 on unclamped linear RAW recovers crisp, distinct detail between both halves
+    let exp_neg2 = EditSettings {
+        exposure: -2.0,
+        process_version: 2,
+        ..Default::default()
+    };
+    let recovered_exp = apply_edits_f32_linear(&lin_rgb, w as u32, h as u32, &exp_neg2);
+    let left_r = recovered_exp[left_idx];
+    let right_r = recovered_exp[right_idx];
+    assert!(
+        right_r > left_r + 0.08 && right_r < 0.90,
+        "Exposure -2.0 on unclamped linear RAW must recover real sensor highlight separation (left={:.4}, right={:.4})",
+        left_r,
+        right_r
+    );
+
+    // (b) Highlights -100 on unclamped linear RAW + 16-bit export preserves highlight gradation
+    let hl_neg100 = EditSettings {
+        highlights: -100.0,
+        process_version: 2,
+        ..Default::default()
+    };
+    let (rgb16_hl, out_w, out_h) =
+        apply_edits_f32_linear_to_rgb16(lin_rgb.clone(), w as u32, h as u32, &hl_neg100);
+    assert_eq!((out_w, out_h), (w as u32, h as u32));
+    let left_u16 = rgb16_hl[left_idx];
+    let right_u16 = rgb16_hl[right_idx];
+    assert!(
+        right_u16 > left_u16 + 2000 && right_u16 < 65_500,
+        "Highlights -100 on unclamped linear RAW must preserve unclipped 16-bit gradation (left={left_u16}, right={right_u16})"
+    );
+
+    // (c) Geometry (rotation 90° + crop) preserves unclamped > 1.0 linear headroom before Stage B
+    let geom_exp = EditSettings {
+        rotation: 90,
+        exposure: -2.0,
+        process_version: 2,
+        ..Default::default()
+    };
+    let (rgb16_rot, rw, rh) =
+        apply_edits_f32_linear_to_rgb16(lin_rgb, w as u32, h as u32, &geom_exp);
+    assert_eq!((rw, rh), (h as u32, w as u32));
+    // After 90° CW rotation, original left half (x<16) is top half (y<16), right half is bottom (y>=16)
+    let top_u16 = rgb16_rot[(6 * rw as usize + 8) * 3];
+    let bot_u16 = rgb16_rot[(24 * rw as usize + 8) * 3];
+    assert!(
+        bot_u16 > top_u16 + 5000,
+        "Rotated RAW must preserve > 1.0 headroom into Exposure -2.0 (top={top_u16}, bot={bot_u16})"
+    );
+}
+
+#[test]
+fn test_v081_recover_highlight_pixel_continuity_and_linear_headroom_survival() {
+    // 1. `recover_highlight_pixel` Continuity Sweep across cam_rgb = [v, v, v] for v in [0.90..1.00]
+    //    with WB [2.2, 1.0, 1.6, 1.0]: strictly monotonic Y_out, max step < 0.05, zero cliff-drop!
+    let wb = [2.2_f32, 1.0, 1.6, 1.0];
+    let mut prev_y = -1.0_f32;
+    let mut max_step = 0.0_f32;
+    for step in 0..=100 {
+        let v = 0.90 + (step as f32) * 0.001;
+        let out = recover_highlight_pixel([v, v, v], wb);
+        let y_out = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+        if step > 0 {
+            assert!(
+                y_out >= prev_y - 1e-6,
+                "recover_highlight_pixel cliff/non-monotonicity at v={:.3}: Y {:.5} < prev {:.5} (rgb={:?})",
+                v,
+                y_out,
+                prev_y,
+                out
+            );
+            let dy = (y_out - prev_y).abs();
+            if dy > max_step {
+                max_step = dy;
+            }
+        }
+        if v >= 0.985 {
+            assert!(
+                (out[0] - out[1]).abs() < 1e-5 && (out[2] - out[1]).abs() < 1e-5,
+                "Clipped highlight at v={:.3} must be strictly neutral (zero magenta), got {:?}",
+                v,
+                out
+            );
+        }
+        prev_y = y_out;
+    }
+    assert!(
+        max_step < 0.05,
+        "recover_highlight_pixel max luminance step across [0.90..1.00] must be < 0.05, got {:.5}",
+        max_step
+    );
+
+    // 2. Linear RAW Headroom Survival Test:
+    //    A 2.0 linear RAW pixel exported with Exposure = -1.5 must recover ~2.0 * 2^-1.5 = 0.7071
+    //    (sRGB ~ 0.858) and NEVER clip prematurely to 1.0 * 2^-1.5 = 0.3536 (sRGB ~ 0.629),
+    //    even with CameraProfile::Portrait, lens_distortion = 10 + lens_vignette = 20, or Spots!
+    let (w, h) = (16usize, 16usize);
+    let linear_2 = vec![2.0_f32; w * h * 3];
+    let center_idx = ((h / 2) * w + (w / 2)) * 3;
+    let clipped_srgb_ref = darkknight_lib::imaging::color_math::linear_to_srgb(
+        1.0_f32 * 2.0_f32.powf(-1.5),
+    ); // ~0.629
+
+    // (a) Exposure -1.5 + CameraProfile::Portrait
+    let edits_portrait = EditSettings {
+        process_version: 2,
+        exposure: -1.5,
+        camera_profile: CameraProfile::Portrait,
+        ..Default::default()
+    };
+    let out_portrait = apply_edits_f32_linear(&linear_2, w as u32, h as u32, &edits_portrait);
+    let portrait_lum = 0.2126 * out_portrait[center_idx]
+        + 0.7152 * out_portrait[center_idx + 1]
+        + 0.0722 * out_portrait[center_idx + 2];
+    assert!(
+        portrait_lum > clipped_srgb_ref + 0.15,
+        "CameraProfile::Portrait must NOT clip >1.0 RAW headroom before Exposure -1.5 (got lum={:.4}, clipped_ref={:.4})",
+        portrait_lum,
+        clipped_srgb_ref
+    );
+
+    // (b) Exposure -1.5 + lens_distortion = 10.0 + lens_vignette = 20.0
+    let edits_lens = EditSettings {
+        process_version: 2,
+        exposure: -1.5,
+        lens_distortion: 10.0,
+        lens_vignette: 20.0,
+        ..Default::default()
+    };
+    let (rgb16_lens, lw, lh) =
+        apply_edits_f32_linear_to_rgb16(linear_2.clone(), w as u32, h as u32, &edits_lens);
+    assert_eq!((lw, lh), (w as u32, h as u32));
+    let lens_center_r = rgb16_lens[center_idx] as f32 / 65_535.0;
+    assert!(
+        lens_center_r > clipped_srgb_ref + 0.18,
+        "lens_distortion=10 + lens_vignette=20 must NOT clip >1.0 RAW headroom before Exposure -1.5 (got {:.4}, clipped_ref={:.4})",
+        lens_center_r,
+        clipped_srgb_ref
+    );
+
+    // (c) Exposure -1.5 + active Spot Removal
+    let edits_spot = EditSettings {
+        process_version: 2,
+        exposure: -1.5,
+        spots: vec![darkknight_lib::models::SpotRemoval {
+            id: "s1".to_string(),
+            mode: darkknight_lib::models::SpotMode::Heal,
+            target_x: 0.25,
+            target_y: 0.25,
+            source_x: 0.75,
+            source_y: 0.75,
+            radius: 0.06,
+            feather: 0.5,
+            opacity: 100.0,
+            points: None,
+            seed: None,
+            eye_darken: None,
+            eye_catchlight: None,
+        }],
+        ..Default::default()
+    };
+    let out_spot = apply_edits_f32_linear(&linear_2, w as u32, h as u32, &edits_spot);
+    assert!(
+        out_spot[center_idx] > clipped_srgb_ref + 0.18,
+        "Active Spot Removal must NOT clip >1.0 RAW headroom before Exposure -1.5 (got {:.4}, clipped_ref={:.4})",
+        out_spot[center_idx],
+        clipped_srgb_ref
     );
 }

@@ -1,5 +1,6 @@
 import { ClippingThresholdMode, EditSettings } from "../../types/darkknight";
 import { SplitTonePrecomp } from "./color";
+import { applyTpdfDitherChannel, computeTpdfDitherOffset } from "./colorScience";
 import { clamp01 } from "./luts";
 import {
   getClarityRadius,
@@ -49,7 +50,8 @@ export function runClarityVigSplitStage(
   hasVignette: boolean,
   split: SplitTonePrecomp,
   showShadowClipping: boolean,
-  showHighlightClipping: boolean
+  showHighlightClipping: boolean,
+  ditherEnabled = false
 ): void {
   const clGainBase = (edits.clarity / 100.0) * 0.85 * 4.0;
   const rad = getClarityRadius(outW, outH);
@@ -179,15 +181,27 @@ export function runClarityVigSplitStage(
         }
         if (split.hasHighlight) {
           const hMix = split.hSat45 * hiW;
-          r += (split.htR - r) * 0.45 * hMix; g += (split.htG - g) * 0.45 * hMix; b += (split.htB - b) * 0.45 * hMix;
+          if (split.isV2) {
+            const amt = hMix * 0.45;
+            r *= 1.0 + (split.htNormR - 1.0) * amt;
+            g *= 1.0 + (split.htNormG - 1.0) * amt;
+            b *= 1.0 + (split.htNormB - 1.0) * amt;
+          } else {
+            r += (split.htR - r) * 0.45 * hMix; g += (split.htG - g) * 0.45 * hMix; b += (split.htB - b) * 0.45 * hMix;
+          }
         }
         if (split.hasMidtone) {
           const mMix = split.mSat45 * midW;
           r += (split.mtR - r) * 0.4 * mMix; g += (split.mtG - g) * 0.4 * mMix; b += (split.mtB - b) * 0.4 * mMix;
         }
         if (split.hasLum) {
-          const lumDelta = split.sLum22 * shW + split.mLum22 * midW + split.hLum22 * hiW;
-          r += lumDelta; g += lumDelta; b += lumDelta;
+          if (split.isV2) {
+            const lumGain = Math.pow(2.0, split.sLumNorm * shW + split.mLumNorm * midW + split.hLumNorm * hiW);
+            r *= lumGain; g *= lumGain; b *= lumGain;
+          } else {
+            const lumDelta = split.sLum22 * shW + split.mLum22 * midW + split.hLum22 * hiW;
+            r += lumDelta; g += lumDelta; b += lumDelta;
+          }
         }
         if (r > 1) r = 1; else if (r < 0) r = 0;
         if (g > 1) g = 1; else if (g < 0) g = 0;
@@ -195,6 +209,12 @@ export function runClarityVigSplitStage(
       }
 
       if (directPack) {
+        if (ditherEnabled) {
+          const tpdf = computeTpdfDitherOffset(x, y);
+          r = applyTpdfDitherChannel(r, tpdf);
+          g = applyTpdfDitherChannel(g, tpdf);
+          b = applyTpdfDitherChannel(b, tpdf);
+        }
         const d4 = pxIdx << 2;
         const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
         if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
@@ -226,7 +246,8 @@ export function runSharpnessGrainStage(
   grainSize: number,
   hasGrain: boolean,
   showShadowClipping: boolean,
-  showHighlightClipping: boolean
+  showHighlightClipping: boolean,
+  ditherEnabled = false
 ): void {
   const sharpGain = (sharpness / 100.0) * 1.2;
   const rad = getSharpnessRadius(outW, outH);
@@ -295,6 +316,12 @@ export function runSharpnessGrainStage(
       }
 
       if (directPack) {
+        if (ditherEnabled) {
+          const tpdf = computeTpdfDitherOffset(x, y);
+          r = applyTpdfDitherChannel(r, tpdf);
+          g = applyTpdfDitherChannel(g, tpdf);
+          b = applyTpdfDitherChannel(b, tpdf);
+        }
         const d4 = pxIdx << 2;
         const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
         if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
@@ -320,11 +347,12 @@ export function packRgbToRgbaOutput(
   outH: number,
   startX = 0,
   showShadowClipping = false,
-  showHighlightClipping = false
+  showHighlightClipping = false,
+  ditherEnabled = false
 ): void {
   const checkClip = showShadowClipping || showHighlightClipping;
   const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
-  if (!checkClip) {
+  if (!checkClip && !ditherEnabled) {
     const total = outW * outH;
     for (let i = 0; i < total; i++) {
       const c3 = i * 3, d4 = i << 2;
@@ -340,12 +368,18 @@ export function packRgbToRgbaOutput(
     const rowOff = y * outW;
     for (let x = 0; x < outW; x++) {
       const pxIdx = rowOff + x, c3 = pxIdx * 3, d4 = pxIdx << 2;
-      const r = rgbBuf[c3], g = rgbBuf[c3 + 1], b = rgbBuf[c3 + 2];
+      let r = rgbBuf[c3], g = rgbBuf[c3 + 1], b = rgbBuf[c3 + 2];
+      if (ditherEnabled && x >= startX) {
+        const tpdf = computeTpdfDitherOffset(x, y);
+        r = applyTpdfDitherChannel(r, tpdf);
+        g = applyTpdfDitherChannel(g, tpdf);
+        b = applyTpdfDitherChannel(b, tpdf);
+      }
       const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
       if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
-      if (x >= startX && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
+      if (checkClip && x >= startX && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
         dst[d4] = 255; dst[d4 + 1] = 36; dst[d4 + 2] = 36;
-      } else if (x >= startX && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
+      } else if (checkClip && x >= startX && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
         dst[d4] = 36; dst[d4 + 1] = 110; dst[d4 + 2] = 255;
       } else {
         dst[d4] = r8; dst[d4 + 1] = g8; dst[d4 + 2] = b8;

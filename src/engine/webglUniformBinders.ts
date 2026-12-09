@@ -11,7 +11,10 @@ import {
   hasPointCurveEdits,
 } from "../types/darkknight";
 import {
+  POINT_CURVE_LUT_SIZE_F16,
+  buildBradfordWbMatrixColMajor,
   buildPointCurveLutRgba8,
+  buildPointCurveLutRgbaFloat,
   computeCalibrationMatrixColMajor,
   computePointCurveSignature,
   getCameraProfileCode,
@@ -20,11 +23,12 @@ import {
   getDenoiseRadius,
   getStraightenScale,
   getTextureRadii,
+  hasToneOrColorEditsForDither,
   hueToTintRgb,
 } from "./colorPipeline";
 
 export const PASS1_SCALAR_UNIFORMS = [
-  "u_image", "u_cameraProfile", "u_processVersion", "u_temperature", "u_tint", "u_exposure", "u_contrast",
+  "u_image", "u_cameraProfile", "u_processVersion", "u_temperature", "u_tint", "u_wbMatrix", "u_exposure", "u_contrast",
   "u_highlights", "u_shadows", "u_whites", "u_blacks", "u_vibrance",
   "u_saturation", "u_showBefore", "u_cropRect", "u_applyCrop",
   "u_straightenRad", "u_straightenScale", "u_rotAspect", "u_rotation",
@@ -32,7 +36,7 @@ export const PASS1_SCALAR_UNIFORMS = [
   "u_curve", "u_hasHsl", "u_bwEnabled", "u_dehaze",
   "u_lensDistortion", "u_lensDistortionK2", "u_lensConstrainCrop", "u_imageAspect",
   "u_lensChromaticAberration", "u_lensDefringe",
-  "u_lensVignette", "u_pointCurveLut", "u_hasPointCurve",
+  "u_lensVignette", "u_pointCurveLut", "u_hasPointCurve", "u_pointCurveLutSize",
   "u_hasCalibration", "u_calShadowTint", "u_calMatrix",
   "u_spotCount", "u_outputAspect",
 ] as const;
@@ -42,7 +46,7 @@ export const PASS1_ARRAY_UNIFORMS = [
 ] as const;
 
 export const PASS2_SCALAR_UNIFORMS = [
-  "u_pass1Tex", "u_sourceTex", "u_showBefore", "u_splitX", "u_splitOrientation",
+  "u_pass1Tex", "u_sourceTex", "u_processVersion", "u_ditherEnabled", "u_showBefore", "u_splitX", "u_splitOrientation",
   "u_cropRect", "u_applyCrop",
   "u_perspectiveVertical", "u_perspectiveHorizontal",
   "u_straightenRad", "u_straightenScale", "u_rotAspect", "u_rotation", "u_flipH", "u_flipV",
@@ -84,7 +88,9 @@ export type Pass2UniformLocations = UniformMap<
 
 export interface WebglUniformScratch {
   pointCurveLutBuffer: Uint8Array;
+  pointCurveLutFloatBuffer: Float32Array;
   lastPointCurveSig: string;
+  wbMatrixArray: Float32Array;
   calMatrixArray: Float32Array;
   spotTargetSourceArray: Float32Array;
   spotParamsArray: Float32Array;
@@ -102,7 +108,9 @@ export interface WebglUniformScratch {
 export function createUniformScratch(): WebglUniformScratch {
   return {
     pointCurveLutBuffer: new Uint8Array(256 * 4),
+    pointCurveLutFloatBuffer: new Float32Array(POINT_CURVE_LUT_SIZE_F16 * 4),
     lastPointCurveSig: "",
+    wbMatrixArray: new Float32Array(9),
     calMatrixArray: new Float32Array(9),
     spotTargetSourceArray: new Float32Array(MAX_SPOTS * 4),
     spotParamsArray: new Float32Array(MAX_SPOTS * 4),
@@ -143,6 +151,8 @@ export interface Pass1BindArgs {
   vao: WebGLVertexArrayObject | null;
   sourceTexture: WebGLTexture;
   pointCurveLutTex: WebGLTexture | null;
+  pointCurveLutSize?: number;
+  pointCurveLutIsFloat?: boolean;
   u1: Pass1UniformLocations;
   scratch: WebglUniformScratch;
   edits: EditSettings;
@@ -156,7 +166,9 @@ export interface Pass1BindArgs {
 
 export function bindPass1Uniforms(args: Pass1BindArgs): void {
   const {
-    gl, program, vao, sourceTexture, pointCurveLutTex, u1, scratch,
+    gl, program, vao, sourceTexture, pointCurveLutTex,
+    pointCurveLutSize = 256, pointCurveLutIsFloat = false,
+    u1, scratch,
     edits, showBefore, applyCrop, outW, outH, rotWidth, rotHeight,
   } = args;
 
@@ -171,6 +183,10 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
   gl.uniform1i(u1.u_processVersion, edits.processVersion === 1 ? 1 : 2);
   gl.uniform1f(u1.u_temperature, edits.temperature);
   gl.uniform1f(u1.u_tint, edits.tint);
+  if (u1.u_wbMatrix && typeof gl.uniformMatrix3fv === "function") {
+    buildBradfordWbMatrixColMajor(edits.temperature, edits.tint, scratch.wbMatrixArray);
+    gl.uniformMatrix3fv(u1.u_wbMatrix, false, scratch.wbMatrixArray);
+  }
   gl.uniform1f(u1.u_exposure, edits.exposure);
   gl.uniform1f(u1.u_contrast, edits.contrast);
   gl.uniform1f(u1.u_highlights, edits.highlights);
@@ -285,22 +301,37 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
 
   const pointCurveActive = hasPointCurveEdits(edits);
   gl.uniform1i(u1.u_hasPointCurve, pointCurveActive ? 1 : 0);
+  if (u1.u_pointCurveLutSize) {
+    gl.uniform1f(u1.u_pointCurveLutSize, pointCurveLutSize);
+  }
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, pointCurveLutTex);
   gl.uniform1i(u1.u_pointCurveLut, 1);
   if (pointCurveActive && pointCurveLutTex) {
-    const sig = computePointCurveSignature(edits);
+    const sig = `${pointCurveLutIsFloat ? "f" : "u"}${pointCurveLutSize}|${computePointCurveSignature(edits)}`;
     if (sig !== scratch.lastPointCurveSig) {
-      buildPointCurveLutRgba8(
-        edits.pointCurveRgb, edits.pointCurveRed,
-        edits.pointCurveGreen, edits.pointCurveBlue,
-        scratch.pointCurveLutBuffer
-      );
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D, 0, 0, 0, 256, 1,
-        gl.RGBA, gl.UNSIGNED_BYTE, scratch.pointCurveLutBuffer
-      );
+      if (pointCurveLutIsFloat && typeof gl.FLOAT === "number") {
+        buildPointCurveLutRgbaFloat(
+          edits.pointCurveRgb, edits.pointCurveRed,
+          edits.pointCurveGreen, edits.pointCurveBlue,
+          scratch.pointCurveLutFloatBuffer
+        );
+        gl.texSubImage2D(
+          gl.TEXTURE_2D, 0, 0, 0, pointCurveLutSize, 1,
+          gl.RGBA, gl.FLOAT, scratch.pointCurveLutFloatBuffer
+        );
+      } else {
+        buildPointCurveLutRgba8(
+          edits.pointCurveRgb, edits.pointCurveRed,
+          edits.pointCurveGreen, edits.pointCurveBlue,
+          scratch.pointCurveLutBuffer
+        );
+        gl.texSubImage2D(
+          gl.TEXTURE_2D, 0, 0, 0, 256, 1,
+          gl.RGBA, gl.UNSIGNED_BYTE, scratch.pointCurveLutBuffer
+        );
+      }
       scratch.lastPointCurveSig = sig;
     }
   }
@@ -336,6 +367,7 @@ export interface Pass2BindArgs {
   lut3dSize?: number;
   lut3dIntensity?: number;
   maskAtlasTexture?: WebGLTexture | null;
+  ditherEnabled?: boolean;
 }
 
 export function bindPass2Uniforms(args: Pass2BindArgs): void {
@@ -346,7 +378,7 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     highlightBlinkOverlay = false,
     clippingThresholdMode = "off", showMaskOverlay = false, activeMaskId = null,
     softProofMode = false, lut3dTexture = null, lut3dSize = 0, lut3dIntensity = 0,
-    maskAtlasTexture = null,
+    maskAtlasTexture = null, ditherEnabled = true,
   } = args;
 
   gl.useProgram(program);
@@ -356,6 +388,14 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   gl.bindTexture(gl.TEXTURE_2D, pass1Tex);
   gl.uniform1i(u2.u_pass1Tex, 0);
 
+  if (u2.u_processVersion) {
+    gl.uniform1i(u2.u_processVersion, edits.processVersion === 1 ? 1 : 2);
+  }
+  if (u2.u_ditherEnabled) {
+    const enableDither =
+      ditherEnabled && !showBefore && hasToneOrColorEditsForDither(edits);
+    gl.uniform1i(u2.u_ditherEnabled, enableDither ? 1 : 0);
+  }
   gl.uniform1i(u2.u_showBefore, showBefore ? 1 : 0);
   gl.uniform1f(u2.u_splitX, activeSplit);
   if (u2.u_splitOrientation) {

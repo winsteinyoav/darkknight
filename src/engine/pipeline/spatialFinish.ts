@@ -107,6 +107,7 @@ export interface PostColorSpatialFinishContext {
   runMasks: boolean;
   showShadowClipping: boolean;
   showHighlightClipping: boolean;
+  ditherEnabled?: boolean;
   finalizeThreshold: () => void;
 }
 
@@ -116,7 +117,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     applyCrop, edits, dcpMinPlane, hasDcpDehaze, hasTexture, hasClarity,
     hasVignette, split, hasLut3d, hasHalation, hasDenoise, hasSharpness,
     hasGrain, activeMasks, activeMaskIndex, showMaskOverlay, runMasks,
-    showShadowClipping, showHighlightClipping, finalizeThreshold,
+    showShadowClipping, showHighlightClipping, ditherEnabled = false, finalizeThreshold,
   } = ctx;
 
   let curRgb = ctx.curRgb;
@@ -131,7 +132,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     hasTexture || hasClarity || hasVignette || split.active || hasLut3d ||
     hasHalation || hasDenoise || hasSharpness || hasGrain || runMasks;
   if (hasDcpDehaze) {
-    if (!needPostDcp) {
+    if (!needPostDcp && !ditherEnabled) {
       runDcpDehazeStage(
         curRgb, null, dst, unclippedDst, outW, outH, startX,
         edits.dehaze, showShadowClipping, showHighlightClipping, dcpMinPlane
@@ -146,6 +147,14 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     );
     altRgb = curRgb;
     curRgb = targetRgb;
+    if (!needPostDcp) {
+      packRgbToRgbaOutput(
+        curRgb, dst, unclippedDst, outW, outH,
+        startX, showShadowClipping, showHighlightClipping, ditherEnabled
+      );
+      finalizeThreshold();
+      return;
+    }
   }
 
   // Pass 2b: Fused Clarity + Texture + Post-Crop Vignette + Split Toning
@@ -155,7 +164,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     if (!needPostClarity) {
       runClarityVigSplitStage(
         curRgb, null, dst, unclippedDst, outW, outH, startX, applyCrop, edits,
-        hasClarity, hasVignette, split, showShadowClipping, showHighlightClipping
+        hasClarity, hasVignette, split, showShadowClipping, showHighlightClipping, ditherEnabled
       );
       finalizeThreshold();
       return;
@@ -163,7 +172,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     const targetRgb = needsSpatialAlt ? getAltRgb() : curRgb;
     runClarityVigSplitStage(
       curRgb, targetRgb, null, null, outW, outH, startX, applyCrop, edits,
-      hasClarity, hasVignette, split, false, false
+      hasClarity, hasVignette, split, false, false, false
     );
     if (needsSpatialAlt) {
       altRgb = curRgb;
@@ -177,7 +186,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     if (!(hasHalation || hasDenoise || hasSharpness || hasGrain || runMasks)) {
       packRgbToRgbaOutput(
         curRgb, dst, unclippedDst, outW, outH,
-        startX, showShadowClipping, showHighlightClipping
+        startX, showShadowClipping, showHighlightClipping, ditherEnabled
       );
       finalizeThreshold();
       return;
@@ -187,7 +196,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
   // Pass 2d: Physical 35mm Film Halation (Stage F.23 — right after 3D LUT, before Denoise/Sharpness/Grain)
   if (hasHalation) {
     const needPostHalation = hasDenoise || hasSharpness || hasGrain || runMasks;
-    if (!needPostHalation) {
+    if (!needPostHalation && !ditherEnabled) {
       runHalationStage(
         curRgb, null, dst, unclippedDst, outW, outH, startX,
         edits.halationAmount, edits.halationThreshold, edits.halationSpread,
@@ -203,12 +212,20 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     );
     altRgb = curRgb;
     curRgb = targetRgb;
+    if (!needPostHalation) {
+      packRgbToRgbaOutput(
+        curRgb, dst, unclippedDst, outW, outH,
+        startX, showShadowClipping, showHighlightClipping, ditherEnabled
+      );
+      finalizeThreshold();
+      return;
+    }
   }
 
   // Pass 2.5: Edge-Preserving Luminance NR & YCbCr Color NR (before Sharpness & Grain)
   if (hasDenoise) {
     const needSharpGrainOrMasks = hasSharpness || hasGrain || runMasks;
-    if (!needSharpGrainOrMasks) {
+    if (!needSharpGrainOrMasks && !ditherEnabled) {
       runDenoiseStage(
         curRgb, null, dst, unclippedDst, outW, outH, startX,
         edits.nrLuminance, edits.nrColor,
@@ -227,6 +244,14 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     );
     altRgb = curRgb;
     curRgb = targetRgb;
+    if (!needSharpGrainOrMasks) {
+      packRgbToRgbaOutput(
+        curRgb, dst, unclippedDst, outW, outH,
+        startX, showShadowClipping, showHighlightClipping, ditherEnabled
+      );
+      finalizeThreshold();
+      return;
+    }
   }
 
   // Pass 3: Fused Sharpness + Deterministic Film Grain
@@ -235,7 +260,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
       runSharpnessGrainStage(
         curRgb, null, dst, unclippedDst, outW, outH, startX,
         edits.sharpness, hasSharpness, edits.grainAmount, edits.grainSize ?? 0, hasGrain,
-        showShadowClipping, showHighlightClipping
+        showShadowClipping, showHighlightClipping, ditherEnabled
       );
       finalizeThreshold();
       return;
@@ -244,7 +269,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     runSharpnessGrainStage(
       curRgb, targetRgb, null, null, outW, outH, startX,
       edits.sharpness, hasSharpness, edits.grainAmount, edits.grainSize ?? 0, hasGrain,
-      false, false
+      false, false, false
     );
     if (hasSharpness) {
       altRgb = curRgb;

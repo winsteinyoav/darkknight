@@ -38,6 +38,7 @@ import {
   extractOriginalMetadataPacket,
   type OriginalMetadataPacket,
 } from "../../engine/metadataPreservation";
+import { extractCr3FullJpegTrackLocation } from "../../engine/cr3Parser";
 import {
   decodeRawViaWasm,
   isRawWasmSupported,
@@ -225,6 +226,26 @@ function isRasterCatalogPhoto(photo: PhotoRecord): boolean {
 }
 
 const wasmUpgradeInFlight = new Set<string>();
+
+/**
+ * Sprint 1 (v0.81.0) WYSIWYG Parity Gate:
+ * Local Canon `.CR3` files with a valid embedded full-resolution `trak[0]` JPEG export directly
+ * from that same Canon ISP JPEG at full sensor resolution (up to 54 MP). Overwriting their
+ * Develop preview with a differently-colored WASM `rawler` demosaic caused Preview-vs-Export
+ * color mismatch! Only schedule WASM `rawler` for `.CR3` if `trak[0]` extraction failed, and
+ * for non-CR3 RAW formats (`NEF`/`ARW`/`DNG`/`RAF`/etc.) that lack a full-res embedded JPEG.
+ */
+export function shouldScheduleWasmRawUpgradeForPhoto(
+  ext: string,
+  mimeType: string,
+  hasCr3FullJpegTrack: boolean
+): boolean {
+  const normExt = ext.trim().toLowerCase();
+  if (normExt === "cr3" && mimeType !== "image/svg+xml" && hasCr3FullJpegTrack) {
+    return false;
+  }
+  return RAW_BROWSER_IMPORT_EXTS.has(normExt);
+}
 
 function scheduleWasmRawUpgrade(
   state: BrowserBackendState,
@@ -758,7 +779,19 @@ export function createBrowserCatalogMethods(
             ext: effectiveExt,
             byteLength: bytes.byteLength,
           });
-          if (isRawFile && isRawWasmSupported()) {
+          const hasCr3FullJpegTrack =
+            effectiveExt === "cr3" &&
+            mimeType !== "image/svg+xml" &&
+            extractCr3FullJpegTrackLocation(bytes) !== null;
+          if (
+            isRawFile &&
+            shouldScheduleWasmRawUpgradeForPhoto(
+              effectiveExt,
+              mimeType,
+              hasCr3FullJpegTrack
+            ) &&
+            isRawWasmSupported()
+          ) {
             scheduleWasmRawUpgrade(state, id, fallbackOrientation, "normal");
           }
         } else if (upgradedTarget) {
@@ -890,7 +923,15 @@ export function createBrowserCatalogMethods(
       if (!photo) throw new Error(`Photo not found: ${photoId}`);
       const imported = await resolveImportedMediaAsync(state, photo);
       if (imported) {
-        if (imported.previewSource === "embedded-jpeg" && isRawWasmSupported()) {
+        const previewExt =
+          getExtensionLower(photo.fileName) || (photo.format || "").trim().toLowerCase();
+        const isCr3WithEmbeddedJpeg =
+          previewExt === "cr3" && imported.mimeType !== "image/svg+xml";
+        if (
+          imported.previewSource === "embedded-jpeg" &&
+          !isCr3WithEmbeddedJpeg &&
+          isRawWasmSupported()
+        ) {
           // Schedule at "normal" priority so speculative lookahead prefetches queue behind
           // the active photo instead of starving active browsing with high-priority WASM jobs.
           scheduleWasmRawUpgrade(

@@ -1,5 +1,9 @@
 import { HdrFboMode } from "../types/darkknight";
 import type { ResolvedLut3d } from "./lut3dEngine";
+import {
+  POINT_CURVE_LUT_SIZE_F16,
+  POINT_CURVE_LUT_SIZE_U8,
+} from "./pipeline/mastery";
 
 export const HISTOGRAM_FBO_WIDTH = 160;
 export const HISTOGRAM_FBO_HEIGHT = 120;
@@ -25,6 +29,8 @@ export class WebglFboManager {
   private vao: WebGLVertexArrayObject | null = null;
   private sourceTexture: WebGLTexture | null = null;
   private pointCurveLutTex: WebGLTexture | null = null;
+  private pointCurveLutSize = POINT_CURVE_LUT_SIZE_U8;
+  private pointCurveLutIsFloat = false;
   private lut3dTex: WebGLTexture | null = null;
   private lastLut3dKey = "";
 
@@ -54,6 +60,8 @@ export class WebglFboManager {
   public getVao(): WebGLVertexArrayObject | null { return this.vao; }
   public getSourceTexture(): WebGLTexture | null { return this.sourceTexture; }
   public getPointCurveLutTex(): WebGLTexture | null { return this.pointCurveLutTex; }
+  public getPointCurveLutSize(): number { return this.pointCurveLutSize; }
+  public isPointCurveLutFloat(): boolean { return this.pointCurveLutIsFloat; }
   public getPass1Fbo(): WebGLFramebuffer | null { return this.pass1Fbo; }
   public getPass1Tex(): WebGLTexture | null { return this.pass1Tex; }
   public hasValidPass1(): boolean {
@@ -110,7 +118,11 @@ export class WebglFboManager {
     this.onHdrFboModeChange?.(next);
   }
 
-  public init(gl: WebGL2RenderingContext, lutBuffer: Uint8Array): boolean {
+  public init(
+    gl: WebGL2RenderingContext,
+    lutBuffer: Uint8Array,
+    lutFloatBuffer?: Float32Array
+  ): boolean {
     const vao = gl.createVertexArray();
     const sourceTexture = createLinearTexture(gl);
     const pointCurveLutTex = createLinearTexture(gl);
@@ -134,15 +146,63 @@ export class WebglFboManager {
       return false;
     }
 
-    // Initialize 256x1 RGBA8 identity point-curve LUT texture once
-    for (let i = 0; i < 256; i++) {
-      const o4 = i * 4;
-      lutBuffer[o4] = lutBuffer[o4 + 1] = lutBuffer[o4 + 2] = i;
-      lutBuffer[o4 + 3] = 255;
-    }
+    // Initialize 1024x1 RGBA16F identity point-curve LUT when supported (core WebGL2),
+    // with graceful fallback to 256x1 RGBA8 for minimal/legacy contexts.
     gl.bindTexture(gl.TEXTURE_2D, pointCurveLutTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lutBuffer);
+    let lutIsFloat = false;
+    let lutSize = POINT_CURVE_LUT_SIZE_U8;
+    if (typeof gl.RGBA16F === "number" && typeof gl.FLOAT === "number") {
+      try {
+        const fBuf =
+          lutFloatBuffer && lutFloatBuffer.length >= POINT_CURVE_LUT_SIZE_F16 * 4
+            ? lutFloatBuffer
+            : new Float32Array(POINT_CURVE_LUT_SIZE_F16 * 4);
+        const invMax = 1.0 / (POINT_CURVE_LUT_SIZE_F16 - 1);
+        for (let i = 0; i < POINT_CURVE_LUT_SIZE_F16; i++) {
+          const v = i * invMax;
+          const o4 = i * 4;
+          fBuf[o4] = fBuf[o4 + 1] = fBuf[o4 + 2] = v;
+          fBuf[o4 + 3] = 1.0;
+        }
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA16F,
+          POINT_CURVE_LUT_SIZE_F16,
+          1,
+          0,
+          gl.RGBA,
+          gl.FLOAT,
+          fBuf
+        );
+        const err = typeof gl.getError === "function" ? gl.getError() : 0;
+        if (err === 0) {
+          lutIsFloat = true;
+          lutSize = POINT_CURVE_LUT_SIZE_F16;
+        }
+      } catch {
+        lutIsFloat = false;
+      }
+    }
+    if (!lutIsFloat) {
+      for (let i = 0; i < POINT_CURVE_LUT_SIZE_U8; i++) {
+        const o4 = i * 4;
+        lutBuffer[o4] = lutBuffer[o4 + 1] = lutBuffer[o4 + 2] = i;
+        lutBuffer[o4 + 3] = 255;
+      }
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA8,
+        POINT_CURVE_LUT_SIZE_U8,
+        1,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        lutBuffer
+      );
+    }
 
     // Initialize dedicated 160x120 Histogram FBO once
     gl.bindTexture(gl.TEXTURE_2D, histTex);
@@ -166,6 +226,8 @@ export class WebglFboManager {
     this.vao = vao;
     this.sourceTexture = sourceTexture;
     this.pointCurveLutTex = pointCurveLutTex;
+    this.pointCurveLutSize = lutSize;
+    this.pointCurveLutIsFloat = lutIsFloat;
     this.pass1Tex = pass1Tex;
     this.pass1Fbo = pass1Fbo;
     this.pass1Width = 0;
@@ -263,6 +325,8 @@ export class WebglFboManager {
     this.vao = null;
     this.sourceTexture = null;
     this.pointCurveLutTex = null;
+    this.pointCurveLutSize = POINT_CURVE_LUT_SIZE_U8;
+    this.pointCurveLutIsFloat = false;
     this.lut3dTex = null;
     this.lastLut3dKey = "";
     this.pass1Fbo = null;

@@ -141,7 +141,7 @@ fn warp_lens_f32_inner(buf: &mut [f32], w: usize, h: usize, e: &EditSettings, ap
                         apply_lens_color_px(r, g, b, uw, vw, vig, inline_defringe)
                     }
                 } else {
-                    (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0))
+                    (r.max(0.0), g.max(0.0), b.max(0.0))
                 };
             }
         });
@@ -156,6 +156,55 @@ fn warp_lens_f32_inner(buf: &mut [f32], w: usize, h: usize, e: &EditSettings, ap
 /// Out-of-bounds samples when `lens_constrain_crop == false` evaluate to black `(0.0, 0.0, 0.0)`.
 pub fn apply_lens_warp_f32(buf: &mut [f32], w: usize, h: usize, e: &EditSettings) {
     warp_lens_f32_inner(buf, w, h, e, false);
+}
+
+/// Applies sRGB-defined optical lens vignette and edge-gated axial defringe AFTER Stage B OETF
+/// (used by the unclamped linear RAW path so `> 1.0` sensor headroom is never clipped before Stage B!).
+pub(crate) fn apply_lens_color_only_f32(buf: &mut Vec<f32>, w: usize, h: usize, e: &EditSettings) {
+    if validated_len(buf.len(), w, h).is_none() {
+        return;
+    }
+    let vig = finite_or(e.lens_vignette as f32, 0.0).clamp(-100.0, 100.0);
+    let defringe = finite_or(e.lens_defringe as f32, 0.0).clamp(0.0, 100.0);
+    let is_v2 = e.process_version >= 2;
+    let inline_defringe = if is_v2 { 0.0 } else { defringe };
+    if vig.abs() > 1e-4 || inline_defringe > 0.0 {
+        let stride = w * 3;
+        let inv_w = 1.0 / (w as f32);
+        let inv_h = 1.0 / (h as f32);
+        let aspect = (w as f32 / (h as f32).max(1.0)).max(0.01);
+        buf.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
+            let v = (y as f32 + 0.5) * inv_h;
+            for x in 0..w {
+                let i = x * 3;
+                let u = (x as f32 + 0.5) * inv_w;
+                (row[i], row[i + 1], row[i + 2]) = if is_v2 {
+                    apply_lens_vignette_optical_px(
+                        row[i],
+                        row[i + 1],
+                        row[i + 2],
+                        u,
+                        v,
+                        aspect,
+                        vig,
+                    )
+                } else {
+                    apply_lens_color_px(
+                        row[i],
+                        row[i + 1],
+                        row[i + 2],
+                        u,
+                        v,
+                        vig,
+                        inline_defringe,
+                    )
+                };
+            }
+        });
+    }
+    if is_v2 && defringe > 0.0 {
+        apply_edge_gated_defringe_f32(buf, w, h, defringe);
+    }
 }
 
 /// Applies the full pre-crop optical lens stage (distortion + CA warp, optical/legacy vignette at

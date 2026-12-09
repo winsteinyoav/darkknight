@@ -291,23 +291,28 @@ fn open_thumbnail_source_image(source_path: &Path) -> Result<DynamicImage, Strin
 }
 
 fn open_preview_source_image(source_path: &Path) -> Result<DynamicImage, String> {
-    // Fast path for Canon `.CR3` (v0.61.1): extract upright, orientation-corrected embedded
-    // `PRVW` JPEG in O(1) via streaming `Seek` (~20ms instead of ~1s full 24MP CRX demosaic),
-    // making Fullscreen Review and Develop preview transitions virtually instantaneous.
-    if raw::raw_format_for_path(source_path) == Some("cr3") {
-        if let Some(embedded) = raw::decode_cr3_preview_image(source_path) {
+    // Sprint 1 (v0.81.0) WYSIWYG RAW Develop Preview:
+    // Keep fast embedded JPEGs strictly for Grid thumbnails (`open_thumbnail_source_image`),
+    // while Develop previews decode RAW files through the EXACT SAME `raw::decode_raw_image`
+    // MHC demosaic + fixed color matrix used on Export. Fall back to embedded camera JPEG ONLY
+    // if `rawler` returns unsupported/error for an exotic or synthetic RAW variant.
+    if raw::is_raw_path(source_path) {
+        if let Ok(decoded) = raw::decode_raw_image(source_path) {
+            return Ok(decoded);
+        }
+        if raw::raw_format_for_path(source_path) == Some("cr3") {
+            if let Some(embedded) = raw::decode_cr3_preview_image(source_path) {
+                if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE {
+                    return Ok(embedded);
+                }
+            }
+        }
+        if let Some(embedded) = raw::decode_worldwide_raw_preview_image(source_path) {
             if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE {
                 return Ok(embedded);
             }
         }
-    }
-    // Fast path for worldwide RAWs (`.RAF`, `.ARW`, `.NEF`, `.CR2`, `.DNG`, `.ORF`, `.RW2`,
-    // `.PEF`, `.SRW`): decode upright, orientation-corrected embedded JPEG preview in O(1)
-    // when large enough for Develop viewing; tiny icon previews fall back to `open_dynamic_image`.
-    if let Some(embedded) = raw::decode_worldwide_raw_preview_image(source_path) {
-        if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE {
-            return Ok(embedded);
-        }
+        return raw::decode_raw_image(source_path);
     }
     if crate::imaging::heif_native::is_heif_path(source_path) {
         return crate::imaging::heif_native::decode_heif_thumbnail_native(
