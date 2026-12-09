@@ -380,9 +380,9 @@ describe("Spot Removal Math (computeAutoSpotSource, Heal & Clone)", () => {
     expect(cloned[1]).toBeCloseTo(0.2, 6);
     expect(cloned[2]).toBeCloseTo(0.4, 6);
 
-    // Heal mode: shifts source pixel by 0.75 * (tgtMean - srcMean)
+    // Heal mode: FULL 1.00 seamless illumination match: src + 1.00 * (tgtMean - srcMean)
     // srcRgb = (0.3, 0.3, 0.3), srcMean = (0.2, 0.2, 0.2) (texture delta +0.1),
-    // tgtMean = (0.6, 0.6, 0.6) -> expected = 0.3 + (0.6 - 0.2) * 0.75 = 0.6
+    // tgtMean = (0.6, 0.6, 0.6) -> expected = 0.3 + (0.6 - 0.2) * 1.0 = 0.7
     const healed = blendSpotPixel(
       [0.1, 0.1, 0.1],
       [0.3, 0.3, 0.3],
@@ -391,9 +391,9 @@ describe("Spot Removal Math (computeAutoSpotSource, Heal & Clone)", () => {
       [0.6, 0.6, 0.6],
       [0.2, 0.2, 0.2]
     );
-    expect(healed[0]).toBeCloseTo(0.6, 5);
-    expect(healed[1]).toBeCloseTo(0.6, 5);
-    expect(healed[2]).toBeCloseTo(0.6, 5);
+    expect(healed[0]).toBeCloseTo(0.7, 5);
+    expect(healed[1]).toBeCloseTo(0.7, 5);
+    expect(healed[2]).toBeCloseTo(0.7, 5);
   });
 
   it("applies Clone spot cleanly on an RGBA image buffer while keeping distant pixels and source immutable", () => {

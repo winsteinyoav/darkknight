@@ -2,8 +2,7 @@
 use rayon::prelude::*;
 
 use crate::imaging::color_math::smoothstep;
-use crate::imaging::geometry::apply_geometry_owned;
-use crate::imaging::lens::apply_lens_corrections_owned;
+use crate::imaging::geometry::{apply_fused_geometry_and_lens_warp_f32, warp_alpha_plane_u8};
 use crate::imaging::pipeline_hdr16::run_f32_pipeline_stages;
 use crate::models::EditSettings;
 
@@ -13,7 +12,10 @@ pub use crate::imaging::color_math::{
     apply_split_toning, apply_tone_curve_channel, build_bradford_wb_matrix, hsl_to_rgb,
     linear_to_srgb, rgb_to_hsl, srgb_to_linear,
 };
-pub use crate::imaging::geometry::{perspective_rgb16, warp_perspective_uv};
+pub use crate::imaging::geometry::{
+    apply_fused_geometry_and_lens_warp_f32 as fused_geometry_and_lens_warp_f32, perspective_rgb16,
+    warp_perspective_uv,
+};
 pub use crate::imaging::pipeline_hdr16::{
     apply_edits_f32_linear, apply_edits_f32_linear_to_rgb16, apply_edits_to_dynamic_image_u16,
     apply_edits_to_rgb16,
@@ -89,14 +91,20 @@ fn quantize_f32_to_u8_dithered(v: f32, tpdf_offset: f32) -> u8 {
     (dithered * 255.0).round() as u8
 }
 
-/// Resolution-normalized Clarity spatial radius matching WebGL2 Pass 2 and TS CPU:
-/// `radius = max(1, round(0.002 * max(width, height)))`.
+/// Legacy integer Clarity spatial radius (`max(1, round(0.002 * max(width, height)))`).
 #[inline]
 pub fn spatial_radius_px(width: usize, height: usize) -> usize {
     (0.002 * width.max(height) as f32).round().max(1.0) as usize
 }
 
-/// Resolution-normalized Band-Pass `Texture` DoG radii (`ARCH-046`) matching WebGL2 & TS CPU:
+/// Scale-invariant continuous Clarity Gaussian sigma (`v0.82.0`):
+/// `clarity_sigma = clamp(long_edge * 0.0022, 1.0, 28.0)`.
+#[inline]
+pub fn clarity_sigma_px(width: usize, height: usize) -> f32 {
+    (width.max(height) as f32 * 0.0022).clamp(1.0, 28.0)
+}
+
+/// Legacy integer Band-Pass `Texture` DoG radii (`ARCH-046`):
 /// `r1 = max(1, round(0.0012 * max(w, h)))`, `r2 = max(2, round(0.0036 * max(w, h)))`.
 #[inline]
 pub fn texture_radii_px(width: usize, height: usize) -> (usize, usize) {
@@ -106,7 +114,15 @@ pub fn texture_radii_px(width: usize, height: usize) -> (usize, usize) {
     (r1, r2)
 }
 
-/// Band-Pass Edge-Stopped `Texture` single-pixel update (`ARCH-046`) matching WebGL2 & TS CPU.
+/// Scale-invariant continuous Band-Pass `Texture` DoG radii (`v0.82.0`):
+/// `r1 = clamp(long_edge * 0.0008, 0.75, 10.0)`, `r2 = r1 * 2.6`.
+#[inline]
+pub fn texture_radii_f32(width: usize, height: usize) -> (f32, f32) {
+    let r1 = (width.max(height) as f32 * 0.0008).clamp(0.75, 10.0);
+    (r1, r1 * 2.6)
+}
+
+/// Band-Pass Edge-Stopped `Texture` single-pixel update (`ARCH-046`, legacy `v1` gain `1.45`).
 /// Skips completely when `texture.abs() <= 1e-4`.
 #[inline]
 pub fn apply_texture_px(
@@ -135,14 +151,52 @@ pub fn apply_texture_px(
     )
 }
 
-/// Resolution-normalized Sharpness neighbor tap radius matching WebGL2 Pass 2 and TS CPU:
-/// `radius = max(1, round(0.001 * max(width, height)))` (1px at 1000px, scaling cleanly on 24MP).
+/// Band-Pass Edge-Aware `Texture` v2 single-pixel update (`v0.82.0`) matching WebGL2 & TS CPU:
+/// `tex_gain = 1.60` + positive-only micro-noise gate `smoothstep(0.008, 0.022, d_l)`.
+#[inline]
+pub fn apply_texture_v2_px(
+    r: f32,
+    g: f32,
+    b: f32,
+    blur1: (f32, f32, f32),
+    blur2: (f32, f32, f32),
+    texture: f32,
+) -> (f32, f32, f32) {
+    if texture.abs() <= 1e-4 {
+        return (r, g, b);
+    }
+    let bp_r = blur1.0 - blur2.0;
+    let bp_g = blur1.1 - blur2.1;
+    let bp_b = blur1.2 - blur2.2;
+    let dl = (0.2126 * bp_r + 0.7152 * bp_g + 0.0722 * bp_b).abs();
+    let edge_stop = (-(dl / 0.22).powi(2)).exp();
+    let tex_noise_gate = if texture > 0.0 {
+        smoothstep(0.008, 0.022, dl)
+    } else {
+        1.0
+    };
+    let scale = (texture / 100.0) * 1.60 * edge_stop * tex_noise_gate;
+    (
+        (r + bp_r.clamp(-0.18, 0.18) * scale).clamp(0.0, 1.0),
+        (g + bp_g.clamp(-0.18, 0.18) * scale).clamp(0.0, 1.0),
+        (b + bp_b.clamp(-0.18, 0.18) * scale).clamp(0.0, 1.0),
+    )
+}
+
+/// Legacy integer Sharpness neighbor tap radius (`max(1, round(0.001 * max(width, height)))`).
 #[inline]
 pub fn sharpness_radius_px(width: usize, height: usize) -> usize {
     (0.001 * width.max(height) as f32).round().max(1.0) as usize
 }
 
-/// Resolution-normalized deterministic film grain cell size matching WebGL2 Pass 2 and TS CPU:
+/// Scale-invariant continuous Sharpness Gaussian blur radius (`v0.82.0`):
+/// `sharp_rad = clamp(long_edge * 0.00085, 0.75, 10.0)`.
+#[inline]
+pub fn sharpness_radius_f32(width: usize, height: usize) -> f32 {
+    (width.max(height) as f32 * 0.00085).clamp(0.75, 10.0)
+}
+
+/// Legacy quantized deterministic film grain cell size (`process_version <= 1`):
 /// `cell_size = max(1.0, round(max(width, height) / 1000.0))`.
 #[inline]
 pub fn grain_cell_size_px(width: usize, height: usize) -> f64 {
@@ -184,6 +238,7 @@ pub fn hash_grain_coord(gx: u32, gy: u32) -> f32 {
     ((h & 0x00FF_FFFF) as f32 / 16_777_216.0) * 2.0 - 1.0
 }
 
+/// Legacy quantized deterministic film grain (`process_version <= 1` parity).
 #[inline]
 pub fn apply_grain_px(
     r: f32,
@@ -198,6 +253,54 @@ pub fn apply_grain_px(
     let gx = ((x as f64) / cell).floor().max(0.0) as u32;
     let gy = ((y as f64) / cell).floor().max(0.0) as u32;
     let n = hash_grain_coord(gx, gy);
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let delta = n * strength * (0.35 + 0.65 * (4.0 * lum * (1.0 - lum)));
+    (
+        (r + delta).clamp(0.0, 1.0),
+        (g + delta).clamp(0.0, 1.0),
+        (b + delta).clamp(0.0, 1.0),
+    )
+}
+
+/// Continuous UV-normalized bilinearly interpolated resolution-independent film grain (`v0.82.0`):
+/// `grid_freq = 900.0 / (1.0 + grain_size / 25.0)` cells across the long edge so 1200px, 2400px,
+/// 4800px, and 54MP exports render identical physical grain size and perceptual RMS strength.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn apply_grain_uv_px(
+    r: f32,
+    g: f32,
+    b: f32,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    strength: f32,
+    grain_size: f32,
+) -> (f32, f32, f32) {
+    let long_edge = (w.max(h) as f32).max(1.0);
+    let gs = if grain_size.is_finite() {
+        grain_size.clamp(0.0, 100.0)
+    } else {
+        25.0
+    };
+    let grid_freq = 900.0_f32 / (1.0 + gs / 25.0);
+    let gx_f = ((x as f32 + 0.5) / long_edge) * grid_freq;
+    let gy_f = ((y as f32 + 0.5) / long_edge) * grid_freq;
+    let ix = gx_f.floor().max(0.0) as u32;
+    let iy = gy_f.floor().max(0.0) as u32;
+    let fx = gx_f - gx_f.floor();
+    let fy = gy_f - gy_f.floor();
+
+    let n00 = hash_grain_coord(ix, iy);
+    let n10 = hash_grain_coord(ix.wrapping_add(1), iy);
+    let n01 = hash_grain_coord(ix, iy.wrapping_add(1));
+    let n11 = hash_grain_coord(ix.wrapping_add(1), iy.wrapping_add(1));
+    let top = n00 + (n10 - n00) * fx;
+    let bot = n01 + (n11 - n01) * fx;
+    // Bilinear value noise has 2/3 the RMS of point-sampled uniform noise; 1.5x restores canonical RMS.
+    let n = ((top + (bot - top) * fy) * 1.5).clamp(-1.0, 1.0);
+
     let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let delta = n * strength * (0.35 + 0.65 * (4.0 * lum * (1.0 - lum)));
     (
@@ -238,87 +341,9 @@ pub(crate) fn sample_cross_blur(
     (br, bg, bb)
 }
 
-/// Single-conversion full-`f32` pixel pipeline (v0.81.0): converts input `u8` RGB/RGBA to a
-/// single working `Vec<f32>` RGB buffer ONCE, runs ALL spot/color/curve/HSL/grading/spatial/mask
-/// stages in `f32` with ZERO intermediate `u8` round-trips, and quantizes back to `u8` ONCE at
-/// the very end with deterministic TPDF dithering (preserving alpha verbatim when `ch == 4`).
-fn process_pixels_parallel(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &EditSettings) {
-    if w == 0 || h == 0 || ch < 3 {
-        return;
-    }
-
-    let expected = w.saturating_mul(h).saturating_mul(ch);
-    if raw.len() < expected {
-        return;
-    }
-
-    // 1. Convert input u8 RGB/RGBA -> single working f32 RGB buffer ONCE
-    let mut buf = vec![0.0_f32; w * h * 3];
-    buf.par_chunks_exact_mut(3)
-        .zip(raw[..expected].par_chunks_exact(ch))
-        .for_each(|(dst, src)| {
-            dst[0] = src[0] as f32 * INV_255;
-            dst[1] = src[1] as f32 * INV_255;
-            dst[2] = src[2] as f32 * INV_255;
-        });
-
-    // 2. Execute ALL stages end-to-end in f32 (zero intermediate u8 round-trips!)
-    run_f32_pipeline_stages(&mut buf, w, h, e, false);
-
-    // 3. Quantize ONCE to u8 with deterministic TPDF dithering `(h1 - h2) / 255.0`
-    //    for interior pixels when non-identity v2 tone/color edits are active (zero dither on identity,
-    //    and zero dither on untouched pixels outside local masks when only local masks are active!).
-    let apply_global_tpdf = has_global_tone_or_color_edits_for_dither(e);
-    let apply_masked_tpdf = !apply_global_tpdf && e.process_version >= 2 && e.has_active_masks();
-    let dst_stride = w * ch;
-    let src_stride = w * 3;
-    raw[..expected]
-        .par_chunks_exact_mut(dst_stride)
-        .enumerate()
-        .for_each(|(y, dst_row)| {
-            let src_row = &buf[y * src_stride..(y + 1) * src_stride];
-            for x in 0..w {
-                let si = x * 3;
-                let di = x * ch;
-                let dither = if apply_global_tpdf {
-                    compute_tpdf_dither_offset(x, y)
-                } else if apply_masked_tpdf {
-                    let changed = (src_row[si] - dst_row[di] as f32 * INV_255).abs() > 1e-6
-                        || (src_row[si + 1] - dst_row[di + 1] as f32 * INV_255).abs() > 1e-6
-                        || (src_row[si + 2] - dst_row[di + 2] as f32 * INV_255).abs() > 1e-6;
-                    if changed {
-                        compute_tpdf_dither_offset(x, y)
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-                dst_row[di] = quantize_f32_to_u8_dithered(src_row[si], dither);
-                dst_row[di + 1] = quantize_f32_to_u8_dithered(src_row[si + 1], dither);
-                dst_row[di + 2] = quantize_f32_to_u8_dithered(src_row[si + 2], dither);
-            }
-        });
-}
-
-/// Consuming variant of `apply_edits_to_image` avoiding redundant full-frame clones on export
-/// so peak RAM for a 45MP image stays well under 500 MB.
-pub fn apply_edits_to_image_owned(img: DynamicImage, edits: &EditSettings) -> DynamicImage {
-    let clamped = edits.clamped();
-    if clamped.is_identity() {
-        return match img {
-            DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => img,
-            _ if img.color().has_alpha() => DynamicImage::ImageRgba8(img.into_rgba8()),
-            _ => DynamicImage::ImageRgb8(img.into_rgb8()),
-        };
-    }
-    let lens_img = if clamped.has_lens_edits() {
-        apply_lens_corrections_owned(img, &clamped)
-    } else {
-        img
-    };
-    let geom_img = apply_geometry_owned(lens_img, &clamped);
-    let has_color = clamped.has_camera_profile_edit()
+#[inline]
+fn has_post_warp_pixel_stages(clamped: &EditSettings) -> bool {
+    clamped.has_camera_profile_edit()
         || clamped.has_basic_edits()
         || clamped.has_calibration_edits()
         || clamped.has_curve_edits()
@@ -332,26 +357,163 @@ pub fn apply_edits_to_image_owned(img: DynamicImage, edits: &EditSettings) -> Dy
         || clamped.has_halation_edits()
         || clamped.has_active_denoise()
         || clamped.has_detail_edits()
-        || clamped.has_active_masks();
-    if !has_color {
-        return match geom_img {
-            DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => geom_img,
-            _ if geom_img.color().has_alpha() => DynamicImage::ImageRgba8(geom_img.into_rgba8()),
-            _ => DynamicImage::ImageRgb8(geom_img.into_rgb8()),
+        || clamped.has_active_masks()
+}
+
+/// Quantizes a packed `f32` RGB buffer ONCE to interleaved `u8` RGB/RGBA with deterministic
+/// TPDF dithering (zero dither on identity or untouched pixels outside local masks).
+fn quantize_f32_buf_to_u8(
+    buf: &[f32],
+    pre_mask_ref: Option<&[f32]>,
+    alpha_plane: Option<&[u8]>,
+    w: usize,
+    h: usize,
+    e: &EditSettings,
+) -> Vec<u8> {
+    let ch = if alpha_plane.is_some() { 4 } else { 3 };
+    let apply_global_tpdf = has_global_tone_or_color_edits_for_dither(e);
+    let apply_masked_tpdf = !apply_global_tpdf && e.process_version >= 2 && e.has_active_masks();
+    let dst_stride = w * ch;
+    let src_stride = w * 3;
+    let mut out = vec![0u8; h * dst_stride];
+
+    out.par_chunks_exact_mut(dst_stride)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let src_row = &buf[y * src_stride..(y + 1) * src_stride];
+            let ref_row = pre_mask_ref.map(|r| &r[y * src_stride..(y + 1) * src_stride]);
+            let a_row = alpha_plane.map(|a| &a[y * w..(y + 1) * w]);
+            for x in 0..w {
+                let si = x * 3;
+                let di = x * ch;
+                let dither = if apply_global_tpdf {
+                    compute_tpdf_dither_offset(x, y)
+                } else if apply_masked_tpdf {
+                    let changed = if let Some(rr) = ref_row {
+                        (src_row[si] - rr[si]).abs() > 1e-6
+                            || (src_row[si + 1] - rr[si + 1]).abs() > 1e-6
+                            || (src_row[si + 2] - rr[si + 2]).abs() > 1e-6
+                    } else {
+                        true
+                    };
+                    if changed {
+                        compute_tpdf_dither_offset(x, y)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                dst_row[di] = quantize_f32_to_u8_dithered(src_row[si], dither);
+                dst_row[di + 1] = quantize_f32_to_u8_dithered(src_row[si + 1], dither);
+                dst_row[di + 2] = quantize_f32_to_u8_dithered(src_row[si + 2], dither);
+                if let Some(ar) = a_row {
+                    dst_row[di + 3] = ar[x];
+                }
+            }
+        });
+    out
+}
+
+/// Consuming single-conversion full-`f32` non-destructive pipeline (`v0.82.0`):
+/// converts input `DynamicImage` to `f32` ONCE, executes fused single-pass Catmull-Rom bicubic
+/// geometry + optical lens warp (zero multi-warp blur compounding!), runs ALL color/spatial/mask
+/// stages in `f32`, and quantizes ONCE to `u8` with deterministic TPDF dithering.
+pub fn apply_edits_to_image_owned(img: DynamicImage, edits: &EditSettings) -> DynamicImage {
+    let clamped = edits.clamped();
+    if clamped.is_identity() {
+        return match img {
+            DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => img,
+            _ if img.color().has_alpha() => DynamicImage::ImageRgba8(img.into_rgba8()),
+            _ => DynamicImage::ImageRgb8(img.into_rgb8()),
         };
     }
-    if geom_img.color().has_alpha() {
-        let buf = geom_img.into_rgba8();
-        let (w, h) = buf.dimensions();
-        let mut raw = buf.into_raw();
-        process_pixels_parallel(&mut raw, w as usize, h as usize, 4, &clamped);
-        DynamicImage::ImageRgba8(RgbaImage::from_raw(w, h, raw).expect("RGBA buffer size mismatch"))
+
+    let has_alpha = img.color().has_alpha();
+    let (w, h, mut buf, mut alpha_plane) = if has_alpha {
+        let rgba = img.into_rgba8();
+        let (w, h) = rgba.dimensions();
+        let raw = rgba.into_raw();
+        let npix = (w as usize) * (h as usize);
+        let mut rgb_f32 = vec![0.0_f32; npix * 3];
+        let mut alpha = vec![255u8; npix];
+        rgb_f32
+            .par_chunks_exact_mut(3)
+            .zip(alpha.par_iter_mut())
+            .zip(raw.par_chunks_exact(4))
+            .for_each(|((dst, a_dst), src)| {
+                dst[0] = src[0] as f32 * INV_255;
+                dst[1] = src[1] as f32 * INV_255;
+                dst[2] = src[2] as f32 * INV_255;
+                *a_dst = src[3];
+            });
+        (w, h, rgb_f32, Some(alpha))
     } else {
-        let buf = geom_img.into_rgb8();
-        let (w, h) = buf.dimensions();
-        let mut raw = buf.into_raw();
-        process_pixels_parallel(&mut raw, w as usize, h as usize, 3, &clamped);
-        DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, raw).expect("RGB buffer size mismatch"))
+        let rgb = img.into_rgb8();
+        let (w, h) = rgb.dimensions();
+        let raw = rgb.into_raw();
+        let mut rgb_f32 = vec![0.0_f32; raw.len()];
+        rgb_f32
+            .par_iter_mut()
+            .zip(raw.par_iter())
+            .for_each(|(dst, &src)| {
+                *dst = src as f32 * INV_255;
+            });
+        (w, h, rgb_f32, None)
+    };
+
+    if w == 0 || h == 0 {
+        return if has_alpha {
+            DynamicImage::ImageRgba8(RgbaImage::new(w, h))
+        } else {
+            DynamicImage::ImageRgb8(RgbImage::new(w, h))
+        };
+    }
+
+    // 1. Single-pass fused Catmull-Rom bicubic geometry + optical lens warp (zero multi-warp blur!)
+    let (out_w, out_h) = if clamped.has_lens_edits() || clamped.has_geometry_edits() {
+        let (warped, gw, gh) =
+            apply_fused_geometry_and_lens_warp_f32(buf, w, h, &clamped, false);
+        buf = warped;
+        if let Some(ref a) = alpha_plane {
+            let (wa, _, _) = warp_alpha_plane_u8(a, w, h, &clamped);
+            alpha_plane = Some(wa);
+        }
+        (gw, gh)
+    } else {
+        (w, h)
+    };
+
+    // 2. Full-precision f32 color, spatial, retouch, denoise, grain & local mask stages
+    let has_color = has_post_warp_pixel_stages(&clamped);
+    let need_masked_ref = has_color
+        && !has_global_tone_or_color_edits_for_dither(&clamped)
+        && clamped.process_version >= 2
+        && clamped.has_active_masks();
+    let pre_mask_ref = need_masked_ref.then(|| buf.clone());
+
+    if has_color {
+        run_f32_pipeline_stages(&mut buf, out_w as usize, out_h as usize, &clamped, false);
+    }
+
+    // 3. Single final quantization to u8 with deterministic TPDF dithering
+    let out_raw = quantize_f32_buf_to_u8(
+        &buf,
+        pre_mask_ref.as_deref(),
+        alpha_plane.as_deref(),
+        out_w as usize,
+        out_h as usize,
+        &clamped,
+    );
+
+    if has_alpha {
+        DynamicImage::ImageRgba8(
+            RgbaImage::from_raw(out_w, out_h, out_raw).expect("RGBA buffer size mismatch"),
+        )
+    } else {
+        DynamicImage::ImageRgb8(
+            RgbImage::from_raw(out_w, out_h, out_raw).expect("RGB buffer size mismatch"),
+        )
     }
 }
 

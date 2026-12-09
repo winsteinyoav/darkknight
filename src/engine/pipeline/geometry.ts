@@ -321,6 +321,119 @@ function sampleBilinearChannel(
 }
 
 /**
+ * Sprint 2 (v0.82.0): Single-pass 16-tap Catmull-Rom cubic spline channel sampler (B=0, C=0.5)
+ * with gentle anti-ringing 2x2 neighborhood overshoot clamp (+/- 0.04).
+ * Exact CPU parity mirror of `sampleImageCatmullRom` in `colorPassHelpers.glsl.ts`.
+ */
+export function sampleCatmullRomChannel(
+  src: Uint8ClampedArray,
+  srcW: number,
+  srcWMinus1: number,
+  srcHMinus1: number,
+  tu: number,
+  tv: number,
+  ch: number
+): number {
+  const fx = clamp01(tu) * srcWMinus1;
+  const fy = clamp01(tv) * srcHMinus1;
+  const x1 = fx | 0;
+  const y1 = fy | 0;
+  const tx = fx - x1;
+  const ty = fy - y1;
+
+  const tx2 = tx * tx;
+  const tx3 = tx2 * tx;
+  const wx0 = -0.5 * tx3 + tx2 - 0.5 * tx;
+  const wx1 = 1.5 * tx3 - 2.5 * tx2 + 1.0;
+  const wx2 = -1.5 * tx3 + 2.0 * tx2 + 0.5 * tx;
+  const wx3 = 0.5 * tx3 - 0.5 * tx2;
+
+  const ty2 = ty * ty;
+  const ty3 = ty2 * ty;
+  const wy0 = -0.5 * ty3 + ty2 - 0.5 * ty;
+  const wy1 = 1.5 * ty3 - 2.5 * ty2 + 1.0;
+  const wy2 = -1.5 * ty3 + 2.0 * ty2 + 0.5 * ty;
+  const wy3 = 0.5 * ty3 - 0.5 * ty2;
+
+  const ix0 = x1 > 0 ? x1 - 1 : 0;
+  const ix1 = x1 < srcWMinus1 ? x1 : srcWMinus1;
+  const ix2 = x1 + 1 < srcWMinus1 ? x1 + 1 : srcWMinus1;
+  const ix3 = x1 + 2 < srcWMinus1 ? x1 + 2 : srcWMinus1;
+
+  const iy0 = y1 > 0 ? y1 - 1 : 0;
+  const iy1 = y1 < srcHMinus1 ? y1 : srcHMinus1;
+  const iy2 = y1 + 1 < srcHMinus1 ? y1 + 1 : srcHMinus1;
+  const iy3 = y1 + 2 < srcHMinus1 ? y1 + 2 : srcHMinus1;
+
+  const row0 = iy0 * srcW;
+  const row1 = iy1 * srcW;
+  const row2 = iy2 * srcW;
+  const row3 = iy3 * srcW;
+
+  const c11 = src[((row1 + ix1) << 2) + ch];
+  const c21 = src[((row1 + ix2) << 2) + ch];
+  const c12 = src[((row2 + ix1) << 2) + ch];
+  const c22 = src[((row2 + ix2) << 2) + ch];
+
+  const r0 =
+    src[((row0 + ix0) << 2) + ch] * wx0 +
+    src[((row0 + ix1) << 2) + ch] * wx1 +
+    src[((row0 + ix2) << 2) + ch] * wx2 +
+    src[((row0 + ix3) << 2) + ch] * wx3;
+  const r1 =
+    src[((row1 + ix0) << 2) + ch] * wx0 +
+    c11 * wx1 +
+    c21 * wx2 +
+    src[((row1 + ix3) << 2) + ch] * wx3;
+  const r2 =
+    src[((row2 + ix0) << 2) + ch] * wx0 +
+    c12 * wx1 +
+    c22 * wx2 +
+    src[((row2 + ix3) << 2) + ch] * wx3;
+  const r3 =
+    src[((row3 + ix0) << 2) + ch] * wx0 +
+    src[((row3 + ix1) << 2) + ch] * wx1 +
+    src[((row3 + ix2) << 2) + ch] * wx2 +
+    src[((row3 + ix3) << 2) + ch] * wx3;
+
+  const inv255 = 1.0 / 255.0;
+  const cubic = (r0 * wy0 + r1 * wy1 + r2 * wy2 + r3 * wy3) * inv255;
+
+  let min2 = c11 < c21 ? c11 : c21;
+  const min2b = c12 < c22 ? c12 : c22;
+  if (min2b < min2) min2 = min2b;
+  let max2 = c11 > c21 ? c11 : c21;
+  const max2b = c12 > c22 ? c12 : c22;
+  if (max2b > max2) max2 = max2b;
+
+  const lo = Math.max(0.0, min2 * inv255 - 0.04);
+  const hi = Math.min(1.0, max2 * inv255 + 0.04);
+  return cubic < lo ? lo : cubic > hi ? hi : cubic;
+}
+
+/**
+ * Sprint 2 (v0.82.0): Exact 16-tap Catmull-Rom RGBA sampler returning normalized
+ * `[r, g, b]` in `[0, 1]` (with +/- 0.04 anti-ringing clamp) and bilinear `alpha` in `[0, 255]`.
+ */
+export function sampleCatmullRomRgba(
+  src: Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  tu: number,
+  tv: number
+): [number, number, number, number] {
+  const srcWMinus1 = Math.max(0, srcW - 1);
+  const srcHMinus1 = Math.max(0, srcH - 1);
+  const r = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, tu, tv, 0);
+  const g = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, tu, tv, 1);
+  const b = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, tu, tv, 2);
+  const a = Math.round(
+    sampleBilinearChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01(tu), clamp01(tv), 3) * 255
+  );
+  return [r, g, b, a];
+}
+
+/**
  * Unpacks source RGBA into normalized float RGB working buffer while applying
  * Stage A (Geometry) and Stage A.2 (Lens Distortion, CA, Vignette, Defringe).
  * Writes output alpha directly into `dst` (and optional `unclippedDst`).
@@ -463,6 +576,7 @@ export function runGeometryAndLensStage(
           vigU = sampleU;
           vigV = sampleV;
         }
+        const useBicubic = hasStraighten || hasPerspective || (!isBefore && hasLensWarp);
         const fx = sampleU * srcWMinus1, fy = sampleV * srcHMinus1;
         const x0 = fx | 0, y0 = fy | 0;
         const x1 = x0 < srcWMinus1 ? x0 + 1 : srcWMinus1;
@@ -473,9 +587,13 @@ export function runGeometryAndLensStage(
         const i01 = (y1 * srcW + x0) << 2, i11 = (y1 * srcW + x1) << 2;
 
         if (!isBefore && hasLensCa) {
-          r = sampleBilinearChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 + lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 + lensCaAmt) + 0.5), 0);
-          g = (src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) * inv255;
-          b = sampleBilinearChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 - lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 - lensCaAmt) + 0.5), 2);
+          r = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 + lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 + lensCaAmt) + 0.5), 0);
+          g = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, sampleU, sampleV, 1);
+          b = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 - lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 - lensCaAmt) + 0.5), 2);
+        } else if (useBicubic) {
+          r = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, sampleU, sampleV, 0);
+          g = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, sampleU, sampleV, 1);
+          b = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, sampleU, sampleV, 2);
         } else {
           r = (src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) * inv255;
           g = (src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) * inv255;

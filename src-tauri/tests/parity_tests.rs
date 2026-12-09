@@ -10,8 +10,18 @@ use darkknight_lib::imaging::color_math::{
     apply_bw_mix_v2, apply_color_grading_3way, apply_hsl_adjustments_v2, build_bradford_wb_matrix,
     linear_to_srgb, srgb_to_linear,
 };
-use darkknight_lib::imaging::pipeline_hdr16::apply_edits_f32_linear;
-use darkknight_lib::imaging::geometry::warp_perspective_uv;
+use darkknight_lib::imaging::dehaze_dcp::compute_adaptive_atmospheric_light;
+use darkknight_lib::imaging::geometry::{
+    apply_fused_geometry_and_lens_warp_f32, warp_perspective_uv,
+};
+use darkknight_lib::imaging::halation::{
+    halation_radius_f32, HALATION_24_RING_TAPS, HALATION_CENTER_WEIGHT,
+};
+use darkknight_lib::imaging::pipeline::{apply_grain_uv_px, apply_texture_v2_px};
+use darkknight_lib::imaging::pipeline_hdr16::{
+    apply_edits_f32_linear, apply_edits_f32_linear_to_rgb16,
+};
+use darkknight_lib::imaging::retouch::apply_spots_in_place_f32;
 use darkknight_lib::imaging::{
     apply_adaptive_c1_shoulder, apply_bw_mix, apply_dcp_dehaze_px, apply_dehaze,
     apply_denoise_in_place, apply_edits_to_dynamic_image_u16, apply_edits_to_image_owned,
@@ -144,11 +154,27 @@ fn eval_golden_vector_float(vec: &GoldenVector) -> [f32; 3] {
         );
     }
 
-    // Stage F.4 — Deterministic Film Grain (when pixelCoords is provided; cellSize = 1.0)
+    // Stage F.4 — Deterministic Film Grain (v1 legacy quantized cellSize=1.0; v2 UV-normalized)
     if let Some([px, py]) = vec.pixel_coords {
         if clamped.grain_amount > 0.0 {
             let strength = (clamped.grain_amount as f32 / 100.0) * 0.14;
-            (r, g, b) = apply_grain_px(r, g, b, px, py, strength, 1.0);
+            if clamped.process_version <= 1 {
+                (r, g, b) = apply_grain_px(r, g, b, px, py, strength, 1.0);
+            } else {
+                let gw = (px + 32).max(64);
+                let gh = (py + 32).max(64);
+                (r, g, b) = apply_grain_uv_px(
+                    r,
+                    g,
+                    b,
+                    px,
+                    py,
+                    gw,
+                    gh,
+                    strength,
+                    clamped.grain_size as f32,
+                );
+            }
         }
     }
 
@@ -392,11 +418,12 @@ fn test_s65_algebraic_exposure_sharpness_and_grain_alignment() {
     assert_eq!(grain_cell_size_px(2000, 1500), 2.0);
     assert_eq!(grain_cell_size_px(6000, 4000), 6.0);
 
-    // On a 2000x8 uniform mid-gray image, cellSize = 2.0 -> 2x2 pixel blocks share identical grain
+    // On a 2000x8 uniform mid-gray image, v1 legacy cellSize = 2.0 -> 2x2 pixel blocks share identical grain
     let uniform_2k = DynamicImage::ImageRgb8(RgbImage::from_pixel(2000, 8, Rgb([128, 128, 128])));
     let grained_2k = apply_edits_to_image_owned(
         uniform_2k,
         &EditSettings {
+            process_version: 1,
             grain_amount: 90.0,
             ..Default::default()
         },
@@ -3272,5 +3299,692 @@ fn test_v081_sprint1_linear_color_science_parity_and_invariants() {
             );
             prev_s = cur_s;
         }
+    }
+}
+
+#[test]
+fn test_v082_grain_size_serde_backward_compat_and_uv_resolution_invariance() {
+    // 1. Legacy JSON without `grainSize` deserializes cleanly to 25.0 and stays is_identity() == true
+    let legacy: EditSettings = serde_json::from_str("{}").expect("legacy empty JSON");
+    assert_eq!(legacy.grain_size, 25.0);
+    assert!(legacy.is_identity());
+    assert!(!legacy.has_detail_edits());
+
+    // Changing grain_size alone with grain_amount == 0.0 must keep is_identity() == true
+    let size_only = EditSettings {
+        grain_size: 80.0,
+        grain_amount: 0.0,
+        ..Default::default()
+    };
+    assert!(size_only.is_identity());
+    assert!(!size_only.has_detail_edits());
+
+    // Clamping handles out-of-range and NaN cleanly
+    let wild = EditSettings {
+        grain_amount: 140.0,
+        grain_size: -15.0,
+        ..Default::default()
+    }
+    .clamped();
+    assert_eq!(wild.grain_amount, 100.0);
+    assert_eq!(wild.grain_size, 0.0);
+    assert!(!wild.is_identity());
+    let nan_size = EditSettings {
+        grain_size: f64::NAN,
+        ..Default::default()
+    }
+    .clamped();
+    assert_eq!(nan_size.grain_size, 25.0);
+
+    // 2. Continuous UV-normalized grain parity across 1200px vs 2400px exports
+    let grain_edits = EditSettings {
+        process_version: 2,
+        grain_amount: 65.0,
+        grain_size: 25.0,
+        ..Default::default()
+    };
+    let img_1200 = DynamicImage::ImageRgb8(RgbImage::from_pixel(1200, 96, Rgb([128, 128, 128])));
+    let img_2400 = DynamicImage::ImageRgb8(RgbImage::from_pixel(2400, 192, Rgb([128, 128, 128])));
+    let out_1200 = apply_edits_to_image_owned(img_1200, &grain_edits).into_rgb8();
+    let out_2400 = apply_edits_to_image_owned(img_2400, &grain_edits).into_rgb8();
+
+    let channel_std = |im: &RgbImage| -> f64 {
+        let vals: Vec<f64> = im.pixels().map(|p| p.0[0] as f64).collect();
+        let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+        (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt()
+    };
+    let std_1200 = channel_std(&out_1200);
+    let std_2400 = channel_std(&out_2400);
+    let rms_ratio = std_2400 / std_1200.max(1e-6);
+    assert!(
+        std_1200 > 8.0 && (0.92..=1.08).contains(&rms_ratio),
+        "UV-normalized grain RMS must stay invariant across 1200px ({std_1200:.2}) vs 2400px ({std_2400:.2}), ratio={rms_ratio:.3}"
+    );
+
+    // Larger grain_size must yield smoother (higher lag-1 autocorrelation) larger grain clumping
+    let fine_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(1200, 64, Rgb([128, 128, 128]))),
+        &EditSettings {
+            grain_amount: 75.0,
+            grain_size: 0.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let coarse_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(1200, 64, Rgb([128, 128, 128]))),
+        &EditSettings {
+            grain_amount: 75.0,
+            grain_size: 90.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let lag1_corr = |im: &RgbImage| -> f64 {
+        let mut num = 0.0_f64;
+        let mut den = 0.0_f64;
+        for y in 0..im.height() {
+            for x in 0..(im.width() - 1) {
+                let a = im.get_pixel(x, y).0[0] as f64 - 128.0;
+                let b = im.get_pixel(x + 1, y).0[0] as f64 - 128.0;
+                num += a * b;
+                den += a * a;
+            }
+        }
+        num / den.max(1e-6)
+    };
+    assert!(
+        lag1_corr(&coarse_out) > lag1_corr(&fine_out) + 0.20,
+        "Coarse grain_size=90 ({:.3}) must have higher spatial correlation than fine grain_size=0 ({:.3})",
+        lag1_corr(&coarse_out),
+        lag1_corr(&fine_out)
+    );
+}
+
+#[test]
+fn test_v082_roofline_halo_suppression_smooth_halation_and_flat_sky_sharpening_cap() {
+    // 1. High-contrast roofline edge (bright sky 0.85 above dark roof 0.10):
+    //    Bilateral Clarity, Bilateral Texture, and Guided DCP Dehaze must produce ZERO roofline halos.
+    let (w, h) = (160u32, 160u32);
+    let mut roof = RgbImage::new(w, h);
+    for y in 0..h {
+        let px = if y < h / 2 {
+            Rgb([217, 222, 232]) // bright hazy sky ~0.85
+        } else {
+            Rgb([26, 26, 28]) // dark silhouette roof ~0.10
+        };
+        for x in 0..w {
+            roof.put_pixel(x, y, px);
+        }
+    }
+    let dyn_roof = DynamicImage::ImageRgb8(roof);
+
+    for (label, edits) in [
+        (
+            "clarity+80",
+            EditSettings {
+                clarity: 80.0,
+                ..Default::default()
+            },
+        ),
+        (
+            "texture+80",
+            EditSettings {
+                texture: 80.0,
+                ..Default::default()
+            },
+        ),
+        (
+            "dehaze+80",
+            EditSettings {
+                dehaze: 80.0,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let out = apply_edits_to_image_owned(dyn_roof.clone(), &edits).into_rgb8();
+        let far_sky = out.get_pixel(80, 12).0[0] as i32;
+        let max_sky_halo = (74..80)
+            .map(|y| (out.get_pixel(80, y).0[0] as i32 - far_sky).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_sky_halo <= 6,
+            "{label} produced excessive roofline sky halo: max_delta={max_sky_halo} LSB (far_sky={far_sky})"
+        );
+    }
+
+    // 2. Smooth 25-tap Halation scales continuously above 8px up to 32px with smooth radial falloff
+    assert!(halation_radius_f32(6000, 4000, 100.0) > 15.0);
+    assert!(halation_radius_f32(12000, 8000, 100.0) <= 32.0);
+    let (hw, hh) = (128usize, 128usize);
+    let mut hbuf = vec![0.06_f32; hw * hh * 3];
+    for y in 62..66 {
+        for x in 62..66 {
+            let i = (y * hw + x) * 3;
+            hbuf[i] = 1.0;
+            hbuf[i + 1] = 1.0;
+            hbuf[i + 2] = 1.0;
+        }
+    }
+    apply_halation_f32(&mut hbuf, hw, hh, 85.0, 80.0, 70.0);
+    // On 128x128, r1 = 1.5px (outer ring = 2.475px): decays smoothly from x=66 (1px) -> x=67 (2px) -> x=10 (far)
+    let r_near = hbuf[(64 * hw + 66) * 3];
+    let r_mid = hbuf[(64 * hw + 67) * 3];
+    let r_far = hbuf[(64 * hw + 10) * 3];
+    assert!(
+        r_near > r_mid && r_mid > r_far && (r_far - 0.06).abs() < 1e-5,
+        "25-tap Halation must decay smoothly from specular core (near={r_near:.4}, mid={r_mid:.4}, far={r_far:.4})"
+    );
+
+    // 3. Flat noisy sky sharpening noise cap (< 1.35x vs old 2.02x boost!)
+    let (sw, sh) = (192u32, 192u32);
+    let mut sky = RgbImage::new(sw, sh);
+    let mut state = 0x1234_5678_u32;
+    let mut next_noise = || -> i32 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let u1 = ((state >> 16) & 0xFF) as f32 / 255.0;
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let u2 = ((state >> 16) & 0xFF) as f32 / 255.0;
+        ((u1 - u2) * 3.5).round() as i32
+    };
+    for y in 0..sh {
+        for x in 0..sw {
+            let n = next_noise();
+            sky.put_pixel(
+                x,
+                y,
+                Rgb([
+                    (115 + n).clamp(0, 255) as u8,
+                    (158 + n).clamp(0, 255) as u8,
+                    (214 + n).clamp(0, 255) as u8,
+                ]),
+            );
+        }
+    }
+    let sky_std = |im: &RgbImage| -> f64 {
+        let mut vals = Vec::new();
+        for y in 8..(sh - 8) {
+            for x in 8..(sw - 8) {
+                let p = im.get_pixel(x, y).0;
+                vals.push(0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64);
+            }
+        }
+        let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+        (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt()
+    };
+    let before_std = sky_std(&sky);
+    let sharp_sky = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(sky),
+        &EditSettings {
+            sharpness: 80.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let after_std = sky_std(&sharp_sky);
+    let noise_ratio = after_std / before_std.max(1e-6);
+    assert!(
+        noise_ratio < 1.35,
+        "Edge-masked sharpening must cap flat-sky noise boost < 1.35x (before={before_std:.3}, after={after_std:.3}, ratio={noise_ratio:.3})"
+    );
+}
+
+#[test]
+fn test_v082_fused_single_pass_bicubic_mtf_and_unclamped_linear_raw_headroom() {
+    // 1. 2px alternating vertical bar chart (period 4px = half-Nyquist) under combined
+    //    Straighten +3.5° + Lens +10 + Perspective +10 must retain sharp 2px MTF >= 85%!
+    let (w, h) = (256u32, 256u32);
+    let mut chart = RgbImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x / 2) % 2 == 0 { 220u8 } else { 36u8 };
+            chart.put_pixel(x, y, Rgb([v, v, v]));
+        }
+    }
+    let combo = EditSettings {
+        straighten: 3.5,
+        lens_distortion: 10.0,
+        perspective_vertical: 10.0,
+        ..Default::default()
+    };
+    let warped = apply_edits_to_image_owned(DynamicImage::ImageRgb8(chart), &combo).into_rgb8();
+    let mut row_contrasts = Vec::new();
+    for y in 96..160 {
+        let mut mn = 255u8;
+        let mut mx = 0u8;
+        for x in 96..160 {
+            let v = warped.get_pixel(x, y).0[0];
+            mn = mn.min(v);
+            mx = mx.max(v);
+        }
+        row_contrasts.push((mx - mn) as f64 / (220.0 - 36.0));
+    }
+    let mean_mtf = row_contrasts.iter().sum::<f64>() / row_contrasts.len() as f64;
+    assert!(
+        mean_mtf >= 0.85,
+        "Fused single-pass Catmull-Rom bicubic Straighten+3.5 + Lens+10 + Persp+10 must retain >= 85% 2px MTF, got {:.1}%",
+        mean_mtf * 100.0
+    );
+
+    // 2. Unclamped > 1.0 linear RAW headroom survives fused geometry + lens warp intact!
+    let (lw, lh) = (64u32, 64u32);
+    let mut linear_raw = vec![0.35_f32; (lw * lh * 3) as usize];
+    for y in 20..44 {
+        for x in 20..44 {
+            let i = ((y * lw + x) * 3) as usize;
+            linear_raw[i] = 2.4;
+            linear_raw[i + 1] = 2.2;
+            linear_raw[i + 2] = 1.9;
+        }
+    }
+    let (warped_lin, ow, oh) =
+        apply_fused_geometry_and_lens_warp_f32(linear_raw.clone(), lw, lh, &combo, true);
+    assert_eq!((ow, oh), (lw, lh));
+    let peak_r = warped_lin
+        .chunks_exact(3)
+        .map(|p| p[0])
+        .fold(0.0_f32, f32::max);
+    assert!(
+        peak_r > 2.2,
+        "Fused warp with input_is_linear=true must preserve > 1.0 RAW highlight headroom, got peak_r={peak_r:.3}"
+    );
+
+    // Pull -1.5 EV through full RAW export pipeline and confirm highlight separation above 1.0!
+    let mut raw_pull = combo.clone();
+    raw_pull.exposure = -1.5;
+    let (out16, _, _) = apply_edits_f32_linear_to_rgb16(linear_raw, lw, lh, &raw_pull);
+    let center16 = out16[((lh / 2) * lw + (lw / 2)) as usize * 3];
+    let corner16 = out16[0];
+    assert!(
+        center16 > corner16 + 15_000 && center16 < 65_000,
+        "Linear RAW highlight headroom recovered at -1.5 EV must stay unclipped and bright (center={center16}, corner={corner16})"
+    );
+
+    // 3. Fast direct copy path: discrete rotate90 + flip_h + crop is 100% bit-exact (zero blur)
+    let mut src_f = vec![0.0_f32; 8 * 8 * 3];
+    for y in 0..8usize {
+        for x in 0..8usize {
+            let i = (y * 8 + x) * 3;
+            src_f[i] = (x * 8 + y) as f32 / 64.0;
+            src_f[i + 1] = 0.5;
+            src_f[i + 2] = 0.25;
+        }
+    }
+    let discrete = EditSettings {
+        rotation: 90,
+        flip_h: true,
+        crop_x: 0.25,
+        crop_y: 0.25,
+        crop_w: 0.5,
+        crop_h: 0.5,
+        ..Default::default()
+    };
+    let (dc, dw, dh) = apply_fused_geometry_and_lens_warp_f32(src_f, 8, 8, &discrete, true);
+    assert_eq!((dw, dh), (4, 4));
+    assert!(dc.chunks_exact(3).all(|p| (p[1] - 0.5).abs() < 1e-7));
+}
+
+#[test]
+fn test_v082_retouch_poisson_heal_remove_gradient_mae_and_polyline_strokes() {
+    let (w, h) = (128usize, 128usize);
+    let diag_grad = |u: f32, v: f32| -> [f32; 3] {
+        let base = 0.20 + 0.55 * (0.6 * u + 0.4 * v);
+        [base, (base * 0.96).clamp(0.0, 1.0), (base * 0.90).clamp(0.0, 1.0)]
+    };
+
+    let make_gradient_with_blemish = |cx: f32, cy: f32, blemish_r: f32| -> (Vec<f32>, Vec<f32>) {
+        let mut clean = vec![0.0_f32; w * h * 3];
+        let mut dirty = vec![0.0_f32; w * h * 3];
+        for y in 0..h {
+            let v = (y as f32 + 0.5) / h as f32;
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / w as f32;
+                let rgb = diag_grad(u, v);
+                let i = (y * w + x) * 3;
+                clean[i..i + 3].copy_from_slice(&rgb);
+                if (u - cx).hypot(v - cy) < blemish_r {
+                    dirty[i] = 0.02;
+                    dirty[i + 1] = 0.02;
+                    dirty[i + 2] = 0.02;
+                } else {
+                    dirty[i..i + 3].copy_from_slice(&rgb);
+                }
+            }
+        }
+        (clean, dirty)
+    };
+
+    // 1. Diagonal-gradient circular Heal (16-tap analytic Poisson-kernel disk solver): MAE < 2.0 LSB!
+    let (clean_h, mut buf_h) = make_gradient_with_blemish(0.50, 0.50, 0.06);
+    let heal_spot = SpotRemoval {
+        id: "heal-diag".to_string(),
+        mode: SpotMode::Heal,
+        target_x: 0.50,
+        target_y: 0.50,
+        source_x: 0.74,
+        source_y: 0.72,
+        radius: 0.08,
+        feather: 25.0,
+        opacity: 100.0,
+        ..Default::default()
+    };
+    apply_spots_in_place_f32(&mut buf_h, w, h, &[heal_spot]);
+    let mut heal_err_sum = 0.0_f64;
+    let mut heal_cnt = 0usize;
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            if (u - 0.50).hypot(v - 0.50) < 0.06 {
+                let i = (y * w + x) * 3;
+                for c in 0..3 {
+                    heal_err_sum += (buf_h[i + c] - clean_h[i + c]).abs() as f64 * 255.0;
+                    heal_cnt += 1;
+                }
+            }
+        }
+    }
+    let heal_mae_lsb = heal_err_sum / heal_cnt.max(1) as f64;
+    assert!(
+        heal_mae_lsb < 2.0,
+        "Diagonal-gradient 16-tap Poisson Heal MAE must be < 2.0 LSB, got {heal_mae_lsb:.3} LSB"
+    );
+
+    // 2. Diagonal-gradient Content-Aware Remove: MAE < 2.5 LSB & ZERO dark smudge!
+    let (clean_r, mut buf_r) = make_gradient_with_blemish(0.50, 0.50, 0.065);
+    let remove_spot = SpotRemoval {
+        id: "remove-diag".to_string(),
+        mode: SpotMode::Remove,
+        target_x: 0.50,
+        target_y: 0.50,
+        radius: 0.09,
+        feather: 20.0,
+        opacity: 100.0,
+        seed: Some(42),
+        ..Default::default()
+    };
+    apply_spots_in_place_f32(&mut buf_r, w, h, &[remove_spot]);
+    let mut rem_err_sum = 0.0_f64;
+    let mut rem_max_dark_err = 0.0_f64;
+    let mut rem_cnt = 0usize;
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            if (u - 0.50).hypot(v - 0.50) < 0.065 {
+                let i = (y * w + x) * 3;
+                for c in 0..3 {
+                    let diff_lsb = (clean_r[i + c] - buf_r[i + c]) as f64 * 255.0;
+                    rem_err_sum += diff_lsb.abs();
+                    rem_max_dark_err = rem_max_dark_err.max(diff_lsb);
+                    rem_cnt += 1;
+                }
+            }
+        }
+    }
+    let rem_mae_lsb = rem_err_sum / rem_cnt.max(1) as f64;
+    assert!(
+        rem_mae_lsb < 2.5 && rem_max_dark_err < 10.0,
+        "Diagonal-gradient Remove MAE must be < 2.5 LSB with zero dark smudge (MAE={rem_mae_lsb:.3}, max_dark_err={rem_max_dark_err:.2})"
+    );
+
+    // 3. Freeform polyline brushstroke Heal (spot.points.len() >= 2) across diagonal gradient
+    let (clean_p, mut buf_p) = make_gradient_with_blemish(0.45, 0.45, 0.035);
+    // Add second blemish along the stroke path at (0.55, 0.52)
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            if (u - 0.55).hypot(v - 0.52) < 0.035 {
+                let i = (y * w + x) * 3;
+                buf_p[i] = 0.02;
+                buf_p[i + 1] = 0.02;
+                buf_p[i + 2] = 0.02;
+            }
+        }
+    }
+    let poly_heal = SpotRemoval {
+        id: "poly-heal".to_string(),
+        mode: SpotMode::Heal,
+        target_x: 0.45,
+        target_y: 0.45,
+        source_x: 0.72,
+        source_y: 0.70,
+        radius: 0.055,
+        feather: 20.0,
+        opacity: 100.0,
+        points: Some(vec![[0.43, 0.44], [0.50, 0.48], [0.57, 0.53]]),
+        ..Default::default()
+    };
+    apply_spots_in_place_f32(&mut buf_p, w, h, &[poly_heal]);
+    let mut poly_err = 0.0_f64;
+    let mut poly_cnt = 0usize;
+    for &(bx, by) in &[(0.45_f32, 0.45_f32), (0.55, 0.52)] {
+        let ix = (bx * w as f32) as usize;
+        let iy = (by * h as f32) as usize;
+        let i = (iy * w + ix) * 3;
+        for c in 0..3 {
+            poly_err += (buf_p[i + c] - clean_p[i + c]).abs() as f64 * 255.0;
+            poly_cnt += 1;
+        }
+    }
+    let poly_mae = poly_err / poly_cnt as f64;
+    assert!(
+        poly_mae < 2.5,
+        "Freeform polyline Heal MAE must be < 2.5 LSB along stroke blemishes, got {poly_mae:.3}"
+    );
+
+    // 4. Freeform polyline brushstroke Clone copies bright donor along entire multi-segment path
+    let mut buf_c = vec![0.15_f32; w * h * 3];
+    for y in 0..h {
+        for x in (w / 2)..w {
+            let i = (y * w + x) * 3;
+            buf_c[i] = 0.85;
+            buf_c[i + 1] = 0.85;
+            buf_c[i + 2] = 0.85;
+        }
+    }
+    let poly_clone = SpotRemoval {
+        id: "poly-clone".to_string(),
+        mode: SpotMode::Clone,
+        target_x: 0.20,
+        target_y: 0.25,
+        source_x: 0.70,
+        source_y: 0.25,
+        radius: 0.04,
+        feather: 10.0,
+        opacity: 100.0,
+        points: Some(vec![[0.20, 0.25], [0.20, 0.65], [0.35, 0.65]]),
+        ..Default::default()
+    };
+    apply_spots_in_place_f32(&mut buf_c, w, h, &[poly_clone]);
+    let p_seg1 = buf_c[((0.45 * h as f32) as usize * w + (0.20 * w as f32) as usize) * 3];
+    let p_seg2 = buf_c[((0.65 * h as f32) as usize * w + (0.30 * w as f32) as usize) * 3];
+    let p_outside = buf_c[(8 * w + 8) * 3];
+    assert!(
+        p_seg1 > 0.80 && p_seg2 > 0.80 && (p_outside - 0.15).abs() < 1e-5,
+        "Freeform polyline Clone must transfer donor along all segments (seg1={p_seg1:.3}, seg2={p_seg2:.3}, outside={p_outside:.3})"
+    );
+}
+
+#[test]
+fn test_v082_exact_3way_spatial_filter_parameter_parity_with_webgl2_and_ts() {
+    // 1. Halation v2: 25-tap weights sum strictly to 1.0000 and outer ring terminates at 1.15 * r
+    let total_w: f32 = HALATION_CENTER_WEIGHT
+        + HALATION_24_RING_TAPS.iter().map(|t| t.2).sum::<f32>();
+    assert!(
+        (total_w - 1.0).abs() < 1e-4,
+        "Halation 25-tap weights must sum to 1.0000, got {total_w:.6}"
+    );
+    let max_ring_r = HALATION_24_RING_TAPS
+        .iter()
+        .map(|t| t.0.hypot(t.1))
+        .fold(0.0_f32, f32::max);
+    assert!(
+        (max_ring_r - 1.15).abs() < 1e-4,
+        "Halation outer ring radius must match exact WebGL2/TS 1.15*r, got {max_ring_r:.5}"
+    );
+    // On a 2000px-wide strip with spread=100%, r1 = 2000 * 0.0032 = 6.4px, outer ring = 7.36px.
+    // A pixel 10px away from a bright block must receive ZERO bloom (confirming no 1.65*r over-bloom!).
+    let (hw, hh) = (2000usize, 32usize);
+    let r1 = halation_radius_f32(hw, hh, 100.0);
+    assert!((r1 - 6.4).abs() < 1e-4);
+    let mut hbuf = vec![0.08_f32; hw * hh * 3];
+    for y in 14..18 {
+        for x in 1000..1004 {
+            let i = (y * hw + x) * 3;
+            hbuf[i] = 1.0;
+            hbuf[i + 1] = 1.0;
+            hbuf[i + 2] = 1.0;
+        }
+    }
+    apply_halation_f32(&mut hbuf, hw, hh, 90.0, 82.0, 100.0);
+    let inside_outer = hbuf[(16 * hw + 1009) * 3]; // 6px from x=1003 (< 7.36px)
+    let past_outer = hbuf[(16 * hw + 1013) * 3]; // 10px from x=1003 (> 7.36px, < old 10.56px!)
+    assert!(
+        inside_outer > 0.085 && (past_outer - 0.08).abs() < 1e-6,
+        "Halation must bloom inside 1.15*r (6px={inside_outer:.4}) and stop cleanly past 1.15*r (10px={past_outer:.4})"
+    );
+
+    // 2. Clarity v2: negative Clarity smoothly softens subtle skin/micro-contrast (ungated!)
+    //    while positive Clarity gates micro-noise below 0.012.
+    let (cw, ch) = (64usize, 64usize);
+    let mut subtle_skin = RgbImage::new(cw as u32, ch as u32);
+    for y in 0..ch {
+        for x in 0..cw {
+            // Subtle +/- 3 LSB (~0.0118) 2px skin texture around mid-tone 132
+            let v = if ((x / 2) + (y / 2)) % 2 == 0 {
+                135u8
+            } else {
+                129u8
+            };
+            subtle_skin.put_pixel(x as u32, y as u32, Rgb([v, v, v]));
+        }
+    }
+    let orig_spread =
+        (subtle_skin.get_pixel(32, 32).0[0] as i32 - subtle_skin.get_pixel(34, 32).0[0] as i32)
+            .abs();
+    let neg_cl = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(subtle_skin.clone()),
+        &EditSettings {
+            process_version: 2,
+            clarity: -100.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let neg_spread =
+        (neg_cl.get_pixel(32, 32).0[0] as i32 - neg_cl.get_pixel(34, 32).0[0] as i32).abs();
+    assert!(
+        neg_spread < orig_spread,
+        "Negative Clarity v2 must smoothly soften subtle skin detail without noise-gate blocking (orig={orig_spread}, after={neg_spread})"
+    );
+    let pos_cl = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(subtle_skin),
+        &EditSettings {
+            process_version: 2,
+            clarity: 100.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let pos_spread =
+        (pos_cl.get_pixel(32, 32).0[0] as i32 - pos_cl.get_pixel(34, 32).0[0] as i32).abs();
+    assert!(
+        pos_spread <= orig_spread + 1,
+        "Positive Clarity v2 must gate sub-floor micro-noise (orig={orig_spread}, pos={pos_spread})"
+    );
+
+    // 3. Texture v2: exact 1.60 gain + positive-only micro-noise gate smoothstep(0.008, 0.022, dl)
+    let (v2_pos_noise, _, _) =
+        apply_texture_v2_px(0.5, 0.5, 0.5, (0.505, 0.505, 0.505), (0.5, 0.5, 0.5), 100.0);
+    assert!(
+        (v2_pos_noise - 0.5).abs() < 1e-6,
+        "Texture v2 > 0 must gate dl=0.005 < 0.008 to zero, got {v2_pos_noise:.6}"
+    );
+    let (v2_neg_smooth, _, _) =
+        apply_texture_v2_px(0.5, 0.5, 0.5, (0.505, 0.505, 0.505), (0.5, 0.5, 0.5), -100.0);
+    assert!(
+        v2_neg_smooth < 0.495,
+        "Texture v2 < 0 must stay ungated for subtle skin smoothing, got {v2_neg_smooth:.6}"
+    );
+    let (v1_tex, _, _) =
+        apply_texture_px(0.5, 0.5, 0.5, (0.54, 0.54, 0.54), (0.50, 0.50, 0.50), 100.0);
+    let (v2_tex, _, _) =
+        apply_texture_v2_px(0.5, 0.5, 0.5, (0.54, 0.54, 0.54), (0.50, 0.50, 0.50), 100.0);
+    let expected_v2_delta = 0.04 * 1.60 * (-(0.04_f32 / 0.22).powi(2)).exp();
+    assert!(
+        (v2_tex - (0.5 + expected_v2_delta)).abs() < 1e-5 && v2_tex > v1_tex,
+        "Texture v2 must apply exact 1.60 gain (got {v2_tex:.6}, expected {:.6}, v1={v1_tex:.6})",
+        0.5 + expected_v2_delta
+    );
+
+    // 4. Sharpness v2: asymmetric tone-tapered halo clamps + safe_delta channel-clipping guard
+    let (sw, sh) = (64usize, 64usize);
+    let mut edge_img = RgbImage::new(sw as u32, sh as u32);
+    for y in 0..sh {
+        for x in 0..sw {
+            // Sharp step from dark shadow (20) to bright near-clipping warm highlight (248, 120, 90)
+            let px = if x < 32 {
+                Rgb([20, 20, 20])
+            } else {
+                Rgb([248, 120, 90])
+            };
+            edge_img.put_pixel(x as u32, y as u32, px);
+        }
+    }
+    let sharp_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(edge_img),
+        &EditSettings {
+            process_version: 2,
+            sharpness: 100.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let dark_edge = sharp_out.get_pixel(31, 32).0;
+    let bright_edge = sharp_out.get_pixel(32, 32).0;
+    // Shadow side (20/255 = 0.078): neg_limit ~ 0.039 * 255 = 10 LSB, and safe_delta caps near black!
+    let dark_drop = 20_i32 - dark_edge[0] as i32;
+    assert!(
+        dark_drop > 0 && dark_drop <= 12,
+        "Sharpness v2 shadow-tapered neg_limit must bound dark halo <= 12 LSB, got drop={dark_drop}"
+    );
+    // Bright near-clipping side (R=248 -> 1-maxC = 7/255): safe_delta must prevent huge green/blue jump!
+    let green_jump = bright_edge[1] as i32 - 120;
+    assert!(
+        green_jump > 0 && green_jump <= 11,
+        "Sharpness v2 safe_delta channel-clipping guard must cap bright halo near maxC=248 (green_jump={green_jump})"
+    );
+
+    // 5. DCP Dehaze v2: exact compute_adaptive_atmospheric_light blend matching WebGL2 & TS
+    assert!((compute_adaptive_atmospheric_light(0.50) - 0.9215).abs() < 1e-6);
+    assert!((compute_adaptive_atmospheric_light(0.96) - 0.96).abs() < 1e-6);
+    assert!((compute_adaptive_atmospheric_light(1.00) - 0.967).abs() < 1e-6);
+    let dh_edits = EditSettings {
+        process_version: 2,
+        dehaze: 70.0,
+        ..Default::default()
+    };
+    let patch_rgb = [0.48_f32, 0.54, 0.62];
+    let (pr, pg, pb) = apply_dcp_dehaze_px(patch_rgb[0], patch_rgb[1], patch_rgb[2], 0.48, 70.0);
+    let p8_in = Rgb([
+        (patch_rgb[0] * 255.0).round() as u8,
+        (patch_rgb[1] * 255.0).round() as u8,
+        (patch_rgb[2] * 255.0).round() as u8,
+    ]);
+    let p8_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, p8_in)),
+        &dh_edits,
+    )
+    .into_rgb8();
+    let c8 = p8_out.get_pixel(16, 16).0;
+    for (ch, exp) in [pr, pg, pb].iter().enumerate() {
+        assert!(
+            (c8[ch] as f32 / 255.0 - exp).abs() <= 2.0 / 255.0,
+            "DCP Dehaze v2 exact atm_a parity mismatch ch={ch}: expected {exp:.5}, got {:.5}",
+            c8[ch] as f32 / 255.0
+        );
     }
 }

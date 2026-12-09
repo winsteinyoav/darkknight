@@ -26,6 +26,8 @@ import {
   hasToneOrColorEditsForDither,
   hueToTintRgb,
 } from "./colorPipeline";
+import { getDcpDehazeRadiusV2 } from "./pipeline/dehazeDcp";
+import { getClarityRadiusV2, getTextureRadiiV2 } from "./pipeline/spatialFilters";
 
 export const PASS1_SCALAR_UNIFORMS = [
   "u_image", "u_cameraProfile", "u_processVersion", "u_temperature", "u_tint", "u_wbMatrix", "u_exposure", "u_contrast",
@@ -58,7 +60,7 @@ export const PASS2_SCALAR_UNIFORMS = [
   "u_splitBalance", "u_splitShadowLum", "u_splitMidtoneLum",
   "u_splitHighlightLum", "u_splitBlending",
   "u_nrLuminance", "u_nrColor",
-  "u_nrRadius", "u_nrDetail", "u_nrSmoothness", "u_nrNightMode",
+  "u_nrRadius", "u_nrDetail", "u_nrSmoothness", "u_nrNightMode", "u_skipDenoise",
   "u_sharpness", "u_grainAmount", "u_grainSize",
   "u_outputSize", "u_maskCount", "u_showMaskOverlay", "u_activeMaskIndex",
   "u_maskAtlasTex",
@@ -368,6 +370,9 @@ export interface Pass2BindArgs {
   lut3dIntensity?: number;
   maskAtlasTexture?: WebGLTexture | null;
   ditherEnabled?: boolean;
+  forceDither?: boolean;
+  skipDcpDehaze?: boolean;
+  skipDenoise?: boolean;
 }
 
 export function bindPass2Uniforms(args: Pass2BindArgs): void {
@@ -378,7 +383,8 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     highlightBlinkOverlay = false,
     clippingThresholdMode = "off", showMaskOverlay = false, activeMaskId = null,
     softProofMode = false, lut3dTexture = null, lut3dSize = 0, lut3dIntensity = 0,
-    maskAtlasTexture = null, ditherEnabled = true,
+    maskAtlasTexture = null, ditherEnabled = true, forceDither = false,
+    skipDcpDehaze = false, skipDenoise = false,
   } = args;
 
   gl.useProgram(program);
@@ -393,7 +399,7 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   }
   if (u2.u_ditherEnabled) {
     const enableDither =
-      ditherEnabled && !showBefore && hasToneOrColorEditsForDither(edits);
+      ditherEnabled && !showBefore && (forceDither || hasToneOrColorEditsForDither(edits));
     gl.uniform1i(u2.u_ditherEnabled, enableDither ? 1 : 0);
   }
   gl.uniform1i(u2.u_showBefore, showBefore ? 1 : 0);
@@ -417,18 +423,25 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   gl.uniform4f(u2.u_cropRect, edits.cropX, edits.cropY, edits.cropW, edits.cropH);
   gl.uniform1i(u2.u_applyCrop, applyCrop ? 1 : 0);
   gl.uniform2f(u2.u_fboTexelSize, 1.0 / Math.max(1, outW), 1.0 / Math.max(1, outH));
+  const isV2Spatial = edits.processVersion >= 2;
   gl.uniform1f(u2.u_texture, edits.texture);
-  const [texR1, texR2] = getTextureRadii(outW, outH);
+  const [texR1, texR2] = isV2Spatial ? getTextureRadiiV2(outW, outH) : getTextureRadii(outW, outH);
   gl.uniform1f(u2.u_textureR1, texR1);
   gl.uniform1f(u2.u_textureR2, texR2);
   gl.uniform1f(u2.u_clarity, edits.clarity);
-  gl.uniform1f(u2.u_clarityRadius, getClarityRadius(outW, outH));
+  gl.uniform1f(
+    u2.u_clarityRadius,
+    isV2Spatial ? getClarityRadiusV2(outW, outH) : getClarityRadius(outW, outH)
+  );
   gl.uniform1f(u2.u_vignette, edits.vignette);
   if (u2.u_dcpDehaze) {
-    gl.uniform1f(u2.u_dcpDehaze, edits.processVersion >= 2 ? edits.dehaze : 0);
+    gl.uniform1f(u2.u_dcpDehaze, isV2Spatial && !skipDcpDehaze ? edits.dehaze : 0);
   }
   if (u2.u_dcpRadius) {
-    gl.uniform1f(u2.u_dcpRadius, getDcpDehazeRadius(outW, outH));
+    gl.uniform1f(
+      u2.u_dcpRadius,
+      isV2Spatial ? getDcpDehazeRadiusV2(outW, outH) : getDcpDehazeRadius(outW, outH)
+    );
   }
 
   const [htR, htG, htB] =
@@ -456,6 +469,9 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   gl.uniform1f(u2.u_nrDetail, edits.nrDetail);
   gl.uniform1f(u2.u_nrSmoothness, edits.nrSmoothness);
   gl.uniform1i(u2.u_nrNightMode, edits.nrNightMode ? 1 : 0);
+  if (u2.u_skipDenoise) {
+    gl.uniform1i(u2.u_skipDenoise, skipDenoise ? 1 : 0);
+  }
   gl.uniform1f(u2.u_sharpness, edits.sharpness);
   gl.uniform1f(u2.u_grainAmount, edits.grainAmount);
   gl.uniform1f(u2.u_grainSize, edits.grainSize ?? 0);

@@ -1,14 +1,17 @@
-import { EditSettings, HdrFboMode, SpotRemoval, hasLut3dEdits, normalizeEditSettings } from "../types/darkknight";
+import { DEFAULT_EDIT_SETTINGS, EditSettings, HdrFboMode, SpotRemoval, hasLut3dEdits, normalizeEditSettings } from "../types/darkknight";
 import {
   HistogramData,
   computeHistogramFromRgba,
   getClarityRadius,
-  getDcpDehazeRadius,
   getDenoiseRadius,
   getOutputDimensions,
   getTextureRadii,
+  hasToneOrColorEditsForDither,
   mapOutputUvToSourceUv,
 } from "./colorPipeline";
+import { getDcpDehazeRadiusV2 } from "./pipeline/dehazeDcp";
+import { getHalationRadiusV2 } from "./pipeline/halation";
+import { getClarityRadiusV2, getSharpnessRadiusV2, getTextureRadiiV2 } from "./pipeline/spatialFilters";
 import { warpLensUvOptical } from "./lensWatermarkMath";
 import { resolveLut3dData } from "./lut3dEngine";
 import { computeHiDpiBackingSize, getEffectiveDpr } from "./hidpi";
@@ -18,7 +21,7 @@ import { bindPass1Uniforms, bindPass2Uniforms, createUniformScratch } from "./we
 import { HISTOGRAM_FBO_HEIGHT, HISTOGRAM_FBO_WIDTH, WebglFboManager } from "./webglFboManager";
 import { WebglMaskAtlasManager, maskUsesAtlas } from "./maskAtlasCache";
 import { WebglProgramCache } from "./webglProgramCache";
-import { WebglRetouchCache } from "./webglRetouchCache";
+import { WebglRetouchCache, isPrebakedRetouchSpot } from "./webglRetouchCache";
 import { publishScopeReadbackFrame } from "../store/histogramChannel";
 import {
   CpuImageInput,
@@ -247,32 +250,143 @@ export function computePass1TileCropRemap(
   };
 }
 
+/**
+ * Returns true when v2 Spatial DCP Dehaze is combined with downstream Pass-2 spatial
+ * filters that sample `u_pass1Tex` neighborhoods (Clarity, Texture, Sharpness, Halation,
+ * Denoise, or local mask Clarity/Sharpness). Running Dehaze in an intermediate Pass 1.5
+ * ping-pong FBO guarantees downstream filters subtract post-Dehaze blur, eliminating
+ * pre-vs-post Dehaze coupling artifacts and matching sequential TS/Rust 100%.
+ */
+export function needsDehazePingPong(edits: EditSettings, showBefore = false): boolean {
+  if (showBefore || edits.processVersion < 2 || Math.abs(edits.dehaze) <= 1e-4) {
+    return false;
+  }
+  return (
+    Math.abs(edits.clarity) > 1e-4 ||
+    Math.abs(edits.texture) > 1e-4 ||
+    edits.sharpness > 1e-4 ||
+    edits.halationAmount > 1e-4 ||
+    edits.nrLuminance > 1e-4 ||
+    edits.nrColor > 1e-4 ||
+    edits.masks.some(
+      (m) =>
+        m.enabled &&
+        (Math.abs(m.adjustments.clarity) > 1e-4 || m.adjustments.sharpness > 1e-4)
+    )
+  );
+}
+
+/**
+ * Returns true when Noise Reduction (`nrLuminance > 0 || nrColor > 0`) is combined with
+ * Sharpness (or local mask Clarity/Sharpness). Running Pass 2A up through Denoise into
+ * a ping-pong FBO guarantees Stage F.3 Sharpness samples post-Denoise pixels instead of
+ * re-injecting pre-Denoise noise spikes from `u_pass1Tex`, matching TS & Rust 100%.
+ */
+export function needsDenoiseSharpPingPong(edits: EditSettings, showBefore = false): boolean {
+  if (showBefore) return false;
+  if (edits.nrLuminance <= 1e-4 && edits.nrColor <= 1e-4) return false;
+  return (
+    edits.sharpness > 1e-4 ||
+    edits.masks.some(
+      (m) =>
+        m.enabled &&
+        (m.adjustments.sharpness > 1e-4 || Math.abs(m.adjustments.clarity) > 1e-4)
+    )
+  );
+}
+
+function buildPostDenoiseFinishEdits(edits: EditSettings): EditSettings {
+  return {
+    ...DEFAULT_EDIT_SETTINGS,
+    processVersion: edits.processVersion,
+    cropX: edits.cropX,
+    cropY: edits.cropY,
+    cropW: edits.cropW,
+    cropH: edits.cropH,
+    rotation: edits.rotation,
+    flipH: edits.flipH,
+    flipV: edits.flipV,
+    straighten: edits.straighten,
+    perspectiveVertical: edits.perspectiveVertical,
+    perspectiveHorizontal: edits.perspectiveHorizontal,
+    nrLuminance: edits.nrLuminance,
+    sharpness: edits.sharpness,
+    grainAmount: edits.grainAmount,
+    grainSize: edits.grainSize,
+    masks: edits.masks,
+  };
+}
+
+function computePreDenoiseSignature(
+  pass1Sig: string,
+  edits: EditSettings,
+  applyCrop: boolean
+): string {
+  return [
+    pass1Sig,
+    applyCrop ? 1 : 0,
+    edits.dehaze,
+    edits.clarity,
+    edits.texture,
+    edits.vignette,
+    edits.splitHighlightHue,
+    edits.splitHighlightSat,
+    edits.splitMidtoneHue,
+    edits.splitMidtoneSat,
+    edits.splitShadowHue,
+    edits.splitShadowSat,
+    edits.splitBalance,
+    edits.splitShadowLum,
+    edits.splitMidtoneLum,
+    edits.splitHighlightLum,
+    edits.splitBlending,
+    edits.lut3d.id ?? "",
+    edits.lut3d.intensity,
+    edits.halationAmount,
+    edits.halationThreshold,
+    edits.halationSpread,
+    edits.nrLuminance,
+    edits.nrColor,
+    edits.nrDetail,
+    edits.nrSmoothness,
+    edits.nrNightMode ? 1 : 0,
+  ].join("|");
+}
+
 export function computeTileHaloPx(
   edits: EditSettings,
   fullOutW: number,
   fullOutH: number
 ): number {
-  let maxRadius = 0;
+  const isV2 = edits.processVersion >= 2;
+  let preSharpReach = 0;
+  let postDenoiseReach = 0;
   const hasMaskClarity = edits.masks.some(
     (m) => m.enabled && Math.abs(m.adjustments.clarity) > 1e-4
   );
   const hasMaskSharp = edits.masks.some(
     (m) => m.enabled && m.adjustments.sharpness > 1e-4
   );
-  if (Math.abs(edits.clarity) > 1e-4 || hasMaskClarity) {
-    maxRadius = Math.max(maxRadius, getClarityRadius(fullOutW, fullOutH));
+  const clarityReach = isV2
+    ? getClarityRadiusV2(fullOutW, fullOutH)
+    : getClarityRadius(fullOutW, fullOutH);
+  if (Math.abs(edits.clarity) > 1e-4) {
+    preSharpReach = Math.max(preSharpReach, clarityReach);
+  }
+  if (hasMaskClarity) {
+    postDenoiseReach = Math.max(postDenoiseReach, clarityReach);
   }
   if (Math.abs(edits.texture) > 1e-4) {
-    maxRadius = Math.max(maxRadius, getTextureRadii(fullOutW, fullOutH)[1]);
+    const texReach = isV2
+      ? Math.max(getTextureRadiiV2(fullOutW, fullOutH)[1], getTextureRadii(fullOutW, fullOutH)[1])
+      : getTextureRadii(fullOutW, fullOutH)[1];
+    preSharpReach = Math.max(preSharpReach, texReach);
   }
   if (edits.sharpness > 1e-4 || hasMaskSharp) {
-    maxRadius = Math.max(
-      maxRadius,
-      Math.max(1, Math.round(0.001 * Math.max(fullOutW, fullOutH)))
-    );
-  }
-  if (edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4) {
-    maxRadius = Math.max(maxRadius, getDcpDehazeRadius(fullOutW, fullOutH));
+    const sharpReach = isV2
+      ? getSharpnessRadiusV2(fullOutW, fullOutH)
+      : Math.max(1, Math.round(0.001 * Math.max(fullOutW, fullOutH)));
+    postDenoiseReach = Math.max(postDenoiseReach, sharpReach);
   }
   if (edits.nrLuminance > 1e-4 || edits.nrColor > 1e-4) {
     const nrRad = getDenoiseRadius(fullOutW, fullOutH);
@@ -282,13 +396,30 @@ export function computeTileHaloPx(
         edits.nrColor > 1e-4
           ? Math.max(22, Math.round(nrRad * (2.2 + (edits.nrSmoothness ?? 50) / 28.0)))
           : 0;
-      maxRadius = Math.max(maxRadius, nightLumaReach, nightColorReach);
+      preSharpReach = Math.max(preSharpReach, nightLumaReach, nightColorReach);
     } else {
-      maxRadius = Math.max(maxRadius, nrRad);
+      preSharpReach = Math.max(preSharpReach, nrRad);
     }
   }
   if (edits.halationAmount > 1e-4) {
-    maxRadius = Math.max(maxRadius, 16);
+    const halationReach = isV2
+      ? 1.15 * getHalationRadiusV2(fullOutW, fullOutH, edits.halationSpread)
+      : 16;
+    preSharpReach = Math.max(preSharpReach, halationReach);
+  }
+  const dehazeReach =
+    isV2 && Math.abs(edits.dehaze) > 1e-4
+      ? getDcpDehazeRadiusV2(fullOutW, fullOutH)
+      : 0;
+  let maxRadius: number;
+  if (needsDenoiseSharpPingPong(edits, false)) {
+    maxRadius = (dehazeReach > 0 ? dehazeReach : 0) + preSharpReach + postDenoiseReach;
+  } else {
+    const downstreamReach = Math.max(preSharpReach, postDenoiseReach);
+    maxRadius =
+      dehazeReach > 0 && downstreamReach > 0
+        ? dehazeReach + downstreamReach
+        : Math.max(dehazeReach, downstreamReach);
   }
   if (maxRadius <= 0) return 0;
   return Math.min(128, Math.ceil(maxRadius) + 2);
@@ -542,6 +673,8 @@ export class DevelopRenderer {
   private hasHistReadback = false;
   private sourceVersion = 0;
   private lastPass1Signature = "";
+  private lastDehazeSignature = "";
+  private lastDenoiseSignature = "";
   private pass1RenderCount = 0;
   private pass2RenderCount = 0;
   private cachedCssWidth = 0;
@@ -660,6 +793,8 @@ export class DevelopRenderer {
     this.gl = null;
     this.hasHistReadback = false;
     this.lastPass1Signature = "";
+    this.lastDehazeSignature = "";
+    this.lastDenoiseSignature = "";
     this.sourceVersion += 1;
     this.uniformScratch.lastPointCurveSig = "";
     this.programCache.clearGlHandleRefs();
@@ -752,12 +887,12 @@ export class DevelopRenderer {
 
   private resolvePass2Program(
     gl: WebGL2RenderingContext, edits: EditSettings, showBefore: boolean, enableSoftProof: boolean,
-    postCropAspect: number
+    postCropAspect: number, skipDcpDehaze = false, skipDenoise = false
   ) {
-    const needNightDenoise = !showBefore && edits.nrNightMode && (edits.nrLuminance > 0 || edits.nrColor > 0);
+    const needNightDenoise = !showBefore && !skipDenoise && edits.nrNightMode && (edits.nrLuminance > 0 || edits.nrColor > 0);
     const needMasks = !showBefore && edits.masks.length > 0;
     const needBrushMask = needMasks && edits.masks.some(maskUsesAtlas);
-    const needDcpDehaze = !showBefore && edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4;
+    const needDcpDehaze = !showBefore && !skipDcpDehaze && edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4;
     const resolvedLut = !showBefore && hasLut3dEdits(edits.lut3d) ? resolveLut3dData(edits.lut3d) : null;
     const lut3dTexture = resolvedLut ? this.fboManager.ensureLut3dTexture(gl, resolvedLut) : null;
     const maskAtlasTexture = needBrushMask ? this.maskAtlas.ensureAndSync(gl, edits.masks, postCropAspect) : null;
@@ -776,6 +911,147 @@ export class DevelopRenderer {
     };
   }
 
+  /**
+   * Executes Pass 2A (Clarity -> Texture -> Vignette -> Split -> 3D LUT -> Halation -> Denoise)
+   * into the ping-pong `denoiseFbo` so Pass 2B Stage F.3 Sharpness samples post-Denoise pixels.
+   */
+  private executePreSharpenDenoisePass(
+    gl: WebGL2RenderingContext,
+    inputTex: WebGLTexture,
+    denoiseFbo: WebGLFramebuffer,
+    edits: EditSettings,
+    applyCrop: boolean,
+    fboW: number,
+    fboH: number,
+    fullOutW: number,
+    fullOutH: number,
+    rotWidth: number,
+    rotHeight: number,
+    skipDcpDehaze: boolean,
+    tileOutRect?: [number, number, number, number]
+  ): void {
+    const preEdits: EditSettings = {
+      ...edits,
+      sharpness: 0,
+      grainAmount: 0,
+      masks: [],
+    };
+    const postCropAspect = applyCrop
+      ? fullOutW / Math.max(fullOutH, 1)
+      : (fullOutW * Math.max(edits.cropW, 1e-4)) / Math.max(fullOutH * Math.max(edits.cropH, 1e-4), 1);
+    const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity } = this.resolvePass2Program(
+      gl, preEdits, false, false, postCropAspect, skipDcpDehaze, false
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denoiseFbo);
+    gl.viewport(0, 0, fboW, fboH);
+    bindPass2Uniforms({
+      gl,
+      program: activePass2.program,
+      vao: this.fboManager.getVao(),
+      pass1Tex: inputTex,
+      sourceTexture: null,
+      u2: activePass2.uniforms,
+      scratch: this.uniformScratch,
+      edits: preEdits,
+      showBefore: false,
+      activeSplit: -1,
+      splitOrientation: "vertical",
+      applyCrop,
+      outW: fullOutW,
+      outH: fullOutH,
+      rotWidth,
+      rotHeight,
+      targetW: fullOutW,
+      targetH: fullOutH,
+      showShadowClipping: false,
+      showHighlightClipping: false,
+      highlightBlinkOverlay: false,
+      clippingThresholdMode: "off",
+      showMaskOverlay: false,
+      activeMaskId: null,
+      softProofMode: false,
+      lut3dTexture,
+      lut3dSize,
+      lut3dIntensity,
+      ditherEnabled: false,
+      skipDcpDehaze,
+      skipDenoise: false,
+    });
+    gl.uniform2f(activePass2.uniforms.u_fboTexelSize, 1.0 / Math.max(1, fboW), 1.0 / Math.max(1, fboH));
+    const tileLocs = this.getTileUniformLocations(gl, activePass2.program);
+    if (tileLocs.fboRect) gl.uniform4f(tileLocs.fboRect, 0, 0, 0, 0);
+    if (tileLocs.outRect) {
+      if (tileOutRect) {
+        gl.uniform4f(tileLocs.outRect, tileOutRect[0], tileOutRect[1], tileOutRect[2], tileOutRect[3]);
+      } else {
+        gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
+      }
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (tileOutRect && tileLocs.outRect) {
+      gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
+    }
+  }
+
+  /**
+   * Executes Pass 1.5 (v2 DCP Dehaze only) from `pass1Tex` into the ping-pong `dehazeFbo`
+   * so downstream Clarity/Texture/Sharpness/Halation/NR sample post-Dehaze neighborhoods.
+   */
+  private executeDehazePingPongPass(
+    gl: WebGL2RenderingContext,
+    pass1Tex: WebGLTexture,
+    dehazeFbo: WebGLFramebuffer,
+    fboW: number,
+    fboH: number,
+    fullOutW: number,
+    fullOutH: number,
+    dehazeAmount: number
+  ): void {
+    const dehazeProg =
+      this.programCache.getPass2Variant(gl, false, false, false, false, true, false, false) ??
+      this.programCache.getPass2Base()!;
+    const dehazeOnlyEdits: EditSettings = {
+      ...DEFAULT_EDIT_SETTINGS,
+      processVersion: 2,
+      dehaze: dehazeAmount,
+    };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dehazeFbo);
+    gl.viewport(0, 0, fboW, fboH);
+    bindPass2Uniforms({
+      gl,
+      program: dehazeProg.program,
+      vao: this.fboManager.getVao(),
+      pass1Tex,
+      sourceTexture: null,
+      u2: dehazeProg.uniforms,
+      scratch: this.uniformScratch,
+      edits: dehazeOnlyEdits,
+      showBefore: false,
+      activeSplit: -1,
+      splitOrientation: "vertical",
+      applyCrop: true,
+      outW: fullOutW,
+      outH: fullOutH,
+      rotWidth: fullOutW,
+      rotHeight: fullOutH,
+      targetW: fullOutW,
+      targetH: fullOutH,
+      showShadowClipping: false,
+      showHighlightClipping: false,
+      highlightBlinkOverlay: false,
+      clippingThresholdMode: "off",
+      showMaskOverlay: false,
+      activeMaskId: null,
+      softProofMode: false,
+      ditherEnabled: false,
+    });
+    gl.uniform2f(dehazeProg.uniforms.u_fboTexelSize, 1.0 / Math.max(1, fboW), 1.0 / Math.max(1, fboH));
+    const tileLocs = this.getTileUniformLocations(gl, dehazeProg.program);
+    if (tileLocs.fboRect) gl.uniform4f(tileLocs.fboRect, 0, 0, 0, 0);
+    if (tileLocs.outRect) gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
   public setImage(img: CpuImageInput, maxDimension = 1600, cachedSourceHistogram?: HistogramData | null): void {
     const naturalW = "naturalWidth" in img ? img.naturalWidth : img.width;
     const naturalH = "naturalHeight" in img ? img.naturalHeight : img.height;
@@ -791,6 +1067,8 @@ export class DevelopRenderer {
     this.hasHistReadback = false;
     this.sourceVersion += 1;
     this.lastPass1Signature = "";
+    this.lastDehazeSignature = "";
+    this.lastDenoiseSignature = "";
     this.fboManager.invalidatePass1();
 
     const maxTex = this.getMaxTextureSize();
@@ -967,10 +1245,11 @@ export class DevelopRenderer {
         this.sourceVersion, edits, showBefore
       );
       const pass1Edits =
-        prebakedRemove && edits.spots.some((s) => s.mode === "remove")
-          ? { ...edits, spots: edits.spots.filter((s) => s.mode !== "remove") }
+        prebakedRemove && edits.spots.some(isPrebakedRetouchSpot)
+          ? { ...edits, spots: edits.spots.filter((s) => !isPrebakedRetouchSpot(s)) }
           : edits;
       const pass1Sig = computePass1Signature(this.sourceVersion, outW, outH, applyCrop, showBefore, edits);
+      let pass1Updated = false;
       if (textureChanged || pass1Sig !== this.lastPass1Signature || !this.fboManager.hasValidPass1()) {
         const activePass1 = this.programCache.getPass1Variant(gl, !showBefore && pass1Edits.spots.length > 0) ?? pass1Base;
         gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
@@ -985,25 +1264,71 @@ export class DevelopRenderer {
         });
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.fboManager.markPass1Valid();
+        this.fboManager.invalidateDehaze();
         this.lastPass1Signature = pass1Sig;
         this.pass1RenderCount += 1;
+        pass1Updated = true;
+      }
+
+      let activePass1Tex = pass1Tex;
+      let skipDcpDehaze = false;
+      let dehazeUpdated = false;
+      if (needsDehazePingPong(edits, showBefore) && this.fboManager.ensureDehazeSize(gl, outW, outH)) {
+        const dehazeFbo = this.fboManager.getDehazeFbo();
+        const dehazeTex = this.fboManager.getDehazeTex();
+        if (dehazeFbo && dehazeTex) {
+          const dehazeSig = `${pass1Sig}|${edits.dehaze}`;
+          if (pass1Updated || dehazeSig !== this.lastDehazeSignature || !this.fboManager.hasValidDehaze()) {
+            this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, outW, outH, outW, outH, edits.dehaze);
+            this.fboManager.markDehazeValid();
+            this.fboManager.invalidateDenoise();
+            this.lastDehazeSignature = dehazeSig;
+            dehazeUpdated = true;
+          }
+          activePass1Tex = dehazeTex;
+          skipDcpDehaze = true;
+        }
+      }
+
+      let pass2Edits = edits;
+      let skipDenoise = false;
+      let forceDither = false;
+      if (needsDenoiseSharpPingPong(edits, showBefore) && this.fboManager.ensureDenoiseSize(gl, outW, outH)) {
+        const denoiseFbo = this.fboManager.getDenoiseFbo();
+        const denoiseTex = this.fboManager.getDenoiseTex();
+        if (denoiseFbo && denoiseTex) {
+          const denoiseSig = computePreDenoiseSignature(pass1Sig, edits, applyCrop);
+          if (pass1Updated || dehazeUpdated || denoiseSig !== this.lastDenoiseSignature || !this.fboManager.hasValidDenoise()) {
+            this.executePreSharpenDenoisePass(
+              gl, activePass1Tex, denoiseFbo, edits, applyCrop,
+              outW, outH, outW, outH, rotWidth, rotHeight, skipDcpDehaze
+            );
+            this.fboManager.markDenoiseValid();
+            this.lastDenoiseSignature = denoiseSig;
+          }
+          activePass1Tex = denoiseTex;
+          pass2Edits = buildPostDenoiseFinishEdits(edits);
+          skipDcpDehaze = true;
+          skipDenoise = true;
+          forceDither = hasToneOrColorEditsForDither(edits);
+        }
       }
 
       const postCropAspect = applyCrop
         ? outW / Math.max(outH, 1)
         : (outW * Math.max(edits.cropW, 1e-4)) / Math.max(outH * Math.max(edits.cropH, 1e-4), 1);
       const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } = this.resolvePass2Program(
-        gl, edits, showBefore, enableSoftProof, postCropAspect
+        gl, pass2Edits, showBefore, enableSoftProof, postCropAspect, skipDcpDehaze, skipDenoise
       );
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, backingW, backingH);
       bindPass2Uniforms({
-        gl, program: activePass2.program, vao, pass1Tex, sourceTexture, u2: activePass2.uniforms,
-        scratch: this.uniformScratch, edits, showBefore, activeSplit, splitOrientation, applyCrop,
+        gl, program: activePass2.program, vao, pass1Tex: activePass1Tex, sourceTexture, u2: activePass2.uniforms,
+        scratch: this.uniformScratch, edits: pass2Edits, showBefore, activeSplit, splitOrientation, applyCrop,
         outW, outH, rotWidth, rotHeight, targetW: outW, targetH: outH, showShadowClipping, showHighlightClipping,
         highlightBlinkOverlay,
         clippingThresholdMode, showMaskOverlay, activeMaskId, softProofMode: enableSoftProof,
-        lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture,
+        lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture, forceDither, skipDcpDehaze, skipDenoise,
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       this.pass2RenderCount += 1;
@@ -1040,8 +1365,24 @@ export class DevelopRenderer {
       const histAspect = applyCropHist
         ? w / Math.max(h, 1)
         : (w * Math.max(edits.cropW, 1e-4)) / Math.max(h * Math.max(edits.cropH, 1e-4), 1);
+      const useDenoiseHistTex =
+        needsDenoiseSharpPingPong(edits, showBefore) &&
+        this.fboManager.hasValidDenoise() &&
+        Boolean(this.fboManager.getDenoiseTex());
+      const useDehazeHistTex =
+        !useDenoiseHistTex &&
+        needsDehazePingPong(edits, showBefore) &&
+        this.fboManager.hasValidDehaze() &&
+        Boolean(this.fboManager.getDehazeTex());
+      const histInputTex = useDenoiseHistTex
+        ? this.fboManager.getDenoiseTex()!
+        : useDehazeHistTex
+          ? this.fboManager.getDehazeTex()!
+          : pass1Tex;
+      const histEdits = useDenoiseHistTex ? buildPostDenoiseFinishEdits(edits) : edits;
+      const histSkipDehaze = useDenoiseHistTex || useDehazeHistTex;
       const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } = this.resolvePass2Program(
-        gl, edits, showBefore, false, histAspect
+        gl, histEdits, showBefore, false, histAspect, histSkipDehaze, useDenoiseHistTex
       );
       const readback = this.fboManager.getHistReadbackBuffer();
       const { rotWidth, rotHeight } = getOutputDimensions(
@@ -1050,14 +1391,15 @@ export class DevelopRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, histFbo);
       gl.viewport(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT);
       bindPass2Uniforms({
-        gl, program: activePass2.program, vao: this.fboManager.getVao(), pass1Tex,
+        gl, program: activePass2.program, vao: this.fboManager.getVao(), pass1Tex: histInputTex,
         sourceTexture: this.fboManager.getSourceTexture(), u2: activePass2.uniforms,
-        scratch: this.uniformScratch, edits, showBefore, activeSplit,
+        scratch: this.uniformScratch, edits: histEdits, showBefore, activeSplit,
         splitOrientation: options?.splitOrientation ?? "vertical", applyCrop: applyCropHist,
         outW: w, outH: h, rotWidth, rotHeight, targetW: HISTOGRAM_FBO_WIDTH, targetH: HISTOGRAM_FBO_HEIGHT,
         showShadowClipping: false, showHighlightClipping: false, clippingThresholdMode: "off",
         showMaskOverlay: false, activeMaskId: null, softProofMode: false,
         lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture, ditherEnabled: false,
+        skipDcpDehaze: histSkipDehaze, skipDenoise: useDenoiseHistTex,
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.readPixels(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, readback);
@@ -1151,7 +1493,7 @@ export class DevelopRenderer {
     let sliceSrcFullSize: [number, number] = [0, 0];
 
     if (useSubSlice && srcImg) {
-      const hasRemoveSpot = edits.spots.some((s) => s.mode === "remove");
+      const hasRemoveSpot = edits.spots.some(isPrebakedRetouchSpot);
       const prebakedRemove = hasRemoveSpot
         ? this.retouchCache.prepareRemoveSpotRois(
             srcImg,
@@ -1163,7 +1505,7 @@ export class DevelopRenderer {
           )
         : false;
       activeSpots = prebakedRemove
-        ? edits.spots.filter((s) => s.mode !== "remove")
+        ? edits.spots.filter((s) => !isPrebakedRetouchSpot(s))
         : edits.spots;
       const tileIntersectingSpots = activeSpots.filter((s) =>
         doesSpotIntersectTile(s, p1NormX, p1NormY, p1NormW, p1NormH, fullOutAspect)
@@ -1244,8 +1586,8 @@ export class DevelopRenderer {
         false
       );
       const nonRemoveSpots =
-        prebakedRemove && edits.spots.some((s) => s.mode === "remove")
-          ? edits.spots.filter((s) => s.mode !== "remove")
+        prebakedRemove && edits.spots.some(isPrebakedRetouchSpot)
+          ? edits.spots.filter((s) => !isPrebakedRetouchSpot(s))
           : edits.spots;
       activeSpots = nonRemoveSpots.filter((s) =>
         doesSpotIntersectTile(s, p1NormX, p1NormY, p1NormW, p1NormH, fullOutAspect)
@@ -1316,11 +1658,47 @@ export class DevelopRenderer {
     if (p1TileLocs.srcFullSize) gl.uniform2f(p1TileLocs.srcFullSize, 0, 0);
     this.fboManager.invalidatePass1();
     this.lastPass1Signature = "";
+    this.lastDehazeSignature = "";
+    this.lastDenoiseSignature = "";
     this.pass1RenderCount += 1;
+
+    let tilePass1Tex = pass1Tex;
+    let skipTileDehaze = false;
+    if (needsDehazePingPong(edits, false) && this.fboManager.ensureDehazeSize(gl, p1W, p1H)) {
+      const dehazeFbo = this.fboManager.getDehazeFbo();
+      const dehazeTex = this.fboManager.getDehazeTex();
+      if (dehazeFbo && dehazeTex) {
+        this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, p1W, p1H, fullOutW, fullOutH, edits.dehaze);
+        this.fboManager.invalidateDehaze();
+        tilePass1Tex = dehazeTex;
+        skipTileDehaze = true;
+      }
+    }
+
+    let tilePass2Edits = edits;
+    let skipTileDenoise = false;
+    let forceTileDither = false;
+    if (needsDenoiseSharpPingPong(edits, false) && this.fboManager.ensureDenoiseSize(gl, p1W, p1H)) {
+      const denoiseFbo = this.fboManager.getDenoiseFbo();
+      const denoiseTex = this.fboManager.getDenoiseTex();
+      if (denoiseFbo && denoiseTex) {
+        this.executePreSharpenDenoisePass(
+          gl, tilePass1Tex, denoiseFbo, edits, true,
+          p1W, p1H, fullOutW, fullOutH, fullRotW, fullRotH, skipTileDehaze,
+          [p1NormX, p1NormY, p1NormW, p1NormH]
+        );
+        this.fboManager.invalidateDenoise();
+        tilePass1Tex = denoiseTex;
+        tilePass2Edits = buildPostDenoiseFinishEdits(edits);
+        skipTileDehaze = true;
+        skipTileDenoise = true;
+        forceTileDither = hasToneOrColorEditsForDither(edits);
+      }
+    }
 
     const postCropAspect = fullOutW / Math.max(fullOutH, 1);
     const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } =
-      this.resolvePass2Program(gl, edits, false, false, postCropAspect);
+      this.resolvePass2Program(gl, tilePass2Edits, false, false, postCropAspect, skipTileDehaze, skipTileDenoise);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, tileW, tileH);
@@ -1328,11 +1706,11 @@ export class DevelopRenderer {
       gl,
       program: activePass2.program,
       vao,
-      pass1Tex,
+      pass1Tex: tilePass1Tex,
       sourceTexture,
       u2: activePass2.uniforms,
       scratch: this.uniformScratch,
-      edits,
+      edits: tilePass2Edits,
       showBefore: false,
       activeSplit: -1,
       splitOrientation: "vertical",
@@ -1354,6 +1732,9 @@ export class DevelopRenderer {
       lut3dSize,
       lut3dIntensity,
       maskAtlasTexture,
+      forceDither: forceTileDither,
+      skipDcpDehaze: skipTileDehaze,
+      skipDenoise: skipTileDenoise,
     });
 
     // Override texel step for the actual Pass 1 tile+halo FBO and set exact tile UV remaps

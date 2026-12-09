@@ -7,10 +7,11 @@ use crate::imaging::lens::{
 use crate::models::EditSettings;
 
 #[path = "lens_hdr_math.rs"]
-mod math;
+pub(crate) mod math;
 
 use math::{clamp_monotonic_k2, finite_or, validated_len, SrcViewF32};
 
+#[cfg(test)]
 const INV_65535: f32 = 1.0 / 65_535.0;
 
 fn warp_lens_f32_inner(buf: &mut [f32], w: usize, h: usize, e: &EditSettings, apply_color: bool) {
@@ -209,6 +210,7 @@ pub(crate) fn apply_lens_color_only_f32(buf: &mut Vec<f32>, w: usize, h: usize, 
 
 /// Applies the full pre-crop optical lens stage (distortion + CA warp, optical/legacy vignette at
 /// warped sensor UV, and edge-gated axial defringe) end-to-end in `f32` precision.
+#[cfg(test)]
 pub(crate) fn apply_lens_corrections_f32(buf: &mut Vec<f32>, w: usize, h: usize, e: &EditSettings) {
     if validated_len(buf.len(), w, h).is_none() || !e.has_lens_edits() {
         return;
@@ -222,6 +224,8 @@ pub(crate) fn apply_lens_corrections_f32(buf: &mut Vec<f32>, w: usize, h: usize,
 
 /// Applies full-precision `f32` pre-crop optical lens corrections directly on an interleaved
 /// `RGB16` slice (`u16 -> f32 -> u16`), eliminating any 8-bit truncation prior to geometry stages.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn apply_lens_corrections_rgb16(
     src_rgb16: &[u16],
     w: usize,

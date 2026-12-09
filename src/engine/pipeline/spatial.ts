@@ -1,18 +1,26 @@
 import { ClippingThresholdMode, EditSettings } from "../../types/darkknight";
 import { SplitTonePrecomp } from "./color";
 import { applyTpdfDitherChannel, computeTpdfDitherOffset } from "./colorScience";
-import { clamp01 } from "./luts";
+import { clamp01, smoothstep } from "./luts";
 import {
   getClarityRadius,
+  getClarityRadiusV2,
   getGrainCellSize,
   getSharpnessRadius,
+  getSharpnessRadiusV2,
   getTextureRadii,
+  getTextureRadiiV2,
+  sampleBilateral13Into,
+  sampleBilateral9Into,
+  sampleGaussian9Luma,
+  sampleUvBilinearGrain,
 } from "./spatialFilters";
 
 export {
   applyHalationToRgb,
   evalHalationExcess,
   getHalationRadius,
+  getHalationRadiusV2,
   runHalationStage,
 } from "./halation";
 
@@ -27,9 +35,14 @@ export {
   computeStarEdgeProtection,
   deterministicGrainNoise,
   getClarityRadius,
+  getClarityRadiusV2,
   getGrainCellSize,
+  getGrainGridFreq,
   getSharpnessRadius,
+  getSharpnessRadiusV2,
   getTextureRadii,
+  getTextureRadiiV2,
+  sampleUvBilinearGrain,
 } from "./spatialFilters";
 
 // ============================================================================
@@ -53,11 +66,17 @@ export function runClarityVigSplitStage(
   showHighlightClipping: boolean,
   ditherEnabled = false
 ): void {
+  const isV2 = edits.processVersion >= 2;
   const clGainBase = (edits.clarity / 100.0) * 0.85 * 4.0;
   const rad = getClarityRadius(outW, outH);
+  const clarityRadV2 = getClarityRadiusV2(outW, outH);
   const hasTexture = Math.abs(edits.texture) > 1e-4;
   const [texR1, texR2] = getTextureRadii(outW, outH);
-  const texGain = (edits.texture / 100.0) * 1.45;
+  const [texR1V2, texR2V2] = getTextureRadiiV2(outW, outH);
+  const texGain = (edits.texture / 100.0) * (isV2 ? 1.60 : 1.45);
+  const tmpBlur1 = isV2 && (hasClarity || hasTexture) ? new Float32Array(3) : null;
+  const tmpBlur2 = isV2 && hasTexture ? new Float32Array(3) : null;
+  const tmpTap = isV2 && (hasClarity || hasTexture) ? new Float32Array(3) : null;
   const maxX = outW - 1, maxY = outH - 1;
   const invOutW = outW > 1 ? 1.0 / (outW - 1) : 0;
   const invOutH = outH > 1 ? 1.0 / (outH - 1) : 0;
@@ -106,41 +125,67 @@ export function runClarityVigSplitStage(
       let r = srcRgb[cIdx], g = srcRgb[cIdx + 1], b = srcRgb[cIdx + 2];
 
       if (hasClarity) {
-        const lIdx = (rowOff + (x > rad ? x - rad : 0)) * 3;
-        const rIdx = (rowOff + (x + rad < maxX ? x + rad : maxX)) * 3;
-        const uIdx = (rowUpOff + x) * 3;
-        const dIdx = (rowDnOff + x) * 3;
-        const blurR = 0.25 * (srcRgb[lIdx] + srcRgb[rIdx] + srcRgb[uIdx] + srcRgb[dIdx]);
-        const blurG = 0.25 * (srcRgb[lIdx + 1] + srcRgb[rIdx + 1] + srcRgb[uIdx + 1] + srcRgb[dIdx + 1]);
-        const blurB = 0.25 * (srcRgb[lIdx + 2] + srcRgb[rIdx + 2] + srcRgb[uIdx + 2] + srcRgb[dIdx + 2]);
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const gain = clGainBase * lum * (1.0 - lum);
-        r += (r - blurR) * gain; g += (g - blurG) * gain; b += (b - blurB) * gain;
+        if (isV2 && tmpBlur1 && tmpTap) {
+          sampleBilateral13Into(srcRgb, outW, outH, startX, x, y, clarityRadV2, 0.175, tmpBlur1, tmpTap);
+          const dR = r - tmpBlur1[0];
+          const dG = g - tmpBlur1[1];
+          const dB = b - tmpBlur1[2];
+          const detailL = 0.2126 * dR + 0.7152 * dG + 0.0722 * dB;
+          const noiseGate = edits.clarity > 0 ? smoothstep(0.012, 0.04, Math.abs(detailL)) : 1.0;
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const gain = clGainBase * lum * (1.0 - lum) * noiseGate;
+          r += dR * gain; g += dG * gain; b += dB * gain;
+        } else {
+          const lIdx = (rowOff + (x > rad ? x - rad : 0)) * 3;
+          const rIdx = (rowOff + (x + rad < maxX ? x + rad : maxX)) * 3;
+          const uIdx = (rowUpOff + x) * 3;
+          const dIdx = (rowDnOff + x) * 3;
+          const blurR = 0.25 * (srcRgb[lIdx] + srcRgb[rIdx] + srcRgb[uIdx] + srcRgb[dIdx]);
+          const blurG = 0.25 * (srcRgb[lIdx + 1] + srcRgb[rIdx + 1] + srcRgb[uIdx + 1] + srcRgb[dIdx + 1]);
+          const blurB = 0.25 * (srcRgb[lIdx + 2] + srcRgb[rIdx + 2] + srcRgb[uIdx + 2] + srcRgb[dIdx + 2]);
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const gain = clGainBase * lum * (1.0 - lum);
+          r += (r - blurR) * gain; g += (g - blurG) * gain; b += (b - blurB) * gain;
+        }
         if (r > 1) r = 1; else if (r < 0) r = 0;
         if (g > 1) g = 1; else if (g < 0) g = 0;
         if (b > 1) b = 1; else if (b < 0) b = 0;
       }
 
       if (hasTexture) {
-        const c0r = srcRgb[cIdx], c0g = srcRgb[cIdx + 1], c0b = srcRgb[cIdx + 2];
-        const l1 = (rowOff + (x - texR1 >= startX ? x - texR1 : startX)) * 3;
-        const r1 = (rowOff + (x + texR1 < maxX ? x + texR1 : maxX)) * 3;
-        const u1 = (rowUpT1 + x) * 3, d1 = (rowDnT1 + x) * 3;
-        const b1r = (2.0 * c0r + srcRgb[l1] + srcRgb[r1] + srcRgb[u1] + srcRgb[d1]) / 6.0;
-        const b1g = (2.0 * c0g + srcRgb[l1 + 1] + srcRgb[r1 + 1] + srcRgb[u1 + 1] + srcRgb[d1 + 1]) / 6.0;
-        const b1b = (2.0 * c0b + srcRgb[l1 + 2] + srcRgb[r1 + 2] + srcRgb[u1 + 2] + srcRgb[d1 + 2]) / 6.0;
-        const l2 = (rowOff + (x - texR2 >= startX ? x - texR2 : startX)) * 3;
-        const r2 = (rowOff + (x + texR2 < maxX ? x + texR2 : maxX)) * 3;
-        const u2 = (rowUpT2 + x) * 3, d2 = (rowDnT2 + x) * 3;
-        const b2r = (2.0 * c0r + srcRgb[l2] + srcRgb[r2] + srcRgb[u2] + srcRgb[d2]) / 6.0;
-        const b2g = (2.0 * c0g + srcRgb[l2 + 1] + srcRgb[r2 + 1] + srcRgb[u2 + 1] + srcRgb[d2 + 1]) / 6.0;
-        const b2b = (2.0 * c0b + srcRgb[l2 + 2] + srcRgb[r2 + 2] + srcRgb[u2 + 2] + srcRgb[d2 + 2]) / 6.0;
-        const dL = Math.abs(0.2126 * (b1r - b2r) + 0.7152 * (b1g - b2g) + 0.0722 * (b1b - b2b));
-        const tScale = texGain * Math.exp(-((dL / 0.22) * (dL / 0.22)));
-        const bpR = b1r - b2r, bpG = b1g - b2g, bpB = b1b - b2b;
-        r += (bpR < -0.18 ? -0.18 : bpR > 0.18 ? 0.18 : bpR) * tScale;
-        g += (bpG < -0.18 ? -0.18 : bpG > 0.18 ? 0.18 : bpG) * tScale;
-        b += (bpB < -0.18 ? -0.18 : bpB > 0.18 ? 0.18 : bpB) * tScale;
+        if (isV2 && tmpBlur1 && tmpBlur2 && tmpTap) {
+          sampleBilateral9Into(srcRgb, outW, outH, startX, x, y, texR1V2, 0.12, tmpBlur1, tmpTap);
+          sampleBilateral13Into(srcRgb, outW, outH, startX, x, y, texR2V2, 0.12, tmpBlur2, tmpTap);
+          const bpR = tmpBlur1[0] - tmpBlur2[0];
+          const bpG = tmpBlur1[1] - tmpBlur2[1];
+          const bpB = tmpBlur1[2] - tmpBlur2[2];
+          const dL = Math.abs(0.2126 * bpR + 0.7152 * bpG + 0.0722 * bpB);
+          const texNoiseGate = edits.texture > 0 ? smoothstep(0.008, 0.022, dL) : 1.0;
+          const tScale = texGain * Math.exp(-((dL / 0.22) * (dL / 0.22))) * texNoiseGate;
+          r += (bpR < -0.18 ? -0.18 : bpR > 0.18 ? 0.18 : bpR) * tScale;
+          g += (bpG < -0.18 ? -0.18 : bpG > 0.18 ? 0.18 : bpG) * tScale;
+          b += (bpB < -0.18 ? -0.18 : bpB > 0.18 ? 0.18 : bpB) * tScale;
+        } else {
+          const c0r = srcRgb[cIdx], c0g = srcRgb[cIdx + 1], c0b = srcRgb[cIdx + 2];
+          const l1 = (rowOff + (x - texR1 >= startX ? x - texR1 : startX)) * 3;
+          const r1 = (rowOff + (x + texR1 < maxX ? x + texR1 : maxX)) * 3;
+          const u1 = (rowUpT1 + x) * 3, d1 = (rowDnT1 + x) * 3;
+          const b1r = (2.0 * c0r + srcRgb[l1] + srcRgb[r1] + srcRgb[u1] + srcRgb[d1]) / 6.0;
+          const b1g = (2.0 * c0g + srcRgb[l1 + 1] + srcRgb[r1 + 1] + srcRgb[u1 + 1] + srcRgb[d1 + 1]) / 6.0;
+          const b1b = (2.0 * c0b + srcRgb[l1 + 2] + srcRgb[r1 + 2] + srcRgb[u1 + 2] + srcRgb[d1 + 2]) / 6.0;
+          const l2 = (rowOff + (x - texR2 >= startX ? x - texR2 : startX)) * 3;
+          const r2 = (rowOff + (x + texR2 < maxX ? x + texR2 : maxX)) * 3;
+          const u2 = (rowUpT2 + x) * 3, d2 = (rowDnT2 + x) * 3;
+          const b2r = (2.0 * c0r + srcRgb[l2] + srcRgb[r2] + srcRgb[u2] + srcRgb[d2]) / 6.0;
+          const b2g = (2.0 * c0g + srcRgb[l2 + 1] + srcRgb[r2 + 1] + srcRgb[u2 + 1] + srcRgb[d2 + 1]) / 6.0;
+          const b2b = (2.0 * c0b + srcRgb[l2 + 2] + srcRgb[r2 + 2] + srcRgb[u2 + 2] + srcRgb[d2 + 2]) / 6.0;
+          const dL = Math.abs(0.2126 * (b1r - b2r) + 0.7152 * (b1g - b2g) + 0.0722 * (b1b - b2b));
+          const tScale = texGain * Math.exp(-((dL / 0.22) * (dL / 0.22)));
+          const bpR = b1r - b2r, bpG = b1g - b2g, bpB = b1b - b2b;
+          r += (bpR < -0.18 ? -0.18 : bpR > 0.18 ? 0.18 : bpR) * tScale;
+          g += (bpG < -0.18 ? -0.18 : bpG > 0.18 ? 0.18 : bpG) * tScale;
+          b += (bpB < -0.18 ? -0.18 : bpB > 0.18 ? 0.18 : bpB) * tScale;
+        }
         if (r > 1) r = 1; else if (r < 0) r = 0;
         if (g > 1) g = 1; else if (g < 0) g = 0;
         if (b > 1) b = 1; else if (b < 0) b = 0;
@@ -247,11 +292,18 @@ export function runSharpnessGrainStage(
   hasGrain: boolean,
   showShadowClipping: boolean,
   showHighlightClipping: boolean,
-  ditherEnabled = false
+  ditherEnabled = false,
+  processVersion = 2,
+  nrLuminance = 0
 ): void {
-  const sharpGain = (sharpness / 100.0) * 1.2;
+  const isV2 = processVersion >= 2;
+  const sharpAmt = Math.max(0, Math.min(1, sharpness / 100.0));
+  const sharpGain = sharpAmt * 1.2;
   const rad = getSharpnessRadius(outW, outH);
+  const sharpRadV2 = getSharpnessRadiusV2(outW, outH);
   const maxX = outW - 1, maxY = outH - 1;
+  const invOutW = outW > 0 ? 1.0 / outW : 1.0;
+  const invOutH = outH > 0 ? 1.0 / outH : 1.0;
   const grainCell = getGrainCellSize(outW, outH, grainSize);
   const invGrainCell = grainCell > 1.0001 ? 1.0 / grainCell : 1.0;
   const useCellGrain = grainCell > 1.0001;
@@ -259,6 +311,8 @@ export function runSharpnessGrainStage(
   const directPack = dstRgba !== null;
   const checkClip = showShadowClipping || showHighlightClipping;
   const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
+  const tmpTap = isV2 && hasSharpness ? new Float32Array(3) : null;
+  const nrFloor = nrLuminance > 0.001 ? (nrLuminance / 100.0) * 0.065 : 0.0;
 
   for (let y = 0; y < outH; y++) {
     const rowOff = y * outW;
@@ -288,25 +342,53 @@ export function runSharpnessGrainStage(
       let r = srcRgb[cIdx], g = srcRgb[cIdx + 1], b = srcRgb[cIdx + 2];
 
       if (hasSharpness) {
-        const lIdx = (rowOff + (x > rad ? x - rad : 0)) * 3;
-        const rIdx = (rowOff + (x + rad < maxX ? x + rad : maxX)) * 3;
-        const uIdx = (rowUpOff + x) * 3;
-        const dIdx = (rowDnOff + x) * 3;
-        const blurR = 0.25 * (srcRgb[lIdx] + srcRgb[rIdx] + srcRgb[uIdx] + srcRgb[dIdx]);
-        const blurG = 0.25 * (srcRgb[lIdx + 1] + srcRgb[rIdx + 1] + srcRgb[uIdx + 1] + srcRgb[dIdx + 1]);
-        const blurB = 0.25 * (srcRgb[lIdx + 2] + srcRgb[rIdx + 2] + srcRgb[uIdx + 2] + srcRgb[dIdx + 2]);
-        r += (r - blurR) * sharpGain; g += (g - blurG) * sharpGain; b += (b - blurB) * sharpGain;
+        if (isV2 && tmpTap) {
+          const lumC = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const lumBlur = sampleGaussian9Luma(srcRgb, outW, outH, startX, x, y, sharpRadV2, tmpTap);
+          const lumaDiff = lumC - lumBlur;
+          const absDiff = Math.abs(lumaDiff);
+          let edgeMask = smoothstep(0.024, 0.068, absDiff);
+          if (nrFloor > 0.0) {
+            edgeMask *= smoothstep(nrFloor * 0.6, nrFloor * 2.2, absDiff);
+          }
+          const rawDelta = lumaDiff * sharpGain * edgeMask;
+          const negLimit = 0.065 * sharpAmt * (0.55 + 0.45 * smoothstep(0.05, 0.25, lumC));
+          const posLimit = 0.085 * sharpAmt * (1.0 - 0.45 * smoothstep(0.75, 0.96, lumC));
+          const clampedDelta =
+            rawDelta < -negLimit ? -negLimit : rawDelta > posLimit ? posLimit : rawDelta;
+          const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+          const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+          const safeDelta =
+            clampedDelta >= 0.0
+              ? Math.min(clampedDelta, Math.max(0.0, 1.0 - maxC) * 0.85 + clampedDelta * 0.15)
+              : Math.max(clampedDelta, -minC * 0.85 + clampedDelta * 0.15);
+          r += safeDelta; g += safeDelta; b += safeDelta;
+        } else {
+          const lIdx = (rowOff + (x > rad ? x - rad : 0)) * 3;
+          const rIdx = (rowOff + (x + rad < maxX ? x + rad : maxX)) * 3;
+          const uIdx = (rowUpOff + x) * 3;
+          const dIdx = (rowDnOff + x) * 3;
+          const blurR = 0.25 * (srcRgb[lIdx] + srcRgb[rIdx] + srcRgb[uIdx] + srcRgb[dIdx]);
+          const blurG = 0.25 * (srcRgb[lIdx + 1] + srcRgb[rIdx + 1] + srcRgb[uIdx + 1] + srcRgb[dIdx + 1]);
+          const blurB = 0.25 * (srcRgb[lIdx + 2] + srcRgb[rIdx + 2] + srcRgb[uIdx + 2] + srcRgb[dIdx + 2]);
+          r += (r - blurR) * sharpGain; g += (g - blurG) * sharpGain; b += (b - blurB) * sharpGain;
+        }
         if (r > 1) r = 1; else if (r < 0) r = 0;
         if (g > 1) g = 1; else if (g < 0) g = 0;
         if (b > 1) b = 1; else if (b < 0) b = 0;
       }
 
       if (hasGrain) {
-        const gx = (useCellGrain ? Math.floor(x * invGrainCell) : x) >>> 0;
-        let hG = (Math.imul(gx, 374761393) + gyHash) >>> 0;
-        hG = Math.imul(hG ^ (hG >>> 13), 1274126177) >>> 0;
-        hG = (hG ^ (hG >>> 16)) >>> 0;
-        const nG = ((hG & 0x00ffffff) / 16777216.0) * 2.0 - 1.0;
+        let nG: number;
+        if (isV2) {
+          nG = sampleUvBilinearGrain((x + 0.5) * invOutW, (y + 0.5) * invOutH, outW, outH, grainSize);
+        } else {
+          const gx = (useCellGrain ? Math.floor(x * invGrainCell) : x) >>> 0;
+          let hG = (Math.imul(gx, 374761393) + gyHash) >>> 0;
+          hG = Math.imul(hG ^ (hG >>> 13), 1274126177) >>> 0;
+          hG = (hG ^ (hG >>> 16)) >>> 0;
+          nG = ((hG & 0x00ffffff) / 16777216.0) * 2.0 - 1.0;
+        }
         const lumG = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         const dG = nG * grainFactor * (0.35 + 2.6 * lumG * (1.0 - lumG));
         r += dG; g += dG; b += dG;

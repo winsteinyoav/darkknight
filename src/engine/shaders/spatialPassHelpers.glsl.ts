@@ -70,14 +70,31 @@ float samplePass1Lum(vec2 uv, float minTapX) {
 float computeStarEdgeProtect(vec2 uv, float lumC, vec2 step1, float detailN, float minTapX) {
   float starRingPx = clamp(floor(0.0008 * max(u_outputSize.x, u_outputSize.y) + 0.5), 2.0, 5.0);
   vec2 starRing = starRingPx * u_fboTexelSize;
-  // Resolution-scaled outer ring (8 taps, r=2..5px) for Faint & Bright Point-Star protection
+  // Resolution-scaled Chebyshev outer ring (8 taps, r=2..5px) with SNR & PSF hot-pixel rejection
   float rL = samplePass1Lum(uv + vec2(-starRing.x, 0.0), minTapX), rR = samplePass1Lum(uv + vec2(starRing.x, 0.0), minTapX);
   float rU = samplePass1Lum(uv + vec2(0.0, starRing.y), minTapX), rD = samplePass1Lum(uv + vec2(0.0, -starRing.y), minTapX);
   float rTL = samplePass1Lum(uv + vec2(-starRing.x, starRing.y), minTapX), rTR = samplePass1Lum(uv + vec2(starRing.x, starRing.y), minTapX);
   float rBL = samplePass1Lum(uv + vec2(-starRing.x, -starRing.y), minTapX), rBR = samplePass1Lum(uv + vec2(starRing.x, -starRing.y), minTapX);
-  float ringMean = 0.125 * (rL + rR + rU + rD + rTL + rTR + rBL + rBR);
-  float peakExcess = max(0.0, lumC - ringMean);
-  float starMask = (lumC > 0.12 && peakExcess > 0.06) ? smoothstep(0.06, 0.18, peakExcess) : 0.0;
+  float ringSum = rL + rR + rU + rD + rTL + rTR + rBL + rBR;
+  float ringMean = 0.125 * ringSum;
+  float ringSq = 0.125 * (rL * rL + rR * rR + rU * rU + rD * rD + rTL * rTL + rTR * rTR + rBL * rBL + rBR * rBR);
+  float ringStd = sqrt(max(0.0, ringSq - ringMean * ringMean));
+  float ringMin = min(min(min(rL, rR), min(rU, rD)), min(min(rTL, rTR), min(rBL, rBR)));
+  float ringMax = max(max(max(rL, rR), max(rU, rD)), max(max(rTL, rTR), max(rBL, rBR)));
+  float neighborMedian = (ringSum - ringMin - ringMax) / 6.0;
+  float localNoiseFloor = max(ringStd, 0.015);
+  float peakExcess = max(0.0, lumC - neighborMedian);
+  float starMask = 0.0;
+  if (lumC > 0.12 && peakExcess > 0.06) {
+    float snr = peakExcess / localNoiseFloor;
+    float n1L = samplePass1Lum(uv + vec2(-u_fboTexelSize.x, 0.0), minTapX);
+    float n1R = samplePass1Lum(uv + vec2(u_fboTexelSize.x, 0.0), minTapX);
+    float n1U = samplePass1Lum(uv + vec2(0.0, u_fboTexelSize.y), minTapX);
+    float n1D = samplePass1Lum(uv + vec2(0.0, -u_fboTexelSize.y), minTapX);
+    float max4Nbr = max(max(n1L, n1R), max(n1U, n1D));
+    float psfSupport = smoothstep(0.15, 0.30, (max4Nbr - neighborMedian) / max(peakExcess, 0.001));
+    starMask = smoothstep(0.06, 0.16, peakExcess) * smoothstep(2.8, 4.2, snr) * psfSupport;
+  }
 
   // Pre-smoothed 3x3 Sobel luminance gradient
   float sL = 0.5 * (samplePass1Lum(uv + vec2(-step1.x, 0.0), minTapX) + rL), sR = 0.5 * (samplePass1Lum(uv + vec2(step1.x, 0.0), minTapX) + rR);
@@ -111,12 +128,93 @@ vec3 sampleCrossBlur(vec2 uv, vec2 stepXY, float minTapX) {
   return 0.25 * (cL + cR + cU + cD);
 }
 
+// v0.82.0: 13-tap edge-preserving bilateral Gaussian disc (Clarity & Texture outer)
+vec3 sampleBilateral13(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
+  const vec3 disc12[12] = vec3[12](
+    vec3(-0.5, 0.0, 0.77880078), vec3(0.5, 0.0, 0.77880078),
+    vec3(0.0, -0.5, 0.77880078), vec3(0.0, 0.5, 0.77880078),
+    vec3(-0.5, -0.5, 0.60653066), vec3(0.5, -0.5, 0.60653066),
+    vec3(-0.5, 0.5, 0.60653066), vec3(0.5, 0.5, 0.60653066),
+    vec3(-1.0, 0.0, 0.36787944), vec3(1.0, 0.0, 0.36787944),
+    vec3(0.0, -1.0, 0.36787944), vec3(0.0, 1.0, 0.36787944)
+  );
+  vec3 c0 = texture(u_pass1Tex, uv).rgb;
+  float lumC = dot(c0, vec3(0.2126, 0.7152, 0.0722));
+  float invSigSq = 1.0 / (sigmaR * sigmaR);
+  vec2 stepXY = radiusPx * u_fboTexelSize;
+  vec3 sumC = c0;
+  float sumW = 1.0;
+  for (int k = 0; k < 12; k++) {
+    vec2 qUv = vec2(clamp(uv.x + disc12[k].x * stepXY.x, minTapX, 1.0), clamp(uv.y + disc12[k].y * stepXY.y, 0.0, 1.0));
+    vec3 q = texture(u_pass1Tex, qUv).rgb;
+    float dL = dot(q, vec3(0.2126, 0.7152, 0.0722)) - lumC;
+    float w = disc12[k].z * exp(-(dL * dL) * invSigSq);
+    sumC += q * w;
+    sumW += w;
+  }
+  return sumC / sumW;
+}
+
+// v0.82.0: 9-tap (3x3) bilateral inner Gaussian (Texture inner)
+vec3 sampleBilateral9(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
+  const vec3 k8[8] = vec3[8](
+    vec3(-1.0, 0.0, 0.5), vec3(1.0, 0.0, 0.5), vec3(0.0, -1.0, 0.5), vec3(0.0, 1.0, 0.5),
+    vec3(-1.0, -1.0, 0.25), vec3(1.0, -1.0, 0.25), vec3(-1.0, 1.0, 0.25), vec3(1.0, 1.0, 0.25)
+  );
+  vec3 c0 = texture(u_pass1Tex, uv).rgb;
+  float lumC = dot(c0, vec3(0.2126, 0.7152, 0.0722));
+  float invSigSq = 1.0 / (sigmaR * sigmaR);
+  vec2 stepXY = radiusPx * u_fboTexelSize;
+  vec3 sumC = c0;
+  float sumW = 1.0;
+  for (int k = 0; k < 8; k++) {
+    vec2 qUv = vec2(clamp(uv.x + k8[k].x * stepXY.x, minTapX, 1.0), clamp(uv.y + k8[k].y * stepXY.y, 0.0, 1.0));
+    vec3 q = texture(u_pass1Tex, qUv).rgb;
+    float dL = dot(q, vec3(0.2126, 0.7152, 0.0722)) - lumC;
+    float w = k8[k].z * exp(-(dL * dL) * invSigSq);
+    sumC += q * w;
+    sumW += w;
+  }
+  return sumC / sumW;
+}
+
+// v0.82.0: 9-tap (3x3 Gaussian) Rec.709 luminance blur for edge-masked sharpening
+float sampleGaussian9Luma(vec2 uv, float radiusPx, float minTapX) {
+  const vec3 k8[8] = vec3[8](
+    vec3(-1.0, 0.0, 0.125), vec3(1.0, 0.0, 0.125), vec3(0.0, -1.0, 0.125), vec3(0.0, 1.0, 0.125),
+    vec3(-1.0, -1.0, 0.0625), vec3(1.0, -1.0, 0.0625), vec3(-1.0, 1.0, 0.0625), vec3(1.0, 1.0, 0.0625)
+  );
+  vec2 stepXY = radiusPx * u_fboTexelSize;
+  float sum = 0.25 * dot(texture(u_pass1Tex, uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+  for (int k = 0; k < 8; k++) {
+    vec2 qUv = vec2(clamp(uv.x + k8[k].x * stepXY.x, minTapX, 1.0), clamp(uv.y + k8[k].y * stepXY.y, 0.0, 1.0));
+    sum += k8[k].z * dot(texture(u_pass1Tex, qUv).rgb, vec3(0.2126, 0.7152, 0.0722));
+  }
+  return sum;
+}
+
 // Bit-exact 32-bit integer hash matching TypeScript (Math.imul) and Rust (u32::wrapping_mul)
 float hashGrainCoord(uint gx, uint gy) {
   uint h = gx * 374761393u + gy * 668265263u;
   h = (h ^ (h >> 13u)) * 1274126177u;
   h = h ^ (h >> 16u);
   return (float(h & 0x00FFFFFFu) / 16777216.0) * 2.0 - 1.0;
+}
+
+// v0.82.0: Resolution-independent UV-normalized bilinear film grain (0 tile seams, 1200px == 4800px)
+float sampleUvBilinearGrain(vec2 outUv, vec2 outputSize, float grainSize) {
+  float longEdge = max(1.0, max(outputSize.x, outputSize.y));
+  float gridFreq = 900.0 / (1.0 + max(0.0, grainSize) / 25.0);
+  vec2 gPos = outUv * (outputSize / longEdge) * gridFreq;
+  vec2 gBase = floor(gPos);
+  vec2 gFrac = gPos - gBase;
+  uint gx0 = uint(max(0.0, gBase.x));
+  uint gy0 = uint(max(0.0, gBase.y));
+  float n00 = hashGrainCoord(gx0, gy0);
+  float n10 = hashGrainCoord(gx0 + 1u, gy0);
+  float n01 = hashGrainCoord(gx0, gy0 + 1u);
+  float n11 = hashGrainCoord(gx0 + 1u, gy0 + 1u);
+  return clamp(mix(mix(n00, n10, gFrac.x), mix(n01, n11, gFrac.x), gFrac.y) * 1.5, -1.0, 1.0);
 }
 #ifdef ENABLE_HALATION
 float halationExcess(vec3 c, float thresh) {
@@ -128,26 +226,49 @@ vec3 applyHalationStage(vec3 rgb, vec2 uv, vec2 texelSize, float minTapX, float 
   float amt = clamp(amount / 100.0, 0.0, 1.0);
   float thresh = clamp(threshold / 100.0, 0.50, 0.98);
   float spread = clamp(spreadVal / 100.0, 0.10, 1.0);
-  float r1 = clamp(floor(0.003 * spread * max(u_outputSize.x, u_outputSize.y) + 0.5), 1.0, 8.0);
-  float r2 = 2.0 * r1;
-  float d2 = 0.707 * r2;
-  vec2 s1 = r1 * texelSize, s2 = r2 * texelSize, sd = d2 * texelSize;
-  float glow = 0.14 * (
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - s1.x, minTapX, 1.0), uv.y)).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + s1.x, minTapX, 1.0), uv.y)).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y - s1.y, 0.0, 1.0))).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y + s1.y, 0.0, 1.0))).rgb, thresh)
-  ) + 0.055 * (
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - s2.x, minTapX, 1.0), uv.y)).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + s2.x, minTapX, 1.0), uv.y)).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y - s2.y, 0.0, 1.0))).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y + s2.y, 0.0, 1.0))).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - sd.x, minTapX, 1.0), clamp(uv.y - sd.y, 0.0, 1.0))).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + sd.x, minTapX, 1.0), clamp(uv.y - sd.y, 0.0, 1.0))).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - sd.x, minTapX, 1.0), clamp(uv.y + sd.y, 0.0, 1.0))).rgb, thresh) +
-    halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + sd.x, minTapX, 1.0), clamp(uv.y + sd.y, 0.0, 1.0))).rgb, thresh)
-  );
+  float longEdge = max(1.0, max(u_outputSize.x, u_outputSize.y));
   float core = halationExcess(rgb, thresh);
+  float glow = 0.0;
+  if (u_processVersion >= 2) {
+    // v0.82.0: 25-tap 3-ring concentric golden-angle Gaussian glow (continuous 1.5..32.0 px)
+    float r1 = clamp(longEdge * (0.0012 + spread * 0.0020), 1.5, 32.0);
+    vec2 stepXY = r1 * texelSize;
+    const vec2 octDirs[8] = vec2[8](
+      vec2(1.0, 0.0), vec2(0.70710678, 0.70710678), vec2(0.0, 1.0), vec2(-0.70710678, 0.70710678),
+      vec2(-1.0, 0.0), vec2(-0.70710678, -0.70710678), vec2(0.0, -1.0), vec2(0.70710678, -0.70710678)
+    );
+    const mat2 rot2 = mat2(0.9553365, 0.2955202, -0.2955202, 0.9553365);
+    const mat2 rot3 = mat2(0.8253356, 0.5646425, -0.5646425, 0.8253356);
+    glow = 0.058716 * core;
+    for (int k = 0; k < 8; k++) {
+      vec2 d1 = octDirs[k] * 0.38;
+      vec2 d2 = (rot2 * octDirs[k]) * 0.72;
+      vec2 d3 = (rot3 * octDirs[k]) * 1.15;
+      glow += 0.053132 * halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + d1.x * stepXY.x, minTapX, 1.0), clamp(uv.y + d1.y * stepXY.y, 0.0, 1.0))).rgb, thresh);
+      glow += 0.041016 * halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + d2.x * stepXY.x, minTapX, 1.0), clamp(uv.y + d2.y * stepXY.y, 0.0, 1.0))).rgb, thresh);
+      glow += 0.023511 * halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + d3.x * stepXY.x, minTapX, 1.0), clamp(uv.y + d3.y * stepXY.y, 0.0, 1.0))).rgb, thresh);
+    }
+  } else {
+    float r1 = clamp(floor(0.003 * spread * longEdge + 0.5), 1.0, 8.0);
+    float r2 = 2.0 * r1;
+    float d2 = 0.707 * r2;
+    vec2 s1 = r1 * texelSize, s2 = r2 * texelSize, sd = d2 * texelSize;
+    glow = 0.14 * (
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - s1.x, minTapX, 1.0), uv.y)).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + s1.x, minTapX, 1.0), uv.y)).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y - s1.y, 0.0, 1.0))).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y + s1.y, 0.0, 1.0))).rgb, thresh)
+    ) + 0.055 * (
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - s2.x, minTapX, 1.0), uv.y)).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + s2.x, minTapX, 1.0), uv.y)).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y - s2.y, 0.0, 1.0))).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(uv.x, clamp(uv.y + s2.y, 0.0, 1.0))).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - sd.x, minTapX, 1.0), clamp(uv.y - sd.y, 0.0, 1.0))).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + sd.x, minTapX, 1.0), clamp(uv.y - sd.y, 0.0, 1.0))).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x - sd.x, minTapX, 1.0), clamp(uv.y + sd.y, 0.0, 1.0))).rgb, thresh) +
+      halationExcess(texture(u_pass1Tex, vec2(clamp(uv.x + sd.x, minTapX, 1.0), clamp(uv.y + sd.y, 0.0, 1.0))).rgb, thresh)
+    );
+  }
   vec3 haloRgb = clamp(
     glow * vec3(1.0, 0.34, 0.08) * (amt * 0.85) +
     core * vec3(1.0, 0.82, 0.60) * (amt * 0.20),
@@ -159,7 +280,7 @@ vec3 applyHalationStage(vec3 rgb, vec2 uv, vec2 texelSize, float minTapX, float 
 ${SPLIT_BEFORE_FUNCTIONS_GLSL}`;
 
 export const SPATIAL_PASS_DENOISE_STAGE_GLSL = `  // Stage F.25 — Noise Reduction (BT.601 YCbCr Color NR + Rec.709 Bilateral / Lazy D1 Patch-NLM Night NR)
-  if (u_nrColor > 0.0001 || u_nrLuminance > 0.0001) {
+  if (u_skipDenoise == 0 && (u_nrColor > 0.0001 || u_nrLuminance > 0.0001)) {
     vec2 nrStepX = vec2(u_nrRadius * u_fboTexelSize.x, 0.0);
     vec2 nrStepY = vec2(0.0, u_nrRadius * u_fboTexelSize.y);
     vec3 nrL = texture(u_pass1Tex, vec2(max(minTapX, v_fboUv.x - nrStepX.x), v_fboUv.y)).rgb;

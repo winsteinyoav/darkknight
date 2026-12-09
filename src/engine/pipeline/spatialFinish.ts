@@ -200,7 +200,7 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
       runHalationStage(
         curRgb, null, dst, unclippedDst, outW, outH, startX,
         edits.halationAmount, edits.halationThreshold, edits.halationSpread,
-        showShadowClipping, showHighlightClipping
+        showShadowClipping, showHighlightClipping, edits.processVersion
       );
       finalizeThreshold();
       return;
@@ -208,7 +208,8 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     const targetRgb = getAltRgb();
     runHalationStage(
       curRgb, targetRgb, null, null, outW, outH, startX,
-      edits.halationAmount, edits.halationThreshold, edits.halationSpread, false, false
+      edits.halationAmount, edits.halationThreshold, edits.halationSpread, false, false,
+      edits.processVersion
     );
     altRgb = curRgb;
     curRgb = targetRgb;
@@ -260,7 +261,8 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
       runSharpnessGrainStage(
         curRgb, null, dst, unclippedDst, outW, outH, startX,
         edits.sharpness, hasSharpness, edits.grainAmount, edits.grainSize ?? 0, hasGrain,
-        showShadowClipping, showHighlightClipping, ditherEnabled
+        showShadowClipping, showHighlightClipping, ditherEnabled,
+        edits.processVersion, edits.nrLuminance
       );
       finalizeThreshold();
       return;
@@ -269,7 +271,8 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     runSharpnessGrainStage(
       curRgb, targetRgb, null, null, outW, outH, startX,
       edits.sharpness, hasSharpness, edits.grainAmount, edits.grainSize ?? 0, hasGrain,
-      false, false, false
+      false, false, false,
+      edits.processVersion, edits.nrLuminance
     );
     if (hasSharpness) {
       altRgb = curRgb;

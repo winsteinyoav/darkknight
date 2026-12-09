@@ -39,6 +39,16 @@ export class WebglFboManager {
   private pass1Width = 0;
   private pass1Height = 0;
   private pass1Valid = false;
+  private dehazeFbo: WebGLFramebuffer | null = null;
+  private dehazeTex: WebGLTexture | null = null;
+  private dehazeWidth = 0;
+  private dehazeHeight = 0;
+  private dehazeValid = false;
+  private denoiseFbo: WebGLFramebuffer | null = null;
+  private denoiseTex: WebGLTexture | null = null;
+  private denoiseWidth = 0;
+  private denoiseHeight = 0;
+  private denoiseValid = false;
   private useHdrFbo = false;
   private hdrFormatVerified = false;
   private rgba8FormatVerified = false;
@@ -68,7 +78,28 @@ export class WebglFboManager {
     return this.pass1Valid && this.pass1Fbo !== null && this.pass1Tex !== null && this.pass1Width > 0 && this.pass1Height > 0;
   }
   public markPass1Valid(): void { this.pass1Valid = true; }
-  public invalidatePass1(): void { this.pass1Valid = false; }
+  public invalidatePass1(): void {
+    this.pass1Valid = false;
+    this.dehazeValid = false;
+    this.denoiseValid = false;
+  }
+  public getDehazeFbo(): WebGLFramebuffer | null { return this.dehazeFbo; }
+  public getDehazeTex(): WebGLTexture | null { return this.dehazeTex; }
+  public hasValidDehaze(): boolean {
+    return this.dehazeValid && this.dehazeFbo !== null && this.dehazeTex !== null && this.dehazeWidth > 0 && this.dehazeHeight > 0;
+  }
+  public markDehazeValid(): void { this.dehazeValid = true; }
+  public invalidateDehaze(): void {
+    this.dehazeValid = false;
+    this.denoiseValid = false;
+  }
+  public getDenoiseFbo(): WebGLFramebuffer | null { return this.denoiseFbo; }
+  public getDenoiseTex(): WebGLTexture | null { return this.denoiseTex; }
+  public hasValidDenoise(): boolean {
+    return this.denoiseValid && this.denoiseFbo !== null && this.denoiseTex !== null && this.denoiseWidth > 0 && this.denoiseHeight > 0;
+  }
+  public markDenoiseValid(): void { this.denoiseValid = true; }
+  public invalidateDenoise(): void { this.denoiseValid = false; }
   public getHistFbo(): WebGLFramebuffer | null { return this.histFbo; }
   public getHistReadbackBuffer(): Uint8Array { return this.histReadbackBuffer; }
 
@@ -321,6 +352,91 @@ export class WebglFboManager {
     return true;
   }
 
+  /**
+   * Lazily allocates/resizes the Pass 1.5 ping-pong FBO used when v2 DCP Dehaze
+   * is combined with downstream spatial filters (Clarity, Texture, Sharpness, Halation, NR),
+   * preventing downstream stages from subtracting pre-Dehaze blur from post-Dehaze pixels.
+   */
+  public ensureDehazeSize(gl: WebGL2RenderingContext, width: number, height: number): boolean {
+    if (!this.dehazeFbo || !this.dehazeTex) {
+      const tex = createLinearTexture(gl);
+      const fbo = gl.createFramebuffer();
+      if (!tex || !fbo) {
+        if (tex) gl.deleteTexture(tex);
+        if (fbo) gl.deleteFramebuffer(fbo);
+        return false;
+      }
+      this.dehazeTex = tex;
+      this.dehazeFbo = fbo;
+      this.dehazeWidth = 0;
+      this.dehazeHeight = 0;
+      this.dehazeValid = false;
+    }
+    if (this.dehazeWidth === width && this.dehazeHeight === height) return true;
+    this.dehazeValid = false;
+
+    gl.bindTexture(gl.TEXTURE_2D, this.dehazeTex);
+    if (this.useHdrFbo && typeof gl.RGBA16F === "number" && typeof gl.HALF_FLOAT === "number") {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.dehazeFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.dehazeTex, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      if (typeof gl.getError === "function") gl.getError();
+      return false;
+    }
+    this.dehazeWidth = width;
+    this.dehazeHeight = height;
+    return true;
+  }
+
+  /**
+   * Lazily allocates/resizes the Pass 2A post-Denoise ping-pong FBO used when
+   * Noise Reduction (`nrLuminance > 0 || nrColor > 0`) is combined with Sharpness
+   * (or local mask Clarity/Sharpness), ensuring Stage F.3 Sharpness samples
+   * post-Denoise pixels instead of re-injecting pre-Denoise noise spikes.
+   */
+  public ensureDenoiseSize(gl: WebGL2RenderingContext, width: number, height: number): boolean {
+    if (!this.denoiseFbo || !this.denoiseTex) {
+      const tex = createLinearTexture(gl);
+      const fbo = gl.createFramebuffer();
+      if (!tex || !fbo) {
+        if (tex) gl.deleteTexture(tex);
+        if (fbo) gl.deleteFramebuffer(fbo);
+        return false;
+      }
+      this.denoiseTex = tex;
+      this.denoiseFbo = fbo;
+      this.denoiseWidth = 0;
+      this.denoiseHeight = 0;
+      this.denoiseValid = false;
+    }
+    if (this.denoiseWidth === width && this.denoiseHeight === height) return true;
+    this.denoiseValid = false;
+
+    gl.bindTexture(gl.TEXTURE_2D, this.denoiseTex);
+    if (this.useHdrFbo && typeof gl.RGBA16F === "number" && typeof gl.HALF_FLOAT === "number") {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.denoiseFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.denoiseTex, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      if (typeof gl.getError === "function") gl.getError();
+      return false;
+    }
+    this.denoiseWidth = width;
+    this.denoiseHeight = height;
+    return true;
+  }
+
   public clearGlHandleRefs(notifyHdrChange = false): void {
     this.vao = null;
     this.sourceTexture = null;
@@ -334,6 +450,16 @@ export class WebglFboManager {
     this.pass1Width = 0;
     this.pass1Height = 0;
     this.pass1Valid = false;
+    this.dehazeFbo = null;
+    this.dehazeTex = null;
+    this.dehazeWidth = 0;
+    this.dehazeHeight = 0;
+    this.dehazeValid = false;
+    this.denoiseFbo = null;
+    this.denoiseTex = null;
+    this.denoiseWidth = 0;
+    this.denoiseHeight = 0;
+    this.denoiseValid = false;
     this.useHdrFbo = false;
     this.hdrFormatVerified = false;
     this.rgba8FormatVerified = false;
@@ -353,6 +479,10 @@ export class WebglFboManager {
       if (this.lut3dTex) gl.deleteTexture(this.lut3dTex);
       if (this.pass1Tex) gl.deleteTexture(this.pass1Tex);
       if (this.pass1Fbo) gl.deleteFramebuffer(this.pass1Fbo);
+      if (this.dehazeTex) gl.deleteTexture(this.dehazeTex);
+      if (this.dehazeFbo) gl.deleteFramebuffer(this.dehazeFbo);
+      if (this.denoiseTex) gl.deleteTexture(this.denoiseTex);
+      if (this.denoiseFbo) gl.deleteFramebuffer(this.denoiseFbo);
       if (this.histTex) gl.deleteTexture(this.histTex);
       if (this.histFbo) gl.deleteFramebuffer(this.histFbo);
       if (this.vao) gl.deleteVertexArray(this.vao);

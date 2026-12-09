@@ -998,11 +998,7 @@ fn test_d11_ac1_texture_brush_mask_and_edge_gated_defringe() {
     for y in 0..h {
         for x in 0..w {
             let val = if y < 32 {
-                if (x / 2) % 2 == 0 {
-                    0.58_f32
-                } else {
-                    0.42_f32
-                }
+                0.50_f32 + 0.08_f32 * (x as f32 * std::f32::consts::FRAC_PI_2).cos()
             } else if x < 32 {
                 0.05_f32
             } else {

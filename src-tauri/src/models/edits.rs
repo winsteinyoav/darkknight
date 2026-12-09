@@ -6,7 +6,7 @@ use super::{is_identity_curve, CurvePoint, MaskLayer, SpotRemoval, MAX_MASK_LAYE
 #[path = "edits_defaults.rs"]
 mod defaults;
 
-pub use defaults::default_legacy_process_version_v1;
+pub use defaults::{default_grain_size, default_legacy_process_version_v1};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -143,6 +143,8 @@ pub struct EditSettings {
     pub split_balance: f64,
     pub sharpness: f64,
     pub grain_amount: f64,
+    #[serde(default = "default_grain_size")]
+    pub grain_size: f64,
 
     // --- Sprint 5 Local Adjustments & Selective Masking ---
     pub masks: Vec<MaskLayer>,

@@ -402,8 +402,8 @@ describe("Sprint 1 (v0.81.0) — Linear-Light Color Science, Tone-Mapping & RAW 
       expect(shouldScheduleWasmRawUpgradeForPhoto(ext, "image/jpeg", false)).toBe(true);
     }
 
-    // public/sw.js bumped to v0.81.0
-    expect(swText).toContain('const CACHE_VERSION = "v0.81.0";');
+    // public/sw.js bumped to v0.81.0+ (currently v0.82.0)
+    expect(swText).toMatch(/const CACHE_VERSION = "v0\.(8[1-9]|9\d)\.\d+";/);
   });
 
   it("8. Regression: Strict 1000-step monotonicity across Y in [0.0001..4.0] & sunset hue stability", () => {

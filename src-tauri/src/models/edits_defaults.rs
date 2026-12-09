@@ -16,6 +16,11 @@ pub fn default_legacy_process_version_v1() -> u8 {
     1
 }
 
+/// Default film grain size (`0.0..=100.0`, default `25.0`) matching WebGL2/TS `grainSize`.
+pub fn default_grain_size() -> f64 {
+    25.0
+}
+
 impl HslBandValues {
     pub fn clamped(&self) -> Self {
         Self {
@@ -104,6 +109,7 @@ impl Default for EditSettings {
             split_balance: 0.0,
             sharpness: 0.0,
             grain_amount: 0.0,
+            grain_size: default_grain_size(),
             masks: Vec::new(),
             lens_distortion: 0.0,
             lens_distortion_k2: 0.0,
@@ -190,6 +196,7 @@ impl EditSettings {
             split_balance: clamp_finite(self.split_balance, -100.0, 100.0),
             sharpness: clamp_finite(self.sharpness, 0.0, 100.0),
             grain_amount: clamp_finite(self.grain_amount, 0.0, 100.0),
+            grain_size: clamp_finite_or(self.grain_size, 0.0, 100.0, default_grain_size()),
             masks: self
                 .masks
                 .iter()

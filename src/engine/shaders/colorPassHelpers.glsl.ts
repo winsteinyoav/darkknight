@@ -327,8 +327,87 @@ vec3 applyLensVignetteOptical(vec3 rgb, vec2 uv, float aspect, float lensVignett
   return clamp(c * gain, 0.0, 1.0);
 }
 
+vec4 catmullRomWeights(float t) {
+  float t2 = t * t;
+  float t3 = t2 * t;
+  return vec4(
+    -0.5 * t3 + t2 - 0.5 * t,
+     1.5 * t3 - 2.5 * t2 + 1.0,
+    -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+     0.5 * t3 - 0.5 * t2
+  );
+}
+
+bool hasContinuousWarp() {
+  return (
+    abs(u_straightenRad) > 0.00001 ||
+    abs(u_perspectiveVertical) > 0.0001 ||
+    abs(u_perspectiveHorizontal) > 0.0001 ||
+    abs(u_lensDistortion) > 0.0001 ||
+    abs(u_lensDistortionK2) > 0.0001 ||
+    abs(u_lensChromaticAberration) > 0.0001
+  );
+}
+
+// Sprint 2 (v0.82.0): Single-Pass 16-Tap Catmull-Rom Bicubic Resampling (B=0, C=0.5)
+// with gentle anti-ringing 2x2 neighborhood overshoot clamp (+/- 0.04).
+// Uses textureSize(u_image, 0) so sliced 54 MP tile textures (u_srcRect) stay exact.
+vec3 sampleImageCatmullRom(vec2 texUv) {
+  ivec2 iSize = textureSize(u_image, 0);
+  ivec2 maxIdx = max(iSize - ivec2(1), ivec2(0));
+  vec2 coord = clamp(texUv, 0.0, 1.0) * vec2(iSize) - 0.5;
+  vec2 f = fract(coord);
+  ivec2 base = ivec2(floor(coord));
+
+  vec4 wx = catmullRomWeights(f.x);
+  vec4 wy = catmullRomWeights(f.y);
+
+  int ix0 = clamp(base.x - 1, 0, maxIdx.x);
+  int ix1 = clamp(base.x,     0, maxIdx.x);
+  int ix2 = clamp(base.x + 1, 0, maxIdx.x);
+  int ix3 = clamp(base.x + 2, 0, maxIdx.x);
+
+  int iy0 = clamp(base.y - 1, 0, maxIdx.y);
+  int iy1 = clamp(base.y,     0, maxIdx.y);
+  int iy2 = clamp(base.y + 1, 0, maxIdx.y);
+  int iy3 = clamp(base.y + 2, 0, maxIdx.y);
+
+  vec3 c00 = texelFetch(u_image, ivec2(ix0, iy0), 0).rgb;
+  vec3 c10 = texelFetch(u_image, ivec2(ix1, iy0), 0).rgb;
+  vec3 c20 = texelFetch(u_image, ivec2(ix2, iy0), 0).rgb;
+  vec3 c30 = texelFetch(u_image, ivec2(ix3, iy0), 0).rgb;
+  vec3 r0 = c00 * wx.x + c10 * wx.y + c20 * wx.z + c30 * wx.w;
+
+  vec3 c01 = texelFetch(u_image, ivec2(ix0, iy1), 0).rgb;
+  vec3 c11 = texelFetch(u_image, ivec2(ix1, iy1), 0).rgb;
+  vec3 c21 = texelFetch(u_image, ivec2(ix2, iy1), 0).rgb;
+  vec3 c31 = texelFetch(u_image, ivec2(ix3, iy1), 0).rgb;
+  vec3 r1 = c01 * wx.x + c11 * wx.y + c21 * wx.z + c31 * wx.w;
+
+  vec3 c02 = texelFetch(u_image, ivec2(ix0, iy2), 0).rgb;
+  vec3 c12 = texelFetch(u_image, ivec2(ix1, iy2), 0).rgb;
+  vec3 c22 = texelFetch(u_image, ivec2(ix2, iy2), 0).rgb;
+  vec3 c32 = texelFetch(u_image, ivec2(ix3, iy2), 0).rgb;
+  vec3 r2 = c02 * wx.x + c12 * wx.y + c22 * wx.z + c32 * wx.w;
+
+  vec3 c03 = texelFetch(u_image, ivec2(ix0, iy3), 0).rgb;
+  vec3 c13 = texelFetch(u_image, ivec2(ix1, iy3), 0).rgb;
+  vec3 c23 = texelFetch(u_image, ivec2(ix2, iy3), 0).rgb;
+  vec3 c33 = texelFetch(u_image, ivec2(ix3, iy3), 0).rgb;
+  vec3 r3 = c03 * wx.x + c13 * wx.y + c23 * wx.z + c33 * wx.w;
+
+  vec3 cubic = r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
+  vec3 min2x2 = min(min(c11, c21), min(c12, c22));
+  vec3 max2x2 = max(max(c11, c21), max(c12, c22));
+  return clamp(cubic, max(vec3(0.0), min2x2 - 0.04), min(vec3(1.0), max2x2 + 0.04));
+}
+
 vec3 sampleStageAForSourceUv(vec2 sUv, bool hasLens) {
+  bool useBicubic = hasContinuousWarp();
   if (!hasLens) {
+    if (useBicubic) {
+      return sampleImageCatmullRom(toSourceTexUv(sUv));
+    }
     return clamp(texture(u_image, toSourceTexUv(sUv)).rgb, 0.0, 1.0);
   }
   vec2 uvWarped = sUv;
@@ -349,10 +428,12 @@ vec3 sampleStageAForSourceUv(vec2 sUv, bool hasLens) {
     vec2 uvR = clamp((uvWarped - 0.5) * (1.0 + ca) + 0.5, 0.0, 1.0);
     vec2 uvB = clamp((uvWarped - 0.5) * (1.0 - ca) + 0.5, 0.0, 1.0);
     c = vec3(
-      texture(u_image, toSourceTexUv(uvR)).r,
-      texture(u_image, toSourceTexUv(uvWarped)).g,
-      texture(u_image, toSourceTexUv(uvB)).b
+      sampleImageCatmullRom(toSourceTexUv(uvR)).r,
+      sampleImageCatmullRom(toSourceTexUv(uvWarped)).g,
+      sampleImageCatmullRom(toSourceTexUv(uvB)).b
     );
+  } else if (useBicubic) {
+    c = sampleImageCatmullRom(toSourceTexUv(uvWarped));
   } else {
     c = texture(u_image, toSourceTexUv(uvWarped)).rgb;
   }

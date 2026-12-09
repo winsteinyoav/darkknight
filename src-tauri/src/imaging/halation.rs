@@ -1,13 +1,49 @@
-//! Physical 35mm CineStill 800T Film Halation & Highlight Bloom (`ARCH-074`).
-//! 2-ring 12-tap Gaussian specular scatter (inner `w1 = 0.14`, outer `w2 = 0.055`), Screen blend.
+//! Physical 35mm CineStill 800T Film Halation & Highlight Bloom (`ARCH-074` + `v0.82.0`).
+//! Smooth 25-tap concentric multi-ring Gaussian specular scatter (1 center + 8 @ 0.38*r +
+//! 8 @ 0.72*r + 8 @ 1.15*r with golden-ratio octant phase offsets 0.0 / 0.30 / 0.60 rad,
+//! continuous radius up to 32px), Screen blend — 100% parity with WebGL2 & TS CPU.
 
 use rayon::prelude::*;
 
 const INV_255: f32 = 1.0 / 255.0;
-const W_INNER: f32 = 0.14;
-const W_OUTER: f32 = 0.055;
 
-/// Resolution-normalized halation tap radii `(r1, r2, diag2)` in pixels:
+/// Center tap weight matching WebGL2/TS `HALATION_CENTER_WEIGHT` (total 25-tap sum == 1.0000).
+pub const HALATION_CENTER_WEIGHT: f32 = 0.058_716;
+
+/// 24 non-center concentric ring taps `[dx, dy, weight]` (8 @ 0.38*r phase 0.0,
+/// 8 @ 0.72*r phase 0.30 rad, 8 @ 1.15*r phase 0.60 rad; Gaussian sigma = 0.85*r).
+/// Exact 3-way parity with `HALATION_25_RING_TAPS` in `src/engine/pipeline/halation.ts` & GLSL.
+pub const HALATION_24_RING_TAPS: [(f32, f32, f32); 24] = [
+    // Ring 0: r = 0.38, phase = 0.0, w = 0.053132
+    (0.380_000_0, 0.000_000_0, 0.053_132),
+    (0.268_700_6, 0.268_700_6, 0.053_132),
+    (0.000_000_0, 0.380_000_0, 0.053_132),
+    (-0.268_700_6, 0.268_700_6, 0.053_132),
+    (-0.380_000_0, 0.000_000_0, 0.053_132),
+    (-0.268_700_6, -0.268_700_6, 0.053_132),
+    (0.000_000_0, -0.380_000_0, 0.053_132),
+    (0.268_700_6, -0.268_700_6, 0.053_132),
+    // Ring 1: r = 0.72, phase = 0.30 rad, w = 0.041016
+    (0.687_842_3, 0.212_774_6, 0.041_016),
+    (0.335_923_6, 0.636_832_3, 0.041_016),
+    (-0.212_774_6, 0.687_842_3, 0.041_016),
+    (-0.636_832_3, 0.335_923_6, 0.041_016),
+    (-0.687_842_3, -0.212_774_6, 0.041_016),
+    (-0.335_923_6, -0.636_832_3, 0.041_016),
+    (0.212_774_6, -0.687_842_3, 0.041_016),
+    (0.636_832_3, -0.335_923_6, 0.041_016),
+    // Ring 2: r = 1.15, phase = 0.60 rad, w = 0.023511
+    (0.949_135_6, 0.649_339_4, 0.023_511),
+    (0.211_987_0, 1.130_292_7, 0.023_511),
+    (-0.649_339_4, 0.949_135_6, 0.023_511),
+    (-1.130_292_7, 0.211_987_0, 0.023_511),
+    (-0.949_135_6, -0.649_339_4, 0.023_511),
+    (-0.211_987_0, -1.130_292_7, 0.023_511),
+    (0.649_339_4, -0.949_135_6, 0.023_511),
+    (1.130_292_7, -0.211_987_0, 0.023_511),
+];
+
+/// Legacy resolution-normalized integer halation tap radii `(r1, r2, diag2)` in pixels:
 /// `r1 = clamp(round(0.003 * spread * max(W, H)), 1, 8)`, `r2 = 2 * r1`, `diag2 = round(0.707 * r2)`.
 #[inline]
 pub fn halation_radii_px(width: usize, height: usize, spread_pct: f32) -> (isize, isize, isize) {
@@ -21,6 +57,20 @@ pub fn halation_radii_px(width: usize, height: usize, spread_pct: f32) -> (isize
         .clamp(1.0, 8.0);
     let r2 = 2.0 * r1;
     (r1 as isize, r2 as isize, (0.707 * r2).round() as isize)
+}
+
+/// Scale-invariant continuous halation base radius (`v0.82.0`), exact match to WebGL2/TS:
+/// `r1 = clamp(long_edge * (0.0012 + clamp(spread/100, 0.10, 1.0) * 0.0020), 1.5, 32.0)`.
+/// Outer ring reaches `1.15 * r1`.
+#[inline]
+pub fn halation_radius_f32(width: usize, height: usize, spread_pct: f32) -> f32 {
+    let spread = if spread_pct.is_finite() {
+        (spread_pct / 100.0).clamp(0.10, 1.0)
+    } else {
+        0.50
+    };
+    let long_edge = width.max(height).max(1) as f32;
+    (long_edge * (0.0012 + spread * 0.0020)).clamp(1.5, 32.0)
 }
 
 /// Specular excess `E(q) = max(0, dot(q, Rec709) - thresh) / max(1 - thresh, 0.05)`.
@@ -54,7 +104,7 @@ pub fn apply_halation_blend(
     )
 }
 
-/// Uniform-patch halation evaluation (all 12 ring taps == center => `glow = core = E(center)`).
+/// Uniform-patch halation evaluation (all 25 ring taps == center => `glow = core = E(center)`).
 #[inline]
 pub fn apply_halation_uniform_px(
     r: f32,
@@ -84,30 +134,35 @@ fn resolve_params(amount_pct: f32, threshold_pct: f32) -> Option<(f32, f32)> {
     Some((amt, thresh))
 }
 
+#[inline(always)]
+fn sample_excess_bilinear(excess: &[f32], w: usize, h: usize, fx: f32, fy: f32) -> f32 {
+    let cx = fx.clamp(0.0, (w - 1) as f32);
+    let cy = fy.clamp(0.0, (h - 1) as f32);
+    let x0 = cx as usize;
+    let y0 = cy as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = cx - x0 as f32;
+    let ty = cy - y0 as f32;
+    let ix = 1.0 - tx;
+    let iy = 1.0 - ty;
+    let r0 = y0 * w;
+    let r1 = y1 * w;
+    excess[r0 + x0] * (ix * iy)
+        + excess[r0 + x1] * (tx * iy)
+        + excess[r1 + x0] * (ix * ty)
+        + excess[r1 + x1] * (tx * ty)
+}
+
 #[inline]
-fn sample_glow(
-    excess: &[f32],
-    w: usize,
-    h: usize,
-    x: isize,
-    y: isize,
-    radii: (isize, isize, isize),
-) -> f32 {
-    let (r1, r2, d2) = radii;
-    let (w_max, h_max) = ((w - 1) as isize, (h - 1) as isize);
-    let at = |tx: isize, ty: isize| {
-        excess[ty.clamp(0, h_max) as usize * w + tx.clamp(0, w_max) as usize]
-    };
-    let inner = at(x - r1, y) + at(x + r1, y) + at(x, y - r1) + at(x, y + r1);
-    let outer = at(x - r2, y)
-        + at(x + r2, y)
-        + at(x, y - r2)
-        + at(x, y + r2)
-        + at(x - d2, y - d2)
-        + at(x + d2, y - d2)
-        + at(x - d2, y + d2)
-        + at(x + d2, y + d2);
-    W_INNER * inner + W_OUTER * outer
+fn sample_glow_25tap(excess: &[f32], w: usize, h: usize, x: usize, y: usize, r1: f32) -> f32 {
+    let fx = x as f32;
+    let fy = y as f32;
+    let mut sum = HALATION_CENTER_WEIGHT * excess[y * w + x];
+    for &(ox, oy, wt) in &HALATION_24_RING_TAPS {
+        sum += wt * sample_excess_bilinear(excess, w, h, fx + ox * r1, fy + oy * r1);
+    }
+    sum
 }
 
 fn run_halation<T: Copy + Send + Sync>(
@@ -124,7 +179,8 @@ fn run_halation<T: Copy + Send + Sync>(
     if w == 0 || h == 0 || ch < 3 || buf.len() < w * h * ch {
         return;
     }
-    let (stride, radii) = (w * ch, halation_radii_px(w, h, params.2));
+    let stride = w * ch;
+    let r1 = halation_radius_f32(w, h, params.2);
     let mut excess = vec![0.0_f32; w * h];
     excess
         .par_chunks_mut(w)
@@ -142,9 +198,9 @@ fn run_halation<T: Copy + Send + Sync>(
             }
         });
     buf.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
-        let (yi, row_off) = (y as isize, y * w);
+        let row_off = y * w;
         for x in 0..w {
-            let glow = sample_glow(&excess, w, h, x as isize, yi, radii);
+            let glow = sample_glow_25tap(&excess, w, h, x, y, r1);
             let core = excess[row_off + x];
             if glow <= 0.0 && core <= 0.0 {
                 continue;
@@ -165,7 +221,7 @@ fn run_halation<T: Copy + Send + Sync>(
     });
 }
 
-/// Applies 2-ring 12-tap Physical Film Halation in-place on an 8-bit RGB or RGBA buffer.
+/// Applies smooth 25-tap concentric Physical Film Halation in-place on an 8-bit RGB or RGBA buffer.
 pub fn apply_halation_in_place(
     raw: &mut [u8],
     w: usize,
@@ -184,7 +240,7 @@ pub fn apply_halation_in_place(
     );
 }
 
-/// Applies 2-ring 12-tap Physical Film Halation in-place on a full-precision `f32` RGB buffer.
+/// Applies smooth 25-tap concentric Physical Film Halation in-place on a full-precision `f32` RGB buffer.
 pub fn apply_halation_f32(
     buf: &mut [f32],
     w: usize,

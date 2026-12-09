@@ -13,6 +13,11 @@ import {
   acquireFloat32Scratch,
   acquireUint8ClampedScratch,
 } from "./scratchBufferPool";
+import {
+  GAUSSIAN_9_TAPS,
+  getSharpnessRadiusV2,
+  sampleUvBilinearGrain,
+} from "./pipeline/spatialFilters";
 
 const clamp01 = (v: number): number => (v >= 1 ? 1 : v > 0 ? v : 0);
 const clampIdx = (v: number, maxVal: number): number => (v <= 0 ? 0 : v >= maxVal ? maxVal : v);
@@ -42,7 +47,9 @@ function computeStarEdgeProtectMap(
   yPlane: Float32Array,
   w: number,
   h: number,
-  detail: number
+  detail: number,
+  scaleW = w,
+  scaleH = h
 ): Float32Array {
   const total = w * h, maxX = w - 1, maxY = h - 1;
   const ySmooth = acquireFloat32Scratch("nightDenoise.ySmooth", total);
@@ -63,7 +70,7 @@ function computeStarEdgeProtectMap(
 
   const edgeLo = 0.18 - 0.10 * detail, edgeHi = 0.42 - 0.15 * detail;
   const edgeWeight = 0.45 + 0.55 * detail;
-  const ringR = starRingRadiusPx(w, h), invRing = 1.0 / (8 * ringR);
+  const ringR = starRingRadiusPx(scaleW, scaleH), invRing = 1.0 / (8 * ringR);
 
   for (let y = 0; y < h; y++) {
     const rC = y * w, yU = (y > 0 ? y - 1 : 0) * w, yD = (y < maxY ? y + 1 : maxY) * w;
@@ -280,7 +287,9 @@ export function applyPatchNlmNightDenoise(
   width: number,
   height: number,
   opts?: Partial<NightDenoiseSlice>,
-  dst?: Uint8ClampedArray
+  dst?: Uint8ClampedArray,
+  fullImageWidth?: number,
+  fullImageHeight?: number
 ): Uint8ClampedArray {
   const out =
     dst && dst.length >= srcRgba.length
@@ -311,14 +320,16 @@ export function applyPatchNlmNightDenoise(
     crPlane[i] = 0.5 * r - 0.418688 * g - 0.081312 * b;
   }
 
-  const r1 = Math.max(1, Math.round(0.0015 * Math.max(width, height)));
+  const scaleW = fullImageWidth && fullImageWidth > 0 ? fullImageWidth : width;
+  const scaleH = fullImageHeight && fullImageHeight > 0 ? fullImageHeight : height;
+  const r1 = Math.max(1, Math.round(0.0015 * Math.max(scaleW, scaleH)));
 
   // Shadow-Adaptive 3×3 Patch-Based NLM Luminance Denoise modulated by Star/Edge Protection
   // Runs first so the denoised, edge-sharp luminance guides the multi-scale chroma pyramid cleanly.
   let yFinal = yPlane;
   if (nrLuminance > 1e-6) {
     const detailNorm = nrDetail / 100.0, lumaNorm = nrLuminance / 100.0;
-    const protect = computeStarEdgeProtectMap(yPlane, width, height, detailNorm);
+    const protect = computeStarEdgeProtectMap(yPlane, width, height, detailNorm, scaleW, scaleH);
     const hBase = (0.03 + lumaNorm * 0.16) * (1.30 - detailNorm * 0.70);
     const baseBlend = lumaNorm * 0.94, maxX = width - 1, maxY = height - 1;
     const yOut = acquireFloat32Scratch("nightDenoise.yOut", total);
@@ -382,9 +393,11 @@ function applyStandard5TapDenoise(
   h: number,
   nrLuminance: number,
   nrColor: number,
-  finalDst?: Uint8ClampedArray
+  finalDst?: Uint8ClampedArray,
+  scaleW = w,
+  scaleH = h
 ): Uint8ClampedArray {
-  const rad = Math.max(1, Math.round(0.0015 * Math.max(w, h)));
+  const rad = Math.max(1, Math.round(0.0015 * Math.max(scaleW, scaleH)));
   const maxX = w - 1, maxY = h - 1, inv255 = 1.0 / 255.0;
   const hasColor = nrColor > 1e-6;
   const hasLuma = nrLuminance > 1e-6;
@@ -451,12 +464,51 @@ function applyStandard5TapDenoise(
   return cur;
 }
 
+function sampleRgbaLumaBilinear(
+  buf: Uint8ClampedArray,
+  w: number,
+  h: number,
+  fx: number,
+  fy: number,
+  inv255: number
+): number {
+  const maxX = w - 1;
+  const maxY = h - 1;
+  const cx = fx < 0 ? 0 : fx > maxX ? maxX : fx;
+  const cy = fy < 0 ? 0 : fy > maxY ? maxY : fy;
+  const x0 = cx | 0;
+  const y0 = cy | 0;
+  const x1 = x0 < maxX ? x0 + 1 : maxX;
+  const y1 = y0 < maxY ? y0 + 1 : maxY;
+  const tx = cx - x0;
+  const ty = cy - y0;
+  const ix = 1.0 - tx;
+  const iy = 1.0 - ty;
+  const row0 = y0 * w;
+  const row1 = y1 * w;
+  const i00 = (row0 + x0) << 2;
+  const i10 = (row0 + x1) << 2;
+  const i01 = (row1 + x0) << 2;
+  const i11 = (row1 + x1) << 2;
+  const l00 = 0.2126 * buf[i00] + 0.7152 * buf[i00 + 1] + 0.0722 * buf[i00 + 2];
+  const l10 = 0.2126 * buf[i10] + 0.7152 * buf[i10 + 1] + 0.0722 * buf[i10 + 2];
+  const l01 = 0.2126 * buf[i01] + 0.7152 * buf[i01 + 1] + 0.0722 * buf[i01 + 2];
+  const l11 = 0.2126 * buf[i11] + 0.7152 * buf[i11 + 1] + 0.0722 * buf[i11 + 2];
+  return (l00 * ix * iy + l10 * tx * iy + l01 * ix * ty + l11 * tx * ty) * inv255;
+}
+
 export function renderDetailLoupeCrop(
   srcRgba: Uint8ClampedArray,
   srcW: number,
   srcH: number,
   edits: EditSettings,
-  options?: { showBefore?: boolean; dst?: Uint8ClampedArray; usePooledOutput?: boolean }
+  options?: {
+    showBefore?: boolean;
+    dst?: Uint8ClampedArray;
+    usePooledOutput?: boolean;
+    fullImageWidth?: number;
+    fullImageHeight?: number;
+  }
 ): Uint8ClampedArray {
   const out =
     options?.dst && options.dst.length >= srcRgba.length
@@ -472,6 +524,10 @@ export function renderDetailLoupeCrop(
     return out;
   }
 
+  const scaleW = options?.fullImageWidth && options.fullImageWidth > 0 ? options.fullImageWidth : srcW;
+  const scaleH = options?.fullImageHeight && options.fullImageHeight > 0 ? options.fullImageHeight : srcH;
+  const isV2 = (edits.processVersion ?? 2) >= 2;
+
   const nrLuma = clamp100(edits.nrLuminance, 0), nrColor = clamp100(edits.nrColor, 0);
   const sharpness = clamp100(edits.sharpness, 0), grainAmount = clamp100(edits.grainAmount, 0);
   const grainSize = clamp100(edits.grainSize, 0);
@@ -484,8 +540,8 @@ export function renderDetailLoupeCrop(
       ? acquireUint8ClampedScratch("detailLoupe.preSharp", srcRgba.length)
       : out;
     sharpSrc = edits.nrNightMode
-      ? applyPatchNlmNightDenoise(srcRgba, srcW, srcH, edits, denoiseTarget)
-      : applyStandard5TapDenoise(srcRgba, srcW, srcH, nrLuma, nrColor, denoiseTarget);
+      ? applyPatchNlmNightDenoise(srcRgba, srcW, srcH, edits, denoiseTarget, scaleW, scaleH)
+      : applyStandard5TapDenoise(srcRgba, srcW, srcH, nrLuma, nrColor, denoiseTarget, scaleW, scaleH);
   } else if (!hasSharpness) {
     out.set(srcRgba);
   }
@@ -493,42 +549,101 @@ export function renderDetailLoupeCrop(
   const inv255 = 1.0 / 255.0, maxX = srcW - 1, maxY = srcH - 1;
 
   if (hasSharpness) {
-    const gain = (sharpness / 100.0) * 1.2;
-    const rad = Math.max(1, Math.round(0.001 * Math.max(srcW, srcH))), inv4 = 0.25 * inv255;
-    for (let y = 0; y < srcH; y++) {
-      const r0 = y * srcW, rU = clampIdx(y - rad, maxY) * srcW, rD = clampIdx(y + rad, maxY) * srcW;
-      for (let x = 0; x < srcW; x++) {
-        const i4 = (r0 + x) << 2, l4 = (r0 + clampIdx(x - rad, maxX)) << 2, r4 = (r0 + clampIdx(x + rad, maxX)) << 2;
-        const u4 = (rU + x) << 2, d4 = (rD + x) << 2;
-        const cR = sharpSrc[i4] * inv255, cG = sharpSrc[i4 + 1] * inv255, cB = sharpSrc[i4 + 2] * inv255;
-        const bR = (sharpSrc[l4] + sharpSrc[r4] + sharpSrc[u4] + sharpSrc[d4]) * inv4;
-        const bG = (sharpSrc[l4 + 1] + sharpSrc[r4 + 1] + sharpSrc[u4 + 1] + sharpSrc[d4 + 1]) * inv4;
-        const bB = (sharpSrc[l4 + 2] + sharpSrc[r4 + 2] + sharpSrc[u4 + 2] + sharpSrc[d4 + 2]) * inv4;
-        out[i4] = (clamp01(cR + (cR - bR) * gain) * 255.0 + 0.5) | 0;
-        out[i4 + 1] = (clamp01(cG + (cG - bG) * gain) * 255.0 + 0.5) | 0;
-        out[i4 + 2] = (clamp01(cB + (cB - bB) * gain) * 255.0 + 0.5) | 0;
-        out[i4 + 3] = sharpSrc[i4 + 3];
+    const sharpAmt = sharpness / 100.0;
+    const gain = sharpAmt * 1.2;
+    if (isV2) {
+      const sharpRad = getSharpnessRadiusV2(scaleW, scaleH);
+      const nrFloor = nrLuma > 0.001 ? (nrLuma / 100.0) * 0.065 : 0.0;
+      for (let y = 0; y < srcH; y++) {
+        const r0 = y * srcW;
+        for (let x = 0; x < srcW; x++) {
+          const i4 = (r0 + x) << 2;
+          const cR = sharpSrc[i4] * inv255, cG = sharpSrc[i4 + 1] * inv255, cB = sharpSrc[i4 + 2] * inv255;
+          const lumC = 0.2126 * cR + 0.7152 * cG + 0.0722 * cB;
+          let lumBlur = 0.25 * lumC;
+          for (let k = 0; k < 8; k++) {
+            const tap = GAUSSIAN_9_TAPS[k];
+            lumBlur += (tap[2] * 0.25) * sampleRgbaLumaBilinear(sharpSrc, srcW, srcH, x + tap[0] * sharpRad, y + tap[1] * sharpRad, inv255);
+          }
+          const lumaDiff = lumC - lumBlur;
+          const absDiff = Math.abs(lumaDiff);
+          let edgeMask = smoothstep(0.024, 0.068, absDiff);
+          if (nrFloor > 0.0) {
+            edgeMask *= smoothstep(nrFloor * 0.6, nrFloor * 2.2, absDiff);
+          }
+          const rawDelta = lumaDiff * gain * edgeMask;
+          const negLimit = 0.065 * sharpAmt * (0.55 + 0.45 * smoothstep(0.05, 0.25, lumC));
+          const posLimit = 0.085 * sharpAmt * (1.0 - 0.45 * smoothstep(0.75, 0.96, lumC));
+          const clampedDelta = rawDelta < -negLimit ? -negLimit : rawDelta > posLimit ? posLimit : rawDelta;
+          const maxC = cR > cG ? (cR > cB ? cR : cB) : cG > cB ? cG : cB;
+          const minC = cR < cG ? (cR < cB ? cR : cB) : cG < cB ? cG : cB;
+          const safeDelta =
+            clampedDelta >= 0.0
+              ? Math.min(clampedDelta, Math.max(0.0, 1.0 - maxC) * 0.85 + clampedDelta * 0.15)
+              : Math.max(clampedDelta, -minC * 0.85 + clampedDelta * 0.15);
+          out[i4] = (clamp01(cR + safeDelta) * 255.0 + 0.5) | 0;
+          out[i4 + 1] = (clamp01(cG + safeDelta) * 255.0 + 0.5) | 0;
+          out[i4 + 2] = (clamp01(cB + safeDelta) * 255.0 + 0.5) | 0;
+          out[i4 + 3] = sharpSrc[i4 + 3];
+        }
+      }
+    } else {
+      const rad = Math.max(1, Math.round(0.001 * Math.max(scaleW, scaleH))), inv4 = 0.25 * inv255;
+      for (let y = 0; y < srcH; y++) {
+        const r0 = y * srcW, rU = clampIdx(y - rad, maxY) * srcW, rD = clampIdx(y + rad, maxY) * srcW;
+        for (let x = 0; x < srcW; x++) {
+          const i4 = (r0 + x) << 2, l4 = (r0 + clampIdx(x - rad, maxX)) << 2, r4 = (r0 + clampIdx(x + rad, maxX)) << 2;
+          const u4 = (rU + x) << 2, d4 = (rD + x) << 2;
+          const cR = sharpSrc[i4] * inv255, cG = sharpSrc[i4 + 1] * inv255, cB = sharpSrc[i4 + 2] * inv255;
+          const bR = (sharpSrc[l4] + sharpSrc[r4] + sharpSrc[u4] + sharpSrc[d4]) * inv4;
+          const bG = (sharpSrc[l4 + 1] + sharpSrc[r4 + 1] + sharpSrc[u4 + 1] + sharpSrc[d4 + 1]) * inv4;
+          const bB = (sharpSrc[l4 + 2] + sharpSrc[r4 + 2] + sharpSrc[u4 + 2] + sharpSrc[d4 + 2]) * inv4;
+          out[i4] = (clamp01(cR + (cR - bR) * gain) * 255.0 + 0.5) | 0;
+          out[i4 + 1] = (clamp01(cG + (cG - bG) * gain) * 255.0 + 0.5) | 0;
+          out[i4 + 2] = (clamp01(cB + (cB - bB) * gain) * 255.0 + 0.5) | 0;
+          out[i4 + 3] = sharpSrc[i4 + 3];
+        }
       }
     }
   }
 
   if (grainAmount > 1e-6) {
-    const cell = grainSize > 1e-4 ? 1.0 + grainSize / 25.0 : 1.0;
-    const invCell = cell > 1.0001 ? 1.0 / cell : 1.0, factor = (grainAmount / 100.0) * 0.14;
-    for (let y = 0; y < srcH; y++) {
-      const gyHash = Math.imul((cell > 1.0001 ? Math.floor(y * invCell) : y) >>> 0, 668265263) >>> 0, rowOff = y * srcW;
-      for (let x = 0; x < srcW; x++) {
-        const i4 = (rowOff + x) << 2, gx = (cell > 1.0001 ? Math.floor(x * invCell) : x) >>> 0;
-        let hG = (Math.imul(gx, 374761393) + gyHash) >>> 0;
-        hG = Math.imul(hG ^ (hG >>> 13), 1274126177) >>> 0;
-        hG = (hG ^ (hG >>> 16)) >>> 0;
-        const noise = ((hG & 0x00ffffff) / 16777216.0) * 2.0 - 1.0;
-        const r = out[i4] * inv255, g = out[i4 + 1] * inv255, b = out[i4 + 2] * inv255;
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const delta = noise * factor * (0.35 + 2.6 * lum * (1.0 - lum));
-        out[i4] = (clamp01(r + delta) * 255.0 + 0.5) | 0;
-        out[i4 + 1] = (clamp01(g + delta) * 255.0 + 0.5) | 0;
-        out[i4 + 2] = (clamp01(b + delta) * 255.0 + 0.5) | 0;
+    const factor = (grainAmount / 100.0) * 0.14;
+    if (isV2) {
+      const invScaleW = 1.0 / Math.max(1, scaleW);
+      const invScaleH = 1.0 / Math.max(1, scaleH);
+      for (let y = 0; y < srcH; y++) {
+        const rowOff = y * srcW;
+        const vCoord = (y + 0.5) * invScaleH;
+        for (let x = 0; x < srcW; x++) {
+          const i4 = (rowOff + x) << 2;
+          const noise = sampleUvBilinearGrain((x + 0.5) * invScaleW, vCoord, scaleW, scaleH, grainSize);
+          const r = out[i4] * inv255, g = out[i4 + 1] * inv255, b = out[i4 + 2] * inv255;
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const delta = noise * factor * (0.35 + 2.6 * lum * (1.0 - lum));
+          out[i4] = (clamp01(r + delta) * 255.0 + 0.5) | 0;
+          out[i4 + 1] = (clamp01(g + delta) * 255.0 + 0.5) | 0;
+          out[i4 + 2] = (clamp01(b + delta) * 255.0 + 0.5) | 0;
+        }
+      }
+    } else {
+      const cell = grainSize > 1e-4 ? 1.0 + grainSize / 25.0 : 1.0;
+      const invCell = cell > 1.0001 ? 1.0 / cell : 1.0;
+      for (let y = 0; y < srcH; y++) {
+        const gyHash = Math.imul((cell > 1.0001 ? Math.floor(y * invCell) : y) >>> 0, 668265263) >>> 0, rowOff = y * srcW;
+        for (let x = 0; x < srcW; x++) {
+          const i4 = (rowOff + x) << 2, gx = (cell > 1.0001 ? Math.floor(x * invCell) : x) >>> 0;
+          let hG = (Math.imul(gx, 374761393) + gyHash) >>> 0;
+          hG = Math.imul(hG ^ (hG >>> 13), 1274126177) >>> 0;
+          hG = (hG ^ (hG >>> 16)) >>> 0;
+          const noise = ((hG & 0x00ffffff) / 16777216.0) * 2.0 - 1.0;
+          const r = out[i4] * inv255, g = out[i4 + 1] * inv255, b = out[i4 + 2] * inv255;
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const delta = noise * factor * (0.35 + 2.6 * lum * (1.0 - lum));
+          out[i4] = (clamp01(r + delta) * 255.0 + 0.5) | 0;
+          out[i4 + 1] = (clamp01(g + delta) * 255.0 + 0.5) | 0;
+          out[i4 + 2] = (clamp01(b + delta) * 255.0 + 0.5) | 0;
+        }
       }
     }
   }

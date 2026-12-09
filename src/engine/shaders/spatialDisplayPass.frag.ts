@@ -86,6 +86,7 @@ uniform float u_nrRadius;
 uniform float u_nrDetail;
 uniform float u_nrSmoothness;
 uniform int u_nrNightMode;
+uniform int u_skipDenoise;
 
 // Sharpness & Film Grain
 uniform float u_sharpness;
@@ -143,24 +144,39 @@ void main() {
   vec3 blur1px = pass1Rgb;
 
 #ifdef ENABLE_DCP_DEHAZE
-  // Stage E.1 (v2) — Spatial Dark Channel Prior (DCP) Atmospheric Dehaze (ARCH-050)
+  // Stage E.1 (v2 / v0.82.0) — Edge-Preserving Guided 13-Tap Soft-Min DCP Atmospheric Dehaze
   if (abs(u_dcpDehaze) > 0.0001) {
-    vec2 dStep = u_dcpRadius * u_fboTexelSize;
-    float mMin = min(rgb.r, min(rgb.g, rgb.b)), mSum = mMin;
-    const vec2 dcpOff[8] = vec2[8](
-      vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0),
-      vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0)
+    const vec3 dcpDisc[12] = vec3[12](
+      vec3(-0.5, 0.0, 0.77880078), vec3(0.5, 0.0, 0.77880078),
+      vec3(0.0, -0.5, 0.77880078), vec3(0.0, 0.5, 0.77880078),
+      vec3(-0.5, -0.5, 0.60653066), vec3(0.5, -0.5, 0.60653066),
+      vec3(-0.5, 0.5, 0.60653066), vec3(0.5, 0.5, 0.60653066),
+      vec3(-1.0, 0.0, 0.36787944), vec3(1.0, 0.0, 0.36787944),
+      vec3(0.0, -1.0, 0.36787944), vec3(0.0, 1.0, 0.36787944)
     );
-    for (int k = 0; k < 8; k++) {
-      vec2 qUv = vec2(clamp(fboUv.x + dcpOff[k].x * dStep.x, minTapX, 1.0), clamp(fboUv.y + dcpOff[k].y * dStep.y, 0.0, 1.0));
+    vec2 dStep = u_dcpRadius * u_fboTexelSize;
+    float lumD = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    float mc = min(rgb.r, min(rgb.g, rgb.b));
+    float maxC = max(rgb.r, max(rgb.g, rgb.b));
+    float sumW = 1.0, sumM = mc, sumSoftW = 1.0, sumSoftM = mc, sumHiW = 1.0, sumHi = maxC;
+    for (int k = 0; k < 12; k++) {
+      vec2 qUv = vec2(clamp(fboUv.x + dcpDisc[k].x * dStep.x, minTapX, 1.0), clamp(fboUv.y + dcpDisc[k].y * dStep.y, 0.0, 1.0));
       vec3 q = texture(u_pass1Tex, qUv).rgb;
+      float dL = dot(q, vec3(0.2126, 0.7152, 0.0722)) - lumD;
+      float w = dcpDisc[k].z * exp(-(dL * dL) / (0.12 * 0.12));
       float mq = min(q.r, min(q.g, q.b));
-      mMin = min(mMin, mq); mSum += mq;
+      float maxQ = max(q.r, max(q.g, q.b));
+      sumW += w; sumM += w * mq;
+      float wSoft = w * exp(-8.0 * (mq - mc));
+      sumSoftW += wSoft; sumSoftM += wSoft * mq;
+      float wHi = w * exp(6.0 * (maxQ - maxC));
+      sumHiW += wHi; sumHi += wHi * maxQ;
     }
-    float jDark = mix(mMin, mSum / 9.0, 0.35), dh = u_dcpDehaze / 100.0;
+    float jDark = mix(sumSoftM / sumSoftW, sumM / sumW, 0.35), dh = u_dcpDehaze / 100.0;
     if (dh > 0.0) {
-      float t = clamp(1.0 - 0.78 * dh * (jDark / 0.96), 0.22, 1.0);
-      vec3 rec = clamp((rgb - 0.96) / t + 0.96, 0.0, 1.0);
+      float atmA = mix(0.96, clamp(sumHi / sumHiW, 0.85, 0.98), 0.35);
+      float t = clamp(1.0 - 0.78 * dh * (jDark / atmA), 0.22, 1.0);
+      vec3 rec = clamp((rgb - atmA) / t + atmA, 0.0, 1.0);
       rgb = clamp(mix(vec3(dot(rec, vec3(0.2126, 0.7152, 0.0722))), rec, 1.0 + dh * 0.16), 0.0, 1.0);
     } else {
       rgb = clamp(mix(rgb, vec3(0.94), clamp(-dh * 0.65 * (0.45 + 0.55 * (1.0 - jDark)), 0.0, 0.72)), 0.0, 1.0);
@@ -168,23 +184,40 @@ void main() {
   }
 #endif
 
-  // Stage E.2 — Clarity (4-tap cross directly on Pass 1 FBO texture)
+  // Stage E.2 — Clarity (v2: 13-tap bilateral Gaussian disc + noise floor; v1: legacy 4-tap cross)
   if (abs(u_clarity) > 0.0001) {
     float cl = u_clarity / 100.0;
-    blurClarity = sampleCrossBlur(fboUv, u_clarityRadius * u_fboTexelSize, minTapX);
-    hasBlurClarity = true;
     float lumC = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
-    rgb = clamp(rgb + (rgb - blurClarity) * cl * 0.85 * (4.0 * lumC * (1.0 - lumC)), 0.0, 1.0);
+    if (u_processVersion >= 2) {
+      blurClarity = sampleBilateral13(fboUv, u_clarityRadius, 0.175, minTapX);
+      hasBlurClarity = true;
+      vec3 detail = rgb - blurClarity;
+      float detailL = dot(detail, vec3(0.2126, 0.7152, 0.0722));
+      float noiseGate = (cl > 0.0) ? smoothstep(0.012, 0.04, abs(detailL)) : 1.0;
+      rgb = clamp(rgb + detail * cl * 0.85 * (4.0 * lumC * (1.0 - lumC)) * noiseGate, 0.0, 1.0);
+    } else {
+      blurClarity = sampleCrossBlur(fboUv, u_clarityRadius * u_fboTexelSize, minTapX);
+      hasBlurClarity = true;
+      rgb = clamp(rgb + (rgb - blurClarity) * cl * 0.85 * (4.0 * lumC * (1.0 - lumC)), 0.0, 1.0);
+    }
   }
 
-  // Stage E.25 — Band-Pass Edge-Stopped Texture (ARCH-046: DoG 5-tap cross blurs)
+  // Stage E.25 — Band-Pass Edge-Aware Texture (v2: bilateral 9-tap minus 13-tap; v1: legacy 5-tap DoG)
   if (abs(u_texture) > 0.0001) {
-    vec3 b1 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(fboUv, u_textureR1 * u_fboTexelSize, minTapX)) / 6.0;
-    vec3 b2 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(fboUv, u_textureR2 * u_fboTexelSize, minTapX)) / 6.0;
+    vec3 b1, b2;
+    if (u_processVersion >= 2) {
+      b1 = sampleBilateral9(fboUv, u_textureR1, 0.12, minTapX);
+      b2 = sampleBilateral13(fboUv, u_textureR2, 0.12, minTapX);
+    } else {
+      b1 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(fboUv, u_textureR1 * u_fboTexelSize, minTapX)) / 6.0;
+      b2 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(fboUv, u_textureR2 * u_fboTexelSize, minTapX)) / 6.0;
+    }
     float dL = abs(dot(b1 - b2, vec3(0.2126, 0.7152, 0.0722)));
     float edgeStop = exp(-(dL / 0.22) * (dL / 0.22));
+    float texNoiseGate = (u_processVersion >= 2 && u_texture > 0.0) ? smoothstep(0.008, 0.022, dL) : 1.0;
+    float texGain = (u_processVersion >= 2) ? 1.60 : 1.45;
     vec3 bandPass = clamp(b1 - b2, vec3(-0.18), vec3(0.18));
-    rgb = clamp(rgb + bandPass * (u_texture / 100.0) * 1.45 * edgeStop, 0.0, 1.0);
+    rgb = clamp(rgb + bandPass * (u_texture / 100.0) * texGain * edgeStop * texNoiseGate, 0.0, 1.0);
   }
 
   vec2 postCropUv = (u_applyCrop == 1)
@@ -259,36 +292,67 @@ ${LUT3D_APPLY_GLSL}
 
 ${SPATIAL_PASS_DENOISE_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
 
-  // Stage F.3 — Sharpness (4-tap resolution-normalized unsharp mask; denoise-safe when NR is active)
-  float sharpRadius = max(1.0, floor(0.001 * max(u_outputSize.x, u_outputSize.y) + 0.5));
+  // Stage F.3 — Sharpness (v2: Edge-masked halo-clamped 9-tap Gaussian Rec.709 luma; v1: legacy 4-tap)
+  float longEdgeOut = max(1.0, max(u_outputSize.x, u_outputSize.y));
+  float sharpRadius = (u_processVersion >= 2)
+    ? clamp(longEdgeOut * 0.00085, 0.75, 10.0)
+    : max(1.0, floor(0.001 * longEdgeOut + 0.5));
   if (u_sharpness > 0.0001) {
-    blur1px = sampleCrossBlur(fboUv, sharpRadius * u_fboTexelSize, minTapX);
-    hasBlur1px = true;
-    vec3 detailRgb = pass1Rgb - blur1px;
-    float sharpGain = (u_sharpness / 100.0) * 1.2;
-    if (u_nrLuminance <= 0.001 && u_nrColor <= 0.001) {
-      rgb = clamp(rgb + detailRgb * sharpGain, 0.0, 1.0);
-    } else {
-      float detailLum = dot(detailRgb, vec3(0.2126, 0.7152, 0.0722));
-      float edgeGate = 1.0;
+    float sharpAmt = clamp(u_sharpness / 100.0, 0.0, 1.0);
+    float sharpGain = sharpAmt * 1.2;
+    if (u_processVersion >= 2) {
+      float lumP1 = dot(pass1Rgb, vec3(0.2126, 0.7152, 0.0722));
+      float lumBlur = sampleGaussian9Luma(fboUv, sharpRadius, minTapX);
+      float lumaDiff = lumP1 - lumBlur;
+      float edgeMask = smoothstep(0.024, 0.068, abs(lumaDiff));
       if (u_nrLuminance > 0.001) {
-        float detailMag = length(detailRgb);
-        float nrFloor = (u_nrLuminance / 100.0) * 0.085;
-        edgeGate = smoothstep(nrFloor * 0.6, nrFloor * 2.2, detailMag);
+        float nrFloor = (u_nrLuminance / 100.0) * 0.065;
+        edgeMask *= smoothstep(nrFloor * 0.6, nrFloor * 2.2, abs(lumaDiff));
       }
-      rgb = clamp(rgb + vec3(detailLum * sharpGain * edgeGate), 0.0, 1.0);
+      float rawDelta = lumaDiff * sharpGain * edgeMask;
+      float lumCur = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+      float negLimit = 0.065 * sharpAmt * mix(0.55, 1.0, smoothstep(0.05, 0.25, lumCur));
+      float posLimit = 0.085 * sharpAmt * mix(1.0, 0.55, smoothstep(0.75, 0.96, lumCur));
+      float clampedDelta = clamp(rawDelta, -negLimit, posLimit);
+      float maxC = max(rgb.r, max(rgb.g, rgb.b));
+      float minC = min(rgb.r, min(rgb.g, rgb.b));
+      float safeDelta = (clampedDelta >= 0.0)
+        ? min(clampedDelta, max(0.0, 1.0 - maxC) * 0.85 + clampedDelta * 0.15)
+        : max(clampedDelta, -minC * 0.85 + clampedDelta * 0.15);
+      rgb = clamp(rgb + vec3(safeDelta), 0.0, 1.0);
+    } else {
+      blur1px = sampleCrossBlur(fboUv, sharpRadius * u_fboTexelSize, minTapX);
+      hasBlur1px = true;
+      vec3 detailRgb = pass1Rgb - blur1px;
+      if (u_nrLuminance <= 0.001 && u_nrColor <= 0.001) {
+        rgb = clamp(rgb + detailRgb * sharpGain, 0.0, 1.0);
+      } else {
+        float detailLum = dot(detailRgb, vec3(0.2126, 0.7152, 0.0722));
+        float edgeGate = 1.0;
+        if (u_nrLuminance > 0.001) {
+          float detailMag = length(detailRgb);
+          float nrFloor = (u_nrLuminance / 100.0) * 0.085;
+          edgeGate = smoothstep(nrFloor * 0.6, nrFloor * 2.2, detailMag);
+        }
+        rgb = clamp(rgb + vec3(detailLum * sharpGain * edgeGate), 0.0, 1.0);
+      }
     }
   }
 
-  // Stage F.4 — Deterministic Film Grain (resolution-normalized cellSize aligned with TS & Rust)
+  // Stage F.4 — Deterministic Film Grain (v2: UV-normalized bilinear; v1: legacy pixel-cell)
   if (u_grainAmount > 0.0001) {
-    vec2 pxCoord = floor(outUv * u_outputSize);
-    float resGrainCell = max(1.0, floor(max(u_outputSize.x, u_outputSize.y) / 1000.0 + 0.5));
-    float cell = resGrainCell * ((u_grainSize > 0.0001) ? (1.0 + u_grainSize / 25.0) : 1.0);
-    if (cell > 1.0001) {
-      pxCoord = floor(pxCoord / cell);
+    float n;
+    if (u_processVersion >= 2) {
+      n = sampleUvBilinearGrain(outUv, u_outputSize, u_grainSize);
+    } else {
+      vec2 pxCoord = floor(outUv * u_outputSize);
+      float resGrainCell = max(1.0, floor(longEdgeOut / 1000.0 + 0.5));
+      float cell = resGrainCell * ((u_grainSize > 0.0001) ? (1.0 + u_grainSize / 25.0) : 1.0);
+      if (cell > 1.0001) {
+        pxCoord = floor(pxCoord / cell);
+      }
+      n = hashGrainCoord(uint(max(0.0, pxCoord.x)), uint(max(0.0, pxCoord.y)));
     }
-    float n = hashGrainCoord(uint(max(0.0, pxCoord.x)), uint(max(0.0, pxCoord.y)));
     float lumG = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
     float lumMask = 0.35 + 0.65 * (4.0 * lumG * (1.0 - lumG));
     rgb = clamp(rgb + vec3(n * (u_grainAmount / 100.0) * 0.14 * lumMask), 0.0, 1.0);

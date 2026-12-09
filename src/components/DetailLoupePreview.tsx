@@ -237,13 +237,20 @@ export const DetailLoupePreview: React.FC<DetailLoupePreviewProps> = ({
     ctx.imageSmoothingEnabled = false;
     const sampleW = Math.max(1, Math.round(backingW / zoom));
     const sampleH = Math.max(1, Math.round(backingH / zoom));
+    const imageCrop = loadedImg
+      ? extractImageCrop1to1(loadedImg, activeCenter.x, activeCenter.y, sampleW, sampleH)
+      : null;
     const rawCrop =
-      (loadedImg
-        ? extractImageCrop1to1(loadedImg, activeCenter.x, activeCenter.y, sampleW, sampleH)
-        : null) ?? extractFallbackCrop(activeCenter.x, activeCenter.y, sampleW, sampleH);
+      imageCrop ?? extractFallbackCrop(activeCenter.x, activeCenter.y, sampleW, sampleH);
+    const fullImageWidth =
+      imageCrop && loadedImg && loadedImg.naturalWidth > 0 ? loadedImg.naturalWidth : FALLBACK_W;
+    const fullImageHeight =
+      imageCrop && loadedImg && loadedImg.naturalHeight > 0 ? loadedImg.naturalHeight : FALLBACK_H;
     const processed = renderDetailLoupeCrop(rawCrop, sampleW, sampleH, edits, {
       showBefore,
       usePooledOutput: true,
+      fullImageWidth,
+      fullImageHeight,
     });
     const displayPixels =
       zoom === 1
@@ -266,6 +273,7 @@ export const DetailLoupePreview: React.FC<DetailLoupePreviewProps> = ({
   }, [
     photoId, loadedImg, activeCenter.x, activeCenter.y, showBefore, zoom,
     backingW, backingH,
+    edits.processVersion,
     edits.nrLuminance, edits.nrColor, edits.nrDetail, edits.nrSmoothness,
     edits.nrNightMode, edits.sharpness, edits.grainAmount, edits.grainSize,
   ]);
