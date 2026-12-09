@@ -76,6 +76,7 @@ fn test_sprint5_ac51_mask_schema_backward_compat_and_clamping() {
             saturation: 18.0,
             clarity: 25.0,
             sharpness: 35.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -194,6 +195,7 @@ fn test_sprint5_ac51_mask_schema_backward_compat_and_clamping() {
             saturation: f64::NEG_INFINITY,
             clarity: 200.0,
             sharpness: -15.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1203,10 +1205,16 @@ fn test_d11_ac1_texture_brush_mask_and_edge_gated_defringe() {
         flat_retention * 100.0
     );
 
-    // Backlit purple & green fringe edges: removes >= 80% chroma
-    for (label, fringe_px) in [
-        ("purple", Rgb([215, 50, 215])),
-        ("green", Rgb([50, 215, 50])),
+    // Backlit purple & green fringe edges: split Purple (lens_defringe) & Green (lens_defringe_green)
+    // each remove >= 80% chroma on their respective backlit chromatic fringe.
+    let defringe_green_v2 = EditSettings {
+        process_version: 2,
+        lens_defringe_green: 100.0,
+        ..Default::default()
+    };
+    for (label, fringe_px, settings) in [
+        ("purple", Rgb([215, 50, 215]), &defringe_v2),
+        ("green", Rgb([50, 215, 50]), &defringe_green_v2),
     ] {
         let mut img = RgbImage::new(32, 32);
         let mut raw16 = vec![0u16; 32 * 32 * 3];
@@ -1224,7 +1232,7 @@ fn test_d11_ac1_texture_brush_mask_and_edge_gated_defringe() {
                 raw16[idx + 2] = (px.0[2] as u16) * 257;
             }
         }
-        let out8 = apply_edits_to_image(&DynamicImage::ImageRgb8(img), &defringe_v2).into_rgb8();
+        let out8 = apply_edits_to_image(&DynamicImage::ImageRgb8(img), settings).into_rgb8();
         let removed8 = 1.0 - (chroma(out8.get_pixel(16, 16).0) / chroma(fringe_px.0));
         assert!(
             removed8 >= 0.80,
@@ -1233,7 +1241,7 @@ fn test_d11_ac1_texture_brush_mask_and_edge_gated_defringe() {
             removed8 * 100.0
         );
 
-        let out16 = apply_edits_to_rgb16(&raw16, 32, 32, &defringe_v2);
+        let out16 = apply_edits_to_rgb16(&raw16, 32, 32, settings);
         let idx = (16 * 32 + 16) * 3;
         let out16_px = [
             (out16[idx] as f32 / 257.0).round() as u8,

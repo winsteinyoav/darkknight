@@ -190,7 +190,7 @@ describe("Sprint 05 — Mask Alpha Geometry & Math", () => {
 
   describe("Clamping & Defaults (Section 3.2)", () => {
     it("clamps out-of-range geometry and adjustment values safely", () => {
-      expect(MASK_ADJUSTMENT_SPECS).toHaveLength(9);
+      expect(MASK_ADJUSTMENT_SPECS).toHaveLength(16);
 
       const clampedAdj = clampMaskAdjustments({
         exposure: 9.5,
@@ -258,13 +258,21 @@ describe("Sprint 05 — Mask Alpha Geometry & Math", () => {
     });
 
     it("applies exposure, white balance, contrast, highlights/shadows, saturation, clarity & sharpness accurately", () => {
-      // Exposure -2.2 EV halves channel brightness in gamma-2.2 space: c * 2^(-2.2/2.2) = c * 0.5
-      const [er, eg, eb] = applyLocalMaskAdjustments([0.6, 0.4, 0.8], {
+      // Exposure -2.2 EV: legacy v1 gamma-2.2 halves channel brightness; v2 uses exact linear-light EV
+      const [er1, eg1, eb1] = applyLocalMaskAdjustments([0.6, 0.4, 0.8], {
+        exposure: -2.2,
+      }, undefined, 1);
+      expect(er1).toBeCloseTo(0.3, 5);
+      expect(eg1).toBeCloseTo(0.2, 5);
+      expect(eb1).toBeCloseTo(0.4, 5);
+
+      const [er2, eg2, eb2] = applyLocalMaskAdjustments([0.6, 0.4, 0.8], {
         exposure: -2.2,
       });
-      expect(er).toBeCloseTo(0.3, 5);
-      expect(eg).toBeCloseTo(0.2, 5);
-      expect(eb).toBeCloseTo(0.4, 5);
+      expect(er2).toBeLessThan(0.32);
+      expect(er2).toBeGreaterThan(0.25);
+      expect(eg2).toBeLessThan(0.22);
+      expect(eb2).toBeLessThan(0.42);
 
       // Temperature +100 warms (raises R, lowers B)
       const [wr, wg, wb] = applyLocalMaskAdjustments([0.5, 0.5, 0.5], {

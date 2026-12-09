@@ -181,6 +181,34 @@ export function hasGeometryEdits(
   return hasCropEdits(edits) || hasPerspectiveEdits(edits);
 }
 
+function hasNonIdentityTcaTuple(t?: readonly [number, number, number]): boolean {
+  if (!t) return false;
+  return Math.abs(t[0] - 1.0) > 1e-6 || Math.abs(t[1]) > 1e-6 || Math.abs(t[2]) > 1e-6;
+}
+
+function hasNonZeroPolyTuple(p?: readonly [number, number, number]): boolean {
+  if (!p) return false;
+  return Math.abs(p[0]) > 1e-6 || Math.abs(p[1]) > 1e-6 || Math.abs(p[2]) > 1e-6;
+}
+
+function areTuple3Equal(
+  a?: readonly [number, number, number],
+  b?: readonly [number, number, number],
+  defaultFirst = 0
+): boolean {
+  const a0 = a ? a[0] : defaultFirst;
+  const a1 = a ? a[1] : 0;
+  const a2 = a ? a[2] : 0;
+  const b0 = b ? b[0] : defaultFirst;
+  const b1 = b ? b[1] : 0;
+  const b2 = b ? b[2] : 0;
+  return (
+    Math.abs(a0 - b0) < 1e-6 &&
+    Math.abs(a1 - b1) < 1e-6 &&
+    Math.abs(a2 - b2) < 1e-6
+  );
+}
+
 export function hasLensCorrectionsEdits(
   edits?: Partial<EditSettings> | null
 ): boolean {
@@ -190,8 +218,14 @@ export function hasLensCorrectionsEdits(
     Math.abs(e.lensDistortion) > 1e-4 ||
     Math.abs(e.lensDistortionK2) > 1e-4 ||
     Math.abs(e.lensChromaticAberration) > 1e-4 ||
+    Math.abs(e.lensCaBlue) > 1e-4 ||
     e.lensDefringe > 1e-4 ||
-    Math.abs(e.lensVignette) > 1e-4
+    e.lensDefringeGreen > 1e-4 ||
+    Math.abs(e.lensVignette) > 1e-4 ||
+    Math.abs(e.lensVignetteK2) > 1e-4 ||
+    hasNonIdentityTcaTuple(e.lensTcaRed) ||
+    hasNonIdentityTcaTuple(e.lensTcaBlue) ||
+    hasNonZeroPolyTuple(e.lensVignettePoly)
   );
 }
 
@@ -514,7 +548,8 @@ const SCALAR_KEYS: readonly (keyof EditSettings)[] = [
   "splitShadowSat", "splitBalance", "splitShadowLum", "splitMidtoneLum",
   "splitHighlightLum", "splitBlending",
   "sharpness", "grainAmount", "lensDistortion", "lensDistortionK2", "lensChromaticAberration",
-  "lensDefringe", "lensVignette", "perspectiveVertical", "perspectiveHorizontal",
+  "lensCaBlue", "lensDefringe", "lensDefringeGreen", "lensVignette", "lensVignetteK2",
+  "perspectiveVertical", "perspectiveHorizontal",
   "calShadowTint", "calRedHue", "calRedSat",
   "calGreenHue", "calGreenSat", "calBlueHue", "calBlueSat", "nrLuminance",
   "nrColor", "nrDetail", "nrSmoothness",
@@ -533,7 +568,10 @@ export function areEditsEqual(a: EditSettings, b: EditSettings): boolean {
     na.bwEnabled !== nb.bwEnabled ||
     na.nrNightMode !== nb.nrNightMode ||
     na.lensConstrainCrop !== nb.lensConstrainCrop ||
-    Math.abs((na.grainSize ?? 0) - (nb.grainSize ?? 0)) >= 1e-4
+    Math.abs((na.grainSize ?? 0) - (nb.grainSize ?? 0)) >= 1e-4 ||
+    !areTuple3Equal(na.lensTcaRed, nb.lensTcaRed, 1.0) ||
+    !areTuple3Equal(na.lensTcaBlue, nb.lensTcaBlue, 1.0) ||
+    !areTuple3Equal(na.lensVignettePoly, nb.lensVignettePoly, 0.0)
   ) {
     return false;
   }

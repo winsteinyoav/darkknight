@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{build_display_name, has_distinctive_optical_signature, slugify_id};
-use crate::imaging::lens_profiles::{normalize_lens_name, LensFocalPoint, LensProfileEntry};
+use crate::imaging::lens_profiles::{
+    normalize_lens_name, LensFocalPoint, LensProfileEntry, TcaPoly, VignetteApertureEntry,
+};
 
 const MAX_FOCAL_POINTS: usize = 12;
 
@@ -102,7 +104,11 @@ fn compute_vignette_slider(k1: f64, k2: f64, k3: f64) -> Option<f64> {
     })
 }
 
-fn compute_tca_slider(model: &str, attrs: &HashMap<String, String>, r_max: f64) -> Option<f64> {
+fn parse_tca_polys(
+    model: &str,
+    attrs: &HashMap<String, String>,
+    r_max: f64,
+) -> Option<(f64, TcaPoly, TcaPoly)> {
     if !matches!(model, "poly3" | "linear") {
         return None;
     }
@@ -115,10 +121,21 @@ fn compute_tca_slider(model: &str, attrs: &HashMap<String, String>, r_max: f64) 
     } else {
         (0.0, 0.0, 0.0, 0.0)
     };
+    let tca_red = TcaPoly {
+        v: vr,
+        c: cr,
+        b: br,
+    };
+    let tca_blue = TcaPoly {
+        v: vb,
+        c: cb,
+        b: bb,
+    };
     let re = 0.85 * r_max;
-    let dr = (vr - 1.0) + cr * re + br * re * re;
-    let db = (vb - 1.0) + cb * re + bb * re * re;
-    Some(clamp_round(((dr - db) * 0.5 / 0.006) * 100.0))
+    let dr = tca_red.eval_scale(re) - 1.0;
+    let db = tca_blue.eval_scale(re) - 1.0;
+    let legacy_ca = clamp_round(((dr - db) * 0.5 / 0.006) * 100.0);
+    Some((legacy_ca, tca_red, tca_blue))
 }
 
 fn strip_xml_comments(xml: &str) -> String {
@@ -255,10 +272,35 @@ fn interpolate_series(series: &[(f64, f64)], focal: f64) -> f64 {
     last.1
 }
 
+fn interpolate_poly_series(series: &[(f64, TcaPoly)], focal: f64) -> Option<TcaPoly> {
+    let &first = series.first()?;
+    if series.len() == 1 || focal <= first.0 {
+        return Some(first.1);
+    }
+    let last = series[series.len() - 1];
+    if focal >= last.0 {
+        return Some(last.1);
+    }
+    for pair in series.windows(2) {
+        let ((f0, p0), (f1, p1)) = (pair[0], pair[1]);
+        if focal >= f0 && focal <= f1 {
+            let t = if f1 - f0 > 1e-6 {
+                (focal - f0) / (f1 - f0)
+            } else {
+                0.0
+            };
+            return Some(p0.lerp(&p1, t));
+        }
+    }
+    Some(last.1)
+}
+
 fn parse_calibration_points(cal_body: &str, r_max: f64) -> (Vec<LensFocalPoint>, usize) {
     let mut dist_map: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
     let mut vig_best: BTreeMap<i64, (f64, f64, f64)> = BTreeMap::new();
-    let mut tca_map: BTreeMap<i64, f64> = BTreeMap::new();
+    // Per-focal multi-aperture map: focal_key -> (aperture_key -> (distance, VignetteApertureEntry))
+    let mut vig_tables: BTreeMap<i64, BTreeMap<i64, (f64, VignetteApertureEntry)>> = BTreeMap::new();
+    let mut tca_map: BTreeMap<i64, (f64, TcaPoly, TcaPoly)> = BTreeMap::new();
 
     let mut pos = 0;
     while let Some(rel) = cal_body[pos..].find('<') {
@@ -311,11 +353,28 @@ fn parse_calibration_points(cal_body: &str, r_max: f64) -> (Vec<LensFocalPoint>,
                     if take {
                         vig_best.insert(fk, (ap, dist, vig));
                     }
+                    let ak = (ap * 100.0).round() as i64;
+                    let ap_map = vig_tables.entry(fk).or_default();
+                    let replace = ap_map.get(&ak).is_none_or(|(pd, _)| dist >= *pd);
+                    if replace {
+                        ap_map.insert(
+                            ak,
+                            (
+                                dist,
+                                VignetteApertureEntry {
+                                    aperture: ap,
+                                    k1,
+                                    k2,
+                                    k3,
+                                },
+                            ),
+                        );
+                    }
                 }
             }
             "tca" => {
-                if let Some(ca) = compute_tca_slider(&m, &attrs, r_max) {
-                    tca_map.insert(fk, ca);
+                if let Some(parsed_tca) = parse_tca_polys(&m, &attrs, r_max) {
+                    tca_map.insert(fk, parsed_tca);
                 }
             }
             _ => {}
@@ -351,18 +410,29 @@ fn parse_calibration_points(cal_body: &str, r_max: f64) -> (Vec<LensFocalPoint>,
     let dk1 = to_series(dist_map.iter().map(|(&k, v)| (k, v.0)).collect());
     let dk2 = to_series(dist_map.iter().map(|(&k, v)| (k, v.1)).collect());
     let vg = to_series(vig_best.iter().map(|(&k, v)| (k, v.2)).collect());
-    let tc = to_series(tca_map.iter().map(|(&k, &v)| (k, v)).collect());
+    let tc = to_series(tca_map.iter().map(|(&k, v)| (k, v.0)).collect());
+    let tca_r_series: Vec<(f64, TcaPoly)> =
+        tca_map.iter().map(|(&k, v)| (k as f64 / 100.0, v.1)).collect();
+    let tca_b_series: Vec<(f64, TcaPoly)> =
+        tca_map.iter().map(|(&k, v)| (k as f64 / 100.0, v.2)).collect();
 
     let points: Vec<LensFocalPoint> = keys
         .iter()
         .map(|&fk| {
             let f = fk as f64 / 100.0;
+            let vignette_table = vig_tables
+                .get(&fk)
+                .map(|m| m.values().map(|(_, entry)| *entry).collect())
+                .unwrap_or_default();
             LensFocalPoint {
                 focal_mm: f,
                 distortion: clamp_round(interpolate_series(&dk1, f)),
                 distortion_k2: clamp_round(interpolate_series(&dk2, f)),
                 vignette: clamp_round(interpolate_series(&vg, f)),
                 chromatic_aberration: clamp_round(interpolate_series(&tc, f)),
+                tca_red: interpolate_poly_series(&tca_r_series, f),
+                tca_blue: interpolate_poly_series(&tca_b_series, f),
+                vignette_table,
             }
         })
         .collect();

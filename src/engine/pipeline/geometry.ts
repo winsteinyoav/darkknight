@@ -8,11 +8,23 @@ import { U8_TO_F32, clamp01, smoothstep } from "./luts";
 import { CropRect } from "./types";
 import {
   applyLensVignetteOpticalPixel,
+  applyLensVignettePolyPixel,
+  computeEffectiveLensUniforms,
   computeLensAutoScale,
+  evalLateralTcaScale,
+  greenFringeExcess,
+  isNonIdentityTca,
+  purpleFringeExcess,
   warpLensUvOptical,
 } from "../lensWatermarkMath";
 
-export { applyLensVignetteOpticalPixel, computeLensAutoScale, warpLensUvOptical };
+export {
+  applyLensVignetteOpticalPixel,
+  applyLensVignettePolyPixel,
+  computeLensAutoScale,
+  evalLateralTcaScale,
+  warpLensUvOptical,
+};
 
 // ============================================================================
 // Stage A — Geometry Helpers (Rotate -> Flip -> Straighten -> Crop)
@@ -199,7 +211,7 @@ export function getDefringeRadius(width: number, height: number): number {
 }
 
 /**
- * ARCH-049 Edge-Gated Purple & Green Axial Optical Defringe (`processVersion >= 2`).
+ * ARCH-049 & v0.84.0 Edge-Gated Split Purple & Green Optical Defringe (`processVersion >= 2`).
  * Strictly gates desaturation to high-contrast edges so flat purple/green subjects
  * retain >= 95% chroma while backlit edge fringes lose >= 80% chroma.
  */
@@ -208,18 +220,22 @@ export function applyEdgeGatedDefringeToRgb(
   g: number,
   b: number,
   edgeContrast: number,
-  lensDefringe: number
+  lensDefringe: number,
+  lensDefringeGreen = 0
 ): [number, number, number] {
   const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
-  if (lensDefringe <= 1e-4) return [cr, cg, cb];
+  const pAmt = lensDefringe > 1e-4 ? lensDefringe / 100.0 : 0.0;
+  const gAmt = lensDefringeGreen > 1e-4 ? lensDefringeGreen / 100.0 : 0.0;
+  if (pAmt <= 1e-6 && gAmt <= 1e-6) return [cr, cg, cb];
   const edgeGate = smoothstep(0.08, 0.28, edgeContrast > 0 ? edgeContrast : 0);
   if (edgeGate <= 1e-6) return [cr, cg, cb];
-  const purpleFringe = clamp01((cr < cb ? cr : cb) - cg);
-  const greenFringe = clamp01(cg - (cr > cb ? cr : cb));
-  const fringe = Math.max(purpleFringe, greenFringe * 0.85);
-  if (fringe <= 1e-6) return [cr, cg, cb];
+  const purpleFringe = purpleFringeExcess(cr, cg, cb);
+  const greenFringe = greenFringeExcess(cr, cg, cb);
+  const pDesat = purpleFringe * 4.0 * pAmt * edgeGate;
+  const gDesat = greenFringe * 4.0 * gAmt * edgeGate;
+  const desatAmt = clamp01(pDesat > gDesat ? pDesat : gDesat);
+  if (desatAmt <= 1e-6) return [cr, cg, cb];
   const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
-  const desatAmt = clamp01(fringe * 4.0 * (lensDefringe / 100.0) * edgeGate);
   return [
     clamp01(cr + (lum - cr) * desatAmt),
     clamp01(cg + (lum - cg) * desatAmt),
@@ -453,14 +469,25 @@ export function runGeometryAndLensStage(
   splitCol: number,
   hasGeometry: boolean
 ): void {
+  const effLens = computeEffectiveLensUniforms(edits);
   const hasLensDistortion =
     !showBefore &&
-    (Math.abs(edits.lensDistortion) > 1e-4 || Math.abs(edits.lensDistortionK2) > 1e-4);
-  const hasLensCa = !showBefore && Math.abs(edits.lensChromaticAberration) > 1e-4;
-  const hasLensDefringe = !showBefore && edits.lensDefringe > 1e-4;
-  const hasLegacyV1Defringe = hasLensDefringe && edits.processVersion <= 1;
+    (Math.abs(effLens.lensDistortion) > 1e-4 || Math.abs(effLens.lensDistortionK2) > 1e-4);
+  const hasLensCa =
+    !showBefore &&
+    (isNonIdentityTca(effLens.tcaRed) || isNonIdentityTca(effLens.tcaBlue));
+  const hasLensDefringe =
+    !showBefore && (effLens.lensDefringe > 1e-4 || effLens.lensDefringeGreen > 1e-4);
+  const hasLegacyV1Defringe = !showBefore && effLens.lensDefringe > 1e-4 && edits.processVersion <= 1;
   const hasV2EdgeDefringe = hasLensDefringe && edits.processVersion >= 2;
-  const hasLensVignette = !showBefore && Math.abs(edits.lensVignette) > 1e-4;
+  const hasLensVigPoly =
+    !showBefore &&
+    edits.processVersion >= 2 &&
+    (Math.abs(effLens.lensVignettePoly[0]) > 1e-6 ||
+      Math.abs(effLens.lensVignettePoly[1]) > 1e-6 ||
+      Math.abs(effLens.lensVignettePoly[2]) > 1e-6);
+  const hasLensVignette =
+    !showBefore && (Math.abs(effLens.lensVignette) > 1e-4 || hasLensVigPoly);
   const hasLensWarp = hasLensDistortion || hasLensCa;
   const u8Lut = U8_TO_F32;
 
@@ -484,15 +511,17 @@ export function runGeometryAndLensStage(
   const invDiag = 1.0 / Math.sqrt(srcAspect * srcAspect + 1.0);
   const lensAx = srcAspect * invDiag;
   const lensAy = invDiag;
-  const lensK1 = (edits.lensDistortion / 100.0) * 0.30;
-  const lensK2 = (edits.lensDistortionK2 / 100.0) * 0.14;
+  const lensK1 = (effLens.lensDistortion / 100.0) * 0.30;
+  const lensK2 = (effLens.lensDistortionK2 / 100.0) * 0.14;
   const lensScale =
     hasLensDistortion && edits.lensConstrainCrop
-      ? computeLensAutoScale(srcAspect, edits.lensDistortion, edits.lensDistortionK2)
+      ? computeLensAutoScale(srcAspect, effLens.lensDistortion, effLens.lensDistortionK2)
       : 1.0;
-  const lensCaAmt = (edits.lensChromaticAberration / 100.0) * 0.006;
-  const lensVigFactor = (edits.lensVignette / 100.0) * 0.65;
-  const lensDefringeFactor = (edits.lensDefringe / 100.0) * 3.5;
+  const [tcaR0, tcaR1, tcaR2] = effLens.tcaRed;
+  const [tcaB0, tcaB1, tcaB2] = effLens.tcaBlue;
+  const [vigP1, vigP2, vigP3] = effLens.lensVignettePoly;
+  const lensVigFactor = (effLens.lensVignette / 100.0) * 0.65;
+  const lensDefringeFactor = (effLens.lensDefringe / 100.0) * 3.5;
 
   const hasPerspective =
     Math.abs(edits.perspectiveVertical) > 1e-4 ||
@@ -587,9 +616,14 @@ export function runGeometryAndLensStage(
         const i01 = (y1 * srcW + x0) << 2, i11 = (y1 * srcW + x1) << 2;
 
         if (!isBefore && hasLensCa) {
-          r = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 + lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 + lensCaAmt) + 0.5), 0);
+          const tpx = (sampleU - 0.5) * 2.0 * lensAx;
+          const tpy = (sampleV - 0.5) * 2.0 * lensAy;
+          const rTca = Math.sqrt(tpx * tpx + tpy * tpy);
+          const scaleR = evalLateralTcaScale(tcaR0, tcaR1, tcaR2, rTca);
+          const scaleB = evalLateralTcaScale(tcaB0, tcaB1, tcaB2, rTca);
+          r = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * scaleR + 0.5), clamp01((sampleV - 0.5) * scaleR + 0.5), 0);
           g = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, sampleU, sampleV, 1);
-          b = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * (1.0 - lensCaAmt) + 0.5), clamp01((sampleV - 0.5) * (1.0 - lensCaAmt) + 0.5), 2);
+          b = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, clamp01((sampleU - 0.5) * scaleB + 0.5), clamp01((sampleV - 0.5) * scaleB + 0.5), 2);
         } else if (useBicubic) {
           r = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, sampleU, sampleV, 0);
           g = sampleCatmullRomChannel(src, srcW, srcWMinus1, srcHMinus1, sampleU, sampleV, 1);
@@ -603,7 +637,9 @@ export function runGeometryAndLensStage(
       }
 
       if (!isBefore && hasLensVignette) {
-        if (edits.processVersion >= 2) {
+        if (hasLensVigPoly) {
+          [r, g, b] = applyLensVignettePolyPixel(r, g, b, vigU, vigV, srcAspect, vigP1, vigP2, vigP3);
+        } else if (edits.processVersion >= 2) {
           const lpx = (vigU - 0.5) * 2.0 * lensAx, lpy = (vigV - 0.5) * 2.0 * lensAy;
           const lr2 = Math.min(1.0, lpx * lpx + lpy * lpy);
           const falloff = 0.35 * lr2 + 0.65 * lr2 * lr2;
@@ -648,37 +684,87 @@ export function runGeometryAndLensStage(
   }
 
   if (hasV2EdgeDefringe) {
+    // v0.84.0: Compact +/-1..2px multi-pixel chromatic-gradient split Purple & Green defringe
     const total = outW * outH;
     const lumBuf = new Float32Array(total);
+    const pBuf = new Float32Array(total);
+    const gBuf = new Float32Array(total);
     for (let i = 0; i < total; i++) {
       const c3 = i * 3;
-      lumBuf[i] = 0.2126 * rgbBuf[c3] + 0.7152 * rgbBuf[c3 + 1] + 0.0722 * rgbBuf[c3 + 2];
+      const cr = rgbBuf[c3], cg = rgbBuf[c3 + 1], cb = rgbBuf[c3 + 2];
+      lumBuf[i] = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+      pBuf[i] = purpleFringeExcess(cr, cg, cb);
+      gBuf[i] = greenFringeExcess(cr, cg, cb);
     }
-    const rad = getDefringeRadius(outW, outH);
     const maxX = outW - 1, maxY = outH - 1;
     const startX = hasSplit ? splitCol : 0;
-    const strength = (edits.lensDefringe / 100.0) * 4.0;
+    const purpleAmt = effLens.lensDefringe / 100.0;
+    const greenAmt = effLens.lensDefringeGreen / 100.0;
     for (let y = 0; y < outH; y++) {
       const rowOff = y * outW;
-      const rowN = (y > rad ? y - rad : 0) * outW;
-      const rowS = (y + rad < maxY ? y + rad : maxY) * outW;
+      const rowN1 = (y > 0 ? y - 1 : 0) * outW;
+      const rowS1 = (y < maxY ? y + 1 : maxY) * outW;
+      const rowN2 = (y > 1 ? y - 2 : 0) * outW;
+      const rowS2 = (y + 2 < maxY ? y + 2 : maxY) * outW;
       for (let x = startX; x < outW; x++) {
-        const lumE = lumBuf[rowOff + (x + rad < maxX ? x + rad : maxX)];
-        const lumW = lumBuf[rowOff + (x > rad ? x - rad : 0)];
-        const lumN = lumBuf[rowN + x];
-        const lumS = lumBuf[rowS + x];
-        const dH = lumE > lumW ? lumE - lumW : lumW - lumE;
-        const dV = lumN > lumS ? lumN - lumS : lumS - lumN;
-        const edgeGate = smoothstep(0.08, 0.28, dH > dV ? dH : dV);
-        if (edgeGate <= 1e-6) continue;
-        const c3 = (rowOff + x) * 3;
+        const idx = rowOff + x;
+        const pC = pBuf[idx];
+        const gC = gBuf[idx];
+        if ((purpleAmt <= 1e-6 || pC <= 1e-6) && (greenAmt <= 1e-6 || gC <= 1e-6)) continue;
+
+        const xW1 = x > 0 ? x - 1 : 0;
+        const xE1 = x < maxX ? x + 1 : maxX;
+        const xW2 = x > 1 ? x - 2 : 0;
+        const xE2 = x + 2 < maxX ? x + 2 : maxX;
+
+        const lE1 = lumBuf[rowOff + xE1], lW1 = lumBuf[rowOff + xW1];
+        const lN1 = lumBuf[rowN1 + x], lS1 = lumBuf[rowS1 + x];
+        const lE2 = lumBuf[rowOff + xE2], lW2 = lumBuf[rowOff + xW2];
+        const lN2 = lumBuf[rowN2 + x], lS2 = lumBuf[rowS2 + x];
+
+        const dH1 = lE1 > lW1 ? lE1 - lW1 : lW1 - lE1;
+        const dH2 = lE2 > lW2 ? lE2 - lW2 : lW2 - lE2;
+        const dV1 = lN1 > lS1 ? lN1 - lS1 : lS1 - lN1;
+        const dV2 = lN2 > lS2 ? lN2 - lS2 : lS2 - lN2;
+        const dLumX = dH1 > dH2 ? dH1 : dH2;
+        const dLumY = dV1 > dV2 ? dV1 : dV2;
+
+        const maxLocalLum = Math.max(lE1, lW1, lN1, lS1, lE2, lW2, lN2, lS2);
+        const brightGate = smoothstep(0.32, 0.58, maxLocalLum);
+        if (brightGate <= 1e-6) continue;
+        const edgeX = smoothstep(0.10, 0.30, dLumX);
+        const edgeY = smoothstep(0.10, 0.30, dLumY);
+        if (edgeX <= 1e-6 && edgeY <= 1e-6) continue;
+
+        let desatAmt = 0.0;
+        if (purpleAmt > 1e-6 && pC > 1e-6) {
+          const pMaxX = pBuf[rowOff + xW2] > pBuf[rowOff + xE2] ? pBuf[rowOff + xW2] : pBuf[rowOff + xE2];
+          const pMaxY = pBuf[rowN2 + x] > pBuf[rowS2 + x] ? pBuf[rowN2 + x] : pBuf[rowS2 + x];
+          const pIsoX = clamp01((pC - pMaxX) / pC);
+          const pIsoY = clamp01((pC - pMaxY) / pC);
+          const pGateX = edgeX * smoothstep(0.25, 0.65, pIsoX);
+          const pGateY = edgeY * smoothstep(0.25, 0.65, pIsoY);
+          const pGate = (pGateX > pGateY ? pGateX : pGateY) * brightGate;
+          const pDesat = pC * 4.0 * purpleAmt * pGate;
+          if (pDesat > desatAmt) desatAmt = pDesat;
+        }
+        if (greenAmt > 1e-6 && gC > 1e-6) {
+          const gMaxX = gBuf[rowOff + xW2] > gBuf[rowOff + xE2] ? gBuf[rowOff + xW2] : gBuf[rowOff + xE2];
+          const gMaxY = gBuf[rowN2 + x] > gBuf[rowS2 + x] ? gBuf[rowN2 + x] : gBuf[rowS2 + x];
+          const gIsoX = clamp01((gC - gMaxX) / gC);
+          const gIsoY = clamp01((gC - gMaxY) / gC);
+          const gGateX = edgeX * smoothstep(0.25, 0.65, gIsoX);
+          const gGateY = edgeY * smoothstep(0.25, 0.65, gIsoY);
+          const gGate = (gGateX > gGateY ? gGateX : gGateY) * brightGate;
+          const gDesat = gC * 4.0 * greenAmt * gGate;
+          if (gDesat > desatAmt) desatAmt = gDesat;
+        }
+        if (desatAmt <= 1e-6) continue;
+        if (desatAmt > 1.0) desatAmt = 1.0;
+
+        const c3 = idx * 3;
         const cr = rgbBuf[c3], cg = rgbBuf[c3 + 1], cb = rgbBuf[c3 + 2];
-        const purpleFringe = clamp01((cr < cb ? cr : cb) - cg);
-        const greenFringe = clamp01(cg - (cr > cb ? cr : cb));
-        const fringe = purpleFringe > greenFringe * 0.85 ? purpleFringe : greenFringe * 0.85;
-        if (fringe <= 1e-6) continue;
-        const lumF = lumBuf[rowOff + x];
-        const desatAmt = clamp01(fringe * strength * edgeGate);
+        const lumF = lumBuf[idx];
         rgbBuf[c3] = cr + (lumF - cr) * desatAmt;
         rgbBuf[c3 + 1] = cg + (lumF - cg) * desatAmt;
         rgbBuf[c3 + 2] = cb + (lumF - cb) * desatAmt;

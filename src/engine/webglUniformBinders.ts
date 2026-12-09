@@ -28,6 +28,8 @@ import {
 } from "./colorPipeline";
 import { getDcpDehazeRadiusV2 } from "./pipeline/dehazeDcp";
 import { getClarityRadiusV2, getTextureRadiiV2 } from "./pipeline/spatialFilters";
+import { computeEffectiveLensUniforms } from "./lensWatermarkMath";
+import { hasActiveComposableSubMasks } from "./maskAtlasCache";
 
 export const PASS1_SCALAR_UNIFORMS = [
   "u_image", "u_cameraProfile", "u_processVersion", "u_temperature", "u_tint", "u_wbMatrix", "u_exposure", "u_contrast",
@@ -38,7 +40,8 @@ export const PASS1_SCALAR_UNIFORMS = [
   "u_curve", "u_hasHsl", "u_bwEnabled", "u_dehaze",
   "u_lensDistortion", "u_lensDistortionK2", "u_lensConstrainCrop", "u_imageAspect",
   "u_lensChromaticAberration", "u_lensDefringe",
-  "u_lensVignette", "u_pointCurveLut", "u_hasPointCurve", "u_pointCurveLutSize",
+  "u_lensVignette", "u_lensTcaRed", "u_lensTcaBlue", "u_lensDefringeGreen", "u_lensVignettePoly",
+  "u_pointCurveLut", "u_hasPointCurve", "u_pointCurveLutSize",
   "u_hasCalibration", "u_calShadowTint", "u_calMatrix",
   "u_spotCount", "u_outputAspect",
 ] as const;
@@ -70,7 +73,7 @@ export const PASS2_SCALAR_UNIFORMS = [
 ] as const;
 
 export const PASS2_ARRAY_UNIFORMS = [
-  "u_maskMeta", "u_maskGeom", "u_maskAdj0", "u_maskAdj1", "u_maskSharpness",
+  "u_maskMeta", "u_maskGeom", "u_maskAdj0", "u_maskAdj1", "u_maskAdj2", "u_maskAdj3", "u_maskSharpness",
   "u_maskIntersectA", "u_maskIntersectB",
 ] as const;
 
@@ -102,6 +105,8 @@ export interface WebglUniformScratch {
   maskGeomArray: Float32Array;
   maskAdj0Array: Float32Array;
   maskAdj1Array: Float32Array;
+  maskAdj2Array: Float32Array;
+  maskAdj3Array: Float32Array;
   maskSharpnessArray: Float32Array;
   maskIntersectAArray: Float32Array;
   maskIntersectBArray: Float32Array;
@@ -122,6 +127,8 @@ export function createUniformScratch(): WebglUniformScratch {
     maskGeomArray: new Float32Array(MAX_MASK_LAYERS * 4),
     maskAdj0Array: new Float32Array(MAX_MASK_LAYERS * 4),
     maskAdj1Array: new Float32Array(MAX_MASK_LAYERS * 4),
+    maskAdj2Array: new Float32Array(MAX_MASK_LAYERS * 4),
+    maskAdj3Array: new Float32Array(MAX_MASK_LAYERS * 4),
     maskSharpnessArray: new Float32Array(MAX_MASK_LAYERS),
     maskIntersectAArray: new Float32Array(MAX_MASK_LAYERS * 4),
     maskIntersectBArray: new Float32Array(MAX_MASK_LAYERS * 4),
@@ -248,6 +255,11 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
   gl.uniform1f(u1.u_lensChromaticAberration, edits.lensChromaticAberration);
   gl.uniform1f(u1.u_lensDefringe, edits.lensDefringe);
   gl.uniform1f(u1.u_lensVignette, edits.lensVignette);
+  const lensU = computeEffectiveLensUniforms(edits);
+  if (u1.u_lensTcaRed) gl.uniform3fv(u1.u_lensTcaRed, lensU.tcaRed);
+  if (u1.u_lensTcaBlue) gl.uniform3fv(u1.u_lensTcaBlue, lensU.tcaBlue);
+  if (u1.u_lensDefringeGreen) gl.uniform1f(u1.u_lensDefringeGreen, lensU.lensDefringeGreen);
+  if (u1.u_lensVignettePoly) gl.uniform3fv(u1.u_lensVignettePoly, lensU.lensVignettePoly);
 
   const spotCount = Math.min(edits.spots.length, MAX_SPOTS);
   if (u1.u_spotCount) {
@@ -487,19 +499,24 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
       const m = masks[i];
       if (showMaskOverlay && activeMaskId && m.id === activeMaskId) activeIdx = i;
       const off = i * 4;
-      const typeCode =
-        m.type === "linear"
+      const hasSubs = hasActiveComposableSubMasks(m);
+      const bakeIntoAtlas =
+        m.type === "brush" ||
+        m.type === "alphaMap" ||
+        ((m.type === "linear" || m.type === "radial") && hasSubs);
+      const typeCode = bakeIntoAtlas
+        ? 4
+        : m.type === "linear"
           ? 0
           : m.type === "radial"
             ? 1
             : m.type === "luminance"
               ? 2
-              : m.type === "colorRange"
-                ? 3
-                : 4;
+              : 3;
       scratch.maskMetaArray[off] = typeCode;
       scratch.maskMetaArray[off + 1] = m.enabled ? 1 : 0;
-      scratch.maskMetaArray[off + 2] = m.inverted ? 1 : 0;
+      // Atlas tiles already bake primary `m.inverted` BEFORE composable sub-masks, so pass 0.0 to avoid double-inversion!
+      scratch.maskMetaArray[off + 2] = bakeIntoAtlas ? 0 : m.inverted ? 1 : 0;
       scratch.maskMetaArray[off + 3] = m.feather;
 
       if (typeCode === 0) {
@@ -519,26 +536,39 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
           off
         );
       } else {
-        // Atlas slot index `i` (covers both Brush and 2D AI AlphaMap)
+        // Atlas slot index `i` (covers Brush, 2D AI AlphaMap & composable geometric sub-masks)
         scratch.maskGeomArray.set([i, 0, 0, 0], off);
       }
 
       const a = m.adjustments;
       scratch.maskAdj0Array.set([a.exposure, a.contrast, a.highlights, a.shadows], off);
       scratch.maskAdj1Array.set([a.temperature, a.tint, a.saturation, a.clarity], off);
+      scratch.maskAdj2Array.set([a.whites ?? 0, a.blacks ?? 0, a.texture ?? 0, a.dehaze ?? 0], off);
+      scratch.maskAdj3Array.set([a.vibrance ?? 0, a.denoise ?? 0, a.hueShift ?? 0, 0], off);
       scratch.maskSharpnessArray[i] = a.sharpness;
+
+      let rangeSubOp = 0;
+      if (!bakeIntoAtlas && hasSubs) {
+        const firstActiveSub = (m.subMasks ?? []).find(
+          (s) => s.enabled !== false && (s.type !== "brush" || (s.brushStrokes?.length ?? 0) > 0)
+        );
+        if (firstActiveSub) {
+          rangeSubOp =
+            firstActiveSub.op === "add" ? 1 : firstActiveSub.op === "subtract" ? 2 : 3;
+        }
+      }
 
       const densityNorm = Math.max(0, Math.min(1, (m.density ?? 100) / 100));
       const inter = clampMaskIntersect(m.intersect);
       if (inter.mode === "luminance") {
         scratch.maskIntersectAArray.set([1, inter.lumaMin, inter.lumaMax, inter.feather], off);
-        scratch.maskIntersectBArray.set([0, densityNorm, 0, 0], off);
+        scratch.maskIntersectBArray.set([0, densityNorm, rangeSubOp, 0], off);
       } else if (inter.mode === "colorRange") {
         scratch.maskIntersectAArray.set([2, inter.colorHue, inter.colorRange, inter.feather], off);
-        scratch.maskIntersectBArray.set([inter.colorSatMin, densityNorm, 0, 0], off);
+        scratch.maskIntersectBArray.set([inter.colorSatMin, densityNorm, rangeSubOp, 0], off);
       } else {
         scratch.maskIntersectAArray.set([0, 0, 0, 0], off);
-        scratch.maskIntersectBArray.set([0, densityNorm, 0, 0], off);
+        scratch.maskIntersectBArray.set([0, densityNorm, rangeSubOp, 0], off);
       }
     }
 
@@ -546,6 +576,8 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     if (u2.u_maskGeom) gl.uniform4fv(u2.u_maskGeom, scratch.maskGeomArray);
     if (u2.u_maskAdj0) gl.uniform4fv(u2.u_maskAdj0, scratch.maskAdj0Array);
     if (u2.u_maskAdj1) gl.uniform4fv(u2.u_maskAdj1, scratch.maskAdj1Array);
+    if (u2.u_maskAdj2) gl.uniform4fv(u2.u_maskAdj2, scratch.maskAdj2Array);
+    if (u2.u_maskAdj3) gl.uniform4fv(u2.u_maskAdj3, scratch.maskAdj3Array);
     if (u2.u_maskSharpness) gl.uniform1fv(u2.u_maskSharpness, scratch.maskSharpnessArray);
     if (u2.u_maskIntersectA) gl.uniform4fv(u2.u_maskIntersectA, scratch.maskIntersectAArray);
     if (u2.u_maskIntersectB) gl.uniform4fv(u2.u_maskIntersectB, scratch.maskIntersectBArray);

@@ -15,6 +15,92 @@ use crate::imaging::lensfun::{
 
 pub const BUILTIN_LENS_PROFILES_JSON: &str = include_str!("../../../shared/lens_profiles.json");
 
+/// Independent 3-coefficient Lensfun lateral TCA polynomial (`poly3` / `linear`) for a single
+/// color channel (Red or Blue): `r_src = r * (v + c * r + b * r^2)`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TcaPoly {
+    pub v: f64,
+    pub c: f64,
+    pub b: f64,
+}
+
+impl Default for TcaPoly {
+    fn default() -> Self {
+        Self {
+            v: 1.0,
+            c: 0.0,
+            b: 0.0,
+        }
+    }
+}
+
+impl TcaPoly {
+    /// Evaluates the radial scale factor `v + c*r + b*r^2` at sensor radius `r`.
+    #[inline]
+    pub fn eval_scale(&self, r: f64) -> f64 {
+        self.v + self.c * r + self.b * r * r
+    }
+
+    /// Evaluates the equivalent DarkKnight TCA slider (`-100..=100`) at reference radius `r_ref`.
+    #[inline]
+    pub fn to_slider(&self, r_ref: f64) -> f64 {
+        round_clamped(((self.eval_scale(r_ref) - 1.0) / 0.006) * 100.0)
+    }
+
+    #[inline]
+    pub fn is_finite(&self) -> bool {
+        self.v.is_finite() && self.c.is_finite() && self.b.is_finite()
+    }
+
+    #[inline]
+    pub fn lerp(&self, other: &Self, t: f64) -> Self {
+        Self {
+            v: self.v + (other.v - self.v) * t,
+            c: self.c + (other.c - self.c) * t,
+            b: self.b + (other.b - self.b) * t,
+        }
+    }
+}
+
+/// Multi-aperture Lensfun `pa` (polynomial) vignetting calibration row:
+/// `I_vignetted / I_center = 1 + k1*r^2 + k2*r^4 + k3*r^6` at f-number `aperture`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VignetteApertureEntry {
+    pub aperture: f64,
+    pub k1: f64,
+    pub k2: f64,
+    pub k3: f64,
+}
+
+impl VignetteApertureEntry {
+    #[inline]
+    pub fn is_valid(&self) -> bool {
+        self.aperture.is_finite()
+            && self.aperture > 0.0
+            && self.k1.is_finite()
+            && self.k2.is_finite()
+            && self.k3.is_finite()
+    }
+
+    /// Evaluates relative corner falloff `1 + k1*r^2 + k2*r^4 + k3*r^6` clamped to `[0.25, 1.25]`.
+    #[inline]
+    pub fn eval_falloff(&self, r: f64) -> f64 {
+        let r2 = r * r;
+        let r4 = r2 * r2;
+        let r6 = r4 * r2;
+        (1.0 + self.k1 * r2 + self.k2 * r4 + self.k3 * r6).clamp(0.25, 1.25)
+    }
+
+    /// Converts `(k1, k2, k3)` corner falloff to DarkKnight `lens_vignette` slider (`-100..=100`).
+    #[inline]
+    pub fn to_vignette_slider(&self) -> f64 {
+        let gain = 1.0 / self.eval_falloff(1.0);
+        round_clamped((gain - 1.0) / 0.65 * 100.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LensFocalPoint {
@@ -24,6 +110,12 @@ pub struct LensFocalPoint {
     pub distortion_k2: f64,
     pub vignette: f64,
     pub chromatic_aberration: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tca_red: Option<TcaPoly>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tca_blue: Option<TcaPoly>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vignette_table: Vec<VignetteApertureEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +146,14 @@ pub struct ResolvedLensCorrection {
     pub lens_distortion_k2: f64,
     pub lens_vignette: f64,
     pub lens_chromatic_aberration: f64,
+    #[serde(default)]
+    pub lens_ca_blue: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tca_red: Option<TcaPoly>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tca_blue: Option<TcaPoly>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vignette_poly: Option<[f64; 3]>,
     pub framing_scale: f64,
 }
 
@@ -258,6 +358,9 @@ pub fn parse_lens_profiles_json(raw_json: &str) -> Result<Vec<LensProfileEntry>,
                 || !fp.distortion_k2.is_finite()
                 || !fp.vignette.is_finite()
                 || !fp.chromatic_aberration.is_finite()
+                || fp.tca_red.is_some_and(|p| !p.is_finite())
+                || fp.tca_blue.is_some_and(|p| !p.is_finite())
+                || fp.vignette_table.iter().any(|v| !v.is_valid())
             {
                 return Err(format!(
                     "Lens profile '{}' contains non-finite or non-positive focal point values",
@@ -278,31 +381,134 @@ pub fn parse_lens_profiles_json(raw_json: &str) -> Result<Vec<LensProfileEntry>,
     Ok(db.profiles)
 }
 
+/// Interpolates a multi-aperture `(aperture, k1, k2, k3)` Lensfun vignetting table smoothly
+/// in `log2(f_number)` space (linear in photographic stops!), clamping cleanly at endpoints.
+pub fn interpolate_vignette_table_log2(
+    table: &[VignetteApertureEntry],
+    aperture_f_stop: f64,
+) -> Option<[f64; 3]> {
+    let mut valid: Vec<VignetteApertureEntry> =
+        table.iter().copied().filter(VignetteApertureEntry::is_valid).collect();
+    if valid.is_empty() {
+        return None;
+    }
+    valid.sort_by(|a, b| a.aperture.total_cmp(&b.aperture));
+    if !aperture_f_stop.is_finite() || aperture_f_stop <= 0.0 {
+        let first = valid[0];
+        return Some([first.k1, first.k2, first.k3]);
+    }
+    if valid.len() == 1 || aperture_f_stop <= valid[0].aperture {
+        let first = valid[0];
+        return Some([first.k1, first.k2, first.k3]);
+    }
+    let last = valid[valid.len() - 1];
+    if aperture_f_stop >= last.aperture {
+        return Some([last.k1, last.k2, last.k3]);
+    }
+    let log_f = aperture_f_stop.log2();
+    for pair in valid.windows(2) {
+        let (lo, hi) = (pair[0], pair[1]);
+        if aperture_f_stop >= lo.aperture && aperture_f_stop <= hi.aperture {
+            let log_lo = lo.aperture.log2();
+            let log_hi = hi.aperture.log2();
+            let span = log_hi - log_lo;
+            let t = if span.abs() > 1e-9 {
+                ((log_f - log_lo) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return Some([
+                lo.k1 + (hi.k1 - lo.k1) * t,
+                lo.k2 + (hi.k2 - lo.k2) * t,
+                lo.k3 + (hi.k3 - lo.k3) * t,
+            ]);
+        }
+    }
+    Some([last.k1, last.k2, last.k3])
+}
+
+struct InterpolatedFocal {
+    focal_mm: f64,
+    distortion: f64,
+    distortion_k2: f64,
+    vignette: f64,
+    chromatic_aberration: f64,
+    tca_red: Option<TcaPoly>,
+    tca_blue: Option<TcaPoly>,
+    vignette_poly: Option<[f64; 3]>,
+}
+
+fn lerp_opt_poly(a: Option<TcaPoly>, b: Option<TcaPoly>, t: f64) -> Option<TcaPoly> {
+    match (a, b) {
+        (Some(pa), Some(pb)) => Some(pa.lerp(&pb, t)),
+        (Some(pa), None) => Some(pa),
+        (None, Some(pb)) => Some(pb),
+        (None, None) => None,
+    }
+}
+
+fn eval_focal_vignette_poly(
+    lo: &LensFocalPoint,
+    hi: &LensFocalPoint,
+    t: f64,
+    aperture_f_stop: Option<f64>,
+) -> Option<[f64; 3]> {
+    let f_val = aperture_f_stop.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+    let p_lo = (lo.vignette_table.len() >= 2)
+        .then(|| interpolate_vignette_table_log2(&lo.vignette_table, f_val))
+        .flatten();
+    let p_hi = (hi.vignette_table.len() >= 2)
+        .then(|| interpolate_vignette_table_log2(&hi.vignette_table, f_val))
+        .flatten();
+    match (p_lo, p_hi) {
+        (Some(a), Some(b)) => Some([
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn interpolate_focal_points(
     points: &[LensFocalPoint],
     requested_focal_mm: f64,
-) -> Option<(f64, f64, f64, f64, f64)> {
+    aperture_f_stop: Option<f64>,
+) -> Option<InterpolatedFocal> {
     let first = points.first()?;
     let last = points.last()?;
     let focal_mm = requested_focal_mm.clamp(first.focal_mm, last.focal_mm);
+    let f_val = aperture_f_stop.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
 
     if points.len() == 1 || focal_mm <= first.focal_mm {
-        return Some((
+        return Some(InterpolatedFocal {
             focal_mm,
-            round_clamped(first.distortion),
-            round_clamped(first.distortion_k2),
-            round_clamped(first.vignette),
-            round_clamped(first.chromatic_aberration),
-        ));
+            distortion: round_clamped(first.distortion),
+            distortion_k2: round_clamped(first.distortion_k2),
+            vignette: round_clamped(first.vignette),
+            chromatic_aberration: round_clamped(first.chromatic_aberration),
+            tca_red: first.tca_red,
+            tca_blue: first.tca_blue,
+            vignette_poly: (first.vignette_table.len() >= 2)
+                .then(|| interpolate_vignette_table_log2(&first.vignette_table, f_val))
+                .flatten(),
+        });
     }
     if focal_mm >= last.focal_mm {
-        return Some((
+        return Some(InterpolatedFocal {
             focal_mm,
-            round_clamped(last.distortion),
-            round_clamped(last.distortion_k2),
-            round_clamped(last.vignette),
-            round_clamped(last.chromatic_aberration),
-        ));
+            distortion: round_clamped(last.distortion),
+            distortion_k2: round_clamped(last.distortion_k2),
+            vignette: round_clamped(last.vignette),
+            chromatic_aberration: round_clamped(last.chromatic_aberration),
+            tca_red: last.tca_red,
+            tca_blue: last.tca_blue,
+            vignette_poly: (last.vignette_table.len() >= 2)
+                .then(|| interpolate_vignette_table_log2(&last.vignette_table, f_val))
+                .flatten(),
+        });
     }
 
     for pair in points.windows(2) {
@@ -320,23 +526,31 @@ fn interpolate_focal_points(
             let vig = lo.vignette + (hi.vignette - lo.vignette) * t;
             let ca =
                 lo.chromatic_aberration + (hi.chromatic_aberration - lo.chromatic_aberration) * t;
-            return Some((
+            return Some(InterpolatedFocal {
                 focal_mm,
-                round_clamped(dist),
-                round_clamped(dist_k2),
-                round_clamped(vig),
-                round_clamped(ca),
-            ));
+                distortion: round_clamped(dist),
+                distortion_k2: round_clamped(dist_k2),
+                vignette: round_clamped(vig),
+                chromatic_aberration: round_clamped(ca),
+                tca_red: lerp_opt_poly(lo.tca_red, hi.tca_red, t),
+                tca_blue: lerp_opt_poly(lo.tca_blue, hi.tca_blue, t),
+                vignette_poly: eval_focal_vignette_poly(lo, hi, t, aperture_f_stop),
+            });
         }
     }
 
-    Some((
+    Some(InterpolatedFocal {
         focal_mm,
-        round_clamped(last.distortion),
-        round_clamped(last.distortion_k2),
-        round_clamped(last.vignette),
-        round_clamped(last.chromatic_aberration),
-    ))
+        distortion: round_clamped(last.distortion),
+        distortion_k2: round_clamped(last.distortion_k2),
+        vignette: round_clamped(last.vignette),
+        chromatic_aberration: round_clamped(last.chromatic_aberration),
+        tca_red: last.tca_red,
+        tca_blue: last.tca_blue,
+        vignette_poly: (last.vignette_table.len() >= 2)
+            .then(|| interpolate_vignette_table_log2(&last.vignette_table, f_val))
+            .flatten(),
+    })
 }
 
 #[inline]
@@ -359,25 +573,52 @@ fn resolve_matched_entry(
     let requested_focal = focal_length_mm
         .filter(|v| v.is_finite())
         .unwrap_or(first_focal);
-    let (focal_mm, lens_distortion, lens_distortion_k2, raw_vignette, lens_chromatic_aberration) =
-        interpolate_focal_points(&profile.focal_points, requested_focal)?;
-    let lens_vignette = attenuate_vignette_for_aperture(raw_vignette, aperture_f_stop);
-    let aspect = aspect_ratio
+    let interp = interpolate_focal_points(&profile.focal_points, requested_focal, aperture_f_stop)?;
+    let aspect_f64 = aspect_ratio
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(1.5)
-        .clamp(0.25, 4.0) as f32;
-    let framing_scale =
-        compute_lens_auto_scale(aspect, lens_distortion as f32, lens_distortion_k2 as f32) as f64;
+        .clamp(0.25, 4.0);
+    let r_ref = 0.85 * (1.0 + aspect_f64 * aspect_f64).sqrt();
+
+    let lens_vignette = if let Some([k1, k2, k3]) = interp.vignette_poly {
+        VignetteApertureEntry {
+            aperture: aperture_f_stop.unwrap_or(2.8),
+            k1,
+            k2,
+            k3,
+        }
+        .to_vignette_slider()
+    } else {
+        attenuate_vignette_for_aperture(interp.vignette, aperture_f_stop)
+    };
+
+    let (lens_chromatic_aberration, lens_ca_blue) = match (interp.tca_red, interp.tca_blue) {
+        (Some(tr), Some(tb)) => (tr.to_slider(r_ref), tb.to_slider(r_ref)),
+        (Some(tr), None) => (tr.to_slider(r_ref), 0.0),
+        (None, Some(tb)) => (interp.chromatic_aberration, tb.to_slider(r_ref)),
+        (None, None) => (interp.chromatic_aberration, 0.0),
+    };
+
+    let aspect = aspect_f64 as f32;
+    let framing_scale = compute_lens_auto_scale(
+        aspect,
+        interp.distortion as f32,
+        interp.distortion_k2 as f32,
+    ) as f64;
 
     Some(ResolvedLensCorrection {
         profile_id: profile.id.clone(),
         display_name: profile.display_name.clone(),
         mount: profile.mount.clone(),
-        focal_mm,
-        lens_distortion,
-        lens_distortion_k2,
+        focal_mm: interp.focal_mm,
+        lens_distortion: interp.distortion,
+        lens_distortion_k2: interp.distortion_k2,
         lens_vignette,
         lens_chromatic_aberration,
+        lens_ca_blue,
+        tca_red: interp.tca_red,
+        tca_blue: interp.tca_blue,
+        vignette_poly: interp.vignette_poly,
         framing_scale,
     })
 }
@@ -572,5 +813,101 @@ mod tests {
                 resolved.display_name
             );
         }
+    }
+
+    #[test]
+    fn test_sprint4_independent_tca_polys_and_log2_multi_aperture_vignette_table() {
+        let xml = r#"
+        <lensdatabase>
+          <lens>
+            <maker>DarkKnight Optics</maker>
+            <model>DK 35mm f/1.4 Test Prime</model>
+            <mount>Sony E</mount>
+            <cropfactor>1.0</cropfactor>
+            <calibration>
+              <distortion model="poly3" focal="35" k1="-0.02" />
+              <tca model="poly3" focal="35" vr="1.0024" cr="0.0008" br="0.0" vb="0.9994" cb="-0.0002" bb="0.0004" />
+              <vignetting model="pa" focal="35" aperture="1.4" distance="1000" k1="-0.45" k2="0.10" k3="0.00" />
+              <vignetting model="pa" focal="35" aperture="2.8" distance="1000" k1="-0.25" k2="0.05" k3="0.00" />
+              <vignetting model="pa" focal="35" aperture="5.6" distance="1000" k1="-0.08" k2="0.01" k3="0.00" />
+            </calibration>
+          </lens>
+        </lensdatabase>
+        "#;
+        let parsed = crate::imaging::lensfun::parse_lensfun_xml(xml).expect("valid Lensfun XML");
+        assert_eq!(parsed.len(), 1);
+        let fp = &parsed[0].focal_points[0];
+        assert_eq!(fp.vignette_table.len(), 3, "must preserve all 3 aperture vignette rows");
+        let tr = fp.tca_red.expect("tca_red polynomial preserved");
+        let tb = fp.tca_blue.expect("tca_blue polynomial preserved");
+        assert!((tr.v - 1.0024).abs() < 1e-9 && (tr.c - 0.0008).abs() < 1e-9);
+        assert!((tb.v - 0.9994).abs() < 1e-9 && (tb.b - 0.0004).abs() < 1e-9);
+
+        // Smooth log2(f_number) interpolation at f/2.0 between f/1.4 and f/2.8
+        let r_f14 = match_lens_profile_with_options(
+            &parsed,
+            "DK 35mm f/1.4 Test Prime",
+            Some(35.0),
+            Some(1.4),
+            Some(1.5),
+        )
+        .unwrap();
+        let r_f20 = match_lens_profile_with_options(
+            &parsed,
+            "DK 35mm f/1.4 Test Prime",
+            Some(35.0),
+            Some(2.0),
+            Some(1.5),
+        )
+        .unwrap();
+        let r_f28 = match_lens_profile_with_options(
+            &parsed,
+            "DK 35mm f/1.4 Test Prime",
+            Some(35.0),
+            Some(2.8),
+            Some(1.5),
+        )
+        .unwrap();
+        let r_f56 = match_lens_profile_with_options(
+            &parsed,
+            "DK 35mm f/1.4 Test Prime",
+            Some(35.0),
+            Some(5.6),
+            Some(1.5),
+        )
+        .unwrap();
+
+        let expected_t = (2.0_f64.log2() - 1.4_f64.log2()) / (2.8_f64.log2() - 1.4_f64.log2());
+        let expected_k1 = -0.45 + (-0.25 - (-0.45)) * expected_t;
+        let expected_k2 = 0.10 + (0.05 - 0.10) * expected_t;
+        let poly_f20 = r_f20.vignette_poly.expect("interpolated vignette_poly");
+        assert!(
+            (poly_f20[0] - expected_k1).abs() < 1e-6 && (poly_f20[1] - expected_k2).abs() < 1e-6,
+            "Expected exact log2(f_number) interpolation [{expected_k1:.6}, {expected_k2:.6}], got {poly_f20:?}"
+        );
+        // Must differ from naive linear-in-f-number interpolation
+        let naive_linear_k1 = -0.45 + (-0.25 - (-0.45)) * ((2.0 - 1.4) / (2.8 - 1.4));
+        assert!((poly_f20[0] - naive_linear_k1).abs() > 0.01);
+
+        // Monotonic vignette reduction as lens stops down f/1.4 -> f/2.0 -> f/2.8 -> f/5.6
+        assert!(
+            r_f14.lens_vignette > r_f20.lens_vignette
+                && r_f20.lens_vignette > r_f28.lens_vignette
+                && r_f28.lens_vignette > r_f56.lens_vignette,
+            "Vignette slider must drop monotonically with aperture: f1.4={} f2={} f2.8={} f5.6={}",
+            r_f14.lens_vignette,
+            r_f20.lens_vignette,
+            r_f28.lens_vignette,
+            r_f56.lens_vignette
+        );
+
+        // Independent R/B TCA channels must NOT be forced symmetric (r != -b)
+        assert!(
+            r_f20.lens_chromatic_aberration > 30.0
+                && (r_f20.lens_chromatic_aberration + r_f20.lens_ca_blue).abs() > 15.0,
+            "Independent R/B TCA must preserve asymmetric red={} and blue={}",
+            r_f20.lens_chromatic_aberration,
+            r_f20.lens_ca_blue
+        );
     }
 }

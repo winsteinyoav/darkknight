@@ -27,7 +27,7 @@ import {
   boxFilterMean,
   clamp01,
   filterSignificantComponents,
-  guidedFilterRgb,
+  guidedFilterRgbMultiPass,
   quantizeAlphaToU8,
   rgbaToLabPlanes,
 } from "./guidedFilter";
@@ -367,7 +367,8 @@ export function detectAutoSubjectDetailed(
       edgeEnergy[i] = lap;
     }
   }
-  const sharpSmooth = normalizeMapRobust(boxFilterMean(edgeEnergy, w, h, 4));
+  const sharpRad = Math.max(4, Math.round(Math.min(w, h) / 30));
+  const sharpSmooth = normalizeMapRobust(boxFilterMean(edgeEnergy, w, h, sharpRad));
 
   // 5. Cue D: Fitzpatrick I-VI portrait skin & orientation-agnostic portrait cluster boost
   const skinPrior = new Float32Array(n);
@@ -399,7 +400,8 @@ export function detectAutoSubjectDetailed(
   if (hasPortrait) {
     const sx = skinSumX / skinCount;
     const sy = skinSumY / skinCount;
-    const smoothSkin = boxFilterMean(skinPrior, w, h, 3);
+    const skinRad = Math.max(3, Math.round(Math.min(w, h) / 40));
+    const smoothSkin = boxFilterMean(skinPrior, w, h, skinRad);
     for (let y = 0; y < h; y++) {
       const v = (y + 0.5) / h;
       const row = y * w;
@@ -480,8 +482,9 @@ export function detectAutoSubjectDetailed(
   // 8. Retain primary coherent foreground component(s) (eliminates stray random spots!)
   const cleanCoarse = filterSignificantComponents(prob, w, h, 0.45, 0.18);
 
-  // 9. Edge-preserving RGB Guided Filter for crisp hair/shoulder/object silhouettes
-  const guided = guidedFilterRgb(rgba, cleanCoarse, w, h, 4, 0.003);
+  // 9. Multi-pass edge-aware RGB Guided Filter (r=6, eps=1e-4 -> r=2, eps=5e-5) for crisp hair,
+  //    tree branch & shoulder silhouettes at up to 512px resolution with zero halo!
+  const guided = guidedFilterRgbMultiPass(rgba, cleanCoarse, w, h, 6, 1e-4, 2, 5e-5);
 
   let sumW = 0;
   let sumU = 0;

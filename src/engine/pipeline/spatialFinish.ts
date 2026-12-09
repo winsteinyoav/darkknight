@@ -10,7 +10,7 @@ import { runDcpDehazeStage } from "./dehazeDcp";
 import { runDenoiseStage } from "./denoise";
 import { runGeometryAndLensStage } from "./geometry";
 import { acquireSharpRgb } from "./luts";
-import { runMaskPostPass } from "./masks";
+import { applyMaskOverlayToRgba, runMaskPostPass } from "./masks";
 import {
   applyClippingThresholdMaskToRgba,
   packRgbToRgbaOutput,
@@ -255,52 +255,68 @@ export function runPostColorSpatialFinish(ctx: PostColorSpatialFinishContext): v
     }
   }
 
-  // Pass 3: Fused Sharpness + Deterministic Film Grain
-  if (hasSharpness || hasGrain) {
-    if (!runMasks) {
-      runSharpnessGrainStage(
-        curRgb, null, dst, unclippedDst, outW, outH, startX,
-        edits.sharpness, hasSharpness, edits.grainAmount, edits.grainSize ?? 0, hasGrain,
-        showShadowClipping, showHighlightClipping, ditherEnabled,
-        edits.processVersion, edits.nrLuminance
-      );
+  // Pass 2.75 (v0.84.0): Multi-Mask Local Adjustments BEFORE Sharpness & Film Grain!
+  // Guarantees lifting mask Exposure +2 EV never amplifies Film Grain and Local Clarity/
+  // Texture/Sharpness always sample the post-denoise image.
+  let deferredOverlayAlpha: Float32Array | null = null;
+  if (runMasks) {
+    const invOutW = outW > 1 ? 1.0 / (outW - 1) : 0;
+    const invOutH = outH > 1 ? 1.0 / (outH - 1) : 0;
+    if (!hasSharpness && !hasGrain) {
+      if (hasSplit) {
+        for (let y = 0; y < outH; y++) {
+          const rowOff = y * outW;
+          for (let x = 0; x < splitCol; x++) {
+            const pxIdx = rowOff + x, c3 = pxIdx * 3, d4 = pxIdx << 2;
+            const r8 = (curRgb[c3] * 255 + 0.5) | 0, g8 = (curRgb[c3 + 1] * 255 + 0.5) | 0, b8 = (curRgb[c3 + 2] * 255 + 0.5) | 0;
+            dst[d4] = r8; dst[d4 + 1] = g8; dst[d4 + 2] = b8;
+            if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
+          }
+        }
+      }
+      runMaskPostPass(curRgb, {
+        outW, outH, invOutW, invOutH,
+        startX, applyCrop, edits, activeMasks, activeMaskIndex, showMaskOverlay,
+        checkClipping: showShadowClipping || showHighlightClipping,
+        showShadowClipping, showHighlightClipping, dst, unclippedDst, ditherEnabled,
+      });
       finalizeThreshold();
       return;
     }
-    const targetRgb = hasSharpness ? getAltRgb() : curRgb;
-    runSharpnessGrainStage(
-      curRgb, targetRgb, null, null, outW, outH, startX,
-      edits.sharpness, hasSharpness, edits.grainAmount, edits.grainSize ?? 0, hasGrain,
-      false, false, false,
-      edits.processVersion, edits.nrLuminance
-    );
-    if (hasSharpness) {
-      altRgb = curRgb;
-      curRgb = targetRgb;
-    }
+
+    const targetRgb = getAltRgb();
+    deferredOverlayAlpha =
+      showMaskOverlay && activeMaskIndex >= 0
+        ? acquireFloat32Scratch("mask_overlay_alpha", outW * outH)
+        : null;
+    runMaskPostPass(curRgb, {
+      outW, outH, invOutW, invOutH,
+      startX, applyCrop, edits, activeMasks, activeMaskIndex, showMaskOverlay,
+      checkClipping: false,
+      showShadowClipping: false,
+      showHighlightClipping: false,
+      dst,
+      unclippedDst: null,
+      dstRgb: targetRgb,
+      overlayAlphaOut: deferredOverlayAlpha,
+    });
+    altRgb = curRgb;
+    curRgb = targetRgb;
   }
 
-  // Pass 4: Multi-Mask Local Adjustments + Ruby Overlay + Clipping
-  if (runMasks) {
-    if (hasSplit) {
-      for (let y = 0; y < outH; y++) {
-        const rowOff = y * outW;
-        for (let x = 0; x < splitCol; x++) {
-          const pxIdx = rowOff + x, c3 = pxIdx * 3, d4 = pxIdx << 2;
-          const r8 = (curRgb[c3] * 255 + 0.5) | 0, g8 = (curRgb[c3 + 1] * 255 + 0.5) | 0, b8 = (curRgb[c3 + 2] * 255 + 0.5) | 0;
-          dst[d4] = r8; dst[d4 + 1] = g8; dst[d4 + 2] = b8;
-          if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
-        }
-      }
+  // Pass 3: Fused Sharpness + Deterministic Film Grain (runs AFTER Local Masks!)
+  if (hasSharpness || hasGrain) {
+    runSharpnessGrainStage(
+      curRgb, null, dst, unclippedDst, outW, outH, startX,
+      edits.sharpness, hasSharpness, edits.grainAmount, edits.grainSize ?? 0, hasGrain,
+      showShadowClipping, showHighlightClipping, ditherEnabled,
+      edits.processVersion, edits.nrLuminance
+    );
+    if (deferredOverlayAlpha) {
+      applyMaskOverlayToRgba(
+        dst, deferredOverlayAlpha, outW, outH, startX, showShadowClipping, showHighlightClipping
+      );
     }
-    runMaskPostPass(curRgb, {
-      outW, outH,
-      invOutW: outW > 1 ? 1.0 / (outW - 1) : 0,
-      invOutH: outH > 1 ? 1.0 / (outH - 1) : 0,
-      startX, applyCrop, edits, activeMasks, activeMaskIndex, showMaskOverlay,
-      checkClipping: showShadowClipping || showHighlightClipping,
-      showShadowClipping, showHighlightClipping, dst, unclippedDst,
-    });
     finalizeThreshold();
   }
 }

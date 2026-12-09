@@ -15,6 +15,7 @@ import {
 import { PrecisionSlider } from "./PrecisionSlider";
 import {
   DEFAULT_BRUSH_TOOL_SETTINGS,
+  getActiveBrushSubMask,
   getMaskBrushStrokes,
   isBrushPaintActive,
   setBrushToolSettings,
@@ -103,7 +104,10 @@ export const MaskRangeControls: React.FC<MaskRangeControlsProps> = ({
   onCommit,
 }) => {
   const brushSettings = useBrushToolSettings();
-  const activeBrushStrokes = getMaskBrushStrokes(activeMask);
+  const activeBrushSubMask = getActiveBrushSubMask(activeMask, brushSettings);
+  const activeBrushStrokes = activeBrushSubMask
+    ? (activeBrushSubMask.brushStrokes ?? [])
+    : getMaskBrushStrokes(activeMask);
 
   const handleFeatherReset = (mask: MaskLayer) => {
     if (disabled) return;
@@ -335,36 +339,66 @@ export const MaskRangeControls: React.FC<MaskRangeControlsProps> = ({
         <div className="mask-geometry-block mask-brush-controls">
           <div className="mask-brush-header">
             <div className="mask-sub-header">
-              {activeMask.type === "alphaMap" ? "Brush Touch-Up (AI Mask)" : "Freehand Brush"}
+              {activeBrushSubMask
+                ? activeBrushSubMask.op === "subtract"
+                  ? "Subtract Brush Sub-Mask"
+                  : activeBrushSubMask.op === "intersect"
+                    ? "Intersect Brush Sub-Mask"
+                    : "Add Brush Sub-Mask"
+                : activeMask.type === "alphaMap"
+                  ? "Brush Touch-Up (AI Mask)"
+                  : "Freehand Brush"}
             </div>
             <span className="mask-brush-count-badge tabular-nums">
               {activeBrushStrokes.length}/32 segs
             </span>
           </div>
           <div className="mask-brush-actions-row">
-            <button
-              type="button"
-              data-testid="btn-brush-erase-toggle"
-              aria-pressed={brushSettings.erase}
-              disabled={disabled}
-              className={`mask-brush-toggle-btn ${brushSettings.erase ? "is-erase" : ""}`}
-              onClick={() => setBrushToolSettings({ erase: !brushSettings.erase })}
-              title="Toggle Paint / Erase brush mode (or hold Alt while dragging)"
-            >
-              {brushSettings.erase ? <Eraser size={11} /> : <Brush size={11} />}
-              <span>{brushSettings.erase ? "Erase (Alt)" : "Paint"}</span>
-            </button>
+            {activeBrushSubMask ? (
+              <button
+                type="button"
+                data-testid="btn-submask-brush-done"
+                disabled={disabled}
+                className="mask-brush-toggle-btn is-active"
+                onClick={() => setBrushToolSettings({ activeSubMaskId: null })}
+                title="Finish painting this composable brush sub-mask"
+              >
+                <Brush size={11} />
+                <span>Done Painting</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="btn-brush-erase-toggle"
+                aria-pressed={brushSettings.erase}
+                disabled={disabled}
+                className={`mask-brush-toggle-btn ${brushSettings.erase ? "is-erase" : ""}`}
+                onClick={() => setBrushToolSettings({ erase: !brushSettings.erase })}
+                title="Toggle Paint / Erase brush mode (or hold Alt while dragging)"
+              >
+                {brushSettings.erase ? <Eraser size={11} /> : <Brush size={11} />}
+                <span>{brushSettings.erase ? "Erase (Alt)" : "Paint"}</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="btn-brush-clear-strokes"
               disabled={disabled || activeBrushStrokes.length === 0}
               className="mask-brush-clear-btn"
               onClick={() => {
-                onChangeGeometry(
-                  activeMask.id,
-                  { brushStrokes: [] } as unknown as MaskGeometryPatch
-                );
-                onCommit("Clear Brush Strokes");
+                if (activeBrushSubMask) {
+                  const nextSubs = (activeMask.subMasks ?? []).map((s) =>
+                    s.id === activeBrushSubMask.id ? { ...s, brushStrokes: [] } : s
+                  );
+                  onChangeGeometry(activeMask.id, { subMasks: nextSubs });
+                  onCommit("Clear Sub-Mask Brush Strokes");
+                } else {
+                  onChangeGeometry(
+                    activeMask.id,
+                    { brushStrokes: [] } as unknown as MaskGeometryPatch
+                  );
+                  onCommit("Clear Brush Strokes");
+                }
               }}
               title="Clear all painted brush strokes on this mask"
             >

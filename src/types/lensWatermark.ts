@@ -22,7 +22,9 @@ export type LensCorrectionKey =
   | "lensDistortion"
   | "lensDistortionK2"
   | "lensChromaticAberration"
+  | "lensCaBlue"
   | "lensDefringe"
+  | "lensDefringeGreen"
   | "lensVignette";
 
 export interface LensCorrectionsSlice {
@@ -30,17 +32,40 @@ export interface LensCorrectionsSlice {
   lensDistortionK2?: number;
   lensConstrainCrop?: boolean;
   lensChromaticAberration: number;
+  lensCaBlue?: number;
   lensDefringe: number;
+  lensDefringeGreen?: number;
   lensVignette: number;
+  lensVignetteK2?: number;
+  lensTcaRed?: [number, number, number];
+  lensTcaBlue?: [number, number, number];
+  lensVignettePoly?: [number, number, number];
 }
+
+export type LensCorrectionSettings = LensCorrectionsSlice;
 
 export interface NormalizedLensCorrectionsSlice {
   lensDistortion: number;
   lensDistortionK2: number;
   lensConstrainCrop: boolean;
   lensChromaticAberration: number;
+  lensCaBlue?: number;
   lensDefringe: number;
+  lensDefringeGreen?: number;
   lensVignette: number;
+  lensVignetteK2?: number;
+}
+
+export interface FullLensCorrectionsSlice {
+  lensDistortion: number;
+  lensDistortionK2: number;
+  lensConstrainCrop: boolean;
+  lensChromaticAberration: number;
+  lensCaBlue: number;
+  lensDefringe: number;
+  lensDefringeGreen: number;
+  lensVignette: number;
+  lensVignetteK2: number;
 }
 
 export type LensCorrectionsPatch = Partial<LensCorrectionsSlice>;
@@ -70,9 +95,24 @@ export const DEFAULT_LENS_CORRECTIONS: Readonly<NormalizedLensCorrectionsSlice> 
 export const LENS_SLIDER_SPECS: readonly LensSliderSpec[] = Object.freeze([
   { key: "lensDistortion", label: "Distortion", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Primary radial barrel (+) or pincushion (-) optical distortion (k1)" },
   { key: "lensDistortionK2", label: "2nd-Order Distortion (k2)", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "2nd-order Brown-Conrady mustache & extreme corner distortion (k2·r⁴)" },
-  { key: "lensChromaticAberration", label: "Chromatic Aberration", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Radial Red/Blue channel alignment along frame edges", trackClass: "slider-track-lens-ca" },
-  { key: "lensDefringe", label: "Defringe", min: 0, max: 100, step: 1, defaultValue: 0, signed: false, hint: "Suppress purple/magenta fringing on high-contrast edges", trackClass: "slider-track-lens-defringe" },
+  { key: "lensChromaticAberration", label: "Chromatic Aberration", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Radial Red/Cyan channel alignment along frame edges", trackClass: "slider-track-lens-ca" },
+  { key: "lensDefringe", label: "Purple Defringe", min: 0, max: 100, step: 1, defaultValue: 0, signed: false, hint: "Suppress purple/magenta fringing on high-contrast bright edges", trackClass: "slider-track-lens-defringe" },
   { key: "lensVignette", label: "Lens Vignette", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Pre-crop optical corner falloff compensation", trackClass: "slider-track-vignette" },
+]);
+
+export const LENS_SPLIT_OPTICS_SLIDER_SPECS: readonly LensSliderSpec[] = Object.freeze([
+  { key: "lensCaBlue", label: "Blue CA (Blue/Yellow)", min: -100, max: 100, step: 1, defaultValue: 0, signed: true, hint: "Independent radial Blue/Yellow lateral chromatic aberration alignment", trackClass: "slider-track-lens-ca" },
+  { key: "lensDefringeGreen", label: "Green Defringe", min: 0, max: 100, step: 1, defaultValue: 0, signed: false, hint: "Suppress green/cyan axial fringing on high-contrast edges while sparing foliage", trackClass: "slider-track-lens-defringe" },
+]);
+
+export const ALL_LENS_SLIDER_SPECS: readonly LensSliderSpec[] = Object.freeze([
+  LENS_SLIDER_SPECS[0],
+  LENS_SLIDER_SPECS[1],
+  LENS_SLIDER_SPECS[2],
+  LENS_SPLIT_OPTICS_SLIDER_SPECS[0],
+  LENS_SLIDER_SPECS[3],
+  LENS_SPLIT_OPTICS_SLIDER_SPECS[1],
+  LENS_SLIDER_SPECS[4],
 ]);
 
 export function createDefaultLensCorrections(): NormalizedLensCorrectionsSlice {
@@ -137,7 +177,7 @@ export function clampLensValue(
   key: LensCorrectionKey,
   value: number | undefined | null
 ): number {
-  return key === "lensDefringe"
+  return key === "lensDefringe" || key === "lensDefringeGreen"
     ? clampLensUnsigned100(value)
     : clampLensSigned100(value);
 }
@@ -146,7 +186,7 @@ export function clampLensCorrections(
   input?: Partial<LensCorrectionsSlice> | null
 ): NormalizedLensCorrectionsSlice {
   const src = input ?? {};
-  return {
+  const out: NormalizedLensCorrectionsSlice = {
     lensDistortion: clampLensSigned100(src.lensDistortion),
     lensDistortionK2: clampLensSigned100(src.lensDistortionK2),
     lensConstrainCrop:
@@ -155,12 +195,40 @@ export function clampLensCorrections(
     lensDefringe: clampLensUnsigned100(src.lensDefringe),
     lensVignette: clampLensSigned100(src.lensVignette),
   };
+  if (src.lensCaBlue !== undefined) {
+    out.lensCaBlue = clampLensSigned100(src.lensCaBlue);
+  }
+  if (src.lensDefringeGreen !== undefined) {
+    out.lensDefringeGreen = clampLensUnsigned100(src.lensDefringeGreen);
+  }
+  if (src.lensVignetteK2 !== undefined) {
+    out.lensVignetteK2 = clampLensSigned100(src.lensVignetteK2);
+  }
+  return out;
+}
+
+export function clampFullLensCorrections(
+  input?: Partial<LensCorrectionsSlice> | null
+): FullLensCorrectionsSlice {
+  const src = input ?? {};
+  return {
+    lensDistortion: clampLensSigned100(src.lensDistortion),
+    lensDistortionK2: clampLensSigned100(src.lensDistortionK2),
+    lensConstrainCrop:
+      typeof src.lensConstrainCrop === "boolean" ? src.lensConstrainCrop : true,
+    lensChromaticAberration: clampLensSigned100(src.lensChromaticAberration),
+    lensCaBlue: clampLensSigned100(src.lensCaBlue),
+    lensDefringe: clampLensUnsigned100(src.lensDefringe),
+    lensDefringeGreen: clampLensUnsigned100(src.lensDefringeGreen),
+    lensVignette: clampLensSigned100(src.lensVignette),
+    lensVignetteK2: clampLensSigned100(src.lensVignetteK2),
+  };
 }
 
 export function formatLensValue(key: LensCorrectionKey, value: number): string {
   const clamped = clampLensValue(key, value);
   const rounded = Math.abs(clamped) < 1e-6 ? 0 : Math.round(clamped);
-  if (key === "lensDefringe") return String(rounded);
+  if (key === "lensDefringe" || key === "lensDefringeGreen") return String(rounded);
   return rounded > 0 ? `+${rounded}` : String(rounded);
 }
 

@@ -414,7 +414,11 @@ const DevelopStageInner: React.FC = () => {
         if (cancelled || !rendererRef.current) return;
         const renderer = rendererRef.current;
         renderer.setImage(img, uploadMaxDim, sourceHistogram);
-        registerSourceAnalysisProvider(selectedPhoto.id, () => renderer.getSourceAnalysisBuffer(160, 120));
+        registerSourceAnalysisProvider(selectedPhoto.id, () =>
+          renderer.imageHeight > renderer.imageWidth
+            ? renderer.getSourceAnalysisBuffer(384, 512)
+            : renderer.getSourceAnalysisBuffer(512, 384)
+        );
         if (!isSamePhotoUpgrade) {
           setSourceDims({ width: renderer.imageWidth, height: renderer.imageHeight });
         }

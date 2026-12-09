@@ -6,7 +6,14 @@
  * `parseLensfunXml()` parser matching Rust (`lensfun.rs`) 1:1.
  */
 
-import type { LensFocalPoint, LensProfileEntry } from "./lensProfiles";
+import type {
+  LensFocalPoint,
+  LensProfileEntry,
+  LensTcaCalibration,
+  LensVignetteApertureEntry,
+  LensVignetteFocalTable,
+  LensfunCalibration,
+} from "./lensProfiles";
 
 export type CompactLensfunFocal = [number, number, number, number, number];
 export type CompactLensfunEntry = [
@@ -170,18 +177,24 @@ function fitDistortion(
   };
 }
 
-function computeVignetteSlider(k1: number, k2: number, k3: number): number | null {
+export function computeVignetteSlider(k1: number, k2: number, k3: number): number | null {
   if (!Number.isFinite(k1) || !Number.isFinite(k2) || !Number.isFinite(k3)) return null;
   const t = Math.min(1.25, Math.max(0.25, 1.0 + k1 + k2 + k3));
   const gain = 1.0 / t;
   return clampInt(((gain - 1.0) / 0.65) * 100.0, -100, 100);
 }
 
-function computeTcaSlider(
+interface ParsedTca {
+  ca: number;
+  tcaRed: [number, number, number];
+  tcaBlue: [number, number, number];
+}
+
+function parseTcaCalibration(
   model: string,
   attrs: Record<string, string>,
   rMax: number
-): number | null {
+): ParsedTca | null {
   if (model !== "poly3" && model !== "linear") return null;
   const vr = parseNum(attrs.vr !== undefined ? attrs.vr : attrs.kr, 1.0);
   const vb = parseNum(attrs.vb !== undefined ? attrs.vb : attrs.kb, 1.0);
@@ -202,7 +215,11 @@ function computeTcaSlider(
   const re = 0.85 * rMax;
   const dr = (vr - 1.0) + cr * re + br * re * re;
   const db = (vb - 1.0) + cb * re + bb * re * re;
-  return clampInt((((dr - db) / 2.0) / 0.006) * 100.0, -100, 100);
+  return {
+    ca: clampInt((((dr - db) / 2.0) / 0.006) * 100.0, -100, 100),
+    tcaRed: [vr, cr, br],
+    tcaBlue: [vb, cb, bb],
+  };
 }
 
 function interpolateSeries<T>(
@@ -351,7 +368,9 @@ export function parseLensfunXml(xmlText: string): LensProfileEntry[] {
 
     const distMap = new Map<number, { dist: number; k2: number }>();
     const vigBest = new Map<number, { aperture: number; distance: number; vig: number }>();
-    const tcaMap = new Map<number, number>();
+    // v0.84.0: Preserve full multi-aperture (aperture -> k1/k2/k3) table per focal length
+    const vigApertureMap = new Map<number, Map<number, LensVignetteApertureEntry>>();
+    const tcaMap = new Map<number, ParsedTca>();
 
     const tagRe = /<(distortion|vignetting|tca)\b([^>]*?)\/?>/gi;
     let tm: RegExpExecArray | null;
@@ -367,14 +386,14 @@ export function parseLensfunXml(xmlText: string): LensProfileEntry[] {
         const fit = fitDistortion(modelAttr, attrs, rMax);
         if (fit) distMap.set(focal, fit);
       } else if (kind === "vignetting" && modelAttr === "pa") {
-        const aperture = parseNum(attrs.aperture);
-        if (!Number.isFinite(aperture) || aperture <= 0) continue;
+        const apertureRaw = parseNum(attrs.aperture);
+        if (!Number.isFinite(apertureRaw) || apertureRaw <= 0) continue;
+        const aperture = Math.round(apertureRaw * 100) / 100;
         const distance = parseNum(attrs.distance, 1000.0);
-        const vig = computeVignetteSlider(
-          parseNum(attrs.k1, 0),
-          parseNum(attrs.k2, 0),
-          parseNum(attrs.k3, 0)
-        );
+        const k1 = parseNum(attrs.k1, 0);
+        const k2 = parseNum(attrs.k2, 0);
+        const k3 = parseNum(attrs.k3, 0);
+        const vig = computeVignetteSlider(k1, k2, k3);
         if (vig === null) continue;
         const prev = vigBest.get(focal);
         if (
@@ -384,9 +403,18 @@ export function parseLensfunXml(xmlText: string): LensProfileEntry[] {
         ) {
           vigBest.set(focal, { aperture, distance, vig });
         }
+        let apMap = vigApertureMap.get(focal);
+        if (!apMap) {
+          apMap = new Map<number, LensVignetteApertureEntry>();
+          vigApertureMap.set(focal, apMap);
+        }
+        const prevAp = apMap.get(aperture);
+        if (!prevAp || distance >= (prevAp.distance ?? 0)) {
+          apMap.set(aperture, { aperture, k1, k2, k3, distance });
+        }
       } else if (kind === "tca") {
-        const ca = computeTcaSlider(modelAttr, attrs, rMax);
-        if (ca !== null) tcaMap.set(focal, ca);
+        const parsedTca = parseTcaCalibration(modelAttr, attrs, rMax);
+        if (parsedTca !== null) tcaMap.set(focal, parsedTca);
       }
     }
 
@@ -417,8 +445,27 @@ export function parseLensfunXml(xmlText: string): LensProfileEntry[] {
       distortion: clampInt(interpolateSeries(sortedDist, f, (v) => v.dist), -100, 100),
       distortionK2: clampInt(interpolateSeries(sortedDist, f, (v) => v.k2), -100, 100),
       vignette: clampInt(interpolateSeries(sortedVig, f, (v) => v), -100, 100),
-      chromaticAberration: clampInt(interpolateSeries(sortedTca, f, (v) => v), -100, 100),
+      chromaticAberration: clampInt(interpolateSeries(sortedTca, f, (v) => v.ca), -100, 100),
     }));
+
+    const tcaCalibrations: LensTcaCalibration[] = sortedTca.map(([focalMm, t]) => ({
+      focalMm,
+      tcaRed: t.tcaRed,
+      tcaBlue: t.tcaBlue,
+      rMax,
+    }));
+
+    const vignetteTables: LensVignetteFocalTable[] = Array.from(vigApertureMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([focalMm, apMap]) => ({
+        focalMm,
+        entries: Array.from(apMap.values()).sort((a, b) => a.aperture - b.aperture),
+      }));
+
+    const calibration: LensfunCalibration | undefined =
+      tcaCalibrations.length > 0 || vignetteTables.length > 0
+        ? { rMax, tca: tcaCalibrations, vignetteTables }
+        : undefined;
 
     const displayName = buildDisplayName(maker, model);
     const dedupKey = normalizeText(`${maker} ${model}`);
@@ -432,6 +479,7 @@ export function parseLensfunXml(xmlText: string): LensProfileEntry[] {
     if (existing) {
       if (score > existing.score) {
         existing.entry.focalPoints = focalPoints;
+        existing.entry.calibration = calibration;
         existing.score = score;
       }
       continue;
@@ -452,6 +500,7 @@ export function parseLensfunXml(xmlText: string): LensProfileEntry[] {
       displayName,
       matchPatterns,
       focalPoints,
+      ...(calibration ? { calibration } : {}),
     };
     dedup.set(dedupKey, { entry, score });
     results.push(entry);

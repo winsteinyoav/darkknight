@@ -14,7 +14,8 @@ pub use color_matrix::{
 pub use demosaic::{
     demosaic_bayer_bilinear, demosaic_bayer_mhc_linear, demosaic_bayer_with_matrix,
     demosaic_bayer_with_matrix as demosaic_bayer_mhc_to_rgb8, demosaic_bayer_with_matrix_f32_linear,
-    demosaic_bayer_with_matrix_rgb16, demosaic_u16_bayer_bilinear,
+    demosaic_bayer_with_matrix_rgb16, demosaic_u16_bayer_bilinear, demosaic_xtrans,
+    demosaic_xtrans_f32_linear,
 };
 pub use highlight_recovery::{
     apply_wb_and_highlight_recovery_in_place, normalize_wb_coeffs, recover_highlight_pixel,

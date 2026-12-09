@@ -1,5 +1,6 @@
 import { EditSettings, clampEditSettings, createDefaultEditSettings } from "../types/darkknight";
 import { applyV2StageBToneToRgb, applyV2VibranceToRgb, precomputeBasicParams } from "./pipeline/basic";
+import { applyDcpDehazePixel } from "./pipeline/dehazeDcp";
 
 export type SceneClass = "monochrome" | "night" | "sunset" | "backlit" | "flat" | "well-exposed" | "general";
 export type AutoStyle = "balanced" | "natural" | "vivid" | "filmic" | "portrait";
@@ -76,13 +77,34 @@ const roundAway = (v: number): number => (v < 0 ? -Math.round(-v) : Math.round(v
 const roundStep = (v: number, step = 0.05): number => (roundAway(v / step) * step) || 0;
 const rc = (v: number, lo: number, hi: number): number => clamp(roundAway(v), lo, hi) || 0;
 
-function isInclusiveSkin(r: number, g: number, b: number): boolean {
+/**
+ * Inclusive Fitzpatrick I–VI skin-tone predicate with tightened YCbCr + RGB-ratio +
+ * HSL-saturation bounds so warm terracotta brick, amber wood grain, and desert sand
+ * are rejected while human skin under daylight, tungsten, and fluorescent casts passes.
+ */
+export function isInclusiveSkin(r: number, g: number, b: number): boolean {
   const y = 0.299 * r + 0.587 * g + 0.114 * b;
   if (y < 0.08 || y > 0.92) return false;
+  if (!(r > g && r > b)) return false;
+  const minC = g < b ? g : b;
+  const d = r - minC;
+  if (d < 0.04) return false;
+  const safeG = g > 0.01 ? g : 0.01;
+  // Reject saturated terracotta/brick (R/G > 1.85) and blue-depleted amber wood/desert (B/G < 0.48)
+  if (r / safeG > 1.85 || b / safeG < 0.48) return false;
+  const l = 0.5 * (r + minC);
+  const sat = l > 0.5 ? d / Math.max(2.0 - r - minC, 1e-6) : d / Math.max(r + minC, 1e-6);
+  if (sat < 0.10 || sat > 0.68) return false;
   const r255 = r * 255.0, g255 = g * 255.0, b255 = b * 255.0;
   const cb = 128.0 - 0.168736 * r255 - 0.331264 * g255 + 0.5 * b255;
   const cr = 128.0 + 0.5 * r255 - 0.418688 * g255 - 0.081312 * b255;
-  return cb >= 77.0 && cb <= 127.0 && cr >= 133.0 && cr <= 173.0;
+  return cb >= 88.0 && cb <= 127.0 && cr >= 134.0 && cr <= 166.0;
+}
+
+export interface AreaAveragedSceneAnalysis {
+  width: number;
+  height: number;
+  metrics: SceneMetrics;
 }
 
 function findBinPercentile(bins: Uint32Array, total: number, frac: number): number {
@@ -95,10 +117,19 @@ function findBinPercentile(bins: Uint32Array, total: number, frac: number): numb
   return 1.0;
 }
 
-function runInternalAnalysis(rgba: Uint8ClampedArray, width: number, height: number): InternalAnalysis {
+function runInternalAnalysis(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  maxW = 320,
+  maxH = 240
+): InternalAnalysis & { analyzedWidth: number; analyzedHeight: number; spatialSkinScale: number } {
   const safeW = Math.max(0, width | 0), safeH = Math.max(0, height | 0);
   if (safeW === 0 || safeH === 0 || rgba.length < safeW * safeH * 4) {
     return {
+      analyzedWidth: 0,
+      analyzedHeight: 0,
+      spatialSkinScale: 1,
       metrics: {
         p01: 0, p05: 0, p25: 0.25, p50: 0.5, p75: 0.75, p95: 0.95, p99: 1,
         meanLum: 0.5, meanSat: 0, p90Sat: 0, clipHighRatio: 0, clipLowRatio: 0,
@@ -107,23 +138,87 @@ function runInternalAnalysis(rgba: Uint8ClampedArray, width: number, height: num
       sampleR: new Float32Array(0), sampleG: new Float32Array(0), sampleB: new Float32Array(0), sampleCount: 0,
     };
   }
-  const stepX = safeW > 160 ? Math.ceil(safeW / 160) : 1, stepY = safeH > 120 ? Math.ceil(safeH / 120) : 1;
-  const aw = Math.max(1, Math.ceil(safeW / stepX)), ah = Math.max(1, Math.ceil(safeH / stepY)), total = aw * ah;
-  const lumaGrid = new Float32Array(total), lumaBins = new Uint32Array(256), satBins = new Uint32Array(256);
-  const clipStride = total > 4800 ? 4 : 1, maxSamples = Math.ceil(total / clipStride);
+
+  // v0.84.0: Native 1:1 analysis up to 320x240, or clean area-averaged box downsampling above 320x240
+  const needsAreaAvg = safeW > maxW || safeH > maxH;
+  const aw = needsAreaAvg ? Math.max(1, Math.min(safeW, maxW)) : safeW;
+  const ah = needsAreaAvg ? Math.max(1, Math.min(safeH, maxH)) : safeH;
+  const total = aw * ah;
+  const scaleX = safeW / aw;
+  const scaleY = safeH / ah;
+
+  const lumaGrid = new Float32Array(total);
+  const skinMask = new Uint8Array(total);
+  const lumaBins = new Uint32Array(256), satBins = new Uint32Array(256);
+  const clipStride = total > 4800 ? Math.max(1, Math.floor(total / 4800)) : 1;
+  const maxSamples = Math.ceil(total / clipStride);
   const sampleR = new Float32Array(maxSamples), sampleG = new Float32Array(maxSamples), sampleB = new Float32Array(maxSamples);
 
   let sampleCount = 0, gridIdx = 0, sumLum = 0, sumSat = 0, clipHigh = 0, clipLow = 0, warmCount = 0, skinCount = 0;
+  let borderSkin = 0, borderTotal = 0, centerSkin = 0, centerTotal = 0;
   let sumR6 = 0, sumG6 = 0, sumB6 = 0, sogCount = 0, allR6 = 0, allG6 = 0, allB6 = 0;
 
+  const bX0 = Math.max(1, Math.floor(aw * 0.1));
+  const bX1 = Math.min(aw - 1, Math.ceil(aw * 0.9));
+  const bY0 = Math.max(1, Math.floor(ah * 0.1));
+  const bY1 = Math.min(ah - 1, Math.ceil(ah * 0.9));
+  const cX0 = Math.floor(aw * 0.2);
+  const cX1 = Math.ceil(aw * 0.8);
+  const cY0 = Math.floor(ah * 0.2);
+  const cY1 = Math.ceil(ah * 0.8);
+
   for (let ay = 0; ay < ah; ay++) {
-    const rowBase = Math.min(safeH - 1, ay * stepY) * safeW;
+    const sy0 = needsAreaAvg ? Math.floor(ay * scaleY) : ay;
+    const sy1 = needsAreaAvg ? Math.max(sy0 + 1, Math.min(safeH, Math.floor((ay + 1) * scaleY))) : ay + 1;
+    const subStepY = sy1 - sy0 > 4 ? Math.ceil((sy1 - sy0) / 4) : 1;
+    const inBorderY = ay < bY0 || ay >= bY1;
+    const inCenterY = ay >= cY0 && ay < cY1;
+
     for (let ax = 0; ax < aw; ax++) {
-      const o = (rowBase + Math.min(safeW - 1, ax * stepX)) << 2;
-      const r = rgba[o] * INV_255, g = rgba[o + 1] * INV_255, b = rgba[o + 2] * INV_255;
+      let r: number, g: number, b: number;
+      if (!needsAreaAvg) {
+        const o = (ay * safeW + ax) << 2;
+        r = rgba[o] * INV_255;
+        g = rgba[o + 1] * INV_255;
+        b = rgba[o + 2] * INV_255;
+      } else {
+        const sx0 = Math.floor(ax * scaleX);
+        const sx1 = Math.max(sx0 + 1, Math.min(safeW, Math.floor((ax + 1) * scaleX)));
+        const subStepX = sx1 - sx0 > 4 ? Math.ceil((sx1 - sx0) / 4) : 1;
+        let sr = 0, sg = 0, sb = 0, cnt = 0;
+        for (let sy = sy0; sy < sy1; sy += subStepY) {
+          const rowOff = sy * safeW;
+          for (let sx = sx0; sx < sx1; sx += subStepX) {
+            const o = (rowOff + sx) << 2;
+            sr += rgba[o];
+            sg += rgba[o + 1];
+            sb += rgba[o + 2];
+            cnt++;
+          }
+        }
+        const invCnt = INV_255 / Math.max(1, cnt);
+        r = sr * invCnt;
+        g = sg * invCnt;
+        b = sb * invCnt;
+      }
+
       const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       lumaGrid[gridIdx] = lum;
       if (gridIdx % clipStride === 0) { sampleR[sampleCount] = r; sampleG[sampleCount] = g; sampleB[sampleCount++] = b; }
+      const isSkinPx = isInclusiveSkin(r, g, b);
+      if (isSkinPx) {
+        skinMask[gridIdx] = 1;
+        skinCount++;
+      }
+      const inBorder = inBorderY || ax < bX0 || ax >= bX1;
+      if (inBorder) {
+        borderTotal++;
+        if (isSkinPx) borderSkin++;
+      } else if (inCenterY && ax >= cX0 && ax < cX1) {
+        centerTotal++;
+        if (isSkinPx) centerSkin++;
+      }
+
       gridIdx++;
       sumLum += lum;
       lumaBins[lum >= 1 ? 255 : (lum * 255 + 0.5) | 0]++;
@@ -140,7 +235,6 @@ function runInternalAnalysis(rgba: Uint8ClampedArray, width: number, height: num
           : maxC === g ? ((b - r) / d + 2.0) * 60.0 : ((r - g) / d + 4.0) * 60.0;
         if (hue >= 10.0 && hue <= 55.0 && sat > 0.25) warmCount++;
       }
-      if (isInclusiveSkin(r, g, b)) skinCount++;
       sumSat += sat;
       satBins[sat >= 1 ? 255 : (sat * 255 + 0.5) | 0]++;
       const r2 = r * r, g2 = g * g, b2 = b * b;
@@ -151,11 +245,16 @@ function runInternalAnalysis(rgba: Uint8ClampedArray, width: number, height: num
   }
 
   let flatLap = 0, flatN = 0, wideLap = 0, wideN = 0, allLap = 0, allN = 0;
+  let skinGradSum = 0, skinGradN = 0;
   for (let y = 1; y < ah - 1; y++) {
     const row = y * aw, rowU = row - aw, rowD = row + aw;
     for (let x = 1; x < aw - 1; x++) {
       const i = row + x;
       const grad = Math.abs(lumaGrid[i + 1] - lumaGrid[i - 1]) + Math.abs(lumaGrid[rowD + x] - lumaGrid[rowU + x]);
+      if (skinMask[i] === 1) {
+        skinGradSum += grad;
+        skinGradN++;
+      }
       const lap = Math.abs(
         lumaGrid[rowU + x - 1] - 2.0 * lumaGrid[rowU + x] + lumaGrid[rowU + x + 1] -
         2.0 * lumaGrid[i - 1] + 4.0 * lumaGrid[i] - 2.0 * lumaGrid[i + 1] +
@@ -171,8 +270,29 @@ function runInternalAnalysis(rgba: Uint8ClampedArray, width: number, height: num
   else if (flatN + wideN > 0) estimatedNoise = IMMERKAER_SCALE * ((flatLap + wideLap) / (flatN + wideN));
   else if (allN > 0) estimatedNoise = IMMERKAER_SCALE * (allLap / allN);
 
+  // Spatial portrait-plausibility bounds: reject wall-to-wall textured brick/wood/desert
+  const rawSkinFrac = skinCount / total;
+  let spatialSkinScale = 1.0;
+  if (skinCount > 0) {
+    const borderSkinFrac = borderTotal > 0 ? borderSkin / borderTotal : 0;
+    const centerSkinFrac = centerTotal > 0 ? centerSkin / centerTotal : 0;
+    // Uniform wall-to-wall background covering > 72% of frame including outer border ring
+    if (rawSkinFrac > 0.72 && borderSkinFrac >= centerSkinFrac * 0.85) {
+      spatialSkinScale *= 0.15;
+    }
+    // High-frequency rough texture inside skin candidates (e.g., brick mortar / wood grain)
+    if (skinGradN > 0) {
+      const meanSkinGrad = skinGradSum / skinGradN;
+      spatialSkinScale *= 1.0 - 0.85 * ss(0.08, 0.20, meanSkinGrad);
+    }
+  }
+  const effectiveSkinFrac = rawSkinFrac * spatialSkinScale;
+
   const denom = sogCount > 0 ? sogCount : total;
   return {
+    analyzedWidth: aw,
+    analyzedHeight: ah,
+    spatialSkinScale,
     metrics: {
       p01: findBinPercentile(lumaBins, total, 0.01), p05: findBinPercentile(lumaBins, total, 0.05),
       p25: findBinPercentile(lumaBins, total, 0.25), p50: findBinPercentile(lumaBins, total, 0.50),
@@ -180,7 +300,7 @@ function runInternalAnalysis(rgba: Uint8ClampedArray, width: number, height: num
       p99: findBinPercentile(lumaBins, total, 0.99),
       meanLum: sumLum / total, meanSat: sumSat / total, p90Sat: findBinPercentile(satBins, total, 0.90),
       clipHighRatio: clipHigh / total, clipLowRatio: clipLow / total,
-      warmFraction: warmCount / total, skinFraction: skinCount / total, estimatedNoise,
+      warmFraction: warmCount / total, skinFraction: effectiveSkinFrac, estimatedNoise,
       sogR: Math.pow((sogCount > 0 ? sumR6 : allR6) / denom, 1 / 6),
       sogG: Math.pow((sogCount > 0 ? sumG6 : allG6) / denom, 1 / 6),
       sogB: Math.pow((sogCount > 0 ? sumB6 : allB6) / denom, 1 / 6),
@@ -193,7 +313,28 @@ export function analyzeSceneMetrics(rgba: Uint8ClampedArray, width: number, heig
   return runInternalAnalysis(rgba, width, height).metrics;
 }
 
-function analyzeSamples(a: InternalAnalysis): SampleFeatures {
+/**
+ * v0.84.0: Explicit 320×240 area-averaged (box-downsampled) scene analysis entry point
+ * replacing strided nearest-neighbor subsampling for aliasing-free tone/WB/skin metrics.
+ */
+export function analyzeSceneAreaAveraged(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  maxW = 320,
+  maxH = 240
+): AreaAveragedSceneAnalysis {
+  const res = runInternalAnalysis(rgba, width, height, maxW, maxH);
+  return {
+    width: res.analyzedWidth,
+    height: res.analyzedHeight,
+    metrics: res.metrics,
+  };
+}
+
+function analyzeSamples(
+  a: InternalAnalysis & { spatialSkinScale?: number }
+): SampleFeatures {
   const n = a.sampleCount;
   if (n === 0) {
     return {
@@ -254,7 +395,7 @@ function analyzeSamples(a: InternalAnalysis): SampleFeatures {
   return {
     srcClipHigh: clipHi * invN, brightNeutralRatio: brightNeu * invN, skyRatio: skyC * invN, foliageRatio: folC * invN,
     daylightSkyRatio: daySkyC * invN, sunlitFoliageRatio: sunFolC * invN,
-    skinFrac: skinC * invN, darkMass: darkM * invN, brightMass: brightM * invN, midMass: midM * invN,
+    skinFrac: skinC * invN * (a.spatialSkinScale ?? 1.0), darkMass: darkM * invN, brightMass: brightM * invN, midMass: midM * invN,
     p90Sat: findBinPercentile(satBins, n, 0.90), p98: findBinPercentile(lumBins, n, 0.98),
     neuFrac, neuR, neuG, neuB, illumLinR, illumLinG, illumLinB,
     illumR: Math.pow(Math.max(illumLinR, 1e-6), INV_2_2),
@@ -328,15 +469,54 @@ function evaluateProjectedClip(a: InternalAnalysis, p: ToneParams, isV2: boolean
       }
     }
     if (p.dh !== 0) {
-      const sub = dh14 * (1.0 - (r < g ? (r < b ? r : b) : g < b ? g : b));
-      r = clamp((r - sub) * dhG + dhL, 0, 1); g = clamp((g - sub) * dhG + dhL, 0, 1); b = clamp((b - sub) * dhG + dhL, 0, 1);
-      const ld = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      r = clamp(ld + (r - ld) * dhS, 0, 1); g = clamp(ld + (g - ld) * dhS, 0, 1); b = clamp(ld + (b - ld) * dhS, 0, 1);
+      if (isV2) {
+        // v0.84.0: Model Sprint 2 v2 Koschmieder DCP Dehaze accurately instead of legacy v1 per-pixel dehaze
+        const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+        const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+        [r, g, b] = applyDcpDehazePixel(r, g, b, minC, p.dh, maxC);
+      } else {
+        const sub = dh14 * (1.0 - (r < g ? (r < b ? r : b) : g < b ? g : b));
+        r = clamp((r - sub) * dhG + dhL, 0, 1); g = clamp((g - sub) * dhG + dhL, 0, 1); b = clamp((b - sub) * dhG + dhL, 0, 1);
+        const ld = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = clamp(ld + (r - ld) * dhS, 0, 1); g = clamp(ld + (g - ld) * dhS, 0, 1); b = clamp(ld + (b - ld) * dhS, 0, 1);
+      }
     }
     if (r >= 0.99 || g >= 0.99 || b >= 0.99) clipAny++;
     if (0.2126 * r + 0.7152 * g + 0.0722 * b >= 0.99) clipLuma++;
   }
   return [clipAny / n, clipLuma / n];
+}
+
+/**
+ * Evaluates projected highlight clipping `[clipAny, clipLuma]` for an edit state
+ * using Sprint 1 linear tone science + Sprint 2 v2 Koschmieder DCP Dehaze (for `processVersion >= 2`)
+ * or legacy v1 math (for `processVersion === 1`).
+ */
+export function evaluateProjectedClipForEdits(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  edits: Partial<EditSettings>
+): [number, number] {
+  const e = clampEditSettings(edits);
+  const analysis = runInternalAnalysis(rgba, width, height);
+  return evaluateProjectedClip(
+    analysis,
+    {
+      temp: e.temperature,
+      tint: e.tint,
+      exp: e.exposure,
+      con: e.contrast,
+      hi: e.highlights,
+      sh: e.shadows,
+      wh: e.whites,
+      bl: e.blacks,
+      vib: e.vibrance,
+      clarity: e.clarity,
+      dh: e.dehaze,
+    },
+    e.processVersion !== 1
+  );
 }
 
 function solveSceneParams(

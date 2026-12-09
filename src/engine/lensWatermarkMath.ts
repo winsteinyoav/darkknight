@@ -10,6 +10,7 @@
  *   5. 9-Grid Export Watermark Anchor Layout & Canvas2D Stamping
  */
 
+import type { EditSettings } from "../types/editSchemaDefaults";
 import {
   WatermarkOptions,
   WatermarkPosition,
@@ -22,6 +23,22 @@ import {
 
 export type UvTuple = [number, number];
 export type RgbTuple = [number, number, number];
+export type Poly3Tuple = [number, number, number];
+
+export interface EffectiveLensUniforms {
+  lensDistortion: number;
+  lensDistortionK2: number;
+  lensConstrainCrop: number;
+  lensChromaticAberration: number;
+  lensCaBlue: number;
+  tcaRed: Poly3Tuple;
+  tcaBlue: Poly3Tuple;
+  lensDefringe: number;
+  lensDefringeGreen: number;
+  lensVignette: number;
+  lensVignetteK2: number;
+  lensVignettePoly: Poly3Tuple;
+}
 
 export interface ChromaticAberrationUvs {
   r: UvTuple;
@@ -168,27 +185,133 @@ export function warpLensUvOptical(
 export const warpLensUv = computeRadialDistortionUv;
 
 // ============================================================================
-// 2. Radial Chromatic Aberration (Section 4.1.2)
+// 2. Radial & Independent Cubic Lateral Chromatic Aberration (v0.84.0)
 // ============================================================================
 
 /**
- * Computes per-channel UV sample coordinates for radial Chromatic Aberration correction.
+ * Evaluates Lensfun's cubic lateral TCA radial scale factor:
+ *   `scale(radius) = v + c * radius + b * radius^2`
+ * so `r_src = r_dst * scale(r_dst) = v*r + c*r^2 + b*r^3`.
  *
- * - Red is sampled at `(uv - 0.5) * (1 + ca) + 0.5`
- * - Green is sampled at `uv`
- * - Blue is sampled at `(uv - 0.5) * (1 - ca) + 0.5`
- * where `ca = (lensChromaticAberration / 100) * 0.006`.
+ * Returns exact `1.0` for identity `[1, 0, 0]`, and safely clamps extreme
+ * polynomial coefficients to `[0.95, 1.05]`.
+ */
+export function evalLateralTcaScale(
+  v: number,
+  c: number,
+  b: number,
+  radius: number
+): number {
+  const safeV = Number.isFinite(v) ? v : 1.0;
+  const safeC = Number.isFinite(c) ? c : 0.0;
+  const safeB = Number.isFinite(b) ? b : 0.0;
+  const r = Number.isFinite(radius) && radius > 0 ? radius : 0.0;
+  const scale = safeV + safeC * r + safeB * r * r;
+  return scale < 0.95 ? 0.95 : scale > 1.05 ? 1.05 : scale;
+}
+
+export function isNonIdentityTca(tca?: readonly [number, number, number] | null): boolean {
+  if (!tca) return false;
+  return (
+    Math.abs(tca[0] - 1.0) > 1e-6 ||
+    Math.abs(tca[1]) > 1e-6 ||
+    Math.abs(tca[2]) > 1e-6
+  );
+}
+
+/**
+ * Computes effective WebGL2 / CPU optical lens uniforms from `EditSettings`,
+ * unifying independent R/B cubic TCA polynomials (`tcaRed`/`tcaBlue`),
+ * independent Blue CA (`lensCaBlue`), split Purple/Green Defringe, and
+ * multi-aperture vignette polynomials (`lensVignettePoly`) with 100%
+ * backward-compatible fallback when defaults are 0.
+ */
+export function computeEffectiveLensUniforms(
+  edits?: Partial<EditSettings> | null
+): EffectiveLensUniforms {
+  const d1 = clampLensSigned100(edits?.lensDistortion);
+  const d2 = clampLensSigned100(edits?.lensDistortionK2);
+  const constrainCrop =
+    typeof edits?.lensConstrainCrop === "boolean"
+      ? edits.lensConstrainCrop
+        ? 1
+        : 0
+      : 1;
+  const caRedSlider = clampLensSigned100(edits?.lensChromaticAberration);
+  const caBlueSlider = clampLensSigned100(edits?.lensCaBlue);
+  const caRedOff = (caRedSlider / 100.0) * 0.006;
+  const caBlueOff = (caBlueSlider / 100.0) * 0.006;
+
+  const hasCustomTca =
+    isNonIdentityTca(edits?.lensTcaRed) || isNonIdentityTca(edits?.lensTcaBlue);
+  let tcaRed: Poly3Tuple;
+  let tcaBlue: Poly3Tuple;
+  if (hasCustomTca) {
+    const rSrc = edits?.lensTcaRed ?? [1.0, 0.0, 0.0];
+    const bSrc = edits?.lensTcaBlue ?? [1.0, 0.0, 0.0];
+    tcaRed = [rSrc[0] + caRedOff, rSrc[1], rSrc[2]];
+    tcaBlue = [bSrc[0] + caBlueOff, bSrc[1], bSrc[2]];
+  } else if (Math.abs(caBlueSlider) > 1e-4) {
+    tcaRed = [1.0 + caRedOff, 0.0, 0.0];
+    tcaBlue = [1.0 + caBlueOff, 0.0, 0.0];
+  } else {
+    tcaRed = [1.0 + caRedOff, 0.0, 0.0];
+    tcaBlue = [1.0 - caRedOff, 0.0, 0.0];
+  }
+
+  const defringePurple = clampLensUnsigned100(edits?.lensDefringe);
+  const defringeGreen = clampLensUnsigned100(edits?.lensDefringeGreen);
+  const vig = clampLensSigned100(edits?.lensVignette);
+  const vigK2 = clampLensSigned100(edits?.lensVignetteK2);
+  const vp = edits?.lensVignettePoly;
+  const lensVignettePoly: Poly3Tuple =
+    vp &&
+    vp.length === 3 &&
+    (Math.abs(vp[0]) > 1e-6 || Math.abs(vp[1]) > 1e-6 || Math.abs(vp[2]) > 1e-6)
+      ? [vp[0], vp[1], vp[2]]
+      : [0.0, 0.0, 0.0];
+
+  return {
+    lensDistortion: d1,
+    lensDistortionK2: d2,
+    lensConstrainCrop: constrainCrop,
+    lensChromaticAberration: caRedSlider,
+    lensCaBlue: caBlueSlider,
+    tcaRed,
+    tcaBlue,
+    lensDefringe: defringePurple,
+    lensDefringeGreen: defringeGreen,
+    lensVignette: vig,
+    lensVignetteK2: vigK2,
+    lensVignettePoly,
+  };
+}
+
+/**
+ * Computes per-channel UV sample coordinates for radial or independent cubic
+ * lateral Chromatic Aberration correction.
+ *
+ * - Legacy symmetric 3-arg call (`lensCaBlue = 0`, no cubic `tcaRed`/`tcaBlue`):
+ *   Red at `(uv - 0.5) * (1 + ca) + 0.5`, Blue at `(uv - 0.5) * (1 - ca) + 0.5`.
+ * - Independent R/B cubic TCA mode: evaluates `evalLateralTcaScale` for Red and Blue
+ *   independently at the aspect-normalized physical sensor radius `r ∈ [0, 1]`.
  */
 export function computeChromaticAberrationUvs(
   u: number,
   v: number,
-  lensChromaticAberration: number
+  lensChromaticAberration: number,
+  lensCaBlue = 0,
+  aspect = 1.5,
+  tcaRed?: readonly [number, number, number] | null,
+  tcaBlue?: readonly [number, number, number] | null
 ): ChromaticAberrationUvs {
   const gu = clamp01(Number.isFinite(u) ? u : 0.5);
   const gv = clamp01(Number.isFinite(v) ? v : 0.5);
   const caSlider = clampLensSigned100(lensChromaticAberration);
+  const caBlueSlider = clampLensSigned100(lensCaBlue);
+  const hasCubic = isNonIdentityTca(tcaRed) || isNonIdentityTca(tcaBlue);
 
-  if (Math.abs(caSlider) <= 1e-6) {
+  if (Math.abs(caSlider) <= 1e-6 && Math.abs(caBlueSlider) <= 1e-6 && !hasCubic) {
     return {
       r: [gu, gv],
       g: [gu, gv],
@@ -196,14 +319,44 @@ export function computeChromaticAberrationUvs(
     };
   }
 
-  const ca = (caSlider / 100.0) * 0.006;
+  let scaleR: number;
+  let scaleB: number;
+  if (hasCubic) {
+    const a = Number.isFinite(aspect) ? Math.max(aspect, 0.01) : 1.5;
+    const invDiag = 1.0 / Math.sqrt(a * a + 1.0);
+    const px = (gu - 0.5) * 2.0 * a * invDiag;
+    const py = (gv - 0.5) * 2.0 * invDiag;
+    const radius = Math.sqrt(px * px + py * py);
+    const rPoly = tcaRed ?? [1.0, 0.0, 0.0];
+    const bPoly = tcaBlue ?? [1.0, 0.0, 0.0];
+    scaleR = evalLateralTcaScale(
+      rPoly[0] + (caSlider / 100.0) * 0.006,
+      rPoly[1],
+      rPoly[2],
+      radius
+    );
+    scaleB = evalLateralTcaScale(
+      bPoly[0] + (caBlueSlider / 100.0) * 0.006,
+      bPoly[1],
+      bPoly[2],
+      radius
+    );
+  } else if (Math.abs(caBlueSlider) > 1e-6) {
+    scaleR = 1.0 + (caSlider / 100.0) * 0.006;
+    scaleB = 1.0 + (caBlueSlider / 100.0) * 0.006;
+  } else {
+    const ca = (caSlider / 100.0) * 0.006;
+    scaleR = 1.0 + ca;
+    scaleB = 1.0 - ca;
+  }
+
   const uvR: UvTuple = [
-    clamp01((gu - 0.5) * (1.0 + ca) + 0.5),
-    clamp01((gv - 0.5) * (1.0 + ca) + 0.5),
+    clamp01((gu - 0.5) * scaleR + 0.5),
+    clamp01((gv - 0.5) * scaleR + 0.5),
   ];
   const uvB: UvTuple = [
-    clamp01((gu - 0.5) * (1.0 - ca) + 0.5),
-    clamp01((gv - 0.5) * (1.0 - ca) + 0.5),
+    clamp01((gu - 0.5) * scaleB + 0.5),
+    clamp01((gv - 0.5) * scaleB + 0.5),
   ];
 
   return {
@@ -306,9 +459,128 @@ export function applyLensVignetteOpticalPixel(
   return [clamp01(cr * gain), clamp01(cg * gain), clamp01(cb * gain)];
 }
 
+/**
+ * Evaluates Lensfun's calibrated 6th-order radial vignette compensation gain:
+ *   `T(r) = 1 + k1*r^2 + k2*r^4 + k3*r^6`, `gain = 1 / clamp(T(r), 0.25, 1.5)`.
+ */
+export function evalLensfunVignetteGain(
+  r2: number,
+  k1: number,
+  k2: number,
+  k3: number
+): number {
+  const sr2 = clamp01(Number.isFinite(r2) ? r2 : 0);
+  const sr4 = sr2 * sr2;
+  const sr6 = sr4 * sr2;
+  const t = 1.0 + k1 * sr2 + k2 * sr4 + k3 * sr6;
+  const safeT = t < 0.25 ? 0.25 : t > 1.5 ? 1.5 : t;
+  return 1.0 / safeT;
+}
+
+/**
+ * Applies calibrated Lensfun `(k1, k2, k3)` optical radial vignette compensation
+ * with highlight-preserving shoulder rolloff so bright sky corners never clip.
+ */
+export function applyLensVignettePolyPixel(
+  r: number,
+  g: number,
+  b: number,
+  uw: number,
+  vw: number,
+  aspect: number,
+  k1: number,
+  k2: number,
+  k3: number
+): RgbTuple {
+  const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
+  if (Math.abs(k1) <= 1e-6 && Math.abs(k2) <= 1e-6 && Math.abs(k3) <= 1e-6) {
+    return [cr, cg, cb];
+  }
+  const su = Number.isFinite(uw) ? uw : 0.5;
+  const sv = Number.isFinite(vw) ? vw : 0.5;
+  const a = Number.isFinite(aspect) ? Math.max(aspect, 0.01) : 1.0;
+  const invDiag = 1.0 / Math.sqrt(a * a + 1.0);
+  const px = (su - 0.5) * 2.0 * a * invDiag;
+  const py = (sv - 0.5) * 2.0 * invDiag;
+  const r2 = clamp01(px * px + py * py);
+  const rawGain = evalLensfunVignetteGain(r2, k1, k2, k3);
+  const peak = Math.max(cr, cg, cb);
+  const deltaGain = rawGain - 1.0;
+  const rolloff = deltaGain > 0 ? 1.0 - 0.65 * smoothstep(0.75, 0.98, peak) : 1.0;
+  let gain = Math.max(0.1, 1.0 + deltaGain * rolloff);
+  if (deltaGain > 0 && peak > 1e-6) {
+    const boosted = peak * gain;
+    if (boosted > 0.85) {
+      const start = Math.max(peak, 0.85);
+      const m = Math.max(0.0, 1.0 - start);
+      const u = boosted - start;
+      const safePeak = m > 1e-6 ? start + (m * u) / (m + u) : start;
+      gain = safePeak / peak;
+    }
+  }
+  return [clamp01(cr * gain), clamp01(cg * gain), clamp01(cb * gain)];
+}
+
 // ============================================================================
-// 4. Purple/Magenta Defringe (Section 4.1.4)
+// 4. Purple/Magenta & Split Green Chromatic-Gradient Defringe (v0.84.0)
 // ============================================================================
+
+export function purpleFringeExcess(r: number, g: number, b: number): number {
+  const minRB = r < b ? r : b;
+  return clamp01(minRB - g);
+}
+
+export function greenFringeExcess(r: number, g: number, b: number): number {
+  const maxRB = r > b * 0.88 ? r : b * 0.88;
+  return clamp01(g - maxRB);
+}
+
+/**
+ * Split Purple/Magenta & Green/Cyan Chromatic-Gradient Defringe pixel operator.
+ * Requires both a high-contrast luminance edge (`edgeContrast`) on a bright
+ * transition (`maxNeighborLum`) AND local chromatic-band isolation (`purpleIsolation` /
+ * `greenIsolation`) so narrow 1–2px optical fringes lose >= 50–90% chroma while
+ * backlit green foliage and real purple fabric/flowers retain > 95% chroma.
+ */
+export function applySplitDefringePixel(
+  r: number,
+  g: number,
+  b: number,
+  edgeContrast: number,
+  purpleAmount: number,
+  greenAmount: number,
+  purpleIsolation = 1.0,
+  greenIsolation = 1.0,
+  maxNeighborLum = 1.0
+): RgbTuple {
+  const cr = clamp01(r);
+  const cg = clamp01(g);
+  const cb = clamp01(b);
+  const pAmt = clampLensUnsigned100(purpleAmount) / 100.0;
+  const gAmt = clampLensUnsigned100(greenAmount) / 100.0;
+  if (pAmt <= 1e-6 && gAmt <= 1e-6) return [cr, cg, cb];
+
+  const brightGate = smoothstep(0.32, 0.58, maxNeighborLum);
+  const edgeGate = smoothstep(0.10, 0.30, edgeContrast > 0 ? edgeContrast : 0) * brightGate;
+  if (edgeGate <= 1e-6) return [cr, cg, cb];
+
+  const pExcess = purpleFringeExcess(cr, cg, cb);
+  const gExcess = greenFringeExcess(cr, cg, cb);
+  const pGate = smoothstep(0.25, 0.65, clamp01(purpleIsolation));
+  const gGate = smoothstep(0.25, 0.65, clamp01(greenIsolation));
+
+  const pDesat = pExcess * 4.0 * pAmt * edgeGate * pGate;
+  const gDesat = gExcess * 4.0 * gAmt * edgeGate * gGate;
+  const desatAmt = clamp01(pDesat > gDesat ? pDesat : gDesat);
+  if (desatAmt <= 1e-6) return [cr, cg, cb];
+
+  const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+  return [
+    clamp01(cr + (lum - cr) * desatAmt),
+    clamp01(cg + (lum - cg) * desatAmt),
+    clamp01(cb + (lum - cb) * desatAmt),
+  ];
+}
 
 /**
  * Selectively suppresses purple/magenta fringing where both Red & Blue exceed Green,
@@ -513,8 +785,17 @@ uniform float u_lensDistortionK2;
 uniform int u_lensConstrainCrop;
 uniform float u_imageAspect;
 uniform float u_lensChromaticAberration;
+uniform vec3 u_lensTcaRed;
+uniform vec3 u_lensTcaBlue;
 uniform float u_lensDefringe;
+uniform float u_lensDefringeGreen;
 uniform float u_lensVignette;
+uniform vec3 u_lensVignettePoly;
+
+float evalLateralTcaScale(float v, float c, float b, float radius) {
+  float r = max(0.0, radius);
+  return clamp(v + c * r + b * r * r, 0.95, 1.05);
+}
 
 float evalLensPoly(float r2, float k1, float k2) {
   return 1.0 + k1 * r2 + k2 * r2 * r2;

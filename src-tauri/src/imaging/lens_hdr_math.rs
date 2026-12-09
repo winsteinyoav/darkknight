@@ -18,6 +18,51 @@ pub(crate) fn clamp_monotonic_k2(k1: f32, k2: f32) -> f32 {
     k2.max(min_k2)
 }
 
+/// Resolves independent Red and Blue radial lateral TCA scale offsets `(ca_r, ca_b)`
+/// from `(lens_chromatic_aberration, lens_ca_blue)` in `[-100, 100]`.
+///
+/// - When `lens_ca_blue == 0.0`: preserves legacy symmetric single-slider behavior (`ca_b = -ca_r`).
+/// - When `lens_ca_blue != 0.0`: applies fully independent Red (`ca_r`) and Blue (`ca_b`)
+///   lateral radial scaling matching Lensfun `tca_red` / `tca_blue` calibration polynomials.
+#[inline]
+pub(crate) fn resolve_ca_offsets(ca_red_slider: f32, ca_blue_slider: f32) -> (f32, f32) {
+    let r_s = finite_or(ca_red_slider, 0.0).clamp(-100.0, 100.0);
+    let b_s = finite_or(ca_blue_slider, 0.0).clamp(-100.0, 100.0);
+    let ca_r = (r_s / 100.0) * 0.006;
+    let ca_b = if b_s.abs() > 1e-4 {
+        (b_s / 100.0) * 0.006
+    } else {
+        -ca_r
+    };
+    (ca_r, ca_b)
+}
+
+/// Returns `true` when a 3-term cubic lateral TCA polynomial `[v, c, b]` is bound and non-identity.
+#[inline]
+pub(crate) fn is_active_tca_poly(poly: [f64; 3]) -> bool {
+    poly[0].is_finite()
+        && poly[1].is_finite()
+        && poly[2].is_finite()
+        && poly[0] > 0.5
+        && ((poly[0] - 1.0).abs() + poly[1].abs() + poly[2].abs()) > 1e-5
+}
+
+/// Returns `true` when a 3-term Lensfun `pa` vignette polynomial `[k1, k2, k3]` is non-zero.
+#[inline]
+pub(crate) fn is_active_vignette_poly(poly: [f64; 3]) -> bool {
+    poly[0].is_finite()
+        && poly[1].is_finite()
+        && poly[2].is_finite()
+        && (poly[0].abs() + poly[1].abs() + poly[2].abs()) > 1e-5
+}
+
+/// Evaluates a 3-term Lensfun lateral TCA polynomial `v + c*r + b*r^2` at radial distance `r`,
+/// clamped to `[0.95, 1.05]` matching WebGL2 `evalLateralTcaScale`.
+#[inline]
+pub(crate) fn eval_tca_poly_scale(r: f32, v: f32, c: f32, b: f32) -> f32 {
+    (v + c * r + b * r * r).clamp(0.95, 1.05)
+}
+
 /// 1D Catmull-Rom cubic basis weights for fractional offset `t ∈ [0, 1]`.
 /// Weights sum identically to `1.0` so uniform fields reproduce bit-exact.
 #[inline(always)]

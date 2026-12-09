@@ -11,12 +11,39 @@
 import rawLensProfiles from "../../shared/lens_profiles.json";
 import { computeLensAutoScale } from "./lensWatermarkMath";
 import {
+  computeVignetteSlider,
   hasIdentifyingLensToken,
   loadLensfunDatabase,
   parseLensfunXml,
 } from "./lensfunLoader";
 
 export { hasIdentifyingLensToken };
+
+export interface LensVignetteApertureEntry {
+  aperture: number;
+  k1: number;
+  k2: number;
+  k3: number;
+  distance?: number;
+}
+
+export interface LensTcaCalibration {
+  focalMm: number;
+  tcaRed: [number, number, number]; // [vr, cr, br]
+  tcaBlue: [number, number, number]; // [vb, cb, bb]
+  rMax: number;
+}
+
+export interface LensVignetteFocalTable {
+  focalMm: number;
+  entries: LensVignetteApertureEntry[]; // sorted ascending by aperture f-number
+}
+
+export interface LensfunCalibration {
+  rMax: number;
+  tca: LensTcaCalibration[];
+  vignetteTables: LensVignetteFocalTable[];
+}
 
 export interface LensFocalPoint {
   focalMm: number;
@@ -32,6 +59,7 @@ export interface LensProfileEntry {
   displayName: string;
   matchPatterns: string[];
   focalPoints: LensFocalPoint[];
+  calibration?: LensfunCalibration;
 }
 
 export interface LensProfilesDatabase {
@@ -40,7 +68,7 @@ export interface LensProfilesDatabase {
 }
 
 export interface LensProfileMatchOptions {
-  /** Shooting aperture f-number (e.g. 2.8, 5.6, 8.0); attenuates vignette above f/2.8. */
+  /** Shooting aperture f-number (e.g. 1.4, 2.8, 4.0, 8.0). */
   aperture?: number | null;
   /** Image aspect ratio `width / height` (clamped to `[0.25, 4.0]`; defaults to `1.5`). */
   aspectRatio?: number | null;
@@ -54,9 +82,15 @@ export interface MatchedLensProfile {
   distortion: number;
   distortionK2: number;
   vignette: number;
+  vignetteCoeffs?: [number, number, number];
   chromaticAberration: number;
+  caBlue?: number;
+  tcaRed?: [number, number, number];
+  tcaBlue?: [number, number, number];
   framingScale: number;
 }
+
+export type LensProfileCorrection = MatchedLensProfile;
 
 interface IndexedLensEntry {
   entry: LensProfileEntry;
@@ -392,6 +426,140 @@ function attenuateVignetteForAperture(
   return cleanInt(vignette * factor);
 }
 
+/**
+ * Smoothly interpolates multi-aperture Lensfun `(k1, k2, k3)` vignette tables
+ * in `log2(fNumber)` space so f/1.4, f/2.8, f/4, and f/8 each receive physically
+ * calibrated radial falloff polynomials instead of a scalar approximation.
+ */
+export function interpolateVignetteApertureTable(
+  entries: readonly LensVignetteApertureEntry[],
+  aperture?: number | null
+): [number, number, number] {
+  if (entries.length === 0) return [0, 0, 0];
+  const sorted =
+    entries.length > 1
+      ? [...entries].sort((a, b) => a.aperture - b.aperture)
+      : entries;
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  if (typeof aperture !== "number" || !Number.isFinite(aperture) || aperture <= 0) {
+    return [first.k1, first.k2, first.k3];
+  }
+  if (aperture <= first.aperture) {
+    return [first.k1, first.k2, first.k3];
+  }
+  if (sorted.length === 1) {
+    const stopsAbove = Math.max(0.0, Math.log2(aperture / Math.max(first.aperture, 0.5)));
+    const factor = 1.0 / (1.0 + 0.55 * stopsAbove);
+    return [first.k1 * factor, first.k2 * factor, first.k3 * factor];
+  }
+  if (aperture >= last.aperture) {
+    return [last.k1, last.k2, last.k3];
+  }
+  const logAp = Math.log2(aperture);
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const lo = sorted[i];
+    const hi = sorted[i + 1];
+    if (aperture >= lo.aperture && aperture <= hi.aperture) {
+      if (Math.abs(aperture - lo.aperture) <= 1e-6) {
+        return [lo.k1, lo.k2, lo.k3];
+      }
+      if (Math.abs(aperture - hi.aperture) <= 1e-6) {
+        return [hi.k1, hi.k2, hi.k3];
+      }
+      const logLo = Math.log2(Math.max(lo.aperture, 0.5));
+      const logHi = Math.log2(Math.max(hi.aperture, 0.5));
+      const span = logHi - logLo;
+      const t = span > 1e-6 ? (logAp - logLo) / span : 0;
+      return [
+        lo.k1 + (hi.k1 - lo.k1) * t,
+        lo.k2 + (hi.k2 - lo.k2) * t,
+        lo.k3 + (hi.k3 - lo.k3) * t,
+      ];
+    }
+  }
+  return [last.k1, last.k2, last.k3];
+}
+
+export function interpolateVignetteFocalTables(
+  tables: readonly LensVignetteFocalTable[],
+  focalMm: number,
+  aperture?: number | null
+): [number, number, number] | null {
+  if (tables.length === 0) return null;
+  if (tables.length === 1 || focalMm <= tables[0].focalMm) {
+    return interpolateVignetteApertureTable(tables[0].entries, aperture);
+  }
+  const last = tables[tables.length - 1];
+  if (focalMm >= last.focalMm) {
+    return interpolateVignetteApertureTable(last.entries, aperture);
+  }
+  for (let i = 0; i < tables.length - 1; i++) {
+    const lo = tables[i];
+    const hi = tables[i + 1];
+    if (focalMm >= lo.focalMm && focalMm <= hi.focalMm) {
+      const span = hi.focalMm - lo.focalMm;
+      const t = span > 1e-6 ? (focalMm - lo.focalMm) / span : 0;
+      const cLo = interpolateVignetteApertureTable(lo.entries, aperture);
+      const cHi = interpolateVignetteApertureTable(hi.entries, aperture);
+      return [
+        cLo[0] + (cHi[0] - cLo[0]) * t,
+        cLo[1] + (cHi[1] - cLo[1]) * t,
+        cLo[2] + (cHi[2] - cLo[2]) * t,
+      ];
+    }
+  }
+  return interpolateVignetteApertureTable(last.entries, aperture);
+}
+
+function interpolateTcaCalibration(
+  tcaList: readonly LensTcaCalibration[],
+  focalMm: number
+): { tcaRed: [number, number, number]; tcaBlue: [number, number, number]; rMax: number } | null {
+  if (tcaList.length === 0) return null;
+  if (tcaList.length === 1 || focalMm <= tcaList[0].focalMm) {
+    return {
+      tcaRed: [...tcaList[0].tcaRed] as [number, number, number],
+      tcaBlue: [...tcaList[0].tcaBlue] as [number, number, number],
+      rMax: tcaList[0].rMax,
+    };
+  }
+  const last = tcaList[tcaList.length - 1];
+  if (focalMm >= last.focalMm) {
+    return {
+      tcaRed: [...last.tcaRed] as [number, number, number],
+      tcaBlue: [...last.tcaBlue] as [number, number, number],
+      rMax: last.rMax,
+    };
+  }
+  for (let i = 0; i < tcaList.length - 1; i++) {
+    const lo = tcaList[i];
+    const hi = tcaList[i + 1];
+    if (focalMm >= lo.focalMm && focalMm <= hi.focalMm) {
+      const span = hi.focalMm - lo.focalMm;
+      const t = span > 1e-6 ? (focalMm - lo.focalMm) / span : 0;
+      return {
+        tcaRed: [
+          lo.tcaRed[0] + (hi.tcaRed[0] - lo.tcaRed[0]) * t,
+          lo.tcaRed[1] + (hi.tcaRed[1] - lo.tcaRed[1]) * t,
+          lo.tcaRed[2] + (hi.tcaRed[2] - lo.tcaRed[2]) * t,
+        ],
+        tcaBlue: [
+          lo.tcaBlue[0] + (hi.tcaBlue[0] - lo.tcaBlue[0]) * t,
+          lo.tcaBlue[1] + (hi.tcaBlue[1] - lo.tcaBlue[1]) * t,
+          lo.tcaBlue[2] + (hi.tcaBlue[2] - lo.tcaBlue[2]) * t,
+        ],
+        rMax: lo.rMax + (hi.rMax - lo.rMax) * t,
+      };
+    }
+  }
+  return {
+    tcaRed: [...last.tcaRed] as [number, number, number],
+    tcaBlue: [...last.tcaBlue] as [number, number, number],
+    rMax: last.rMax,
+  };
+}
+
 function findBestIndexedMatch(
   indexed: readonly IndexedLensEntry[],
   normalized: string,
@@ -473,7 +641,32 @@ export function matchLensProfile(
       : matched.focalPoints[0].focalMm;
   const { distortion, distortionK2, vignette: rawVignette, chromaticAberration } =
     interpolateFocalPoints(matched.focalPoints, resolvedFocal);
-  const vignette = attenuateVignetteForAperture(rawVignette, options?.aperture);
+
+  const cal = matched.calibration;
+  const vignetteCoeffs =
+    cal && cal.vignetteTables.length > 0
+      ? interpolateVignetteFocalTables(cal.vignetteTables, resolvedFocal, options?.aperture)
+      : null;
+  const vignetteFromTable = vignetteCoeffs
+    ? computeVignetteSlider(vignetteCoeffs[0], vignetteCoeffs[1], vignetteCoeffs[2])
+    : null;
+  const vignette =
+    vignetteFromTable !== null
+      ? vignetteFromTable
+      : attenuateVignetteForAperture(rawVignette, options?.aperture);
+
+  const interpTca =
+    cal && cal.tca.length > 0 ? interpolateTcaCalibration(cal.tca, resolvedFocal) : null;
+  let caBlue: number | undefined;
+  if (interpTca) {
+    const re = 0.85 * interpTca.rMax;
+    const db =
+      (interpTca.tcaBlue[0] - 1.0) +
+      interpTca.tcaBlue[1] * re +
+      interpTca.tcaBlue[2] * re * re;
+    caBlue = Math.max(-100, Math.min(100, cleanInt((db / 0.006) * 100.0)));
+  }
+
   const shortName = formatShortLensName(matched.displayName);
   const rawAspect = options?.aspectRatio;
   const aspect =
@@ -490,7 +683,10 @@ export function matchLensProfile(
     distortion,
     distortionK2,
     vignette,
+    ...(vignetteCoeffs ? { vignetteCoeffs } : {}),
     chromaticAberration,
+    ...(caBlue !== undefined ? { caBlue } : {}),
+    ...(interpTca ? { tcaRed: interpTca.tcaRed, tcaBlue: interpTca.tcaBlue } : {}),
     framingScale,
   };
 }

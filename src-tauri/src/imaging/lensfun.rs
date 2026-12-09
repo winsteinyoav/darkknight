@@ -82,6 +82,9 @@ fn load_compact_lensfun_db() -> Vec<IndexedLensProfile> {
                         distortion_k2: p[2],
                         vignette: p[3],
                         chromatic_aberration: p[4],
+                        tca_red: None,
+                        tca_blue: None,
+                        vignette_table: Vec::new(),
                     })
                     .collect();
                 (!focal_points.is_empty()).then(|| {

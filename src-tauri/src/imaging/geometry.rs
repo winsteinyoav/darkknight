@@ -2,12 +2,13 @@ use image::{DynamicImage, ImageBuffer, Rgb, RgbImage, Rgba, RgbaImage};
 use rayon::prelude::*;
 
 use crate::imaging::lens::{
-    apply_edge_gated_defringe_f32, apply_lens_color_px, apply_lens_vignette_optical_px,
-    compute_lens_auto_scale,
+    apply_edge_gated_defringe_split_f32, apply_lens_color_px, apply_lens_vignette_optical_px,
+    apply_lens_vignette_poly_px, compute_lens_auto_scale,
 };
 use crate::imaging::lens_hdr;
 use crate::imaging::lens_hdr::math::{
-    bicubic_taps, bicubic_taps_px, catmull_rom_weights, clamp_monotonic_k2, finite_or, SrcViewF32,
+    bicubic_taps, bicubic_taps_px, catmull_rom_weights, clamp_monotonic_k2, eval_tca_poly_scale,
+    finite_or, is_active_tca_poly, is_active_vignette_poly, resolve_ca_offsets, SrcViewF32,
     BICUBIC_RINGING_MARGIN,
 };
 use crate::models::EditSettings;
@@ -509,7 +510,12 @@ struct FusedWarpParams {
     k2: f32,
     auto_scale: f32,
     has_ca: bool,
-    ca: f32,
+    has_tca_red: bool,
+    has_tca_blue: bool,
+    tca_red: [f32; 3],
+    tca_blue: [f32; 3],
+    ca_r: f32,
+    ca_b: f32,
     has_warp: bool,
     has_rot_flip: bool,
     has_crop: bool,
@@ -560,9 +566,21 @@ impl FusedWarpParams {
         let dist = finite_or(e.lens_distortion as f32, 0.0).clamp(-100.0, 100.0);
         let dist_k2 = finite_or(e.lens_distortion_k2 as f32, 0.0).clamp(-100.0, 100.0);
         let has_dist = dist.abs() > 1e-4 || dist_k2.abs() > 1e-4;
-        let ca_raw = finite_or(e.lens_chromatic_aberration as f32, 0.0).clamp(-100.0, 100.0);
-        let ca = (ca_raw / 100.0) * 0.006;
-        let has_ca = ca.abs() > 1e-7;
+        let has_tca_red = is_active_tca_poly(e.lens_tca_red);
+        let has_tca_blue = is_active_tca_poly(e.lens_tca_blue);
+        let tca_red = [
+            e.lens_tca_red[0] as f32,
+            e.lens_tca_red[1] as f32,
+            e.lens_tca_red[2] as f32,
+        ];
+        let tca_blue = [
+            e.lens_tca_blue[0] as f32,
+            e.lens_tca_blue[1] as f32,
+            e.lens_tca_blue[2] as f32,
+        ];
+        let (ca_r, ca_b) =
+            resolve_ca_offsets(e.lens_chromatic_aberration as f32, e.lens_ca_blue as f32);
+        let has_ca = has_tca_red || has_tca_blue || ca_r.abs() > 1e-7 || ca_b.abs() > 1e-7;
 
         let src_aspect = (src_w as f32 / (src_h as f32).max(1.0)).max(0.01);
         let inv_diag = 1.0 / (src_aspect * src_aspect + 1.0).sqrt();
@@ -608,7 +626,12 @@ impl FusedWarpParams {
             k2,
             auto_scale,
             has_ca,
-            ca,
+            has_tca_red,
+            has_tca_blue,
+            tca_red,
+            tca_blue,
+            ca_r,
+            ca_b,
             has_warp,
             has_rot_flip,
             has_crop,
@@ -719,13 +742,21 @@ pub fn apply_fused_geometry_and_lens_warp_f32(
     let clamped = e.clamped();
     let params = FusedWarpParams::from_edits(w, h, &clamped);
     let vig = finite_or(clamped.lens_vignette as f32, 0.0).clamp(-100.0, 100.0);
+    let has_vig_poly = is_active_vignette_poly(clamped.lens_vignette_poly);
+    let vig_poly = [
+        clamped.lens_vignette_poly[0] as f32,
+        clamped.lens_vignette_poly[1] as f32,
+        clamped.lens_vignette_poly[2] as f32,
+    ];
     let defringe = finite_or(clamped.lens_defringe as f32, 0.0).clamp(0.0, 100.0);
+    let defringe_green = finite_or(clamped.lens_defringe_green as f32, 0.0).clamp(0.0, 100.0);
     let is_v2 = clamped.process_version >= 2;
     let inline_defringe = if is_v2 { 0.0 } else { defringe };
     let apply_srgb_lens_color = !input_is_linear && clamped.has_lens_edits();
     let has_vig_or_inline =
-        apply_srgb_lens_color && (vig.abs() > 1e-4 || inline_defringe > 0.0);
-    let has_v2_defringe = apply_srgb_lens_color && is_v2 && defringe > 0.0;
+        apply_srgb_lens_color && (vig.abs() > 1e-4 || (is_v2 && has_vig_poly) || inline_defringe > 0.0);
+    let has_v2_defringe =
+        apply_srgb_lens_color && is_v2 && (defringe > 0.0 || defringe_green > 0.0);
 
     // Fast path 0: zero geometry or optical warp — apply optional in-place lens color only
     if !params.has_warp && !params.has_rot_flip && !params.has_crop {
@@ -757,7 +788,27 @@ pub fn apply_fused_geometry_and_lens_warp_f32(
                         let u = (sx as f32 + 0.5) * inv_sw;
                         let v = (sy as f32 + 0.5) * inv_sh;
                         if is_v2 {
-                            apply_lens_vignette_optical_px(r, g, b, u, v, params.src_aspect, vig)
+                            if has_vig_poly {
+                                apply_lens_vignette_poly_px(
+                                    r,
+                                    g,
+                                    b,
+                                    u,
+                                    v,
+                                    params.src_aspect,
+                                    vig_poly,
+                                )
+                            } else {
+                                apply_lens_vignette_optical_px(
+                                    r,
+                                    g,
+                                    b,
+                                    u,
+                                    v,
+                                    params.src_aspect,
+                                    vig,
+                                )
+                            }
                         } else {
                             apply_lens_color_px(r, g, b, u, v, vig, inline_defringe)
                         }
@@ -787,18 +838,45 @@ pub fn apply_fused_geometry_and_lens_warp_f32(
                     };
                     let (r, g, b) = if params.has_ca {
                         let (du, dv) = (uw - 0.5, vw - 0.5);
+                        let (scale_r, scale_b) = if params.has_tca_red || params.has_tca_blue {
+                            let r_tca = (du * 2.0 * params.ax).hypot(dv * 2.0 * params.ay);
+                            (
+                                if params.has_tca_red {
+                                    eval_tca_poly_scale(
+                                        r_tca,
+                                        params.tca_red[0],
+                                        params.tca_red[1],
+                                        params.tca_red[2],
+                                    )
+                                } else {
+                                    1.0
+                                },
+                                if params.has_tca_blue {
+                                    eval_tca_poly_scale(
+                                        r_tca,
+                                        params.tca_blue[0],
+                                        params.tca_blue[1],
+                                        params.tca_blue[2],
+                                    )
+                                } else {
+                                    1.0
+                                },
+                            )
+                        } else {
+                            (1.0 + params.ca_r, 1.0 + params.ca_b)
+                        };
                         (
                             view.sample_channel_clamped_mode(
-                                du * (1.0 + params.ca) + 0.5,
-                                dv * (1.0 + params.ca) + 0.5,
+                                du * scale_r + 0.5,
+                                dv * scale_r + 0.5,
                                 0,
                                 params.constrain_crop,
                                 input_is_linear,
                             ),
                             view.sample_channel_mode(uw, vw, 1, input_is_linear),
                             view.sample_channel_clamped_mode(
-                                du * (1.0 - params.ca) + 0.5,
-                                dv * (1.0 - params.ca) + 0.5,
+                                du * scale_b + 0.5,
+                                dv * scale_b + 0.5,
                                 2,
                                 params.constrain_crop,
                                 input_is_linear,
@@ -809,15 +887,27 @@ pub fn apply_fused_geometry_and_lens_warp_f32(
                     };
                     (dst_row[di], dst_row[di + 1], dst_row[di + 2]) = if has_vig_or_inline {
                         if is_v2 {
-                            apply_lens_vignette_optical_px(
-                                r,
-                                g,
-                                b,
-                                uw,
-                                vw,
-                                params.src_aspect,
-                                vig,
-                            )
+                            if has_vig_poly {
+                                apply_lens_vignette_poly_px(
+                                    r,
+                                    g,
+                                    b,
+                                    uw,
+                                    vw,
+                                    params.src_aspect,
+                                    vig_poly,
+                                )
+                            } else {
+                                apply_lens_vignette_optical_px(
+                                    r,
+                                    g,
+                                    b,
+                                    uw,
+                                    vw,
+                                    params.src_aspect,
+                                    vig,
+                                )
+                            }
                         } else {
                             apply_lens_color_px(r, g, b, uw, vw, vig, inline_defringe)
                         }
@@ -829,7 +919,7 @@ pub fn apply_fused_geometry_and_lens_warp_f32(
     }
 
     if has_v2_defringe {
-        apply_edge_gated_defringe_f32(&mut dst, out_w, out_h, defringe);
+        apply_edge_gated_defringe_split_f32(&mut dst, out_w, out_h, defringe, defringe_green);
     }
 
     (dst, params.out_w, params.out_h)

@@ -28,7 +28,8 @@ use darkknight_lib::imaging::{
     apply_edits_to_rgb, apply_edits_to_rgb16, apply_grain_px, apply_halation_blend,
     apply_halation_f32, apply_halation_in_place, apply_halation_uniform_px, apply_lens_color_px,
     apply_lens_defringe_v2_px, apply_lens_vignette_px, apply_local_mask_adjustments,
-    apply_lut3d_pixel, apply_split_toning, apply_spots_in_place, apply_texture_px,
+    apply_local_mask_adjustments_versioned, apply_lut3d_pixel, apply_split_toning,
+    apply_spots_in_place, apply_texture_px,
     apply_vignette_px, build_builtin_lut3d, build_icc_profile, builtin_lut3d,
     convert_rgb16_color_space, convert_rgb8_color_space, convert_srgb_pixel_to_color_space,
     dcp_dehaze_radius_px, evaluate_color_range_alpha, evaluate_luminance_range_alpha,
@@ -41,7 +42,8 @@ use darkknight_lib::imaging::{
 use darkknight_lib::models::{
     BrushStrokeSegment, BwMixAdjustments, ColorLabel, CurvePoint, EditSettings, ExifData,
     ExportColorSpace, Flag, ImageDataResponse, Lut3dSettings, MaskAdjustments, MaskIntersectConfig,
-    MaskIntersectMode, MaskLayer, MaskType, PhotoRecord, SpotMode, SpotRemoval, MAX_MASK_LAYERS,
+    MaskIntersectMode, MaskLayer, MaskSubComponent, MaskSubOp, MaskSubType, MaskType, PhotoRecord,
+    SpotMode, SpotRemoval, MAX_MASK_LAYERS,
 };
 use darkknight_lib::{
     CloseFlushAction, CloseFlushState, CLOSE_FLUSH_TIMEOUT_MS, FLUSH_BEFORE_CLOSE_EVENT,
@@ -154,6 +156,30 @@ fn eval_golden_vector_float(vec: &GoldenVector) -> [f32; 3] {
         );
     }
 
+    // Stage F.35 (Sprint 4 / v0.84.0, process_version >= 2): Pre-Grain Local Adjustment Masks
+    if clamped.process_version >= 2 && clamped.has_active_masks() {
+        for mask in clamped.masks.iter().take(MAX_MASK_LAYERS) {
+            if !mask.enabled || mask.adjustments.is_identity() {
+                continue;
+            }
+            let alpha = evaluate_mask_alpha(mask, u, v, r, g, b);
+            if alpha <= 0.001 {
+                continue;
+            }
+            let (ar, ag, ab) = apply_local_mask_adjustments_versioned(
+                r,
+                g,
+                b,
+                &mask.adjustments,
+                None,
+                clamped.process_version,
+            );
+            r += (ar - r) * alpha;
+            g += (ag - g) * alpha;
+            b += (ab - b) * alpha;
+        }
+    }
+
     // Stage F.4 — Deterministic Film Grain (v1 legacy quantized cellSize=1.0; v2 UV-normalized)
     if let Some([px, py]) = vec.pixel_coords {
         if clamped.grain_amount > 0.0 {
@@ -178,8 +204,8 @@ fn eval_golden_vector_float(vec: &GoldenVector) -> [f32; 3] {
         }
     }
 
-    // Stage F.5 — Local Adjustment Masks (up to 8 layers)
-    if clamped.has_active_masks() {
+    // Stage F.5 (legacy process_version <= 1 ONLY) — Post-Grain Local Adjustment Masks
+    if clamped.process_version <= 1 && clamped.has_active_masks() {
         for mask in clamped.masks.iter().take(MAX_MASK_LAYERS) {
             if !mask.enabled || mask.adjustments.is_identity() {
                 continue;
@@ -188,7 +214,14 @@ fn eval_golden_vector_float(vec: &GoldenVector) -> [f32; 3] {
             if alpha <= 0.001 {
                 continue;
             }
-            let (ar, ag, ab) = apply_local_mask_adjustments(r, g, b, &mask.adjustments, None);
+            let (ar, ag, ab) = apply_local_mask_adjustments_versioned(
+                r,
+                g,
+                b,
+                &mask.adjustments,
+                None,
+                clamped.process_version,
+            );
             r += (ar - r) * alpha;
             g += (ag - g) * alpha;
             b += (ab - b) * alpha;
@@ -3987,4 +4020,476 @@ fn test_v082_exact_3way_spatial_filter_parameter_parity_with_webgl2_and_ts() {
             c8[ch] as f32 / 255.0
         );
     }
+}
+
+#[test]
+fn test_sprint4_pre_grain_local_masks_7_adjustments_sub_masks_and_legacy_json() {
+    // 1. Pre-Grain Local Mask Ordering: local Exposure +2 EV + Film Grain must NEVER amplify grain!
+    let (w, h) = (96u32, 96u32);
+    let dark_plate = RgbImage::from_pixel(w, h, Rgb([72, 72, 72]));
+    let exp_mask = MaskLayer {
+        id: "pre-grain-exp".to_string(),
+        name: "Left +2 EV".to_string(),
+        mask_type: MaskType::Linear,
+        enabled: true,
+        start_x: 0.48,
+        start_y: 0.5,
+        end_x: 0.52,
+        end_y: 0.5,
+        adjustments: MaskAdjustments {
+            exposure: 2.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let v2_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(dark_plate.clone()),
+        &EditSettings {
+            process_version: 2,
+            grain_amount: 85.0,
+            grain_size: 25.0,
+            masks: vec![exp_mask.clone()],
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+
+    let v1_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(dark_plate),
+        &EditSettings {
+            process_version: 1,
+            grain_amount: 85.0,
+            grain_size: 25.0,
+            masks: vec![exp_mask],
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+
+    let region_luma_var = |img: &RgbImage, x0: u32, x1: u32, y0: u32, y1: u32| -> (f64, f64) {
+        let mut vals = Vec::new();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = img.get_pixel(x, y).0;
+                let l = 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                vals.push(l);
+            }
+        }
+        let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+        let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64;
+        (mean, var)
+    };
+
+    let (v2_mean_in, v2_var_in) = region_luma_var(&v2_out, 8, 40, 8, 88);
+    let (_, v1_var_in) = region_luma_var(&v1_out, 8, 40, 8, 88);
+    // Natural unmasked grain reference at the exact post-mask lifted luminance level
+    let lifted_u8 = v2_mean_in.round().clamp(0.0, 255.0) as u8;
+    let natural_grain_ref = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([lifted_u8, lifted_u8, lifted_u8]))),
+        &EditSettings {
+            process_version: 2,
+            grain_amount: 85.0,
+            grain_size: 25.0,
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let (_, natural_var) = region_luma_var(&natural_grain_ref, 8, 40, 8, 88);
+
+    assert!(
+        v2_mean_in > 125.0,
+        "Local +2 EV linear mask must lift RGB(72) well above 125, got {v2_mean_in:.2}"
+    );
+    assert!(
+        (v2_var_in - natural_var).abs() <= natural_var * 0.15 + 4.0,
+        "Pre-grain local +2 EV must match natural grain variance (v2={v2_var_in:.2}, ref={natural_var:.2})"
+    );
+    assert!(
+        v2_var_in < v1_var_in * 0.75,
+        "Pre-grain v2 variance ({v2_var_in:.2}) must be strictly lower than post-grain amplified v1 variance ({v1_var_in:.2})"
+    );
+
+    // 2. Sprint 1 Linear-Light Local Exposure, White-Anchored Log2 Highlights, Perceptual-Toe Shadows
+    let (er, eg, eb) = apply_local_mask_adjustments(
+        0.5,
+        0.5,
+        0.5,
+        &MaskAdjustments {
+            exposure: 1.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let expected_ev1 = linear_to_srgb(srgb_to_linear(0.5) * 2.0);
+    assert!(
+        (er - expected_ev1).abs() < 0.01 && (eg - expected_ev1).abs() < 0.01 && (eb - expected_ev1).abs() < 0.01,
+        "Local v2 +1 EV exposure must match linear-light 2^EV: expected {expected_ev1:.5}, got ({er:.5},{eg:.5},{eb:.5})"
+    );
+
+    let (hw, _, _) = apply_local_mask_adjustments(
+        1.0,
+        1.0,
+        1.0,
+        &MaskAdjustments {
+            highlights: -100.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let (hmid, _, _) = apply_local_mask_adjustments(
+        0.82,
+        0.82,
+        0.82,
+        &MaskAdjustments {
+            highlights: -100.0,
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(
+        hw > 0.78 && hmid < 0.78 && hw > hmid,
+        "White-anchored log2 local Highlights -100 must keep pure white anchored ({hw:.4}) above pulled mid-highlights ({hmid:.4})"
+    );
+
+    let (sb_black, _, _) = apply_local_mask_adjustments(
+        0.0,
+        0.0,
+        0.0,
+        &MaskAdjustments {
+            shadows: 100.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let (sb_dark, _, _) = apply_local_mask_adjustments(
+        0.20,
+        0.20,
+        0.20,
+        &MaskAdjustments {
+            shadows: 100.0,
+            ..Default::default()
+        },
+        None,
+    );
+    assert_eq!(sb_black, 0.0, "Perceptual-toe local Shadows must keep pure black anchored at 0.0");
+    assert!(sb_dark > 0.28, "Local Shadows +100 must lift 0.20 shadows significantly, got {sb_dark:.4}");
+
+    // 3. All 7 Expanded MaskAdjustments: whites, blacks, dehaze, vibrance, hue_shift, texture, denoise
+    let (w_hi, _, _) = apply_local_mask_adjustments(
+        0.75,
+        0.75,
+        0.75,
+        &MaskAdjustments {
+            whites: 60.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let (w_lo, _, _) = apply_local_mask_adjustments(
+        0.15,
+        0.15,
+        0.15,
+        &MaskAdjustments {
+            whites: 60.0,
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(w_hi > 0.84 && (w_lo - 0.15).abs() < 0.01, "Local whites must lift brights ({w_hi:.4}) without shifting shadows ({w_lo:.4})");
+
+    let (bk_lo, _, _) = apply_local_mask_adjustments(
+        0.15,
+        0.15,
+        0.15,
+        &MaskAdjustments {
+            blacks: -80.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let (bk_hi, _, _) = apply_local_mask_adjustments(
+        0.85,
+        0.85,
+        0.85,
+        &MaskAdjustments {
+            blacks: -80.0,
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(bk_lo < 0.10 && (bk_hi - 0.85).abs() < 0.005, "Local blacks must deepen shadows ({bk_lo:.4}) without shifting highlights ({bk_hi:.4})");
+
+    let (dh_r, dh_g, dh_b) = apply_local_mask_adjustments(
+        0.62,
+        0.65,
+        0.70,
+        &MaskAdjustments {
+            dehaze: 80.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let base_chroma = 0.70 - 0.62;
+    let dh_chroma = dh_r.max(dh_g).max(dh_b) - dh_r.min(dh_g).min(dh_b);
+    assert!(dh_chroma > base_chroma, "Local dehaze must boost hazy chroma ({dh_chroma:.4} vs {base_chroma:.4})");
+
+    let (vb_r, _vb_g, vb_b) = apply_local_mask_adjustments(
+        0.35,
+        0.45,
+        0.60,
+        &MaskAdjustments {
+            vibrance: 80.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let (vs_r, _vs_g, vs_b) = apply_local_mask_adjustments(
+        0.72,
+        0.52,
+        0.42,
+        &MaskAdjustments {
+            vibrance: 80.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let blue_boost = (vb_b - vb_r) - (0.60 - 0.35);
+    let skin_boost = (vs_r - vs_b) - (0.72 - 0.42);
+    assert!(
+        blue_boost > 0.08 && blue_boost > skin_boost * 1.5,
+        "Local skin-protected vibrance must boost muted blue ({blue_boost:.4}) much more than skin ({skin_boost:.4})"
+    );
+
+    let (hr, hg, hb) = apply_local_mask_adjustments(
+        0.85,
+        0.15,
+        0.15,
+        &MaskAdjustments {
+            hue_shift: 120.0,
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(hg > 0.80 && hr < 0.20 && hb < 0.20, "Local hue_shift +120 deg must rotate red to green, got ({hr:.3},{hg:.3},{hb:.3})");
+
+    // Local spatial Texture (+80) and Denoise (90) via full pipeline
+    let mut bar_noise_img = RgbImage::new(64, 64);
+    for y in 0..64 {
+        for x in 0..64 {
+            let v = if y < 32 {
+                // 4px cosine bars for local Texture
+                let f = 0.50 + 0.08 * (x as f32 * std::f32::consts::FRAC_PI_2).cos();
+                (f * 255.0).round() as u8
+            } else {
+                // 1px checkerboard noise for local Denoise
+                if (x + y) % 2 == 0 { 112 } else { 144 }
+            };
+            bar_noise_img.put_pixel(x, y, Rgb([v, v, v]));
+        }
+    }
+    let tex_mask = MaskLayer {
+        id: "loc-tex".to_string(),
+        mask_type: MaskType::Linear,
+        start_x: 0.48,
+        start_y: 0.5,
+        end_x: 0.52,
+        end_y: 0.5,
+        adjustments: MaskAdjustments {
+            texture: 85.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tex_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(bar_noise_img.clone()),
+        &EditSettings {
+            masks: vec![tex_mask],
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let orig_bar = (bar_noise_img.get_pixel(16, 16).0[0] as i32 - bar_noise_img.get_pixel(18, 16).0[0] as i32).abs();
+    let masked_bar = (tex_out.get_pixel(16, 16).0[0] as i32 - tex_out.get_pixel(18, 16).0[0] as i32).abs();
+    let unmasked_bar = (tex_out.get_pixel(48, 16).0[0] as i32 - tex_out.get_pixel(50, 16).0[0] as i32).abs();
+    assert!(masked_bar > orig_bar, "Local texture=+85 must boost bar contrast inside mask ({masked_bar} vs {orig_bar})");
+    assert_eq!(unmasked_bar, orig_bar, "Unmasked side must stay untouched");
+
+    let dn_mask = MaskLayer {
+        id: "loc-dn".to_string(),
+        mask_type: MaskType::Linear,
+        start_x: 0.48,
+        start_y: 0.5,
+        end_x: 0.52,
+        end_y: 0.5,
+        adjustments: MaskAdjustments {
+            denoise: 95.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let dn_out = apply_edits_to_image_owned(
+        DynamicImage::ImageRgb8(bar_noise_img),
+        &EditSettings {
+            masks: vec![dn_mask],
+            ..Default::default()
+        },
+    )
+    .into_rgb8();
+    let (_, dn_var_in) = region_luma_var(&dn_out, 6, 26, 38, 58);
+    let (_, dn_var_out) = region_luma_var(&dn_out, 38, 58, 38, 58);
+    assert!(
+        dn_var_in < dn_var_out * 0.25,
+        "Local denoise=95 must sharply suppress noise inside mask ({dn_var_in:.2}) vs unmasked ({dn_var_out:.2})"
+    );
+
+    // 4. Composable Sub-Masks: Add (Brush) + Subtract (Radial hole) + Intersect (Linear top half)
+    let composed = MaskLayer {
+        id: "composed-1".to_string(),
+        name: "Donut Top Half + Brush Tab".to_string(),
+        mask_type: MaskType::Radial,
+        center_x: 0.50,
+        center_y: 0.50,
+        radius_x: 0.30,
+        radius_y: 0.30,
+        feather: 0.0,
+        sub_masks: vec![
+            MaskSubComponent {
+                id: "sub-add".to_string(),
+                op: MaskSubOp::Add,
+                mask_type: MaskSubType::Brush,
+                brush_strokes: vec![BrushStrokeSegment {
+                    x0: 0.12,
+                    y0: 0.25,
+                    x1: 0.12,
+                    y1: 0.25,
+                    radius: 0.08,
+                    feather: 0.0,
+                    flow: 100.0,
+                    erase: false,
+                }],
+                ..Default::default()
+            },
+            MaskSubComponent {
+                id: "sub-sub".to_string(),
+                op: MaskSubOp::Subtract,
+                mask_type: MaskSubType::Radial,
+                center_x: 0.50,
+                center_y: 0.50,
+                radius_x: 0.12,
+                radius_y: 0.12,
+                feather: 0.0,
+                ..Default::default()
+            },
+            MaskSubComponent {
+                id: "sub-int".to_string(),
+                op: MaskSubOp::Intersect,
+                mask_type: MaskSubType::Linear,
+                start_x: 0.50,
+                start_y: 0.45,
+                end_x: 0.50,
+                end_y: 0.55,
+                ..Default::default()
+            },
+        ],
+        adjustments: MaskAdjustments {
+            exposure: 1.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(evaluate_mask_alpha(&composed, 0.12, 0.25, 0.5, 0.5, 0.5) > 0.99, "Add Brush sub-mask must cover (0.12, 0.25)");
+    assert!(evaluate_mask_alpha(&composed, 0.50, 0.50, 0.5, 0.5, 0.5) < 0.01, "Subtract Radial sub-mask must carve hole at center");
+    assert!(evaluate_mask_alpha(&composed, 0.50, 0.30, 0.5, 0.5, 0.5) > 0.99, "Top ring inside Intersect Linear must stay active");
+    assert!(evaluate_mask_alpha(&composed, 0.50, 0.70, 0.5, 0.5, 0.5) < 0.01, "Bottom ring outside Intersect Linear must be zeroed");
+
+    // 5. Legacy JSON backward-compatibility + camelCase roundtrip for all Sprint 4 fields
+    let legacy_json = r#"{
+        "exposure": 0.25,
+        "masks": [{
+            "id": "m-old",
+            "name": "Old Mask",
+            "type": "radial",
+            "enabled": true,
+            "adjustments": { "exposure": 0.5, "clarity": 10.0 }
+        }]
+    }"#;
+    let parsed_legacy: EditSettings = serde_json::from_str(legacy_json).expect("legacy JSON must parse");
+    assert_eq!(parsed_legacy.lens_ca_blue, 0.0);
+    assert_eq!(parsed_legacy.lens_defringe_green, 0.0);
+    assert!(parsed_legacy.masks[0].sub_masks.is_empty());
+    let la = parsed_legacy.masks[0].adjustments;
+    assert_eq!(la.whites, 0.0);
+    assert_eq!(la.blacks, 0.0);
+    assert_eq!(la.texture, 0.0);
+    assert_eq!(la.dehaze, 0.0);
+    assert_eq!(la.vibrance, 0.0);
+    assert_eq!(la.denoise, 0.0);
+    assert_eq!(la.hue_shift, 0.0);
+    assert!(EditSettings::default().is_identity());
+
+    let rt_json = serde_json::to_value(&composed).unwrap();
+    assert_eq!(rt_json["subMasks"][0]["op"], "add");
+    assert_eq!(rt_json["subMasks"][1]["op"], "subtract");
+    assert_eq!(rt_json["subMasks"][2]["op"], "intersect");
+    assert!(rt_json["adjustments"].as_object().unwrap().contains_key("hueShift"));
+    let rt_back: MaskLayer = serde_json::from_value(rt_json).unwrap();
+    assert_eq!(rt_back, composed);
+
+    // 6. Exact 3-way Local Mask WB (linear luminance-conserving), Koschmieder DCP Dehaze & Scaled Local Denoise
+    let (wb_r, wb_g, wb_b) = apply_local_mask_adjustments(
+        0.5,
+        0.5,
+        0.5,
+        &MaskAdjustments {
+            temperature: 60.0,
+            tint: 50.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let wb_lin_y = 0.2126 * srgb_to_linear(wb_r)
+        + 0.7152 * srgb_to_linear(wb_g)
+        + 0.0722 * srgb_to_linear(wb_b);
+    let base_lin_y = srgb_to_linear(0.5);
+    assert!(
+        (wb_lin_y - base_lin_y).abs() < 0.002 && wb_r > wb_b && wb_g < wb_r,
+        "Local v2 linear WB must conserve luminance on neutral gray (got Y={wb_lin_y:.5} vs {base_lin_y:.5}) while warming + adding magenta"
+    );
+
+    // Koschmieder DCP Dehaze: positive removes haze (darkens hazy gray toward deep contrast), negative adds milky haze
+    let (dh_pos_r, dh_pos_g, dh_pos_b) = apply_local_mask_adjustments(
+        0.65,
+        0.68,
+        0.72,
+        &MaskAdjustments {
+            dehaze: 80.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let (dh_neg_r, dh_neg_g, dh_neg_b) = apply_local_mask_adjustments(
+        0.40,
+        0.42,
+        0.45,
+        &MaskAdjustments {
+            dehaze: -80.0,
+            ..Default::default()
+        },
+        None,
+    );
+    let expected_t = (1.0_f32 - 0.72 * 0.80 * (0.65 / 0.96)).clamp(0.24, 1.0);
+    let exp_rr = ((0.65 - 0.96) / expected_t + 0.96).clamp(0.0, 1.0);
+    let exp_rg = ((0.68 - 0.96) / expected_t + 0.96).clamp(0.0, 1.0);
+    let exp_rb = ((0.72 - 0.96) / expected_t + 0.96).clamp(0.0, 1.0);
+    let exp_lum = 0.2126 * exp_rr + 0.7152 * exp_rg + 0.0722 * exp_rb;
+    let exp_r = (exp_lum + (exp_rr - exp_lum) * (1.0 + 0.80 * 0.16)).clamp(0.0, 1.0);
+    assert!(
+        (dh_pos_r - exp_r).abs() < 1e-4 && dh_pos_r < 0.65 && dh_pos_b > dh_pos_r,
+        "Local Koschmieder DCP Dehaze +80 must match WebGL2 formula exactly: got ({dh_pos_r:.5},{dh_pos_g:.5},{dh_pos_b:.5}), expected R={exp_r:.5}"
+    );
+    assert!(
+        dh_neg_r > 0.55 && dh_neg_g > 0.55 && dh_neg_b > 0.55,
+        "Local Koschmieder DCP Dehaze -80 must lift shadows toward milky atmospheric haze, got ({dh_neg_r:.4},{dh_neg_g:.4},{dh_neg_b:.4})"
+    );
 }

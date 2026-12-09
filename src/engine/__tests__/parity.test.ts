@@ -1223,7 +1223,7 @@ describe("ARCH-046 / ARCH-047 / ARCH-049 (D11): Band-Pass Texture, Edge-Gated De
     }
 
     const dstV2 = new Uint8ClampedArray(src.length);
-    applyFullPipelineToRgba(src, w, h, dstV2, w, h, normalizeEditSettings({ processVersion: 2, lensDefringe: 100 }), { applyCrop: false });
+    applyFullPipelineToRgba(src, w, h, dstV2, w, h, normalizeEditSettings({ processVersion: 2, lensDefringe: 100, lensDefringeGreen: 100 }), { applyCrop: false });
 
     const chromaAt = (buf: Uint8ClampedArray, x: number, y: number): number => {
       const i = (y * w + x) * 4;

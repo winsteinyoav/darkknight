@@ -327,6 +327,45 @@ vec3 applyLensVignetteOptical(vec3 rgb, vec2 uv, float aspect, float lensVignett
   return clamp(c * gain, 0.0, 1.0);
 }
 
+float evalLateralTcaScale(float v, float c, float b, float radius) {
+  float r = max(0.0, radius);
+  return clamp(v + c * r + b * r * r, 0.95, 1.05);
+}
+
+vec3 applyLensVignettePoly(vec3 rgb, vec2 uv, float aspect, vec3 poly) {
+  vec3 c = clamp(rgb, 0.0, 1.0);
+  if (abs(poly.x) + abs(poly.y) + abs(poly.z) <= 0.00001) return c;
+  float a = max(aspect, 0.01);
+  float invDiag = inversesqrt(a * a + 1.0);
+  vec2 p = (uv - 0.5) * 2.0 * vec2(a * invDiag, invDiag);
+  float r2 = clamp(dot(p, p), 0.0, 1.0);
+  float r4 = r2 * r2;
+  float r6 = r4 * r2;
+  float t = clamp(1.0 + poly.x * r2 + poly.y * r4 + poly.z * r6, 0.25, 1.5);
+  float deltaGain = (1.0 / t) - 1.0;
+  float peak = max(c.r, max(c.g, c.b));
+  float rolloff = (deltaGain > 0.0) ? (1.0 - 0.65 * smoothstep(0.75, 0.98, peak)) : 1.0;
+  float gain = max(0.1, 1.0 + deltaGain * rolloff);
+  if (deltaGain > 0.0 && peak > 0.000001) {
+    float boosted = peak * gain;
+    if (boosted > 0.85) {
+      float start = max(peak, 0.85);
+      float m = max(0.0, 1.0 - start);
+      float u = boosted - start;
+      gain = ((m > 0.000001) ? (start + (m * u) / (m + u)) : start) / peak;
+    }
+  }
+  return clamp(c * gain, 0.0, 1.0);
+}
+
+float purpleFringeExcessGlsl(vec3 c) {
+  return clamp(min(c.r, c.b) - c.g, 0.0, 1.0);
+}
+
+float greenFringeExcessGlsl(vec3 c) {
+  return clamp(c.g - max(c.r, c.b * 0.88), 0.0, 1.0);
+}
+
 vec4 catmullRomWeights(float t) {
   float t2 = t * t;
   float t3 = t2 * t;
@@ -339,13 +378,18 @@ vec4 catmullRomWeights(float t) {
 }
 
 bool hasContinuousWarp() {
+  bool hasTcaPoly = (
+    (u_lensTcaRed.x > 0.5 && (abs(u_lensTcaRed.x - 1.0) + abs(u_lensTcaRed.y) + abs(u_lensTcaRed.z)) > 0.00001) ||
+    (u_lensTcaBlue.x > 0.5 && (abs(u_lensTcaBlue.x - 1.0) + abs(u_lensTcaBlue.y) + abs(u_lensTcaBlue.z)) > 0.00001)
+  );
   return (
     abs(u_straightenRad) > 0.00001 ||
     abs(u_perspectiveVertical) > 0.0001 ||
     abs(u_perspectiveHorizontal) > 0.0001 ||
     abs(u_lensDistortion) > 0.0001 ||
     abs(u_lensDistortionK2) > 0.0001 ||
-    abs(u_lensChromaticAberration) > 0.0001
+    abs(u_lensChromaticAberration) > 0.0001 ||
+    hasTcaPoly
   );
 }
 
@@ -423,10 +467,29 @@ vec3 sampleStageAForSourceUv(vec2 sUv, bool hasLens) {
     uvWarped = clamp((sUv - 0.5) * factor + 0.5, 0.0, 1.0);
   }
   vec3 c;
-  if (abs(u_lensChromaticAberration) > 0.0001) {
+  bool hasTcaPolyBound = (u_lensTcaRed.x > 0.5 || u_lensTcaBlue.x > 0.5);
+  float tcaScaleR = 1.0;
+  float tcaScaleB = 1.0;
+  if (hasTcaPolyBound) {
+    float aTca = max(u_imageAspect, 0.01);
+    float invDiagTca = inversesqrt(aTca * aTca + 1.0);
+    vec2 pTca = (uvWarped - 0.5) * 2.0 * vec2(aTca * invDiagTca, invDiagTca);
+    float rTca = length(pTca);
+    tcaScaleR = (u_lensTcaRed.x > 0.5)
+      ? evalLateralTcaScale(u_lensTcaRed.x, u_lensTcaRed.y, u_lensTcaRed.z, rTca)
+      : 1.0;
+    tcaScaleB = (u_lensTcaBlue.x > 0.5)
+      ? evalLateralTcaScale(u_lensTcaBlue.x, u_lensTcaBlue.y, u_lensTcaBlue.z, rTca)
+      : 1.0;
+  } else if (abs(u_lensChromaticAberration) > 0.0001) {
     float ca = (u_lensChromaticAberration / 100.0) * 0.006;
-    vec2 uvR = clamp((uvWarped - 0.5) * (1.0 + ca) + 0.5, 0.0, 1.0);
-    vec2 uvB = clamp((uvWarped - 0.5) * (1.0 - ca) + 0.5, 0.0, 1.0);
+    tcaScaleR = 1.0 + ca;
+    tcaScaleB = 1.0 - ca;
+  }
+
+  if (abs(tcaScaleR - 1.0) > 0.00001 || abs(tcaScaleB - 1.0) > 0.00001) {
+    vec2 uvR = clamp((uvWarped - 0.5) * tcaScaleR + 0.5, 0.0, 1.0);
+    vec2 uvB = clamp((uvWarped - 0.5) * tcaScaleB + 0.5, 0.0, 1.0);
     c = vec3(
       sampleImageCatmullRom(toSourceTexUv(uvR)).r,
       sampleImageCatmullRom(toSourceTexUv(uvWarped)).g,
@@ -439,7 +502,10 @@ vec3 sampleStageAForSourceUv(vec2 sUv, bool hasLens) {
   }
   c = clamp(c, 0.0, 1.0);
 
-  if (abs(u_lensVignette) > 0.0001) {
+  bool hasVigPoly = (abs(u_lensVignettePoly.x) + abs(u_lensVignettePoly.y) + abs(u_lensVignettePoly.z)) > 0.00001;
+  if (hasVigPoly && u_processVersion >= 2) {
+    c = applyLensVignettePoly(c, uvWarped, u_imageAspect, u_lensVignettePoly);
+  } else if (abs(u_lensVignette) > 0.0001) {
     if (u_processVersion <= 1) {
       vec2 lp = (sUv - 0.5) * 2.0;
       float lr2 = dot(lp, lp);
@@ -453,29 +519,67 @@ vec3 sampleStageAForSourceUv(vec2 sUv, bool hasLens) {
     }
   }
 
-  if (u_lensDefringe > 0.0001) {
+  if (u_lensDefringe > 0.0001 || u_lensDefringeGreen > 0.0001) {
     const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
     if (u_processVersion <= 1) {
-      float fringe = clamp(min(c.r, c.b) - c.g, 0.0, 1.0);
-      if (fringe > 0.0001) {
-        float desatAmt = clamp(fringe * 3.5 * (u_lensDefringe / 100.0), 0.0, 1.0);
-        c = mix(c, vec3(dot(c, LUMA_W)), desatAmt);
+      if (u_lensDefringe > 0.0001) {
+        float fringe = clamp(min(c.r, c.b) - c.g, 0.0, 1.0);
+        if (fringe > 0.0001) {
+          float desatAmt = clamp(fringe * 3.5 * (u_lensDefringe / 100.0), 0.0, 1.0);
+          c = mix(c, vec3(dot(c, LUMA_W)), desatAmt);
+        }
       }
     } else {
+      // v0.84.0: Compact +/-1..2px multi-pixel chromatic-gradient split Purple & Green defringe
       vec2 texSz = (u_srcFullSize.x > 0.0 && u_srcFullSize.y > 0.0)
         ? u_srcFullSize
         : vec2(textureSize(u_image, 0));
-      vec2 dStep = vec2(max(1.0, floor(0.0015 * max(texSz.x, texSz.y) + 0.5))) / max(texSz, vec2(1.0));
-      vec3 cE = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(dStep.x, 0.0), 0.0, 1.0))).rgb;
-      vec3 cW = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(dStep.x, 0.0), 0.0, 1.0))).rgb;
-      vec3 cN = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(0.0, dStep.y), 0.0, 1.0))).rgb;
-      vec3 cS = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(0.0, dStep.y), 0.0, 1.0))).rgb;
-      float edgeContrast = max(abs(dot(cE - cW, LUMA_W)), abs(dot(cN - cS, LUMA_W)));
-      float edgeGate = smoothstep(0.08, 0.28, edgeContrast);
-      float fringe = max(clamp(min(c.r, c.b) - c.g, 0.0, 1.0), clamp(c.g - max(c.r, c.b), 0.0, 1.0) * 0.85);
-      if (fringe > 0.0001 && edgeGate > 0.0001) {
-        float desatAmt = clamp(fringe * 4.0 * (u_lensDefringe / 100.0) * edgeGate, 0.0, 1.0);
-        c = mix(c, vec3(dot(c, LUMA_W)), desatAmt);
+      vec2 px1 = vec2(1.0) / max(texSz, vec2(1.0));
+      vec2 px2 = px1 * 2.0;
+
+      vec3 cE1 = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(px1.x, 0.0), 0.0, 1.0))).rgb;
+      vec3 cW1 = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(px1.x, 0.0), 0.0, 1.0))).rgb;
+      vec3 cN1 = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(0.0, px1.y), 0.0, 1.0))).rgb;
+      vec3 cS1 = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(0.0, px1.y), 0.0, 1.0))).rgb;
+
+      vec3 cE2 = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(px2.x, 0.0), 0.0, 1.0))).rgb;
+      vec3 cW2 = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(px2.x, 0.0), 0.0, 1.0))).rgb;
+      vec3 cN2 = texture(u_image, toSourceTexUv(clamp(uvWarped + vec2(0.0, px2.y), 0.0, 1.0))).rgb;
+      vec3 cS2 = texture(u_image, toSourceTexUv(clamp(uvWarped - vec2(0.0, px2.y), 0.0, 1.0))).rgb;
+
+      float lE1 = dot(cE1, LUMA_W); float lW1 = dot(cW1, LUMA_W);
+      float lN1 = dot(cN1, LUMA_W); float lS1 = dot(cS1, LUMA_W);
+      float lE2 = dot(cE2, LUMA_W); float lW2 = dot(cW2, LUMA_W);
+      float lN2 = dot(cN2, LUMA_W); float lS2 = dot(cS2, LUMA_W);
+
+      float dLumX = max(abs(lE1 - lW1), abs(lE2 - lW2));
+      float dLumY = max(abs(lN1 - lS1), abs(lN2 - lS2));
+      float maxLocalLum = max(max(max(lE1, lW1), max(lN1, lS1)), max(max(lE2, lW2), max(lN2, lS2)));
+      float brightGate = smoothstep(0.32, 0.58, maxLocalLum);
+      float edgeX = smoothstep(0.10, 0.30, dLumX);
+      float edgeY = smoothstep(0.10, 0.30, dLumY);
+
+      float purpleAmt = clamp(u_lensDefringe, 0.0, 100.0) / 100.0;
+      float greenAmt = clamp(u_lensDefringeGreen, 0.0, 100.0) / 100.0;
+
+      float pC = purpleFringeExcessGlsl(c);
+      float gC = greenFringeExcessGlsl(c);
+      float desatAmt = 0.0;
+
+      if (purpleAmt > 0.0001 && pC > 0.0001) {
+        float pIsoX = clamp((pC - max(purpleFringeExcessGlsl(cW2), purpleFringeExcessGlsl(cE2))) / max(pC, 0.0001), 0.0, 1.0);
+        float pIsoY = clamp((pC - max(purpleFringeExcessGlsl(cN2), purpleFringeExcessGlsl(cS2))) / max(pC, 0.0001), 0.0, 1.0);
+        float pGate = max(edgeX * smoothstep(0.25, 0.65, pIsoX), edgeY * smoothstep(0.25, 0.65, pIsoY)) * brightGate;
+        desatAmt = max(desatAmt, pC * 4.0 * purpleAmt * pGate);
+      }
+      if (greenAmt > 0.0001 && gC > 0.0001) {
+        float gIsoX = clamp((gC - max(greenFringeExcessGlsl(cW2), greenFringeExcessGlsl(cE2))) / max(gC, 0.0001), 0.0, 1.0);
+        float gIsoY = clamp((gC - max(greenFringeExcessGlsl(cN2), greenFringeExcessGlsl(cS2))) / max(gC, 0.0001), 0.0, 1.0);
+        float gGate = max(edgeX * smoothstep(0.25, 0.65, gIsoX), edgeY * smoothstep(0.25, 0.65, gIsoY)) * brightGate;
+        desatAmt = max(desatAmt, gC * 4.0 * greenAmt * gGate);
+      }
+      if (desatAmt > 0.0001) {
+        c = mix(c, vec3(dot(c, LUMA_W)), clamp(desatAmt, 0.0, 1.0));
       }
     }
   }
@@ -497,6 +601,34 @@ vec3 samplePostCrop(vec2 pcUv, bool hasLens) {
     ? clampedPc
     : (u_cropRect.xy + clampedPc * u_cropRect.zw);
   return sampleStageAForOutUv(outUv, hasLens);
+}
+
+// Lean rim sampler for 16-tap Poisson Heal / Remove boundary illumination deltas:
+// skips inlining 8-tap Defringe & 3x16-tap Catmull-Rom 48x inside ENABLE_SPOTS loops.
+vec3 samplePostCropRim(vec2 pcUv, bool hasLens) {
+  vec2 clampedPc = clamp(pcUv, 0.0, 1.0);
+  vec2 sUv;
+  if (u_p1TileRect.z > 0.0 && u_p1TileRect.w > 0.0) {
+    vec2 preCropUv = u_fullCropRect.xy + clampedPc * u_fullCropRect.zw;
+    sUv = mapPreCropToSourceUv(preCropUv);
+  } else {
+    vec2 outUv = (u_applyCrop == 1)
+      ? clampedPc
+      : (u_cropRect.xy + clampedPc * u_cropRect.zw);
+    sUv = mapOutputToSourceUv(outUv);
+  }
+  vec2 uvWarped = sUv;
+  if (hasLens && (abs(u_lensDistortion) > 0.0001 || abs(u_lensDistortionK2) > 0.0001)) {
+    float a = max(u_imageAspect, 0.01);
+    float invDiag = inversesqrt(a * a + 1.0);
+    vec2 p = (sUv - 0.5) * 2.0 * vec2(a * invDiag, invDiag);
+    float r2 = dot(p, p);
+    float k1 = (clamp(u_lensDistortion, -100.0, 100.0) / 100.0) * 0.30;
+    float k2 = (clamp(u_lensDistortionK2, -100.0, 100.0) / 100.0) * 0.14;
+    float scale = (u_lensConstrainCrop == 1) ? computeLensAutoScaleGlsl(a, k1, k2) : 1.0;
+    uvWarped = clamp((sUv - 0.5) * (evalLensPoly(r2, k1, k2) * scale) + 0.5, 0.0, 1.0);
+  }
+  return clamp(texture(u_image, toSourceTexUv(uvWarped)).rgb, 0.0, 1.0);
 }
 #endif
 

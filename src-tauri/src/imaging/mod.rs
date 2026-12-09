@@ -122,17 +122,19 @@ pub use halation::{
     halation_radii_px, specular_excess,
 };
 pub use lens::{
-    apply_edge_gated_defringe_f32, apply_edge_gated_defringe_u8, apply_lens_color_px,
-    apply_lens_corrections, apply_lens_defringe_v2_px, apply_lens_vignette_optical_px,
-    apply_lens_vignette_px, compute_lens_auto_scale, defringe_radius_px, warp_lens_uv,
-    warp_lens_uv_optical,
+    apply_edge_gated_defringe_f32, apply_edge_gated_defringe_split_f32,
+    apply_edge_gated_defringe_split_u8, apply_edge_gated_defringe_u8, apply_lens_color_px,
+    apply_lens_corrections, apply_lens_defringe_split_v2_px, apply_lens_defringe_v2_px,
+    apply_lens_vignette_optical_px, apply_lens_vignette_poly_px, apply_lens_vignette_px,
+    compute_lens_auto_scale, defringe_radius_px, warp_lens_uv, warp_lens_uv_optical,
 };
 pub use lens_hdr::apply_lens_warp_f32;
 pub use lens_profiles::{
-    builtin_lens_profiles, match_lens_profile, match_lens_profile_with_options,
-    normalize_lens_name, parse_lens_profiles_json, resolve_builtin_lens_profile,
-    resolve_builtin_lens_profile_with_options, total_builtin_lens_profile_count, LensFocalPoint,
-    LensProfileDb, LensProfileEntry, ResolvedLensCorrection, BUILTIN_LENS_PROFILES_JSON,
+    builtin_lens_profiles, interpolate_vignette_table_log2, match_lens_profile,
+    match_lens_profile_with_options, normalize_lens_name, parse_lens_profiles_json,
+    resolve_builtin_lens_profile, resolve_builtin_lens_profile_with_options,
+    total_builtin_lens_profile_count, LensFocalPoint, LensProfileDb, LensProfileEntry,
+    ResolvedLensCorrection, TcaPoly, VignetteApertureEntry, BUILTIN_LENS_PROFILES_JSON,
 };
 pub use lensfun::{lensfun_profile_count, parse_lensfun_xml, LENSFUN_DB_JSON};
 pub use lut3d::{
@@ -140,8 +142,9 @@ pub use lut3d::{
     sample_lut3d_trilinear, serialize_cube_lut, Lut3dCube, ResolvedLut3d, BUILTIN_LUT_IDS,
 };
 pub use masks::{
-    apply_local_mask_adjustments, apply_masks_in_place, evaluate_color_range_alpha,
-    evaluate_luminance_range_alpha, evaluate_mask_alpha, evaluate_mask_alpha_with_aspect,
+    apply_local_mask_adjustments, apply_local_mask_adjustments_versioned, apply_masks_in_place,
+    apply_masks_in_place_with_version, evaluate_color_range_alpha, evaluate_luminance_range_alpha,
+    evaluate_mask_alpha, evaluate_mask_alpha_with_aspect,
 };
 pub use mastery::{
     apply_camera_calibration, apply_spots_in_place, build_calibration_matrix,

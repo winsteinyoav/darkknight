@@ -11,15 +11,19 @@ export {
   MAX_ALPHA_MAP_DIM,
   MAX_BRUSH_STROKES,
   MAX_MASK_LAYERS,
+  MAX_SUB_MASKS,
   clampBrushStrokeSegment,
   clampBrushStrokes,
   clampMaskAdjustments,
   clampMaskAlphaMap,
   clampMaskIntersect,
   clampMaskLayer,
+  clampMaskSubComponent,
+  clampMaskSubMasks,
   createDefaultMaskAdjustments,
   createDefaultMaskIntersect,
   createDefaultMaskLayer,
+  createDefaultSubMask,
   formatMaskAdjustmentValue,
   generateMaskId,
   hasMaskAdjustments,
@@ -29,9 +33,12 @@ export type {
   MaskAdjustmentKey,
   MaskAdjustments,
   MaskAlphaMap,
+  MaskBooleanOp,
   MaskIntersectConfig,
   MaskIntersectMode,
   MaskLayer,
+  MaskSubComponent,
+  MaskSubComponentType,
   MaskType,
 } from "./darkknight";
 import type { MaskAdjustmentKey, MaskLayer, MaskType } from "./darkknight";
@@ -60,13 +67,14 @@ export type MaskGeometryPatch = Partial<
     | "density"
     | "refineEdge"
     | "intersect"
+    | "subMasks"
   >
 >;
 
 export interface MaskAdjustmentSpec {
   key: MaskAdjustmentKey;
   label: string;
-  group: "Tone" | "White Balance" | "Presence";
+  group: "Tone" | "White Balance" | "Color" | "Presence" | "Detail";
   min: number;
   max: number;
   step: number;
@@ -80,11 +88,18 @@ export const MASK_ADJUSTMENT_SPECS: readonly MaskAdjustmentSpec[] = [
   { key: "contrast", label: "Contrast", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
   { key: "highlights", label: "Highlights", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
   { key: "shadows", label: "Shadows", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "whites", label: "Whites", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "blacks", label: "Blacks", group: "Tone", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
   { key: "temperature", label: "Temp", group: "White Balance", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0, trackClass: "slider-track-temperature" },
   { key: "tint", label: "Tint", group: "White Balance", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0, trackClass: "slider-track-tint" },
-  { key: "saturation", label: "Saturation", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "hueShift", label: "Hue", group: "Color", min: -180, max: 180, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "vibrance", label: "Vibrance", group: "Color", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "saturation", label: "Saturation", group: "Color", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "texture", label: "Texture", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
   { key: "clarity", label: "Clarity", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
-  { key: "sharpness", label: "Sharpness", group: "Presence", min: 0, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "dehaze", label: "Dehaze", group: "Presence", min: -100, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "sharpness", label: "Sharpness", group: "Detail", min: 0, max: 100, step: 1, decimals: 0, defaultValue: 0 },
+  { key: "denoise", label: "Denoise", group: "Detail", min: 0, max: 100, step: 1, decimals: 0, defaultValue: 0 },
 ] as const;
 
 export const MASK_TYPE_LABELS: Readonly<Record<MaskType, string>> =
@@ -115,6 +130,7 @@ export function clampMaskAdjustmentValue(
   value: number
 ): number {
   if (key === "exposure") return cleanZero(clampNumber(value, -4.0, 4.0, 0), 100);
-  if (key === "sharpness") return cleanZero(clampNumber(value, 0, 100, 0), 100);
+  if (key === "sharpness" || key === "denoise") return cleanZero(clampNumber(value, 0, 100, 0), 100);
+  if (key === "hueShift") return cleanZero(clampNumber(value, -180, 180, 0), 100);
   return cleanZero(clampNumber(value, -100, 100, 0), 100);
 }

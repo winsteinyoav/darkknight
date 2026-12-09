@@ -15,10 +15,12 @@ import {
   clampMaskLayer,
 } from "../types/maskTypes";
 import {
+  applyComposableSubMasks,
   applyMaskEdgeAndDensity,
   decodeMaskAlphaMap,
   sampleDecodedAlphaMapBilinear,
 } from "./maskAtlasCache";
+import { applyLocalMaskAdjustmentsPixel } from "./pipeline/masks";
 
 export { clampMaskAdjustments, clampMaskLayer };
 
@@ -322,7 +324,11 @@ export function computeMaskAlpha(
       break;
   }
 
+  // Apply primary mask inversion FIRST, then composable boolean sub-masks AFTER
   let alpha = mask.inverted ? 1.0 - rawAlpha : rawAlpha;
+  if (Array.isArray(mask.subMasks) && mask.subMasks.length > 0) {
+    alpha = applyComposableSubMasks(alpha, mask.subMasks, u, v, options?.aspect ?? 1.0);
+  }
   const inter = mask.intersect;
   if (inter && alpha > 0.001) {
     if (inter.mode === "luminance") {
@@ -363,90 +369,19 @@ export function evaluateMaskAlpha(
 export function applyLocalMaskAdjustments(
   rgb: RgbTuple,
   rawAdjustments: Partial<MaskAdjustments>,
-  blurRgb?: RgbTuple
+  blurRgb?: RgbTuple,
+  processVersion = 2
 ): RgbTuple {
   const adj = clampMaskAdjustments(rawAdjustments);
-
-  let r = clamp01(rgb[0]);
-  let g = clamp01(rgb[1]);
-  let b = clamp01(rgb[2]);
-
-  // 1. White Balance (temperature, tint in [-100, 100])
-  if (adj.temperature !== 0 || adj.tint !== 0) {
-    const t = adj.temperature / 100.0;
-    const gShift = adj.tint / 100.0;
-    r *= 1.0 + t * 0.25 + gShift * 0.05;
-    g *= 1.0 - gShift * 0.2;
-    b *= 1.0 - t * 0.25 + gShift * 0.05;
-  }
-
-  // 2. Exposure ([-4.0, 4.0] EV) in gamma 2.2 space:
-  // pow(pow(max(c, 0), 2.2) * pow(2, exposure), 1/2.2) === max(c, 0) * 2^(exposure / 2.2)
-  if (adj.exposure !== 0) {
-    const expGain = Math.pow(2.0, adj.exposure / 2.2);
-    r = clamp01((r > 0 ? r : 0) * expGain);
-    g = clamp01((g > 0 ? g : 0) * expGain);
-    b = clamp01((b > 0 ? b : 0) * expGain);
-  } else {
-    r = clamp01(r);
-    g = clamp01(g);
-    b = clamp01(b);
-  }
-
-  // 3. Contrast ([-100, 100])
-  if (adj.contrast !== 0) {
-    const slope = 1.0 + adj.contrast / 200.0;
-    r = clamp01((r - 0.5) * slope + 0.5);
-    g = clamp01((g - 0.5) * slope + 0.5);
-    b = clamp01((b - 0.5) * slope + 0.5);
-  }
-
-  // 4. Highlights & Shadows ([-100, 100])
-  if (adj.highlights !== 0 || adj.shadows !== 0) {
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const shadowMask = (1.0 - lum) * (1.0 - lum);
-    const highlightMask = lum * lum;
-    const delta =
-      (adj.shadows / 100.0) * 0.45 * shadowMask +
-      (adj.highlights / 100.0) * 0.45 * highlightMask;
-    r = clamp01(r + delta);
-    g = clamp01(g + delta);
-    b = clamp01(b + delta);
-  }
-
-  // 5. Saturation ([-100, 100])
-  if (adj.saturation !== 0) {
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const satScale = 1.0 + adj.saturation / 100.0;
-    r = clamp01(lum + (r - lum) * satScale);
-    g = clamp01(lum + (g - lum) * satScale);
-    b = clamp01(lum + (b - lum) * satScale);
-  }
-
-  // 6. Local Clarity & Sharpness (high-pass tap when blur sample is supplied)
-  if (blurRgb) {
-    const blurR = clamp01(blurRgb[0]);
-    const blurG = clamp01(blurRgb[1]);
-    const blurB = clamp01(blurRgb[2]);
-
-    if (adj.clarity !== 0) {
-      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      const midMask = 4.0 * lum * (1.0 - lum);
-      const gain = (adj.clarity / 100.0) * 0.85 * midMask;
-      r = clamp01(r + (r - blurR) * gain);
-      g = clamp01(g + (g - blurG) * gain);
-      b = clamp01(b + (b - blurB) * gain);
-    }
-
-    if (adj.sharpness > 0) {
-      const gain = (adj.sharpness / 100.0) * 1.2;
-      r = clamp01(r + (r - blurR) * gain);
-      g = clamp01(g + (g - blurG) * gain);
-      b = clamp01(b + (b - blurB) * gain);
-    }
-  }
-
-  return [clamp01(r), clamp01(g), clamp01(b)];
+  return applyLocalMaskAdjustmentsPixel(
+    rgb[0],
+    rgb[1],
+    rgb[2],
+    adj,
+    blurRgb,
+    blurRgb,
+    processVersion
+  );
 }
 
 /**

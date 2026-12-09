@@ -354,11 +354,18 @@ const MASK_ADJUSTMENT_LABELS: Record<MaskAdjustmentKey, string> = {
   contrast: "Contrast",
   highlights: "Highlights",
   shadows: "Shadows",
+  whites: "Whites",
+  blacks: "Blacks",
   temperature: "Temp",
   tint: "Tint",
+  hueShift: "Hue",
+  vibrance: "Vibrance",
   saturation: "Saturation",
+  texture: "Texture",
   clarity: "Clarity",
+  dehaze: "Dehaze",
   sharpness: "Sharpness",
+  denoise: "Denoise",
 };
 
 export function getMaskAdjustmentLabel(key: MaskAdjustmentKey): string {

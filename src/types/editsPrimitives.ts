@@ -15,14 +15,17 @@ export interface MaskIntersectConfig {
 }
 
 export type MaskType = "linear" | "radial" | "luminance" | "colorRange" | "brush" | "alphaMap";
+export type MaskBooleanOp = "add" | "subtract" | "intersect";
+export type MaskSubComponentType = "brush" | "radial" | "linear";
 
 export const MAX_MASK_LAYERS = 8;
 export const MAX_BRUSH_STROKES = 32;
-export const MAX_ALPHA_MAP_DIM = 512;
+export const MAX_ALPHA_MAP_DIM = 1024;
+export const MAX_SUB_MASKS = 8;
 
 export interface MaskAlphaMap {
-  width: number;  // 2..512
-  height: number; // 2..512
+  width: number;  // 2..1024
+  height: number; // 2..1024
   data: string;   // base64-encoded R8 (width * height bytes, 0..255, top-down row-major)
 }
 
@@ -37,16 +40,41 @@ export interface BrushStrokeSegment {
   erase: boolean;  // false = paint (+), true = erase (-)
 }
 
+export interface MaskSubComponent {
+  id: string;
+  op: MaskBooleanOp;
+  type: MaskSubComponentType;
+  enabled?: boolean; // default true
+  inverted?: boolean; // default false
+  feather?: number; // 0..100, default 50
+  startX?: number;
+  startY?: number;
+  endX?: number;
+  endY?: number;
+  centerX?: number;
+  centerY?: number;
+  radiusX?: number;
+  radiusY?: number;
+  brushStrokes?: BrushStrokeSegment[];
+}
+
 export interface MaskAdjustments {
   exposure: number; // -4.0..4.0, default 0.0 (step 0.05)
   contrast: number; // -100..100, default 0
   highlights: number; // -100..100, default 0
   shadows: number; // -100..100, default 0
+  whites: number; // -100..100, default 0
+  blacks: number; // -100..100, default 0
   temperature: number; // -100..100, default 0
   tint: number; // -100..100, default 0
+  hueShift: number; // -180..180, default 0
+  vibrance: number; // -100..100, default 0 (skin-tone protected)
   saturation: number; // -100..100, default 0
+  texture: number; // -100..100, default 0
   clarity: number; // -100..100, default 0
+  dehaze: number; // -100..100, default 0
   sharpness: number; // 0..100, default 0
+  denoise: number; // 0..100, default 0
 }
 
 export type MaskAdjustmentKey = keyof MaskAdjustments;
@@ -77,6 +105,7 @@ export interface MaskLayer {
   density?: number; // 0..100 overall mask strength multiplier (default 100)
   refineEdge?: number; // -100..100 soft-edge contract/expand gamma shift (default 0)
   intersect?: MaskIntersectConfig; // ARCH-055 optional range intersection
+  subMasks?: MaskSubComponent[]; // v0.84.0 composable Add / Subtract / Intersect sub-masks
   adjustments: MaskAdjustments;
 }
 
@@ -95,11 +124,18 @@ export const DEFAULT_MASK_ADJUSTMENTS: Readonly<MaskAdjustments> = Object.freeze
   contrast: 0,
   highlights: 0,
   shadows: 0,
+  whites: 0,
+  blacks: 0,
   temperature: 0,
   tint: 0,
+  hueShift: 0,
+  vibrance: 0,
   saturation: 0,
+  texture: 0,
   clarity: 0,
+  dehaze: 0,
   sharpness: 0,
+  denoise: 0,
 });
 
 export function createDefaultMaskIntersect(): MaskIntersectConfig {
@@ -148,12 +184,48 @@ export function createDefaultMaskAdjustments(): MaskAdjustments {
     contrast: 0,
     highlights: 0,
     shadows: 0,
+    whites: 0,
+    blacks: 0,
     temperature: 0,
     tint: 0,
+    hueShift: 0,
+    vibrance: 0,
     saturation: 0,
+    texture: 0,
     clarity: 0,
+    dehaze: 0,
     sharpness: 0,
+    denoise: 0,
   };
+}
+
+export function createDefaultSubMask(
+  op: MaskBooleanOp,
+  type: MaskSubComponentType,
+  id?: string
+): MaskSubComponent {
+  const base: MaskSubComponent = {
+    id: id ?? generateMaskId(),
+    op,
+    type,
+    enabled: true,
+    inverted: false,
+  };
+  if (type === "brush") {
+    base.brushStrokes = [];
+  } else if (type === "radial") {
+    base.centerX = 0.5;
+    base.centerY = 0.5;
+    base.radiusX = 0.32;
+    base.radiusY = 0.32;
+    base.feather = 50;
+  } else {
+    base.startX = 0.5;
+    base.startY = 0.15;
+    base.endX = 0.5;
+    base.endY = 0.65;
+  }
+  return base;
 }
 
 function getDefaultMaskName(type: MaskType, index: number): string {
@@ -253,12 +325,74 @@ export function clampBrushStrokes(
     .map((seg) => clampBrushStrokeSegment(seg));
 }
 
+export function clampMaskSubComponent(
+  input?: Partial<MaskSubComponent> | null
+): MaskSubComponent {
+  const src = input ?? {};
+  const op: MaskBooleanOp =
+    src.op === "add" || src.op === "subtract" || src.op === "intersect" ? src.op : "add";
+  const type: MaskSubComponentType =
+    src.type === "brush" || src.type === "radial" || src.type === "linear" ? src.type : "brush";
+  const coord = (v: unknown, fb: number): number =>
+    cleanZero(
+      typeof v === "number" && Number.isFinite(v) ? clampNumber(v, 0, 1, fb) : fb,
+      1_000_000
+    );
+  const rad = (v: unknown, fb: number): number =>
+    cleanZero(
+      typeof v === "number" && Number.isFinite(v) ? clampNumber(v, 0.02, 1.5, fb) : fb,
+      1_000_000
+    );
+
+  const sub: MaskSubComponent = {
+    id:
+      typeof src.id === "string" && src.id.trim().length > 0
+        ? src.id.trim()
+        : generateMaskId(),
+    op,
+    type,
+    enabled: typeof src.enabled === "boolean" ? src.enabled : true,
+    inverted: Boolean(src.inverted),
+  };
+  if (type === "brush") {
+    sub.brushStrokes = clampBrushStrokes(src.brushStrokes);
+  } else if (type === "radial") {
+    sub.centerX = coord(src.centerX, 0.5);
+    sub.centerY = coord(src.centerY, 0.5);
+    sub.radiusX = rad(src.radiusX, 0.32);
+    sub.radiusY = rad(src.radiusY, 0.32);
+    sub.feather = cleanZero(
+      typeof src.feather === "number" && Number.isFinite(src.feather)
+        ? clampNumber(src.feather, 0, 100, 50)
+        : 50,
+      100
+    );
+  } else {
+    sub.startX = coord(src.startX, 0.5);
+    sub.startY = coord(src.startY, 0.15);
+    sub.endX = coord(src.endX, 0.5);
+    sub.endY = coord(src.endY, 0.65);
+  }
+  return sub;
+}
+
+export function clampMaskSubMasks(
+  input?: readonly Partial<MaskSubComponent>[] | null
+): MaskSubComponent[] {
+  if (!Array.isArray(input) || input.length === 0) return [];
+  return input
+    .slice(0, MAX_SUB_MASKS)
+    .map((s) => clampMaskSubComponent(s));
+}
+
 export function clampMaskAdjustments(
   input?: Partial<MaskAdjustments> | null
 ): MaskAdjustments {
   const src = input ?? {};
   const c100 = (v: unknown): number =>
     cleanZero(typeof v === "number" ? clampNumber(v, -100, 100, 0) : 0, 100);
+  const c0_100 = (v: unknown): number =>
+    cleanZero(typeof v === "number" ? clampNumber(v, 0, 100, 0) : 0, 100);
   return {
     exposure: cleanZero(
       typeof src.exposure === "number" ? clampNumber(src.exposure, -4, 4, 0) : 0,
@@ -267,14 +401,21 @@ export function clampMaskAdjustments(
     contrast: c100(src.contrast),
     highlights: c100(src.highlights),
     shadows: c100(src.shadows),
+    whites: c100(src.whites),
+    blacks: c100(src.blacks),
     temperature: c100(src.temperature),
     tint: c100(src.tint),
-    saturation: c100(src.saturation),
-    clarity: c100(src.clarity),
-    sharpness: cleanZero(
-      typeof src.sharpness === "number" ? clampNumber(src.sharpness, 0, 100, 0) : 0,
+    hueShift: cleanZero(
+      typeof src.hueShift === "number" ? clampNumber(src.hueShift, -180, 180, 0) : 0,
       100
     ),
+    vibrance: c100(src.vibrance),
+    saturation: c100(src.saturation),
+    texture: c100(src.texture),
+    clarity: c100(src.clarity),
+    dehaze: c100(src.dehaze),
+    sharpness: c0_100(src.sharpness),
+    denoise: c0_100(src.denoise),
   };
 }
 
@@ -303,7 +444,7 @@ export function clampMaskAlphaMap(
 }
 
 export function clampMaskLayer(
-  input?: Partial<MaskLayer> | null,
+  input?: (Omit<Partial<MaskLayer>, "adjustments"> & { adjustments?: Partial<MaskAdjustments> | null }) | null,
   fallbackIndex = 1
 ): MaskLayer {
   const src = input ?? {};
@@ -401,6 +542,9 @@ export function clampMaskLayer(
   if (src.intersect && typeof src.intersect === "object") {
     result.intersect = clampMaskIntersect(src.intersect);
   }
+  if (Array.isArray(src.subMasks) && src.subMasks.length > 0) {
+    result.subMasks = clampMaskSubMasks(src.subMasks);
+  }
   return result;
 }
 
@@ -419,6 +563,12 @@ export function cloneMaskLayer(mask: MaskLayer, newId?: string): MaskLayer {
   }
   if (clamped.intersect) {
     cloned.intersect = { ...clamped.intersect };
+  }
+  if (clamped.subMasks && clamped.subMasks.length > 0) {
+    cloned.subMasks = clamped.subMasks.map((sub) => ({
+      ...sub,
+      ...(sub.brushStrokes ? { brushStrokes: sub.brushStrokes.map((s) => ({ ...s })) } : {}),
+    }));
   }
   return cloned;
 }
@@ -446,11 +596,18 @@ export function hasMaskAdjustments(
     Math.abs(c.contrast) > 1e-4 ||
     Math.abs(c.highlights) > 1e-4 ||
     Math.abs(c.shadows) > 1e-4 ||
+    Math.abs(c.whites) > 1e-4 ||
+    Math.abs(c.blacks) > 1e-4 ||
     Math.abs(c.temperature) > 1e-4 ||
     Math.abs(c.tint) > 1e-4 ||
+    Math.abs(c.hueShift) > 1e-4 ||
+    Math.abs(c.vibrance) > 1e-4 ||
     Math.abs(c.saturation) > 1e-4 ||
+    Math.abs(c.texture) > 1e-4 ||
     Math.abs(c.clarity) > 1e-4 ||
-    c.sharpness > 1e-4
+    Math.abs(c.dehaze) > 1e-4 ||
+    c.sharpness > 1e-4 ||
+    c.denoise > 1e-4
   );
 }
 
@@ -463,7 +620,11 @@ export function formatMaskAdjustmentValue(
     const formatted = clean.toFixed(2);
     return clean > 0 ? `+${formatted}` : formatted;
   }
-  if (key === "sharpness") return String(Math.round(clean));
+  if (key === "sharpness" || key === "denoise") return String(Math.round(clean));
+  if (key === "hueShift") {
+    const rounded = Math.round(clean);
+    return rounded > 0 ? `+${rounded}°` : `${rounded}°`;
+  }
   const rounded = Math.round(clean);
   return rounded > 0 ? `+${rounded}` : String(rounded);
 }

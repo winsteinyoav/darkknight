@@ -19,7 +19,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 7px max(12px, var(--sar, 0px)) 7px max(12px, var(--sal, 0px));
-  background: #121216;
+  background: var(--bg-panel);
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   flex-shrink: 0;
   min-height: 44px;
@@ -79,7 +79,7 @@
   padding: 0 10px;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 999px;
-  background: #1a1a21;
+  background: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
@@ -133,7 +133,7 @@
   justify-content: center;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 7px;
-  background: #1a1a21;
+  background: var(--bg-elevated);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -153,7 +153,7 @@
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: #131317;
+  background: var(--bg-panel);
   border-right: 1px solid rgba(255, 255, 255, 0.05);
   min-height: 0;
 }
@@ -207,12 +207,12 @@
   height: 34px;
   border-radius: 5px;
   overflow: hidden;
-  background: #1c1c23;
+  background: var(--bg-elevated);
   flex-shrink: 0;
 }
 
 .inbox-rail-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
-.inbox-rail-thumb-fallback { width: 100%; height: 100%; background: #1e1e26; }
+.inbox-rail-thumb-fallback { width: 100%; height: 100%; background: var(--bg-elevated); }
 
 .inbox-rail-stack-badge {
   position: absolute;
@@ -223,8 +223,8 @@
   gap: 2px;
   padding: 1px 4px;
   border-radius: 4px;
-  background: rgba(12, 12, 16, 0.85);
-  color: #f0f0f5;
+  background: rgba(20, 20, 20, 0.85);
+  color: #f0f0f0;
   font-size: 9.5px;
   font-weight: 700;
 }
@@ -313,7 +313,7 @@
   z-index: 12;
   padding: 4px 11px;
   border-radius: 999px;
-  background: rgba(14, 14, 18, 0.9);
+  background: rgba(24, 24, 24, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
   font-size: 11px;
@@ -355,7 +355,7 @@
 .inbox-hud-pill {
   padding: 3px 8px;
   border-radius: 999px;
-  background: rgba(14, 14, 18, 0.82);
+  background: rgba(24, 24, 24, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: var(--text-primary);
   font-size: 11px;
@@ -386,7 +386,7 @@
   justify-content: center;
   gap: 8px;
   padding: 6px 12px;
-  background: #111115;
+  background: var(--bg-panel);
   border-top: 1px solid rgba(255, 255, 255, 0.045);
   overflow-x: auto;
   scrollbar-width: none;
@@ -402,7 +402,7 @@
   border: 2px solid transparent;
   border-radius: 6px;
   overflow: hidden;
-  background: #1b1b22;
+  background: var(--bg-elevated);
   flex-shrink: 0;
   cursor: pointer;
 }
@@ -444,7 +444,7 @@
   justify-content: center;
   gap: 8px;
   padding: 9px max(10px, var(--sar, 0px)) calc(9px + var(--sab, 0px)) max(10px, var(--sal, 0px));
-  background: #131318;
+  background: var(--bg-panel);
   border-top: 1px solid rgba(255, 255, 255, 0.055);
   flex-shrink: 0;
 }
@@ -459,7 +459,7 @@
   padding: 0 14px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
-  background: #1c1c24;
+  background: var(--bg-elevated);
   color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 600;
@@ -620,6 +620,6 @@
   .inbox-before-pill {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    background: rgba(12, 14, 18, 0.88);
+    background: rgba(24, 24, 24, 0.88);
   }
 }

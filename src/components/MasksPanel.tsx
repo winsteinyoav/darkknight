@@ -1,6 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown, ChevronRight, CloudSun, Focus, Layers, RotateCcw,
+  Brush,
+  ChevronDown,
+  ChevronRight,
+  CloudSun,
+  Focus,
+  Layers,
+  Minus,
+  Plus,
+  RotateCcw,
+  X,
 } from "lucide-react";
 import { useDevelop } from "../store/DevelopContext";
 import { useOptionalViewport } from "../store/ViewportContext";
@@ -8,12 +17,14 @@ import { useUi } from "../store/UiContext";
 import { runAutoSkyMaskClick } from "../engine/autoSkyMask";
 import { runAutoSubjectMaskClick } from "../engine/autoSubjectMask";
 import {
-  MASK_ADJUSTMENT_SPECS, MAX_MASK_LAYERS, MaskAdjustmentKey, MaskGeometryPatch, MaskLayer,
-  MaskType, clampMaskAdjustmentValue, formatMaskAdjustmentValue, hasMaskAdjustments,
+  MASK_ADJUSTMENT_SPECS, MAX_MASK_LAYERS, MAX_SUB_MASKS, MaskAdjustmentKey, MaskBooleanOp,
+  MaskGeometryPatch, MaskLayer, MaskSubComponentType, MaskType,
+  clampMaskAdjustmentValue, createDefaultSubMask, formatMaskAdjustmentValue, hasMaskAdjustments,
 } from "../types/maskTypes";
 import { MaskLayerList } from "./MaskLayerList";
 import { MaskIntersectControls } from "./MaskIntersectControls";
 import { MaskRangeControls, MaskSliderRow } from "./MaskRangeControls";
+import { setBrushToolSettings, useBrushToolSettings } from "./brushPaintHelper";
 import {
   MASK_OVERLAY_LABELS,
   MASK_OVERLAY_MODES,
@@ -113,6 +124,44 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
 
   const activeMask = masks.find((layer) => layer.id === activeMaskId) ?? null;
   const activeHasAdjustments = activeMask ? hasMaskAdjustments(activeMask.adjustments) : false;
+  const brushSettings = useBrushToolSettings();
+  const activeSubMasks = activeMask?.subMasks ?? [];
+
+  const handleAddSubMask = (op: MaskBooleanOp, type: MaskSubComponentType) => {
+    if (!activeMask || disabled || activeSubMasks.length >= MAX_SUB_MASKS) return;
+    const sub = createDefaultSubMask(op, type);
+    const nextSubs = [...activeSubMasks, sub];
+    onChangeGeometry(activeMask.id, { subMasks: nextSubs });
+    const label =
+      op === "add"
+        ? "Add Brush Sub-Mask"
+        : op === "subtract"
+          ? "Subtract Brush Sub-Mask"
+          : "Intersect Sub-Mask";
+    onCommit(label);
+    if (type === "brush") {
+      setBrushToolSettings({ activeSubMaskId: sub.id, erase: false });
+    }
+  };
+
+  const handleToggleSubMask = (subId: string) => {
+    if (!activeMask || disabled) return;
+    const nextSubs = activeSubMasks.map((s) =>
+      s.id === subId ? { ...s, enabled: s.enabled === false ? true : false } : s
+    );
+    onChangeGeometry(activeMask.id, { subMasks: nextSubs });
+    onCommit("Toggle Sub-Mask");
+  };
+
+  const handleRemoveSubMask = (subId: string) => {
+    if (!activeMask || disabled) return;
+    const nextSubs = activeSubMasks.filter((s) => s.id !== subId);
+    if (brushSettings.activeSubMaskId === subId) {
+      setBrushToolSettings({ activeSubMaskId: null });
+    }
+    onChangeGeometry(activeMask.id, { subMasks: nextSubs });
+    onCommit("Remove Sub-Mask");
+  };
 
   const resetSingleLocalSlider = (maskId: string, key: MaskAdjustmentKey, label: string) => {
     if (disabled) return;
@@ -286,6 +335,151 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
                 })}
               </div>
 
+              <div
+                className="mask-geometry-block mask-composable-block"
+                data-testid="mask-composable-section"
+              >
+                <div className="mask-sub-header" style={{ marginBottom: 5 }}>
+                  Refine Mask (Boolean)
+                </div>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                    gap: "4px",
+                  }}
+                >
+                  <button
+                    type="button"
+                    data-testid="btn-submask-add-brush"
+                    className="masks-add-btn"
+                    style={{ justifyContent: "center", fontSize: "10px", padding: "4px 4px" }}
+                    disabled={disabled || activeSubMasks.length >= MAX_SUB_MASKS}
+                    onClick={() => handleAddSubMask("add", "brush")}
+                    title="Add to this mask with a composable brush sub-mask"
+                  >
+                    <Plus size={10} />
+                    <span>Add Brush</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="btn-submask-subtract-brush"
+                    className="masks-add-btn"
+                    style={{ justifyContent: "center", fontSize: "10px", padding: "4px 4px" }}
+                    disabled={disabled || activeSubMasks.length >= MAX_SUB_MASKS}
+                    onClick={() => handleAddSubMask("subtract", "brush")}
+                    title="Subtract / erase from this mask with a composable brush sub-mask"
+                  >
+                    <Minus size={10} />
+                    <span>Subtract Brush</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="btn-submask-intersect"
+                    className="masks-add-btn"
+                    style={{ justifyContent: "center", fontSize: "10px", padding: "4px 4px" }}
+                    disabled={disabled || activeSubMasks.length >= MAX_SUB_MASKS}
+                    onClick={() => handleAddSubMask("intersect", "radial")}
+                    title="Intersect this mask with a composable radial sub-mask"
+                  >
+                    <span>∩ Intersect</span>
+                  </button>
+                </div>
+
+                {activeSubMasks.length > 0 && (
+                  <div
+                    data-testid="mask-submasks-list"
+                    style={{ display: "flex", flexDirection: "column", gap: "3px", marginTop: "6px" }}
+                  >
+                    {activeSubMasks.map((sub, idx) => {
+                      const isPainting = brushSettings.activeSubMaskId === sub.id;
+                      const opBadge =
+                        sub.op === "add" ? "+ Add" : sub.op === "subtract" ? "− Sub" : "∩ Int";
+                      const typeLabel =
+                        sub.type === "brush" ? "Brush" : sub.type === "radial" ? "Radial" : "Linear";
+                      return (
+                        <div
+                          key={sub.id}
+                          data-testid={`submask-row-${idx}`}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "4px",
+                            padding: "3px 6px",
+                            borderRadius: "4px",
+                            fontSize: "10px",
+                            background: isPainting
+                              ? "rgba(59, 130, 246, 0.22)"
+                              : "rgba(255, 255, 255, 0.04)",
+                            border: isPainting
+                              ? "1px solid rgba(59, 130, 246, 0.55)"
+                              : "1px solid rgba(255, 255, 255, 0.07)",
+                            opacity: sub.enabled === false ? 0.5 : 1,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => {
+                              if (sub.type === "brush") {
+                                setBrushToolSettings({
+                                  activeSubMaskId: isPainting ? null : sub.id,
+                                  erase: false,
+                                });
+                              } else {
+                                handleToggleSubMask(sub.id);
+                              }
+                            }}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              background: "transparent",
+                              border: "none",
+                              color: "inherit",
+                              cursor: disabled ? "not-allowed" : "pointer",
+                              padding: 0,
+                              fontSize: "10px",
+                            }}
+                            title={
+                              sub.type === "brush"
+                                ? isPainting
+                                  ? "Stop painting this sub-mask"
+                                  : "Click to paint into this sub-mask"
+                                : "Toggle sub-mask enabled"
+                            }
+                          >
+                            {sub.type === "brush" && <Brush size={10} />}
+                            <span style={{ fontWeight: 600 }}>{opBadge}</span>
+                            <span>{typeLabel}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`btn-remove-submask-${idx}`}
+                            disabled={disabled}
+                            onClick={() => handleRemoveSubMask(sub.id)}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              background: "transparent",
+                              border: "none",
+                              color: "var(--text-secondary, #a3a3a3)",
+                              cursor: disabled ? "not-allowed" : "pointer",
+                              padding: "1px",
+                            }}
+                            title="Remove sub-mask"
+                            aria-label="Remove sub-mask"
+                          >
+                            <X size={10} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <MaskRangeControls
                 activeMask={activeMask}
                 disabled={disabled}
@@ -320,7 +514,7 @@ export const MasksPanel: React.FC<MasksPanelProps> = ({
 
                 <div className="mask-sliders-list">
                   {MASK_ADJUSTMENT_SPECS.map((spec) => {
-                    const val = activeMask.adjustments[spec.key];
+                    const val = activeMask.adjustments[spec.key] ?? 0;
                     return (
                       <MaskSliderRow
                         key={spec.key}

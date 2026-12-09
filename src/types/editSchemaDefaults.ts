@@ -135,13 +135,19 @@ export interface EditSettings {
   // --- Sprint 5 Local Adjustments & Selective Masking ---
   masks: MaskLayer[]; // default [], up to MAX_MASK_LAYERS = 8
 
-  // --- Sprint 6 & v0.30 Optical Lens Corrections ---
+  // --- Sprint 6, v0.30 & v0.84 Full Lensfun Optical Lens Corrections ---
   lensDistortion: number; // -100..100, default 0
   lensDistortionK2: number; // -100..100, default 0 (2nd-order Brown-Conrady k2*r^4)
   lensConstrainCrop: boolean; // default true (exact inscribed-frame auto-scale)
-  lensChromaticAberration: number; // -100..100, default 0
-  lensDefringe: number; // 0..100, default 0
+  lensChromaticAberration: number; // -100..100, default 0 (Red/Cyan radial CA)
+  lensCaBlue: number; // -100..100, default 0 (independent Blue/Yellow radial CA)
+  lensDefringe: number; // 0..100, default 0 (Purple/Magenta chromatic-gradient defringe)
+  lensDefringeGreen: number; // 0..100, default 0 (independent Green/Cyan defringe)
   lensVignette: number; // -100..100, default 0
+  lensVignetteK2: number; // -100..100, default 0 (2nd-order radial vignette polynomial trim)
+  lensTcaRed?: [number, number, number]; // optional Lensfun cubic Red TCA [vr, cr, br]
+  lensTcaBlue?: [number, number, number]; // optional Lensfun cubic Blue TCA [vb, cb, bb]
+  lensVignettePoly?: [number, number, number]; // optional calibrated aperture [k1, k2, k3]
 
   // --- Deepening Sprint D9 Optical Perspective / Upright Keystone (ARCH-040) ---
   perspectiveVertical: number; // -100..100, default 0
@@ -219,8 +225,11 @@ export type NumericEditSettingKey =
   | "lensDistortion"
   | "lensDistortionK2"
   | "lensChromaticAberration"
+  | "lensCaBlue"
   | "lensDefringe"
+  | "lensDefringeGreen"
   | "lensVignette"
+  | "lensVignetteK2"
   | "perspectiveVertical"
   | "perspectiveHorizontal"
   | "calShadowTint"
@@ -294,8 +303,11 @@ export const DEFAULT_EDIT_SETTINGS: Readonly<EditSettings> = Object.freeze({
   lensDistortionK2: 0,
   lensConstrainCrop: true,
   lensChromaticAberration: 0,
+  lensCaBlue: 0,
   lensDefringe: 0,
+  lensDefringeGreen: 0,
   lensVignette: 0,
+  lensVignetteK2: 0,
   perspectiveVertical: 0,
   perspectiveHorizontal: 0,
   pointCurveRgb: DEFAULT_IDENTITY_CURVE as CurvePoint[],

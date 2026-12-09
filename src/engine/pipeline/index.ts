@@ -3,6 +3,7 @@ import {
   MAX_MASK_LAYERS,
   hasCalibrationEdits,
   hasHslEdits,
+  hasLensCorrectionsEdits,
   hasLut3dEdits,
   hasPointCurveEdits,
   normalizeEditSettings,
@@ -181,7 +182,9 @@ export function applyEditSettingsToRgb(
       if (!mask.enabled) continue;
       const alpha = evaluateMaskAlphaPixel(mask, u, v, r, g, b);
       if (alpha <= 0.001) continue;
-      const [ar, ag, ab] = applyLocalMaskAdjustmentsPixel(r, g, b, mask.adjustments);
+      const [ar, ag, ab] = applyLocalMaskAdjustmentsPixel(
+        r, g, b, mask.adjustments, undefined, undefined, pvStage
+      );
       r += (ar - r) * alpha;
       g += (ag - g) * alpha;
       b += (ab - b) * alpha;
@@ -258,13 +261,7 @@ export function applyFullPipelineToRgba(
     return;
   }
 
-  const hasLensAny =
-    !showBefore &&
-    (Math.abs(edits.lensDistortion) > 1e-4 ||
-      Math.abs(edits.lensDistortionK2) > 1e-4 ||
-      Math.abs(edits.lensChromaticAberration) > 1e-4 ||
-      edits.lensDefringe > 1e-4 ||
-      Math.abs(edits.lensVignette) > 1e-4);
+  const hasLensAny = !showBefore && hasLensCorrectionsEdits(edits);
 
   const hasDcpDehaze =
     !showBefore && edits.processVersion >= 2 && Math.abs(edits.dehaze) > 1e-4;

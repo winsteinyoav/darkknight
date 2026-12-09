@@ -661,12 +661,19 @@ fn test_sprint6_ac6_3_lens_corrections_and_watermark_export() {
         .unwrap();
     let gray_hash = sha256_file(&gray_path);
 
-    // Fixture 2: magenta fringe (220, 40, 220) left half, clean green (60, 180, 60) right half
+    // Fixture 2: flat magenta fabric (x < 77), dark silhouette (77..=78), 1px backlit magenta
+    // fringe (x == 79), bright sky (80..=81), and clean green foliage (x >= 82).
     let mut fringe_img = RgbImage::new(160, 160);
     for y in 0..160 {
         for x in 0..160 {
-            let px = if x < 80 {
+            let px = if x < 77 {
                 Rgb([220, 40, 220])
+            } else if x < 79 {
+                Rgb([15, 15, 15])
+            } else if x == 79 {
+                Rgb([220, 40, 220])
+            } else if x < 82 {
+                Rgb([245, 245, 245])
             } else {
                 Rgb([60, 180, 60])
             };

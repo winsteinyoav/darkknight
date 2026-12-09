@@ -149,13 +149,23 @@ pub struct EditSettings {
     // --- Sprint 5 Local Adjustments & Selective Masking ---
     pub masks: Vec<MaskLayer>,
 
-    // --- Sprint 6 & v0.30 Optical Lens Corrections ---
+    // --- Sprint 6 & v0.30 / v0.84 Optical Lens Corrections ---
     pub lens_distortion: f64,
     pub lens_distortion_k2: f64,
     pub lens_constrain_crop: bool,
     pub lens_chromatic_aberration: f64,
+    #[serde(default)]
+    pub lens_ca_blue: f64,
+    #[serde(default)]
+    pub lens_tca_red: [f64; 3],
+    #[serde(default)]
+    pub lens_tca_blue: [f64; 3],
     pub lens_defringe: f64,
+    #[serde(default)]
+    pub lens_defringe_green: f64,
     pub lens_vignette: f64,
+    #[serde(default)]
+    pub lens_vignette_poly: [f64; 3],
 
     // --- Sprint 7 Pro Darkroom Mastery ---
     pub point_curve_rgb: Vec<CurvePoint>,
@@ -292,12 +302,35 @@ impl EditSettings {
             .any(|m| m.enabled && !m.adjustments.is_identity())
     }
 
+    pub fn has_lens_tca_poly(&self) -> bool {
+        let active = |p: [f64; 3]| {
+            p[0].is_finite()
+                && p[1].is_finite()
+                && p[2].is_finite()
+                && p[0] > 0.5
+                && ((p[0] - 1.0).abs() + p[1].abs() + p[2].abs()) > 1e-5
+        };
+        active(self.lens_tca_red) || active(self.lens_tca_blue)
+    }
+
+    pub fn has_lens_vignette_poly(&self) -> bool {
+        self.lens_vignette_poly.iter().all(|v| v.is_finite())
+            && (self.lens_vignette_poly[0].abs()
+                + self.lens_vignette_poly[1].abs()
+                + self.lens_vignette_poly[2].abs())
+                > 1e-5
+    }
+
     pub fn has_lens_edits(&self) -> bool {
         self.lens_distortion != 0.0
             || self.lens_distortion_k2 != 0.0
             || self.lens_chromatic_aberration != 0.0
+            || self.lens_ca_blue != 0.0
+            || self.has_lens_tca_poly()
             || self.lens_defringe != 0.0
+            || self.lens_defringe_green != 0.0
             || self.lens_vignette != 0.0
+            || self.has_lens_vignette_poly()
     }
 
     pub fn has_point_curve_edits(&self) -> bool {

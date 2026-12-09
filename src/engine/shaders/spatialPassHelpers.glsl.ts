@@ -10,7 +10,86 @@ import { SPLIT_BEFORE_FUNCTIONS_GLSL } from "./splitBeforeGlsl";
 export const SPATIAL_PASS_HELPER_FUNCTIONS_GLSL = `#ifdef ENABLE_MASKS
 ${MASK_INTERSECT_FUNCTIONS_GLSL}
 
-float evalMaskAlpha(vec4 meta, vec4 geom, vec2 uv, vec3 rgb) {
+float maskSrgbToLinearCh(float c) {
+  float cl = clamp(c, 0.0, 1.0);
+  return (cl <= 0.04045) ? (cl / 12.92) : pow((cl + 0.055) / 1.055, 2.4);
+}
+vec3 maskSrgbToLinear(vec3 c) {
+  return vec3(maskSrgbToLinearCh(c.r), maskSrgbToLinearCh(c.g), maskSrgbToLinearCh(c.b));
+}
+float maskLinearToSrgbCh(float c) {
+  float cl = max(c, 0.0);
+  return (cl <= 0.0031308) ? (12.92 * cl) : (1.055 * pow(cl, 1.0 / 2.4) - 0.055);
+}
+vec3 maskLinearToSrgb(vec3 c) {
+  return clamp(vec3(maskLinearToSrgbCh(c.r), maskLinearToSrgbCh(c.g), maskLinearToSrgbCh(c.b)), 0.0, 1.0);
+}
+
+vec3 maskRotateHueSrgb(vec3 c, float hueShiftDeg) {
+  float maxC = max(c.r, max(c.g, c.b));
+  float minC = min(c.r, min(c.g, c.b));
+  float delta = maxC - minC;
+  if (delta <= 1e-5 || maxC <= 1e-5) return c;
+  float s = delta / maxC;
+  float v = maxC;
+  float h = 0.0;
+  if (maxC == c.r) h = 60.0 * (((c.g - c.b) / delta) + ((c.g < c.b) ? 6.0 : 0.0));
+  else if (maxC == c.g) h = 60.0 * (((c.b - c.r) / delta) + 2.0);
+  else h = 60.0 * (((c.r - c.g) / delta) + 4.0);
+  h = mod(h + hueShiftDeg + 720.0, 360.0);
+  float ch = v * s;
+  float sector = h / 60.0;
+  float x = ch * (1.0 - abs(mod(sector, 2.0) - 1.0));
+  float m = v - ch;
+  vec3 outC = vec3(0.0);
+  if (sector < 1.0) outC = vec3(ch, x, 0.0);
+  else if (sector < 2.0) outC = vec3(x, ch, 0.0);
+  else if (sector < 3.0) outC = vec3(0.0, ch, x);
+  else if (sector < 4.0) outC = vec3(0.0, x, ch);
+  else if (sector < 5.0) outC = vec3(x, 0.0, ch);
+  else outC = vec3(ch, 0.0, x);
+  return clamp(outC + vec3(m), 0.0, 1.0);
+}
+
+vec3 maskApplyVibrance(vec3 c, float vibBase) {
+  float maxC = max(c.r, max(c.g, c.b));
+  float minC = min(c.r, min(c.g, c.b));
+  float sat = maxC - minC;
+  float vibAmt = 0.0;
+  if (vibBase > 0.0) {
+    float skinProtect = 0.0;
+    if (sat > 1e-6) {
+      float hDeg = 0.0;
+      if (maxC == c.r) hDeg = ((c.g - c.b) / sat + ((c.g < c.b) ? 6.0 : 0.0)) * 60.0;
+      else if (maxC == c.g) hDeg = ((c.b - c.r) / sat + 2.0) * 60.0;
+      else hDeg = ((c.r - c.g) / sat + 4.0) * 60.0;
+      hDeg = mod(hDeg + 360.0, 360.0);
+      float diff = abs(hDeg - 24.0);
+      float dSkin = min(diff, 360.0 - diff);
+      skinProtect = 1.0 - smoothstep(14.0, 34.0, dSkin);
+    }
+    vibAmt = vibBase * (1.0 - sat) * (1.0 - 0.72 * skinProtect);
+  } else {
+    vibAmt = vibBase * (1.0 - sat * 0.5);
+  }
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return clamp(mix(vec3(lum), c, 1.0 + vibAmt), 0.0, 1.0);
+}
+
+#ifdef ENABLE_BRUSH_MASK
+float sampleMaskAtlasSlot(int slot, vec2 uv) {
+  int safeSlot = clamp(slot, 0, MAX_MASKS - 1);
+  float col = float(safeSlot & 1);
+  float row = float(safeSlot >> 1);
+  vec2 atlasSize = max(vec2(textureSize(u_maskAtlasTex, 0)), vec2(2.0, 4.0));
+  vec2 inset = (vec2(0.5) / atlasSize) * vec2(2.0, 4.0);
+  vec2 tileUv = clamp(uv, inset, vec2(1.0) - inset);
+  vec2 atlasUv = vec2((col + tileUv.x) * 0.5, (row + tileUv.y) * 0.25);
+  return texture(u_maskAtlasTex, atlasUv).r;
+}
+#endif
+
+float evalMaskAlpha(vec4 meta, vec4 geom, vec2 uv, vec3 rgb, float subOp, int slotIdx) {
   if (meta.y < 0.5) {
     return 0.0;
   }
@@ -42,18 +121,22 @@ float evalMaskAlpha(vec4 meta, vec4 geom, vec2 uv, vec3 rgb) {
   }
 #ifdef ENABLE_BRUSH_MASK
   else {
-    // O(1) Hardware-Bilinear 2x4 Tiled Mask Atlas lookup (Brush & AI 2D AlphaMap)
-    int slot = clamp(int(geom.x + 0.5), 0, MAX_MASKS - 1);
-    float col = float(slot & 1);
-    float row = float(slot >> 1);
-    vec2 inset = vec2(0.5 / 256.0);
-    vec2 tileUv = clamp(uv, inset, vec2(1.0) - inset);
-    vec2 atlasUv = vec2((col + tileUv.x) * 0.5, (row + tileUv.y) * 0.25);
-    rawAlpha = texture(u_maskAtlasTex, atlasUv).r;
+    // O(1) Hardware-Bilinear 2x4 Tiled Mask Atlas lookup (primary inversion + composable sub-masks baked in!)
+    return sampleMaskAtlasSlot(int(geom.x + 0.5), uv);
   }
 #endif
 
-  return (meta.z > 0.5) ? (1.0 - rawAlpha) : rawAlpha;
+  // Apply primary mask inversion FIRST, then composable boolean sub-masks AFTER (matches TS & Rust!)
+  float alpha = (meta.z > 0.5) ? (1.0 - rawAlpha) : rawAlpha;
+#ifdef ENABLE_BRUSH_MASK
+  if (subOp > 0.5 && maskType >= 1.5 && maskType < 3.5) {
+    float sa = sampleMaskAtlasSlot(slotIdx, uv);
+    if (subOp < 1.5) alpha = clamp(alpha + (1.0 - alpha) * sa, 0.0, 1.0);
+    else if (subOp < 2.5) alpha = clamp(alpha * (1.0 - sa), 0.0, 1.0);
+    else alpha = clamp(alpha * sa, 0.0, 1.0);
+  }
+#endif
+  return alpha;
 }
 #endif
 
@@ -422,15 +505,19 @@ export const SPATIAL_PASS_DENOISE_STAGE_GLSL = `  // Stage F.25 — Noise Reduct
   }`;
 
 export const SPATIAL_PASS_MASK_STAGE_GLSL = `#ifdef ENABLE_MASKS
-  // Stage F.5 — Multi-Mask Local Adjustments (evaluate alpha against stable preMaskRgb!)
+  // Stage F.28 (v0.84.0) — Multi-Mask Local Adjustments BEFORE Sharpness & Film Grain!
+  // Evaluates mask alpha against stable post-denoise preMaskRgb and uses linear-light tone math.
   float overlayAlpha = 0.0;
   if (u_maskCount > 0) {
     vec3 preMaskRgb = rgb;
+    bool hasMaskTexBlurs = false;
+    vec3 maskTexB1 = pass1Rgb;
+    vec3 maskTexB2 = pass1Rgb;
     for (int i = 0; i < MAX_MASKS; i++) {
       if (i >= u_maskCount) break;
 
       vec4 meta = u_maskMeta[i];
-      float alpha = evalMaskAlpha(meta, u_maskGeom[i], postCropUv, preMaskRgb);
+      float alpha = evalMaskAlpha(meta, u_maskGeom[i], postCropUv, preMaskRgb, u_maskIntersectB[i].z, i);
       if (alpha > 0.001) {
         alpha *= evalMaskIntersectAlpha(u_maskIntersectA[i], u_maskIntersectB[i], preMaskRgb);
       }
@@ -444,37 +531,182 @@ export const SPATIAL_PASS_MASK_STAGE_GLSL = `#ifdef ENABLE_MASKS
 
       vec4 adj0 = u_maskAdj0[i]; // (exposure, contrast, highlights, shadows)
       vec4 adj1 = u_maskAdj1[i]; // (temperature, tint, saturation, clarity)
+      vec4 adj2 = u_maskAdj2[i]; // (whites, blacks, texture, dehaze)
+      vec4 adj3 = u_maskAdj3[i]; // (vibrance, denoise, hueShift, 0)
       float mSharp = u_maskSharpness[i];
 
       vec3 adj = rgb;
 
-      // White Balance (temperature, tint)
-      if (abs(adj1.x) > 0.0001 || abs(adj1.y) > 0.0001) {
-        float t = adj1.x / 100.0, gShift = adj1.y / 100.0;
-        adj *= vec3(1.0 + t * 0.25 + gShift * 0.05, 1.0 - gShift * 0.20, 1.0 - t * 0.25 + gShift * 0.05);
+      // 0. Local Bilateral Denoise (runs first so local Exposure/Clarity never amplify sensor noise)
+      if (adj3.y > 0.0001) {
+        float sigmaR = 0.035 + (adj3.y / 100.0) * 0.18;
+        float invSigSq = 1.0 / (sigmaR * sigmaR);
+        vec2 nrStepX = vec2(u_nrRadius * u_fboTexelSize.x, 0.0);
+        vec2 nrStepY = vec2(0.0, u_nrRadius * u_fboTexelSize.y);
+        vec3 nL = texture(u_pass1Tex, vec2(max(minTapX, v_fboUv.x - nrStepX.x), v_fboUv.y)).rgb;
+        vec3 nR = texture(u_pass1Tex, vec2(min(1.0, v_fboUv.x + nrStepX.x), v_fboUv.y)).rgb;
+        vec3 nU = texture(u_pass1Tex, vec2(v_fboUv.x, min(1.0, v_fboUv.y + nrStepY.y))).rgb;
+        vec3 nD = texture(u_pass1Tex, vec2(v_fboUv.x, max(0.0, v_fboUv.y - nrStepY.y))).rgb;
+        float lum0 = dot(pass1Rgb, vec3(0.2126, 0.7152, 0.0722));
+        float dL = dot(nL, vec3(0.2126, 0.7152, 0.0722)) - lum0;
+        float dR = dot(nR, vec3(0.2126, 0.7152, 0.0722)) - lum0;
+        float dU = dot(nU, vec3(0.2126, 0.7152, 0.0722)) - lum0;
+        float dD = dot(nD, vec3(0.2126, 0.7152, 0.0722)) - lum0;
+        float wL = exp(-(dL * dL) * invSigSq), wR = exp(-(dR * dR) * invSigSq);
+        float wU = exp(-(dU * dU) * invSigSq), wD = exp(-(dD * dD) * invSigSq);
+        vec3 bilatRgb = (pass1Rgb + wL * nL + wR * nR + wU * nU + wD * nD) / (1.0 + wL + wR + wU + wD);
+        adj = clamp(adj + (bilatRgb - pass1Rgb) * ((adj3.y / 100.0) * 0.88), 0.0, 1.0);
       }
-      // Exposure in gamma 2.2 space & Contrast
-      if (abs(adj0.x) > 0.0001) adj = max(adj, vec3(0.0)) * exp2(adj0.x / 2.2);
-      adj = clamp(adj, 0.0, 1.0);
-      if (abs(adj0.y) > 0.0001) adj = clamp((adj - 0.5) * (1.0 + adj0.y / 200.0) + 0.5, 0.0, 1.0);
-      // Highlights & Shadows
-      if (abs(adj0.z) > 0.0001 || abs(adj0.w) > 0.0001) {
-        float lumM = 0.2126 * adj.r + 0.7152 * adj.g + 0.0722 * adj.b;
-        float omlM = 1.0 - lumM;
-        adj = clamp(adj + vec3((adj0.w / 100.0) * 0.45 * omlM * omlM + (adj0.z / 100.0) * 0.45 * lumM * lumM), 0.0, 1.0);
+
+      // 1-2. Tone & WB Core:
+      //   v2: Linear-Light Luminance-Conserving WB -> Linear EV Exposure -> White-Point-Anchored Log2 Highlights +
+      //       Perceptual-Toe Shadows -> Decoupled Whites/Blacks -> 18%-Gray Log S-Curve Contrast -> Filmic Rolloff
+      //   v1: Legacy sRGB WB -> gamma-2.2 Exposure -> Contrast -> Highlights/Shadows/Whites/Blacks
+      bool hasWb = abs(adj1.x) > 0.0001 || abs(adj1.y) > 0.0001;
+      bool hasTone = hasWb || abs(adj0.x) > 0.0001 || abs(adj0.y) > 0.0001 || abs(adj0.z) > 0.0001
+        || abs(adj0.w) > 0.0001 || abs(adj2.x) > 0.0001 || abs(adj2.y) > 0.0001;
+      if (hasTone) {
+        if (u_processVersion >= 2) {
+          vec3 lin = maskSrgbToLinear(adj);
+          float wbMaxGain = 1.0;
+          if (hasWb) {
+            float mt = adj1.x / 100.0;
+            float mg = adj1.y / 100.0;
+            vec3 wbG = vec3(exp2(mt * 0.42 + mg * 0.08), exp2(-mg * 0.32), exp2(-mt * 0.42 + mg * 0.08));
+            float wbNorm = 1.0 / max(1e-5, dot(wbG, vec3(0.2126, 0.7152, 0.0722)));
+            vec3 wbScaled = wbG * wbNorm;
+            wbMaxGain = max(wbScaled.r, max(wbScaled.g, wbScaled.b));
+            lin = max(vec3(0.0), lin * wbScaled);
+          }
+          if (abs(adj0.x) > 0.0001) lin *= exp2(adj0.x);
+          if (abs(adj0.z) > 0.0001 || abs(adj0.w) > 0.0001) {
+            float Y = max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
+            float gainH = 1.0;
+            if (adj0.z < -0.0001) {
+              float ev = log2(Y);
+              float wHSdr = smoothstep(-2.8, -0.35, ev) * (1.0 - 0.62 * smoothstep(-0.38, 0.08, ev));
+              float wHHdr = smoothstep(-0.35, 2.2, ev);
+              gainH = exp2((adj0.z / 100.0) * 1.05 * max(wHSdr, wHHdr));
+            } else if (adj0.z > 0.0001) {
+              gainH = exp2((adj0.z / 100.0) * 0.90 * smoothstep(-2.8, 0.0, log2(Y)));
+            }
+            float gainS = 1.0;
+            if (abs(adj0.w) > 0.0001) {
+              float pL = maskLinearToSrgbCh(min(Y, 1.0));
+              float wS = (1.0 - smoothstep(0.0, 0.56, pL)) * smoothstep(0.0, 0.14, pL);
+              gainS = exp2((adj0.w / 100.0) * 1.35 * wS);
+            }
+            lin *= gainH * gainS;
+          }
+          if (abs(adj2.x) > 0.0001 || abs(adj2.y) > 0.0001) {
+            float Y2 = max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
+            float whiteMask = smoothstep(0.15, 0.65, Y2);
+            float gainW = (abs(adj2.x) > 0.0001) ? exp2((adj2.x / 100.0) * 1.1 * whiteMask) : 1.0;
+            float blackBase = clamp(1.0 - Y2 / 0.18, 0.0, 1.0);
+            float blackOff = (adj2.y / 100.0) * 0.045 * blackBase * blackBase;
+            lin = max(lin * gainW + vec3(blackOff), vec3(0.0));
+          }
+          if (abs(adj0.y) > 0.0001) {
+            float yc = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+            if (yc > 1e-6) {
+              float cPow = (adj0.y >= 0.0) ? (1.0 + (adj0.y / 100.0) * 0.65) : (1.0 / (1.0 + (-adj0.y / 100.0) * 0.55));
+              float yOut = 0.18 * pow(yc / 0.18, cPow);
+              lin *= yOut / yc;
+            }
+          }
+          float expPos = (adj0.x > 0.0) ? exp2(adj0.x) : 1.0;
+          float whitePos = (adj2.x > 0.0) ? exp2((adj2.x / 100.0) * 1.1) : 1.0;
+          float contrastPos = (adj0.y > 0.0) ? (0.18 * pow(1.0 / 0.18, 1.0 + (adj0.y / 100.0) * 0.65)) : 1.0;
+          float hdrHeadroom = clamp(wbMaxGain * expPos * whitePos * contrastPos, 1.0, 4.0);
+          float peak = max(lin.r, max(lin.g, lin.b));
+          if (hdrHeadroom > 1.0001 && peak > 0.72) {
+            float wSpan = max(hdrHeadroom - 0.72, 0.28);
+            float aCoef = 1.0 - 0.28 / wSpan;
+            float u = peak - 0.72;
+            float peakOut = min(1.0, 0.72 + (0.28 * u) / (0.28 + aCoef * u));
+            lin *= peakOut / peak;
+            if (peak > 1.0) {
+              lin = mix(lin, vec3(peakOut), smoothstep(1.0, 3.5, peak) * 0.55);
+            }
+          }
+          adj = maskLinearToSrgb(lin);
+        } else {
+          if (hasWb) {
+            float t = adj1.x / 100.0, gShift = adj1.y / 100.0;
+            adj *= vec3(1.0 + t * 0.25 + gShift * 0.05, 1.0 - gShift * 0.20, 1.0 - t * 0.25 + gShift * 0.05);
+          }
+          if (abs(adj0.x) > 0.0001) adj = max(adj, vec3(0.0)) * exp2(adj0.x / 2.2);
+          adj = clamp(adj, 0.0, 1.0);
+          if (abs(adj0.y) > 0.0001) adj = clamp((adj - 0.5) * (1.0 + adj0.y / 200.0) + 0.5, 0.0, 1.0);
+          if (abs(adj0.z) > 0.0001 || abs(adj0.w) > 0.0001 || abs(adj2.x) > 0.0001 || abs(adj2.y) > 0.0001) {
+            float lumM = dot(adj, vec3(0.2126, 0.7152, 0.0722));
+            float omlM = 1.0 - lumM;
+            float bb = clamp(1.0 - lumM * 2.0, 0.0, 1.0);
+            float wb = clamp((lumM - 0.5) * 2.0, 0.0, 1.0);
+            adj = clamp(adj + vec3(
+              (adj0.w / 100.0) * 0.45 * omlM * omlM +
+              (adj0.z / 100.0) * 0.45 * lumM * lumM +
+              (adj2.y / 100.0) * 0.35 * bb * bb +
+              (adj2.x / 100.0) * 0.35 * wb * wb
+            ), 0.0, 1.0);
+          }
+        }
       }
-      // Saturation
+
+      // 3. Local Atmospheric Dehaze
+      if (abs(adj2.w) > 0.0001) {
+        if (!hasBlurClarity) { blurClarity = sampleCrossBlur(v_fboUv, u_clarityRadius * u_fboTexelSize, minTapX); hasBlurClarity = true; }
+        float dh = adj2.w / 100.0;
+        float minC = min(adj.r, min(adj.g, adj.b));
+        float minB = min(blurClarity.r, min(blurClarity.g, blurClarity.b));
+        float jDark = mix(minC, minB, 0.35);
+        if (dh > 0.0) {
+          float atmA = 0.96;
+          float t = clamp(1.0 - 0.72 * dh * (jDark / atmA), 0.24, 1.0);
+          vec3 rec = clamp((adj - atmA) / t + atmA, 0.0, 1.0);
+          adj = clamp(mix(vec3(dot(rec, vec3(0.2126, 0.7152, 0.0722))), rec, 1.0 + dh * 0.16), 0.0, 1.0);
+        } else {
+          adj = clamp(mix(adj, vec3(0.94), clamp(-dh * 0.65 * (0.45 + 0.55 * (1.0 - jDark)), 0.0, 0.72)), 0.0, 1.0);
+        }
+      }
+
+      // 4. Smooth Local Hue Shift (-180..180 deg)
+      if (abs(adj3.z) > 0.0001) {
+        adj = maskRotateHueSrgb(adj, adj3.z);
+      }
+
+      // 5. Skin-Tone Protected Local Vibrance
+      if (abs(adj3.x) > 0.0001) {
+        adj = maskApplyVibrance(adj, adj3.x / 100.0);
+      }
+
+      // 6. Saturation
       if (abs(adj1.z) > 0.0001) {
-        float lumSat = 0.2126 * adj.r + 0.7152 * adj.g + 0.0722 * adj.b;
+        float lumSat = dot(adj, vec3(0.2126, 0.7152, 0.0722));
         adj = clamp(mix(vec3(lumSat), adj, 1.0 + adj1.z / 100.0), 0.0, 1.0);
       }
-      // Local Clarity
+
+      // 7. Local Texture (medium-frequency band-pass on post-denoise u_pass1Tex)
+      if (abs(adj2.z) > 0.0001) {
+        if (!hasMaskTexBlurs) {
+          maskTexB1 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(v_fboUv, u_textureR1 * u_fboTexelSize, minTapX)) / 6.0;
+          maskTexB2 = (2.0 * pass1Rgb + 4.0 * sampleCrossBlur(v_fboUv, u_textureR2 * u_fboTexelSize, minTapX)) / 6.0;
+          hasMaskTexBlurs = true;
+        }
+        vec3 bandPass = clamp(maskTexB1 - maskTexB2, vec3(-0.18), vec3(0.18));
+        float dL = abs(dot(bandPass, vec3(0.2126, 0.7152, 0.0722)));
+        float edgeStop = exp(-(dL / 0.22) * (dL / 0.22));
+        adj = clamp(adj + bandPass * (adj2.z / 100.0) * 1.60 * edgeStop, 0.0, 1.0);
+      }
+
+      // 8. Local Clarity (post-denoise u_pass1Tex)
       if (abs(adj1.w) > 0.0001) {
         if (!hasBlurClarity) { blurClarity = sampleCrossBlur(v_fboUv, u_clarityRadius * u_fboTexelSize, minTapX); hasBlurClarity = true; }
-        float lumMC = 0.2126 * adj.r + 0.7152 * adj.g + 0.0722 * adj.b;
+        float lumMC = dot(adj, vec3(0.2126, 0.7152, 0.0722));
         adj = clamp(adj + (pass1Rgb - blurClarity) * (adj1.w / 100.0) * 0.85 * (4.0 * lumMC * (1.0 - lumMC)), 0.0, 1.0);
       }
-      // Local Sharpness
+
+      // 9. Local Sharpness (post-denoise u_pass1Tex)
       if (mSharp > 0.0001) {
         if (!hasBlur1px) { blur1px = sampleCrossBlur(v_fboUv, sharpRadius * u_fboTexelSize, minTapX); hasBlur1px = true; }
         adj = clamp(adj + (pass1Rgb - blur1px) * (mSharp / 100.0) * 1.2, 0.0, 1.0);
@@ -482,7 +714,9 @@ export const SPATIAL_PASS_MASK_STAGE_GLSL = `#ifdef ENABLE_MASKS
       rgb = mix(rgb, clamp(adj, 0.0, 1.0), alpha);
     }
   }
+#endif`;
 
+export const SPATIAL_PASS_MASK_OVERLAY_GLSL = `#ifdef ENABLE_MASKS
   // Stage G.1 — Display-Only Ruby-Red Mask Overlay (Preview ONLY; always 0 during Histogram FBO & export)
   if (u_showMaskOverlay == 1 && overlayAlpha > 0.001) {
     rgb = mix(rgb, vec3(0.90, 0.18, 0.18), 0.55 * overlayAlpha);

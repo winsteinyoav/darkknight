@@ -2,6 +2,9 @@ use image::{DynamicImage, RgbImage, RgbaImage};
 use rayon::prelude::*;
 
 use crate::imaging::color_math::smoothstep;
+use crate::imaging::lens_hdr::math::{
+    eval_tca_poly_scale, is_active_tca_poly, is_active_vignette_poly, resolve_ca_offsets,
+};
 use crate::models::EditSettings;
 
 const INV_255: f32 = 1.0 / 255.0;
@@ -117,11 +120,11 @@ pub fn warp_lens_uv_optical(
     (uw, vw)
 }
 
-/// Resolution-normalized Edge-Gated Defringe neighbor tap radius (`ARCH-049`):
-/// `rad = max(1, round(0.0015 * max(width, height)))`.
+/// Compact `±1..2px` Edge-Gated Defringe neighbor tap radius (`ARCH-049` + Sprint 4 / v0.84.0):
+/// `rad = clamp(round(0.0015 * max(width, height)), 1, 2)`.
 #[inline]
 pub fn defringe_radius_px(width: usize, height: usize) -> usize {
-    (0.0015 * width.max(height) as f32).round().max(1.0) as usize
+    ((0.0015 * width.max(height) as f32).round().max(1.0) as usize).min(2)
 }
 
 /// Applies pre-crop optical Lens Vignette to an RGB pixel `[0..1]` (legacy `process_version <= 1`).
@@ -198,9 +201,138 @@ pub fn apply_lens_vignette_optical_px(
     )
 }
 
-/// Deepening Sprint D11 (`ARCH-049`): Edge-Gated Purple & Green Axial Optical Defringe (`process_version >= 2`).
-/// Preserves flat purple/green subjects (`edge_contrast <= 0.08` -> `edge_gate == 0.0`) while selectively
-/// desaturating backlit purple and green axial chromatic fringes along high-contrast edges.
+/// Multi-aperture Lensfun `pa` vignette polynomial correction (`1 + k1*r^2 + k2*r^4 + k3*r^6`)
+/// with highlight-preserving rolloff matching WebGL2 `applyLensVignettePoly` 1:1.
+#[inline]
+pub fn apply_lens_vignette_poly_px(
+    r: f32,
+    g: f32,
+    b: f32,
+    uw: f32,
+    vw: f32,
+    aspect: f32,
+    poly: [f32; 3],
+) -> (f32, f32, f32) {
+    let (cr, cg, cb) = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    if poly[0].abs() + poly[1].abs() + poly[2].abs() <= 1e-5 {
+        return (cr, cg, cb);
+    }
+    let su = finite_or(uw, 0.5);
+    let sv = finite_or(vw, 0.5);
+    let a = finite_or(aspect, 1.0).max(0.01);
+    let inv_diag = 1.0 / (a * a + 1.0).sqrt();
+    let (px, py) = ((su - 0.5) * 2.0 * a * inv_diag, (sv - 0.5) * 2.0 * inv_diag);
+    let r2 = (px * px + py * py).clamp(0.0, 1.0);
+    let r4 = r2 * r2;
+    let r6 = r4 * r2;
+    let t = (1.0 + poly[0] * r2 + poly[1] * r4 + poly[2] * r6).clamp(0.25, 1.5);
+    let delta_gain = (1.0 / t) - 1.0;
+    let peak = cr.max(cg).max(cb);
+    let rolloff = if delta_gain > 0.0 {
+        1.0 - 0.65 * smoothstep(0.75, 0.98, peak)
+    } else {
+        1.0
+    };
+    let mut gain = (1.0 + delta_gain * rolloff).max(0.1);
+    if delta_gain > 0.0 && peak > 1e-6 {
+        let boosted = peak * gain;
+        if boosted > 0.85 {
+            let start = peak.max(0.85);
+            let m = (1.0 - start).max(0.0);
+            let u = boosted - start;
+            let safe_peak = if m > 1e-6 {
+                start + (m * u) / (m + u)
+            } else {
+                start
+            };
+            gain = safe_peak / peak;
+        }
+    }
+    (
+        (cr * gain).clamp(0.0, 1.0),
+        (cg * gain).clamp(0.0, 1.0),
+        (cb * gain).clamp(0.0, 1.0),
+    )
+}
+
+#[inline]
+fn purple_fringe_excess(r: f32, g: f32, b: f32) -> f32 {
+    (r.min(b) - g).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn green_fringe_excess(r: f32, g: f32, b: f32) -> f32 {
+    (g - r.max(b * 0.88)).clamp(0.0, 1.0)
+}
+
+/// Sprint 4 (`v0.84.0`): Split Purple (`lens_defringe`) and Green (`lens_defringe_green`)
+/// Axial Optical Defringe matching WebGL2 `colorPassHelpers.glsl.ts:545-585` 1:1 with
+/// `bright_gate`, directional `edge_x`/`edge_y`, and isolated-ridge peak check (`±2px`).
+///
+/// On a sunlit solid green leaf or real purple fabric bordering a bright sky, one `±2px`
+/// neighbor shares the same chroma so `iso == 0.0` -> 100% foliage & fabric chroma preserved!
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn apply_lens_defringe_split_v2_px(
+    r: f32,
+    g: f32,
+    b: f32,
+    lens_defringe_purple: f32,
+    lens_defringe_green: f32,
+    edge_x: f32,
+    edge_y: f32,
+    bright_gate: f32,
+    p_iso_x: f32,
+    p_iso_y: f32,
+    g_iso_x: f32,
+    g_iso_y: f32,
+) -> (f32, f32, f32) {
+    if (lens_defringe_purple <= 0.0 && lens_defringe_green <= 0.0) || bright_gate <= 0.0 {
+        return (r, g, b);
+    }
+
+    let desat_p = if lens_defringe_purple > 0.0 {
+        let p_c = purple_fringe_excess(r, g, b);
+        if p_c > 1e-4 {
+            let p_gate = (edge_x * smoothstep(0.25, 0.65, p_iso_x))
+                .max(edge_y * smoothstep(0.25, 0.65, p_iso_y))
+                * bright_gate;
+            (p_c * 4.0 * (lens_defringe_purple / 100.0) * p_gate).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    let desat_g = if lens_defringe_green > 0.0 {
+        let g_c = green_fringe_excess(r, g, b);
+        if g_c > 1e-4 {
+            let g_gate = (edge_x * smoothstep(0.25, 0.65, g_iso_x))
+                .max(edge_y * smoothstep(0.25, 0.65, g_iso_y))
+                * bright_gate;
+            (g_c * 4.0 * (lens_defringe_green / 100.0) * g_gate).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    let desat_amt = desat_p.max(desat_g);
+    if desat_amt <= 0.0 {
+        return (r, g, b);
+    }
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    (
+        (r + (lum - r) * desat_amt).clamp(0.0, 1.0),
+        (g + (lum - g) * desat_amt).clamp(0.0, 1.0),
+        (b + (lum - b) * desat_amt).clamp(0.0, 1.0),
+    )
+}
+
+/// Single-pixel Purple Edge-Gated Axial Optical Defringe helper (`process_version >= 2`).
+/// Preserves flat purple subjects (`edge_contrast <= 0.10` -> `edge_gate == 0.0`).
 #[inline]
 pub fn apply_lens_defringe_v2_px(
     r: f32,
@@ -209,26 +341,8 @@ pub fn apply_lens_defringe_v2_px(
     lens_defringe: f32,
     edge_contrast: f32,
 ) -> (f32, f32, f32) {
-    if lens_defringe <= 0.0 {
-        return (r, g, b);
-    }
-    let edge_gate = smoothstep(0.08, 0.28, edge_contrast);
-    if edge_gate <= 0.0 {
-        return (r, g, b);
-    }
-    let purple_fringe = (r.min(b) - g).clamp(0.0, 1.0);
-    let green_fringe = (g - r.max(b)).clamp(0.0, 1.0);
-    let fringe = purple_fringe.max(green_fringe * 0.85);
-    if fringe <= 0.0 {
-        return (r, g, b);
-    }
-    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let desat_amt = (fringe * 4.0 * (lens_defringe / 100.0) * edge_gate).clamp(0.0, 1.0);
-    (
-        (r + (lum - r) * desat_amt).clamp(0.0, 1.0),
-        (g + (lum - g) * desat_amt).clamp(0.0, 1.0),
-        (b + (lum - b) * desat_amt).clamp(0.0, 1.0),
-    )
+    let edge = smoothstep(0.10, 0.30, edge_contrast);
+    apply_lens_defringe_split_v2_px(r, g, b, lens_defringe, 0.0, edge, edge, 1.0, 1.0, 1.0, 0.0, 0.0)
 }
 
 /// Applies pre-crop optical Lens Vignette and legacy Sprint 6 (`process_version <= 1`) global
@@ -259,47 +373,120 @@ pub fn apply_lens_color_px(
     (r, g, b)
 }
 
-fn apply_edge_gated_defringe_generic<T: crate::imaging::color_math::PixelSample>(
+fn apply_edge_gated_defringe_split_generic<T: crate::imaging::color_math::PixelSample>(
     buf: &mut Vec<T>,
     w: usize,
     h: usize,
     ch: usize,
-    lens_defringe: f32,
+    lens_defringe_purple: f32,
+    lens_defringe_green: f32,
 ) {
-    if w == 0 || h == 0 || ch < 3 || lens_defringe <= 0.0 || buf.len() < w * h * ch {
+    let do_purple = lens_defringe_purple > 0.0;
+    let do_green = lens_defringe_green > 0.0;
+    if w == 0 || h == 0 || ch < 3 || (!do_purple && !do_green) || buf.len() < w * h * ch {
         return;
     }
     let stride = w * ch;
-    let rad = defringe_radius_px(w, h);
     let (w_max, h_max) = (w - 1, h - 1);
     let src: &[T] = buf;
     let mut dst = vec![T::default(); buf.len()];
 
-    let lum = |idx: usize| -> f32 {
-        0.2126 * src[idx].to_unit()
-            + 0.7152 * src[idx + 1].to_unit()
-            + 0.0722 * src[idx + 2].to_unit()
+    let sample_rgb = |idx: usize| -> (f32, f32, f32) {
+        (
+            src[idx].to_unit(),
+            src[idx + 1].to_unit(),
+            src[idx + 2].to_unit(),
+        )
     };
+    let lum_of = |rgb: (f32, f32, f32)| -> f32 { 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2 };
+    let purple_of = |rgb: (f32, f32, f32)| -> f32 { purple_fringe_excess(rgb.0, rgb.1, rgb.2) };
+    let green_of = |rgb: (f32, f32, f32)| -> f32 { green_fringe_excess(rgb.0, rgb.1, rgb.2) };
 
     dst.par_chunks_mut(stride)
         .enumerate()
         .for_each(|(y, dst_row)| {
             let row = y * stride;
-            let row_n = y.saturating_sub(rad) * stride;
-            let row_s = (y + rad).min(h_max) * stride;
+            let row_n1 = y.saturating_sub(1) * stride;
+            let row_n2 = y.saturating_sub(2) * stride;
+            let row_s1 = (y + 1).min(h_max) * stride;
+            let row_s2 = (y + 2).min(h_max) * stride;
             for x in 0..w {
                 let i = x * ch;
-                let iw = x.saturating_sub(rad) * ch;
-                let ie = (x + rad).min(w_max) * ch;
-                let edge_contrast = (lum(row + ie) - lum(row + iw))
-                    .abs()
-                    .max((lum(row_n + i) - lum(row_s + i)).abs());
-                let (r, g, b) = apply_lens_defringe_v2_px(
-                    src[row + i].to_unit(),
-                    src[row + i + 1].to_unit(),
-                    src[row + i + 2].to_unit(),
-                    lens_defringe,
-                    edge_contrast,
+                let c0 = sample_rgb(row + i);
+                let p0 = if do_purple { purple_of(c0) } else { 0.0 };
+                let g0 = if do_green { green_of(c0) } else { 0.0 };
+
+                if p0 <= 1e-4 && g0 <= 1e-4 {
+                    dst_row[i] = src[row + i];
+                    dst_row[i + 1] = src[row + i + 1];
+                    dst_row[i + 2] = src[row + i + 2];
+                    if ch == 4 {
+                        dst_row[i + 3] = src[row + i + 3];
+                    }
+                    continue;
+                }
+
+                // Compact ±1..2px cardinal taps matching WebGL2 colorPassHelpers.glsl.ts:545-582
+                let iw1 = x.saturating_sub(1) * ch;
+                let iw2 = x.saturating_sub(2) * ch;
+                let ie1 = (x + 1).min(w_max) * ch;
+                let ie2 = (x + 2).min(w_max) * ch;
+
+                let cw1 = sample_rgb(row + iw1);
+                let cw2 = sample_rgb(row + iw2);
+                let ce1 = sample_rgb(row + ie1);
+                let ce2 = sample_rgb(row + ie2);
+                let cn1 = sample_rgb(row_n1 + i);
+                let cn2 = sample_rgb(row_n2 + i);
+                let cs1 = sample_rgb(row_s1 + i);
+                let cs2 = sample_rgb(row_s2 + i);
+
+                let (le1, lw1, ln1, ls1) = (lum_of(ce1), lum_of(cw1), lum_of(cn1), lum_of(cs1));
+                let (le2, lw2, ln2, ls2) = (lum_of(ce2), lum_of(cw2), lum_of(cn2), lum_of(cs2));
+
+                let d_lum_x = (le1 - lw1).abs().max((le2 - lw2).abs());
+                let d_lum_y = (ln1 - ls1).abs().max((ln2 - ls2).abs());
+                let max_local_lum = le1
+                    .max(lw1)
+                    .max(ln1.max(ls1))
+                    .max(le2.max(lw2).max(ln2.max(ls2)));
+                let bright_gate = smoothstep(0.32, 0.58, max_local_lum);
+                let edge_x = smoothstep(0.10, 0.30, d_lum_x);
+                let edge_y = smoothstep(0.10, 0.30, d_lum_y);
+
+                let (p_iso_x, p_iso_y) = if p0 > 1e-4 {
+                    let inv_p = 1.0 / p0.max(1e-4);
+                    (
+                        ((p0 - purple_of(cw2).max(purple_of(ce2))) * inv_p).clamp(0.0, 1.0),
+                        ((p0 - purple_of(cn2).max(purple_of(cs2))) * inv_p).clamp(0.0, 1.0),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+
+                let (g_iso_x, g_iso_y) = if g0 > 1e-4 {
+                    let inv_g = 1.0 / g0.max(1e-4);
+                    (
+                        ((g0 - green_of(cw2).max(green_of(ce2))) * inv_g).clamp(0.0, 1.0),
+                        ((g0 - green_of(cn2).max(green_of(cs2))) * inv_g).clamp(0.0, 1.0),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+
+                let (r, g, b) = apply_lens_defringe_split_v2_px(
+                    c0.0,
+                    c0.1,
+                    c0.2,
+                    lens_defringe_purple,
+                    lens_defringe_green,
+                    edge_x,
+                    edge_y,
+                    bright_gate,
+                    p_iso_x,
+                    p_iso_y,
+                    g_iso_x,
+                    g_iso_y,
                 );
                 dst_row[i] = T::from_unit(r);
                 dst_row[i + 1] = T::from_unit(g);
@@ -312,7 +499,44 @@ fn apply_edge_gated_defringe_generic<T: crate::imaging::color_math::PixelSample>
     *buf = dst;
 }
 
-/// Applies spatial Edge-Gated Purple & Green Axial Defringe (`ARCH-049`) across an 8-bit RGB/RGBA buffer.
+/// Applies spatial Split Purple & Green Edge-Gated Axial Defringe (`v0.84.0`) across an 8-bit RGB/RGBA buffer.
+pub fn apply_edge_gated_defringe_split_u8(
+    raw: &mut Vec<u8>,
+    w: usize,
+    h: usize,
+    ch: usize,
+    lens_defringe_purple: f32,
+    lens_defringe_green: f32,
+) {
+    apply_edge_gated_defringe_split_generic(
+        raw,
+        w,
+        h,
+        ch,
+        lens_defringe_purple,
+        lens_defringe_green,
+    );
+}
+
+/// Applies spatial Split Purple & Green Edge-Gated Axial Defringe (`v0.84.0`) across a 3-channel `f32` HDR buffer.
+pub fn apply_edge_gated_defringe_split_f32(
+    buf: &mut Vec<f32>,
+    w: usize,
+    h: usize,
+    lens_defringe_purple: f32,
+    lens_defringe_green: f32,
+) {
+    apply_edge_gated_defringe_split_generic(
+        buf,
+        w,
+        h,
+        3,
+        lens_defringe_purple,
+        lens_defringe_green,
+    );
+}
+
+/// Applies spatial Edge-Gated Purple Axial Defringe (`ARCH-049`) across an 8-bit RGB/RGBA buffer.
 pub fn apply_edge_gated_defringe_u8(
     raw: &mut Vec<u8>,
     w: usize,
@@ -320,12 +544,12 @@ pub fn apply_edge_gated_defringe_u8(
     ch: usize,
     lens_defringe: f32,
 ) {
-    apply_edge_gated_defringe_generic(raw, w, h, ch, lens_defringe);
+    apply_edge_gated_defringe_split_generic(raw, w, h, ch, lens_defringe, 0.0);
 }
 
-/// Applies spatial Edge-Gated Purple & Green Axial Defringe (`ARCH-049`) across a 3-channel `f32` HDR buffer.
+/// Applies spatial Edge-Gated Purple Axial Defringe (`ARCH-049`) across a 3-channel `f32` HDR buffer.
 pub fn apply_edge_gated_defringe_f32(buf: &mut Vec<f32>, w: usize, h: usize, lens_defringe: f32) {
-    apply_edge_gated_defringe_generic(buf, w, h, 3, lens_defringe);
+    apply_edge_gated_defringe_split_generic(buf, w, h, 3, lens_defringe, 0.0);
 }
 
 /// Monotonic-clamped 1D Catmull-Rom cubic interpolation (`[min(p1,p2), max(p1,p2)]`)
@@ -414,15 +638,36 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
     let dist_k2 = e.lens_distortion_k2 as f32;
     let constrain_crop = e.lens_constrain_crop;
     let has_dist = dist.abs() > 1e-4 || dist_k2.abs() > 1e-4;
-    let ca = (e.lens_chromatic_aberration as f32 / 100.0) * 0.006;
+    let has_tca_red = is_active_tca_poly(e.lens_tca_red);
+    let has_tca_blue = is_active_tca_poly(e.lens_tca_blue);
+    let has_tca_poly = has_tca_red || has_tca_blue;
+    let tca_red = [
+        e.lens_tca_red[0] as f32,
+        e.lens_tca_red[1] as f32,
+        e.lens_tca_red[2] as f32,
+    ];
+    let tca_blue = [
+        e.lens_tca_blue[0] as f32,
+        e.lens_tca_blue[1] as f32,
+        e.lens_tca_blue[2] as f32,
+    ];
+    let (ca_r, ca_b) = resolve_ca_offsets(e.lens_chromatic_aberration as f32, e.lens_ca_blue as f32);
+    let has_ca = has_tca_poly || ca_r.abs() > 1e-7 || ca_b.abs() > 1e-7;
     let vig = e.lens_vignette as f32;
+    let has_vig_poly = is_active_vignette_poly(e.lens_vignette_poly);
+    let vig_poly = [
+        e.lens_vignette_poly[0] as f32,
+        e.lens_vignette_poly[1] as f32,
+        e.lens_vignette_poly[2] as f32,
+    ];
     let defringe = e.lens_defringe as f32;
+    let defringe_green = e.lens_defringe_green as f32;
     let is_v2 = e.process_version >= 2;
-    let use_v2_defringe = is_v2 && defringe > 0.0;
-    let inline_defringe = if use_v2_defringe { 0.0 } else { defringe };
+    let use_v2_defringe = is_v2 && (defringe > 0.0 || defringe_green > 0.0);
+    let inline_defringe = if is_v2 { 0.0 } else { defringe };
 
-    if !has_dist && ca == 0.0 {
-        if vig != 0.0 || inline_defringe > 0.0 {
+    if !has_dist && !has_ca {
+        if vig != 0.0 || (is_v2 && has_vig_poly) || inline_defringe > 0.0 {
             raw.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
                 let v = (y as f32 + 0.5) * inv_h;
                 for x in 0..w {
@@ -434,7 +679,11 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
                         row[i + 2] as f32 * INV_255,
                     );
                     let (r, g, b) = if is_v2 {
-                        apply_lens_vignette_optical_px(r0, g0, b0, u, v, aspect, vig)
+                        if has_vig_poly {
+                            apply_lens_vignette_poly_px(r0, g0, b0, u, v, aspect, vig_poly)
+                        } else {
+                            apply_lens_vignette_optical_px(r0, g0, b0, u, v, aspect, vig)
+                        }
                     } else {
                         apply_lens_color_px(r0, g0, b0, u, v, vig, inline_defringe)
                     };
@@ -445,7 +694,7 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
             });
         }
         if use_v2_defringe {
-            apply_edge_gated_defringe_u8(raw, w, h, ch, defringe);
+            apply_edge_gated_defringe_split_u8(raw, w, h, ch, defringe, defringe_green);
         }
         return;
     }
@@ -488,11 +737,28 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
                     (u, v)
                 };
 
-                let (r, g, b, a) = if ca != 0.0 {
-                    let ur = ((uw - 0.5) * (1.0 + ca) + 0.5).clamp(0.0, 1.0);
-                    let vr = ((vw - 0.5) * (1.0 + ca) + 0.5).clamp(0.0, 1.0);
-                    let ub = ((uw - 0.5) * (1.0 - ca) + 0.5).clamp(0.0, 1.0);
-                    let vb = ((vw - 0.5) * (1.0 - ca) + 0.5).clamp(0.0, 1.0);
+                let (r, g, b, a) = if has_ca {
+                    let (scale_r, scale_b) = if has_tca_poly {
+                        let r_tca = ((uw - 0.5) * 2.0 * ax).hypot((vw - 0.5) * 2.0 * ay);
+                        (
+                            if has_tca_red {
+                                eval_tca_poly_scale(r_tca, tca_red[0], tca_red[1], tca_red[2])
+                            } else {
+                                1.0
+                            },
+                            if has_tca_blue {
+                                eval_tca_poly_scale(r_tca, tca_blue[0], tca_blue[1], tca_blue[2])
+                            } else {
+                                1.0
+                            },
+                        )
+                    } else {
+                        (1.0 + ca_r, 1.0 + ca_b)
+                    };
+                    let ur = ((uw - 0.5) * scale_r + 0.5).clamp(0.0, 1.0);
+                    let vr = ((vw - 0.5) * scale_r + 0.5).clamp(0.0, 1.0);
+                    let ub = ((uw - 0.5) * scale_b + 0.5).clamp(0.0, 1.0);
+                    let vb = ((vw - 0.5) * scale_b + 0.5).clamp(0.0, 1.0);
                     let r = view.sample_bicubic_channel(ur, vr, 0);
                     let g = view.sample_bicubic_channel(uw, vw, 1);
                     let b = view.sample_bicubic_channel(ub, vb, 2);
@@ -507,7 +773,11 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
                 };
 
                 let (r, g, b) = if is_v2 {
-                    apply_lens_vignette_optical_px(r, g, b, uw, vw, aspect, vig)
+                    if has_vig_poly {
+                        apply_lens_vignette_poly_px(r, g, b, uw, vw, aspect, vig_poly)
+                    } else {
+                        apply_lens_vignette_optical_px(r, g, b, uw, vw, aspect, vig)
+                    }
                 } else {
                     apply_lens_color_px(r, g, b, uw, vw, vig, inline_defringe)
                 };
@@ -523,7 +793,7 @@ fn process_lens_buffer(raw: &mut Vec<u8>, w: usize, h: usize, ch: usize, e: &Edi
 
     *raw = dst;
     if use_v2_defringe {
-        apply_edge_gated_defringe_u8(raw, w, h, ch, defringe);
+        apply_edge_gated_defringe_split_u8(raw, w, h, ch, defringe, defringe_green);
     }
 }
 

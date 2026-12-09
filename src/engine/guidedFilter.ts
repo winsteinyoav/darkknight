@@ -98,32 +98,19 @@ export function boxFilterMean(
   return out;
 }
 
-/**
- * Full Color Guided Filter (He et al., TPAMI 2013):
- * aligns a coarse soft alpha probability map `p` tightly to the RGB edges of `rgba`
- * in O(N) time (`< 3 ms` on 160x120), preventing haloing across trees, hair, and roofs.
- */
-export function guidedFilterRgb(
-  rgba: Uint8ClampedArray,
+function guidedFilterRgbPlanes(
+  Ir: Float32Array,
+  Ig: Float32Array,
+  Ib: Float32Array,
   p: Float32Array,
   w: number,
   h: number,
-  radius = 4,
-  eps = 0.0025
+  radius: number,
+  eps: number,
+  tmp: Float32Array,
+  prod: Float32Array
 ): Float32Array {
   const n = w * h;
-  const Ir = new Float32Array(n);
-  const Ig = new Float32Array(n);
-  const Ib = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const o = i << 2;
-    Ir[i] = rgba[o] / 255;
-    Ig[i] = rgba[o + 1] / 255;
-    Ib[i] = rgba[o + 2] / 255;
-  }
-
-  const tmp = new Float32Array(n);
-  const prod = new Float32Array(n);
   const meanR = boxFilterMean(Ir, w, h, radius, undefined, tmp);
   const meanG = boxFilterMean(Ig, w, h, radius, undefined, tmp);
   const meanB = boxFilterMean(Ib, w, h, radius, undefined, tmp);
@@ -199,6 +186,65 @@ export function guidedFilterRgb(
     out[i] = clamp01(meanAR[i] * Ir[i] + meanAG[i] * Ig[i] + meanAB[i] * Ib[i] + meanBCoef[i]);
   }
   return out;
+}
+
+/**
+ * Full Color Guided Filter (He et al., TPAMI 2013):
+ * aligns a coarse soft alpha probability map `p` tightly to the RGB edges of `rgba`
+ * in O(N) time, preventing haloing across trees, hair, and roofs.
+ */
+export function guidedFilterRgb(
+  rgba: Uint8ClampedArray,
+  p: Float32Array,
+  w: number,
+  h: number,
+  radius = 4,
+  eps = 0.0025
+): Float32Array {
+  const n = w * h;
+  const Ir = new Float32Array(n);
+  const Ig = new Float32Array(n);
+  const Ib = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i << 2;
+    Ir[i] = rgba[o] / 255;
+    Ig[i] = rgba[o + 1] / 255;
+    Ib[i] = rgba[o + 2] / 255;
+  }
+  const tmp = new Float32Array(n);
+  const prod = new Float32Array(n);
+  return guidedFilterRgbPlanes(Ir, Ig, Ib, p, w, h, radius, eps, tmp, prod);
+}
+
+/**
+ * Multi-Pass Edge-Aware Color Guided Filter (v0.84.0):
+ *   Pass 1 (broad structure): `r = 6, eps = 1e-4` -> snaps matte to rooflines, horizons & silhouettes
+ *   Pass 2 (crisp detail):    `r = 2, eps = 5e-5` -> resolves fine hair, foliage & branch cutouts cleanly
+ */
+export function guidedFilterRgbMultiPass(
+  rgba: Uint8ClampedArray,
+  p: Float32Array,
+  w: number,
+  h: number,
+  coarseRadius = 6,
+  coarseEps = 1e-4,
+  fineRadius = 2,
+  fineEps = 5e-5
+): Float32Array {
+  const n = w * h;
+  const Ir = new Float32Array(n);
+  const Ig = new Float32Array(n);
+  const Ib = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i << 2;
+    Ir[i] = rgba[o] / 255;
+    Ig[i] = rgba[o + 1] / 255;
+    Ib[i] = rgba[o + 2] / 255;
+  }
+  const tmp = new Float32Array(n);
+  const prod = new Float32Array(n);
+  const pass1 = guidedFilterRgbPlanes(Ir, Ig, Ib, p, w, h, coarseRadius, coarseEps, tmp, prod);
+  return guidedFilterRgbPlanes(Ir, Ig, Ib, pass1, w, h, fineRadius, fineEps, tmp, prod);
 }
 
 /**

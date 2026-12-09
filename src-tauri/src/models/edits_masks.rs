@@ -7,10 +7,15 @@ use super::{
 
 pub const MAX_MASK_LAYERS: usize = 8;
 pub const MAX_BRUSH_STROKES: usize = 32;
+pub const MAX_SUB_MASKS: usize = 8;
 pub const MAX_ALPHA_MAP_DIM: u32 = 512;
 
 fn default_hundred() -> f64 {
     100.0
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +157,132 @@ impl MaskIntersectConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskSubOp {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskSubType {
+    #[default]
+    Brush,
+    Radial,
+    Linear,
+    Luminance,
+    ColorRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MaskSubComponent {
+    pub id: String,
+    pub op: MaskSubOp,
+    #[serde(rename = "type")]
+    pub mask_type: MaskSubType,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub inverted: bool,
+    pub feather: f64,
+
+    // Linear Gradient geometry (normalized post-crop UV 0.0..1.0)
+    pub start_x: f64,
+    pub start_y: f64,
+    pub end_x: f64,
+    pub end_y: f64,
+
+    // Radial Gradient geometry (normalized post-crop UV)
+    pub center_x: f64,
+    pub center_y: f64,
+    pub radius_x: f64,
+    pub radius_y: f64,
+
+    // Luminance Range geometry
+    pub luma_min: f64,
+    pub luma_max: f64,
+
+    // Color Range geometry
+    #[serde(default = "default_color_hue")]
+    pub color_hue: f64,
+    #[serde(default = "default_color_sat_min")]
+    pub color_sat_min: f64,
+    #[serde(default = "default_color_range")]
+    pub color_range: f64,
+    #[serde(default = "default_color_feather")]
+    pub color_feather: f64,
+
+    // Freehand Brush geometry
+    #[serde(default)]
+    pub brush_strokes: Vec<BrushStrokeSegment>,
+}
+
+impl Default for MaskSubComponent {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            op: MaskSubOp::Add,
+            mask_type: MaskSubType::Brush,
+            enabled: true,
+            inverted: false,
+            feather: 50.0,
+            start_x: 0.50,
+            start_y: 0.15,
+            end_x: 0.50,
+            end_y: 0.65,
+            center_x: 0.50,
+            center_y: 0.50,
+            radius_x: 0.30,
+            radius_y: 0.30,
+            luma_min: 0.55,
+            luma_max: 1.00,
+            color_hue: default_color_hue(),
+            color_sat_min: default_color_sat_min(),
+            color_range: default_color_range(),
+            color_feather: default_color_feather(),
+            brush_strokes: Vec::new(),
+        }
+    }
+}
+
+impl MaskSubComponent {
+    pub fn clamped(&self) -> Self {
+        let luma_min = clamp_finite_or(self.luma_min, 0.0, 1.0, 0.55);
+        let luma_max = clamp_finite_or(self.luma_max, luma_min, 1.0, 1.00).max(luma_min);
+        Self {
+            id: self.id.clone(),
+            op: self.op,
+            mask_type: self.mask_type,
+            enabled: self.enabled,
+            inverted: self.inverted,
+            feather: clamp_finite_or(self.feather, 0.0, 100.0, 50.0),
+            start_x: clamp_finite_or(self.start_x, 0.0, 1.0, 0.50),
+            start_y: clamp_finite_or(self.start_y, 0.0, 1.0, 0.15),
+            end_x: clamp_finite_or(self.end_x, 0.0, 1.0, 0.50),
+            end_y: clamp_finite_or(self.end_y, 0.0, 1.0, 0.65),
+            center_x: clamp_finite_or(self.center_x, 0.0, 1.0, 0.50),
+            center_y: clamp_finite_or(self.center_y, 0.0, 1.0, 0.50),
+            radius_x: clamp_finite_or(self.radius_x, 0.02, 1.5, 0.30),
+            radius_y: clamp_finite_or(self.radius_y, 0.02, 1.5, 0.30),
+            luma_min,
+            luma_max,
+            color_hue: clamp_finite_or(self.color_hue, 0.0, 360.0, 210.0),
+            color_sat_min: clamp_finite_or(self.color_sat_min, 0.0, 1.0, 0.15),
+            color_range: clamp_finite_or(self.color_range, 5.0, 90.0, 30.0),
+            color_feather: clamp_finite_or(self.color_feather, 0.0, 100.0, 40.0),
+            brush_strokes: self
+                .brush_strokes
+                .iter()
+                .take(MAX_BRUSH_STROKES)
+                .map(BrushStrokeSegment::clamped)
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MaskAdjustments {
@@ -164,6 +295,20 @@ pub struct MaskAdjustments {
     pub saturation: f64,
     pub clarity: f64,
     pub sharpness: f64,
+    #[serde(default)]
+    pub whites: f64,
+    #[serde(default)]
+    pub blacks: f64,
+    #[serde(default)]
+    pub texture: f64,
+    #[serde(default)]
+    pub dehaze: f64,
+    #[serde(default)]
+    pub vibrance: f64,
+    #[serde(default)]
+    pub denoise: f64,
+    #[serde(default)]
+    pub hue_shift: f64,
 }
 
 impl MaskAdjustments {
@@ -178,6 +323,13 @@ impl MaskAdjustments {
             saturation: clamp_finite(self.saturation, -100.0, 100.0),
             clarity: clamp_finite(self.clarity, -100.0, 100.0),
             sharpness: clamp_finite(self.sharpness, 0.0, 100.0),
+            whites: clamp_finite(self.whites, -100.0, 100.0),
+            blacks: clamp_finite(self.blacks, -100.0, 100.0),
+            texture: clamp_finite(self.texture, -100.0, 100.0),
+            dehaze: clamp_finite(self.dehaze, -100.0, 100.0),
+            vibrance: clamp_finite(self.vibrance, -100.0, 100.0),
+            denoise: clamp_finite(self.denoise, 0.0, 100.0),
+            hue_shift: clamp_finite(self.hue_shift, -180.0, 180.0),
         }
     }
 
@@ -191,12 +343,25 @@ impl MaskAdjustments {
             && self.saturation == 0.0
             && self.clarity == 0.0
             && self.sharpness == 0.0
+            && self.whites == 0.0
+            && self.blacks == 0.0
+            && self.texture == 0.0
+            && self.dehaze == 0.0
+            && self.vibrance == 0.0
+            && self.denoise == 0.0
+            && self.hue_shift == 0.0
     }
 
     pub fn has_spatial_edits(&self) -> bool {
-        self.clarity != 0.0 || self.sharpness > 0.0
+        self.clarity != 0.0
+            || self.sharpness > 0.0
+            || self.texture != 0.0
+            || self.denoise > 0.0
+            || self.dehaze != 0.0
     }
 }
+
+pub type LocalMask = MaskLayer;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -255,6 +420,10 @@ pub struct MaskLayer {
     #[serde(default)]
     pub intersect: MaskIntersectConfig,
 
+    // Composable Sub-Masks (Sprint 4 / v0.84.0: add | subtract | intersect sub-components)
+    #[serde(default)]
+    pub sub_masks: Vec<MaskSubComponent>,
+
     pub adjustments: MaskAdjustments,
 }
 
@@ -286,6 +455,7 @@ impl Default for MaskLayer {
             density: 100.0,
             refine_edge: 0.0,
             intersect: MaskIntersectConfig::default(),
+            sub_masks: Vec::new(),
             adjustments: MaskAdjustments::default(),
         }
     }
@@ -327,6 +497,12 @@ impl MaskLayer {
             density: clamp_finite_or(self.density, 0.0, 100.0, 100.0),
             refine_edge: clamp_finite_or(self.refine_edge, -100.0, 100.0, 0.0),
             intersect: self.intersect.clamped(),
+            sub_masks: self
+                .sub_masks
+                .iter()
+                .take(MAX_SUB_MASKS)
+                .map(MaskSubComponent::clamped)
+                .collect(),
             adjustments: self.adjustments.clamped(),
         }
     }

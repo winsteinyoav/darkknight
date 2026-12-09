@@ -187,7 +187,11 @@ pub(crate) fn run_f32_pipeline_stages(
     // so `> 1.0` sensor highlight headroom survives intact into Stage B!
     let defer_linear_post_oetf = input_is_linear
         && e.process_version >= 2
-        && (e.has_spot_edits() || e.lens_vignette.abs() > 1e-4 || e.lens_defringe > 0.0);
+        && (e.has_spot_edits()
+            || e.lens_vignette.abs() > 1e-4
+            || e.has_lens_vignette_poly()
+            || e.lens_defringe > 0.0
+            || e.lens_defringe_green > 0.0);
     if !input_is_linear && e.has_spot_edits() {
         apply_spots_in_place_f32(buf, w, h, &e.spots);
     }
@@ -211,7 +215,11 @@ pub(crate) fn run_f32_pipeline_stages(
             }
         });
         // 1b. sRGB optical vignette & edge-gated defringe (now safely in [0, 1] sRGB)
-        if e.lens_vignette.abs() > 1e-4 || e.lens_defringe > 0.0 {
+        if e.lens_vignette.abs() > 1e-4
+            || e.has_lens_vignette_poly()
+            || e.lens_defringe > 0.0
+            || e.lens_defringe_green > 0.0
+        {
             lens_hdr::apply_lens_color_only_f32(buf, w, h, e);
         }
         // 1c. Spot Removal in [0, 1] sRGB
@@ -472,9 +480,16 @@ pub(crate) fn run_f32_pipeline_stages(
         );
     }
 
-    // Pass 2a.5: Full-precision f32 Noise Reduction (immediately before Sharpness & Grain)
+    // Pass 2a.5: Full-precision f32 Noise Reduction (immediately before Local Masks, Sharpness & Grain)
     if e.has_active_denoise() {
         apply_denoise_f32(buf, w, h, e);
+    }
+
+    // Pass 2a.8 (Sprint 4 / v0.84.0, process_version >= 2): Pre-Grain & Pre-Sharpness Local Masks!
+    // Runs on clean post-denoise f32 RGB BEFORE Film Grain & Sharpness so local Exposure boosts
+    // NEVER amplify Film Grain and local Clarity/Texture/Sharpness operate on denoised RGB.
+    if is_v2 && e.has_active_masks() {
+        masks::apply_masks_f32_in_place_with_version(buf, w, h, &e.masks, e.process_version);
     }
 
     // Pass 2b (Stage F): Edge-Masked Halo-Clamped Luminance Sharpness + UV-Normalized Film Grain
@@ -605,9 +620,9 @@ pub(crate) fn run_f32_pipeline_stages(
         });
     }
 
-    // Pass 3: Local Adjustment Masks in full f32 precision
-    if e.has_active_masks() {
-        masks::apply_masks_f32_in_place(buf, w, h, &e.masks);
+    // Pass 3 (legacy process_version <= 1 ONLY): Post-Grain Local Adjustment Masks
+    if !is_v2 && e.has_active_masks() {
+        masks::apply_masks_f32_in_place_with_version(buf, w, h, &e.masks, e.process_version);
     }
 }
 

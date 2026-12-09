@@ -4,6 +4,7 @@ import { MASK_INTERSECT_UNIFORMS_GLSL } from "./maskIntersectGlsl";
 import {
   SPATIAL_PASS_DENOISE_STAGE_GLSL,
   SPATIAL_PASS_HELPER_FUNCTIONS_GLSL,
+  SPATIAL_PASS_MASK_OVERLAY_GLSL,
   SPATIAL_PASS_MASK_STAGE_GLSL,
 } from "./spatialPassHelpers.glsl";
 import { SPLIT_BEFORE_UNIFORMS_GLSL } from "./splitBeforeGlsl";
@@ -103,10 +104,12 @@ uniform vec4 u_maskMeta[MAX_MASKS];      // (type: 0=lin 1=rad 2=lum 3=colorRang
 uniform vec4 u_maskGeom[MAX_MASKS];      // lin/rad/lum/col or atlas:(slotIdx,0,0,0)
 uniform vec4 u_maskAdj0[MAX_MASKS];      // (exposure, contrast, highlights, shadows)
 uniform vec4 u_maskAdj1[MAX_MASKS];      // (temperature, tint, saturation, clarity)
+uniform vec4 u_maskAdj2[MAX_MASKS];      // (whites, blacks, texture, dehaze)
+uniform vec4 u_maskAdj3[MAX_MASKS];      // (vibrance, denoise, hueShift, 0)
 uniform float u_maskSharpness[MAX_MASKS];
 ${MASK_INTERSECT_UNIFORMS_GLSL}
 #ifdef ENABLE_BRUSH_MASK
-// 2x4 tiled 512x1024 R8 GPU Mask Atlas (8x 256x256 tiles) for O(1) Brush & AI AlphaMap lookups
+// 2x4 tiled high-res R8 GPU Mask Atlas (8x 1024x1024 tiles, 512x512 fallback) for O(1) Brush, AI AlphaMap & Composable Sub-Masks
 uniform sampler2D u_maskAtlasTex;
 #endif
 #endif
@@ -292,11 +295,14 @@ ${LUT3D_APPLY_GLSL}
 
 ${SPATIAL_PASS_DENOISE_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
 
-  // Stage F.3 — Sharpness (v2: Edge-masked halo-clamped 9-tap Gaussian Rec.709 luma; v1: legacy 4-tap)
   float longEdgeOut = max(1.0, max(u_outputSize.x, u_outputSize.y));
   float sharpRadius = (u_processVersion >= 2)
     ? clamp(longEdgeOut * 0.00085, 0.75, 10.0)
     : max(1.0, floor(0.001 * longEdgeOut + 0.5));
+
+${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
+
+  // Stage F.3 — Sharpness (v2: Edge-masked halo-clamped 9-tap Gaussian Rec.709 luma; v1: legacy 4-tap)
   if (u_sharpness > 0.0001) {
     float sharpAmt = clamp(u_sharpness / 100.0, 0.0, 1.0);
     float sharpGain = sharpAmt * 1.2;
@@ -358,8 +364,6 @@ ${SPATIAL_PASS_DENOISE_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
     rgb = clamp(rgb + vec3(n * (u_grainAmount / 100.0) * 0.14 * lumMask), 0.0, 1.0);
   }
 
-${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
-
   // Stage F.6 — Deterministic Achromatic TPDF 8-Bit Output Dithering (processVersion >= 2 active edits ONLY)
   if (u_ditherEnabled == 1 && u_clippingThresholdMode == 0) {
     vec2 dPx = floor(outUv * u_outputSize);
@@ -376,6 +380,8 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
     if (rgb.g > 0.002 && rgb.g < 0.998) rgb.g = clamp(rgb.g + tpdf, 0.0, 1.0);
     if (rgb.b > 0.002 && rgb.b < 0.998) rgb.b = clamp(rgb.b + tpdf, 0.0, 1.0);
   }
+
+${SPATIAL_PASS_MASK_OVERLAY_GLSL}
 
 #ifdef ENABLE_SOFT_PROOF
   // Stage G.15 — Display-Only Print-CMYK Gamut Warning (Preview ONLY; lazy-compiled, 0 during Histogram FBO & export)

@@ -1071,6 +1071,6 @@ describe("v0.83.0 Calibrated Neutral Surround, Lights Out & Scopes", () => {
     expect(obsidianCss).not.toContain("#121216");
     expect(obsidianCss).not.toContain("#16161b");
     expect(lightsOutCss).toContain(".stage-bottom-toolbar");
-    expect(swJs).toContain('CACHE_VERSION = "v0.83.0"');
+    expect(swJs).toMatch(/CACHE_VERSION = "v0\.(8[3-9]|9\d)\.\d+"/);
   });
 });

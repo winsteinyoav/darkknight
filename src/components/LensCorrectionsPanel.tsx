@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { Aperture, ChevronDown, ChevronRight, RotateCcw, Wand2 } from "lucide-react";
 import {
+  ALL_LENS_SLIDER_SPECS,
   DEFAULT_LENS_CORRECTIONS,
-  LENS_SLIDER_SPECS,
   LensCorrectionKey,
   LensCorrectionsPatch,
   LensCorrectionsSlice,
-  clampLensCorrections,
+  clampFullLensCorrections,
   clampLensSigned100,
   clampLensValue,
   formatLensValue,
@@ -55,7 +55,7 @@ export const LensCorrectionsPanel: React.FC<LensCorrectionsPanelProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState<boolean>(defaultOpen);
 
-  const clamped = clampLensCorrections(edits);
+  const clamped = clampFullLensCorrections(edits);
   const modified = hasLensCorrectionsEdits(clamped);
   const framingScale = useMemo(
     () =>
@@ -86,7 +86,12 @@ export const LensCorrectionsPanel: React.FC<LensCorrectionsPanelProps> = ({
     if (onReset) {
       onReset();
     } else {
-      onChange({ ...DEFAULT_LENS_CORRECTIONS });
+      onChange({
+        ...DEFAULT_LENS_CORRECTIONS,
+        lensCaBlue: 0,
+        lensDefringeGreen: 0,
+        lensVignetteK2: 0,
+      });
       onCommit("Reset Lens Corrections");
     }
   };
@@ -219,7 +224,7 @@ export const LensCorrectionsPanel: React.FC<LensCorrectionsPanelProps> = ({
             </div>
 
             <div className="color-sliders-list lens-sliders-list">
-              {LENS_SLIDER_SPECS.map((spec) => {
+              {ALL_LENS_SLIDER_SPECS.map((spec) => {
                 const val = clamped[spec.key];
                 return (
                   <DevelopSliderRow

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { MaskLayer, MaskType } from "../types/maskTypes";
+import type { MaskLayer, MaskSubComponent, MaskType } from "../types/maskTypes";
 
 export interface BrushStrokeSegment {
   x0: number; y0: number; x1: number; y1: number;
@@ -19,11 +19,12 @@ export interface BrushToolSettings {
   flow: number;      // 1..100
   erase: boolean;
   refineAlphaMap: boolean;
+  activeSubMaskId: string | null;
 }
 
 export const MAX_BRUSH_SEGMENTS = 32;
 export const DEFAULT_BRUSH_TOOL_SETTINGS: Readonly<BrushToolSettings> = Object.freeze({
-  radiusPct: 6, feather: 50, flow: 80, erase: false, refineAlphaMap: false,
+  radiusPct: 6, feather: 50, flow: 80, erase: false, refineAlphaMap: false, activeSubMaskId: null,
 });
 
 let currentBrushSettings: BrushToolSettings = { ...DEFAULT_BRUSH_TOOL_SETTINGS };
@@ -42,7 +43,9 @@ export function clampBrushToolSettings(
     ? Math.min(100, Math.max(1, Math.round(patch.flow))) : prev.flow;
   const erase = typeof patch.erase === "boolean" ? patch.erase : prev.erase;
   const refineAlphaMap = typeof patch.refineAlphaMap === "boolean" ? patch.refineAlphaMap : prev.refineAlphaMap;
-  return { radiusPct, feather, flow, erase, refineAlphaMap };
+  const activeSubMaskId =
+    patch.activeSubMaskId !== undefined ? patch.activeSubMaskId : prev.activeSubMaskId;
+  return { radiusPct, feather, flow, erase, refineAlphaMap, activeSubMaskId };
 }
 
 export const getBrushToolSettings = (): BrushToolSettings => currentBrushSettings;
@@ -54,7 +57,8 @@ export function setBrushToolSettings(patch: Partial<BrushToolSettings>): void {
     next.feather === currentBrushSettings.feather &&
     next.flow === currentBrushSettings.flow &&
     next.erase === currentBrushSettings.erase &&
-    next.refineAlphaMap === currentBrushSettings.refineAlphaMap
+    next.refineAlphaMap === currentBrushSettings.refineAlphaMap &&
+    next.activeSubMaskId === currentBrushSettings.activeSubMaskId
   ) return;
   currentBrushSettings = next;
   emitBrushChange();
@@ -80,11 +84,27 @@ export const isBrushMask = (
   mask: Pick<MaskLayer, "type"> | { type?: string } | null | undefined
 ): boolean => Boolean(mask && (mask.type as string) === "brush");
 
+export function getActiveBrushSubMask(
+  mask: Pick<MaskLayer, "subMasks"> | null | undefined,
+  settings: Pick<BrushToolSettings, "activeSubMaskId"> = currentBrushSettings
+): MaskSubComponent | null {
+  if (!mask || !settings.activeSubMaskId || !Array.isArray(mask.subMasks)) return null;
+  const found = mask.subMasks.find(
+    (s) => s.id === settings.activeSubMaskId && s.type === "brush"
+  );
+  return found ?? null;
+}
+
 export const isBrushPaintActive = (
-  mask: Pick<MaskLayer, "type"> | { type?: string } | null | undefined,
-  settings: Pick<BrushToolSettings, "refineAlphaMap"> = currentBrushSettings
+  mask: Pick<MaskLayer, "type" | "subMasks"> | { type?: string; subMasks?: MaskSubComponent[] } | null | undefined,
+  settings: Pick<BrushToolSettings, "refineAlphaMap" | "activeSubMaskId"> = currentBrushSettings
 ): boolean =>
-  Boolean(mask && ((mask.type as string) === "brush" || ((mask.type as string) === "alphaMap" && settings.refineAlphaMap)));
+  Boolean(
+    mask &&
+      ((mask.type as string) === "brush" ||
+        ((mask.type as string) === "alphaMap" && settings.refineAlphaMap) ||
+        getActiveBrushSubMask(mask as Pick<MaskLayer, "subMasks">, settings) !== null)
+  );
 
 export function getMaskBrushStrokes(
   mask: MaskLayer | D11MaskLayer | null | undefined

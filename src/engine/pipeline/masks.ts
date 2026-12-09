@@ -4,9 +4,18 @@ import {
   MaskAdjustments,
   MaskLayer,
 } from "../../types/darkknight";
-import { clamp01, smoothstep } from "./luts";
-import { getClarityRadius, getSharpnessRadius } from "./spatial";
+import { applyV2VibranceToRgb } from "./basic";
 import {
+  applyTpdfDitherChannel,
+  computeTpdfDitherOffset,
+  linearToSrgb,
+  srgbToLinear,
+} from "./colorScience";
+import { getDenoiseRadius } from "./denoise";
+import { clamp01, smoothstep } from "./luts";
+import { getClarityRadius, getSharpnessRadius, getTextureRadii } from "./spatial";
+import {
+  applyComposableSubMasks,
   applyMaskEdgeAndDensity,
   decodeMaskAlphaMap,
   sampleDecodedAlphaMapBilinear,
@@ -130,7 +139,12 @@ export function evaluateMaskAlphaPixel(
     rawAlpha = evalColorRangePixel(r, g, b, mask.colorHue, mask.colorSatMin, mask.colorRange, mask.colorFeather);
   }
 
+  // Apply primary mask inversion FIRST, then composable boolean Add / Subtract / Intersect
+  // sub-masks AFTER (matches Desktop Rust & pro darkroom "Auto Sky -> Invert -> Subtract Brush" workflow!)
   let alpha = mask.inverted ? 1.0 - rawAlpha : rawAlpha;
+  if (Array.isArray(mask.subMasks) && mask.subMasks.length > 0) {
+    alpha = applyComposableSubMasks(alpha, mask.subMasks, u, v, aspect);
+  }
   const inter = mask.intersect;
   if (inter && alpha > 0.001) {
     if (inter.mode === "luminance") {
@@ -146,88 +160,339 @@ export function evaluateMaskAlphaPixel(
   return clamp01(alpha);
 }
 
+export interface LocalMaskSpatialSamples {
+  blurClarity?: readonly [number, number, number];
+  blurSharp?: readonly [number, number, number];
+  blurTexInner?: readonly [number, number, number];
+  blurTexOuter?: readonly [number, number, number];
+  blurDenoise?: readonly [number, number, number];
+  baseRgb?: readonly [number, number, number];
+}
+
+function rotateHueSrgb(r: number, g: number, b: number, hueShiftDeg: number): [number, number, number] {
+  const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+  const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+  const delta = maxC - minC;
+  if (delta <= 1e-5 || maxC <= 1e-5) return [r, g, b];
+  const s = delta / maxC;
+  const v = maxC;
+  let h: number;
+  if (maxC === r) h = 60.0 * ((g - b) / delta + (g < b ? 6.0 : 0.0));
+  else if (maxC === g) h = 60.0 * ((b - r) / delta + 2.0);
+  else h = 60.0 * ((r - g) / delta + 4.0);
+  h = (((h + hueShiftDeg) % 360.0) + 360.0) % 360.0;
+  const c = v * s;
+  const sector = h / 60.0;
+  const x = c * (1.0 - Math.abs((sector % 2.0) - 1.0));
+  const m = v - c;
+  let nr = 0, ng = 0, nb = 0;
+  if (sector < 1.0) { nr = c; ng = x; }
+  else if (sector < 2.0) { nr = x; ng = c; }
+  else if (sector < 3.0) { ng = c; nb = x; }
+  else if (sector < 4.0) { ng = x; nb = c; }
+  else if (sector < 5.0) { nr = x; nb = c; }
+  else { nr = c; nb = x; }
+  return [clamp01(nr + m), clamp01(ng + m), clamp01(nb + m)];
+}
+
 /**
- * Applies a single mask's local adjustments (Section 4.2) to `(r, g, b)`.
+ * Applies a single mask's local adjustments (including v0.84.0 linear-light tone science
+ * and all 16 pro sliders) to `(inR, inG, inB)`.
  */
 export function applyLocalMaskAdjustmentsPixel(
   inR: number,
   inG: number,
   inB: number,
-  adj: MaskAdjustments,
+  adj: Partial<MaskAdjustments>,
   blurClarity?: readonly [number, number, number],
-  blurSharp?: readonly [number, number, number]
+  blurSharp?: readonly [number, number, number],
+  processVersion = 2,
+  spatial?: LocalMaskSpatialSamples
 ): [number, number, number] {
   let r = clamp01(inR);
   let g = clamp01(inG);
   let b = clamp01(inB);
 
-  // White Balance (temperature, tint)
-  if (Math.abs(adj.temperature) > 1e-4 || Math.abs(adj.tint) > 1e-4) {
-    const t = adj.temperature / 100.0;
-    const gShift = adj.tint / 100.0;
-    r *= 1.0 + t * 0.25 + gShift * 0.05;
-    g *= 1.0 - gShift * 0.2;
-    b *= 1.0 - t * 0.25 + gShift * 0.05;
+  const exposure = adj.exposure ?? 0;
+  const contrast = adj.contrast ?? 0;
+  const highlights = adj.highlights ?? 0;
+  const shadows = adj.shadows ?? 0;
+  const whites = adj.whites ?? 0;
+  const blacks = adj.blacks ?? 0;
+  const temperature = adj.temperature ?? 0;
+  const tint = adj.tint ?? 0;
+  const hueShift = adj.hueShift ?? 0;
+  const vibrance = adj.vibrance ?? 0;
+  const saturation = adj.saturation ?? 0;
+  const texture = adj.texture ?? 0;
+  const clarity = adj.clarity ?? 0;
+  const dehaze = adj.dehaze ?? 0;
+  const sharpness = adj.sharpness ?? 0;
+  const denoise = adj.denoise ?? 0;
+
+  const baseR = spatial?.baseRgb ? spatial.baseRgb[0] : inR;
+  const baseG = spatial?.baseRgb ? spatial.baseRgb[1] : inG;
+  const baseB = spatial?.baseRgb ? spatial.baseRgb[2] : inB;
+  const effBlurClarity = spatial?.blurClarity ?? blurClarity;
+  const effBlurSharp = spatial?.blurSharp ?? blurSharp;
+
+  // 0. Local Bilateral Denoise (runs FIRST so local Exposure/Clarity never amplify noise)
+  if (denoise > 1e-4 && spatial?.blurDenoise) {
+    const nrBlend = (denoise / 100.0) * 0.88;
+    r = clamp01(r + (spatial.blurDenoise[0] - baseR) * nrBlend);
+    g = clamp01(g + (spatial.blurDenoise[1] - baseG) * nrBlend);
+    b = clamp01(b + (spatial.blurDenoise[2] - baseB) * nrBlend);
   }
 
-  // Exposure in gamma 2.2 space: ((c^2.2) * 2^ev)^(1/2.2) === c * 2^(ev/2.2)
-  if (Math.abs(adj.exposure) > 1e-4) {
-    const expGain = Math.pow(2.0, adj.exposure / 2.2);
-    r = clamp01((r > 0 ? r : 0) * expGain);
-    g = clamp01((g > 0 ? g : 0) * expGain);
-    b = clamp01((b > 0 ? b : 0) * expGain);
-  } else {
-    r = clamp01(r);
-    g = clamp01(g);
-    b = clamp01(b);
+  // 1-2. Tone & WB Core:
+  //   v2: Linear-Light Luminance-Conserving WB -> Linear EV Exposure -> White-Point-Anchored Log2 Highlights +
+  //       Perceptual-Toe Shadows -> Decoupled Whites/Blacks -> 18%-Gray Log S-Curve Contrast -> Filmic Rolloff
+  //   v1: Legacy sRGB WB -> gamma-2.2 Exposure -> Contrast -> Highlights/Shadows/Whites/Blacks
+  const hasWb = Math.abs(temperature) > 1e-4 || Math.abs(tint) > 1e-4;
+  const hasTone =
+    hasWb ||
+    Math.abs(exposure) > 1e-4 ||
+    Math.abs(highlights) > 1e-4 ||
+    Math.abs(shadows) > 1e-4 ||
+    Math.abs(whites) > 1e-4 ||
+    Math.abs(blacks) > 1e-4 ||
+    Math.abs(contrast) > 1e-4;
+
+  if (hasTone) {
+    if (processVersion >= 2) {
+      let lr = srgbToLinear(r);
+      let lg = srgbToLinear(g);
+      let lb = srgbToLinear(b);
+
+      let wbMaxGain = 1.0;
+      if (hasWb) {
+        const mt = temperature / 100.0;
+        const mg = tint / 100.0;
+        const gR = Math.pow(2.0, mt * 0.42 + mg * 0.08);
+        const gG = Math.pow(2.0, -mg * 0.32);
+        const gB = Math.pow(2.0, -mt * 0.42 + mg * 0.08);
+        const wbNorm = 1.0 / Math.max(1e-5, 0.2126 * gR + 0.7152 * gG + 0.0722 * gB);
+        const nr = gR * wbNorm;
+        const ng = gG * wbNorm;
+        const nb = gB * wbNorm;
+        wbMaxGain = nr > ng ? (nr > nb ? nr : nb) : ng > nb ? ng : nb;
+        lr = lr * nr; if (lr < 0.0) lr = 0.0;
+        lg = lg * ng; if (lg < 0.0) lg = 0.0;
+        lb = lb * nb; if (lb < 0.0) lb = 0.0;
+      }
+
+      if (Math.abs(exposure) > 1e-4) {
+        const expLin = Math.pow(2.0, exposure);
+        lr *= expLin;
+        lg *= expLin;
+        lb *= expLin;
+      }
+
+      if (Math.abs(highlights) > 1e-4 || Math.abs(shadows) > 1e-4) {
+        const yRaw = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+        const Y = yRaw > 1e-6 ? yRaw : 1e-6;
+        let gainH = 1.0;
+        if (highlights < -1e-4) {
+          const ev = Math.log2(Y);
+          const wHSdr = smoothstep(-2.8, -0.35, ev) * (1.0 - 0.62 * smoothstep(-0.38, 0.08, ev));
+          const wHHdr = smoothstep(-0.35, 2.2, ev);
+          const wH = wHSdr > wHHdr ? wHSdr : wHHdr;
+          gainH = Math.pow(2.0, (highlights / 100.0) * 1.05 * wH);
+        } else if (highlights > 1e-4) {
+          const ev = Math.log2(Y);
+          const wH = smoothstep(-2.8, 0.0, ev);
+          gainH = Math.pow(2.0, (highlights / 100.0) * 0.9 * wH);
+        }
+        let gainS = 1.0;
+        if (Math.abs(shadows) > 1e-4) {
+          const pL = linearToSrgb(Y < 1.0 ? Y : 1.0);
+          const wS = (1.0 - smoothstep(0.0, 0.56, pL)) * smoothstep(0.0, 0.14, pL);
+          gainS = Math.pow(2.0, (shadows / 100.0) * 1.35 * wS);
+        }
+        const gainHS = gainH * gainS;
+        lr *= gainHS;
+        lg *= gainHS;
+        lb *= gainHS;
+      }
+
+      if (Math.abs(whites) > 1e-4 || Math.abs(blacks) > 1e-4) {
+        const y2Raw = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+        const Y2 = y2Raw > 1e-6 ? y2Raw : 1e-6;
+        const whiteMask = smoothstep(0.15, 0.65, Y2);
+        const gainW = Math.abs(whites) > 1e-4 ? Math.pow(2.0, (whites / 100.0) * 1.1 * whiteMask) : 1.0;
+        const blackBase = clamp01(1.0 - Y2 / 0.18);
+        const blackOff = (blacks / 100.0) * 0.045 * blackBase * blackBase;
+        lr = lr * gainW + blackOff; if (lr < 0.0) lr = 0.0;
+        lg = lg * gainW + blackOff; if (lg < 0.0) lg = 0.0;
+        lb = lb * gainW + blackOff; if (lb < 0.0) lb = 0.0;
+      }
+
+      if (Math.abs(contrast) > 1e-4) {
+        const ycRaw = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+        if (ycRaw > 1e-6) {
+          const contrastPow =
+            contrast >= 0.0
+              ? 1.0 + (contrast / 100.0) * 0.65
+              : 1.0 / (1.0 + (-contrast / 100.0) * 0.55);
+          const yOut = 0.18 * Math.pow(ycRaw / 0.18, contrastPow);
+          const sc = yOut / ycRaw;
+          lr *= sc;
+          lg *= sc;
+          lb *= sc;
+        }
+      }
+
+      // Ratio-preserving filmic highlight rolloff when lifting WB / exposure / whites / contrast
+      const expPos = exposure > 0 ? Math.pow(2.0, exposure) : 1.0;
+      const whitePos = whites > 0 ? Math.pow(2.0, (whites / 100.0) * 1.1) : 1.0;
+      const contrastPos = contrast > 0 ? 0.18 * Math.pow(1.0 / 0.18, 1.0 + (contrast / 100.0) * 0.65) : 1.0;
+      const rawH = wbMaxGain * expPos * whitePos * contrastPos;
+      const hdrHeadroom = rawH < 1.0 ? 1.0 : rawH > 4.0 ? 4.0 : rawH;
+      const peak = lr > lg ? (lr > lb ? lr : lb) : lg > lb ? lg : lb;
+      if (hdrHeadroom > 1.0001 && peak > 0.72) {
+        const kLin = 0.72;
+        const mLin = 0.28;
+        const wSpan = Math.max(hdrHeadroom - kLin, mLin);
+        const a = 1.0 - mLin / wSpan;
+        const u = peak - kLin;
+        const rawPeakOut = kLin + (mLin * u) / (mLin + a * u);
+        const peakOut = rawPeakOut < 1.0 ? rawPeakOut : 1.0;
+        const sc = peakOut / peak;
+        lr *= sc;
+        lg *= sc;
+        lb *= sc;
+        if (peak > 1.0) {
+          const d = smoothstep(1.0, 3.5, peak) * 0.55;
+          lr += (peakOut - lr) * d;
+          lg += (peakOut - lg) * d;
+          lb += (peakOut - lb) * d;
+        }
+      }
+
+      r = clamp01(linearToSrgb(lr > 0.0 ? lr : 0.0));
+      g = clamp01(linearToSrgb(lg > 0.0 ? lg : 0.0));
+      b = clamp01(linearToSrgb(lb > 0.0 ? lb : 0.0));
+    } else {
+      // Legacy v1 sRGB WB & gamma-2.2 local tone math
+      if (hasWb) {
+        const t = temperature / 100.0;
+        const gShift = tint / 100.0;
+        r *= 1.0 + t * 0.25 + gShift * 0.05;
+        g *= 1.0 - gShift * 0.2;
+        b *= 1.0 - t * 0.25 + gShift * 0.05;
+      }
+      if (Math.abs(exposure) > 1e-4) {
+        const expGain = Math.pow(2.0, exposure / 2.2);
+        r = clamp01((r > 0 ? r : 0) * expGain);
+        g = clamp01((g > 0 ? g : 0) * expGain);
+        b = clamp01((b > 0 ? b : 0) * expGain);
+      } else {
+        r = clamp01(r);
+        g = clamp01(g);
+        b = clamp01(b);
+      }
+      if (Math.abs(contrast) > 1e-4) {
+        const slope = 1.0 + contrast / 200.0;
+        r = clamp01((r - 0.5) * slope + 0.5);
+        g = clamp01((g - 0.5) * slope + 0.5);
+        b = clamp01((b - 0.5) * slope + 0.5);
+      }
+      if (Math.abs(highlights) > 1e-4 || Math.abs(shadows) > 1e-4 || Math.abs(whites) > 1e-4 || Math.abs(blacks) > 1e-4) {
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const shadowMask = (1.0 - lum) * (1.0 - lum);
+        const highlightMask = lum * lum;
+        const blackBase = clamp01(1.0 - lum * 2.0);
+        const whiteBase = clamp01((lum - 0.5) * 2.0);
+        const delta =
+          (shadows / 100.0) * 0.45 * shadowMask +
+          (highlights / 100.0) * 0.45 * highlightMask +
+          (blacks / 100.0) * 0.35 * blackBase * blackBase +
+          (whites / 100.0) * 0.35 * whiteBase * whiteBase;
+        r = clamp01(r + delta);
+        g = clamp01(g + delta);
+        b = clamp01(b + delta);
+      }
+    }
   }
 
-  // Contrast
-  if (Math.abs(adj.contrast) > 1e-4) {
-    const slope = 1.0 + adj.contrast / 200.0;
-    r = clamp01((r - 0.5) * slope + 0.5);
-    g = clamp01((g - 0.5) * slope + 0.5);
-    b = clamp01((b - 0.5) * slope + 0.5);
+  // 3. Local Atmospheric Dehaze
+  if (Math.abs(dehaze) > 1e-4) {
+    const dh = dehaze / 100.0;
+    const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+    let jDark = minC;
+    if (effBlurClarity) {
+      const minB = effBlurClarity[0] < effBlurClarity[1]
+        ? (effBlurClarity[0] < effBlurClarity[2] ? effBlurClarity[0] : effBlurClarity[2])
+        : (effBlurClarity[1] < effBlurClarity[2] ? effBlurClarity[1] : effBlurClarity[2]);
+      jDark = minC * 0.65 + minB * 0.35;
+    }
+    if (dh > 0.0) {
+      const atmA = 0.96;
+      const t = Math.max(0.24, Math.min(1.0, 1.0 - 0.72 * dh * (jDark / atmA)));
+      const recR = clamp01((r - atmA) / t + atmA);
+      const recG = clamp01((g - atmA) / t + atmA);
+      const recB = clamp01((b - atmA) / t + atmA);
+      const lumRec = 0.2126 * recR + 0.7152 * recG + 0.0722 * recB;
+      const satBoost = 1.0 + dh * 0.16;
+      r = clamp01(lumRec + (recR - lumRec) * satBoost);
+      g = clamp01(lumRec + (recG - lumRec) * satBoost);
+      b = clamp01(lumRec + (recB - lumRec) * satBoost);
+    } else {
+      const mist = Math.max(0.0, Math.min(0.72, -dh * 0.65 * (0.45 + 0.55 * (1.0 - jDark))));
+      r = clamp01(r + (0.94 - r) * mist);
+      g = clamp01(g + (0.94 - g) * mist);
+      b = clamp01(b + (0.94 - b) * mist);
+    }
   }
 
-  // Highlights & Shadows
-  if (Math.abs(adj.highlights) > 1e-4 || Math.abs(adj.shadows) > 1e-4) {
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const shadowMask = (1.0 - lum) * (1.0 - lum);
-    const highlightMask = lum * lum;
-    const delta =
-      (adj.shadows / 100.0) * 0.45 * shadowMask +
-      (adj.highlights / 100.0) * 0.45 * highlightMask;
-    r = clamp01(r + delta);
-    g = clamp01(g + delta);
-    b = clamp01(b + delta);
+  // 4. Smooth Local Hue Shift (-180..180 deg)
+  if (Math.abs(hueShift) > 1e-4) {
+    [r, g, b] = rotateHueSrgb(r, g, b, hueShift);
   }
 
-  // Saturation
-  if (Math.abs(adj.saturation) > 1e-4) {
+  // 5. Skin-Tone Protected Local Vibrance
+  if (Math.abs(vibrance) > 1e-4) {
+    [r, g, b] = applyV2VibranceToRgb(r, g, b, vibrance / 100.0);
+  }
+
+  // 6. Saturation
+  if (Math.abs(saturation) > 1e-4) {
     const lumSat = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const satScale = 1.0 + adj.saturation / 100.0;
+    const satScale = 1.0 + saturation / 100.0;
     r = clamp01(lumSat + (r - lumSat) * satScale);
     g = clamp01(lumSat + (g - lumSat) * satScale);
     b = clamp01(lumSat + (b - lumSat) * satScale);
   }
 
-  // Local Clarity
-  if (blurClarity && Math.abs(adj.clarity) > 1e-4) {
-    const lumC = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const midMask = 4.0 * lumC * (1.0 - lumC);
-    const gain = (adj.clarity / 100.0) * 0.85 * midMask;
-    r = clamp01(r + (inR - blurClarity[0]) * gain);
-    g = clamp01(g + (inG - blurClarity[1]) * gain);
-    b = clamp01(b + (inB - blurClarity[2]) * gain);
+  // 7. Local Texture (medium-frequency band-pass detail from post-denoise buffer)
+  if (Math.abs(texture) > 1e-4 && spatial?.blurTexInner && spatial?.blurTexOuter) {
+    const bpR = Math.max(-0.18, Math.min(0.18, spatial.blurTexInner[0] - spatial.blurTexOuter[0]));
+    const bpG = Math.max(-0.18, Math.min(0.18, spatial.blurTexInner[1] - spatial.blurTexOuter[1]));
+    const bpB = Math.max(-0.18, Math.min(0.18, spatial.blurTexInner[2] - spatial.blurTexOuter[2]));
+    const dL = Math.abs(0.2126 * bpR + 0.7152 * bpG + 0.0722 * bpB);
+    const edgeStop = Math.exp(-((dL / 0.22) * (dL / 0.22)));
+    const tScale = (texture / 100.0) * 1.60 * edgeStop;
+    r = clamp01(r + bpR * tScale);
+    g = clamp01(g + bpG * tScale);
+    b = clamp01(b + bpB * tScale);
   }
 
-  // Local Sharpness
-  if (blurSharp && adj.sharpness > 1e-4) {
-    const gain = (adj.sharpness / 100.0) * 1.2;
-    r = clamp01(r + (inR - blurSharp[0]) * gain);
-    g = clamp01(g + (inG - blurSharp[1]) * gain);
-    b = clamp01(b + (inB - blurSharp[2]) * gain);
+  // 8. Local Clarity (post-denoise high-pass detail)
+  if (effBlurClarity && Math.abs(clarity) > 1e-4) {
+    const lumC = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const midMask = 4.0 * lumC * (1.0 - lumC);
+    const gain = (clarity / 100.0) * 0.85 * midMask;
+    r = clamp01(r + (baseR - effBlurClarity[0]) * gain);
+    g = clamp01(g + (baseG - effBlurClarity[1]) * gain);
+    b = clamp01(b + (baseB - effBlurClarity[2]) * gain);
+  }
+
+  // 9. Local Sharpness (post-denoise unsharp detail)
+  if (effBlurSharp && sharpness > 1e-4) {
+    const gain = (sharpness / 100.0) * 1.2;
+    r = clamp01(r + (baseR - effBlurSharp[0]) * gain);
+    g = clamp01(g + (baseG - effBlurSharp[1]) * gain);
+    b = clamp01(b + (baseB - effBlurSharp[2]) * gain);
   }
 
   return [clamp01(r), clamp01(g), clamp01(b)];
@@ -272,6 +537,109 @@ export interface MaskPassContext {
   showHighlightClipping: boolean;
   dst: Uint8ClampedArray;
   unclippedDst: Uint8ClampedArray | null;
+  /** Optional Float32 RGB destination when Sharpness/Grain run AFTER Local Masks (v0.84.0). */
+  dstRgb?: Float32Array | null;
+  /** Optional Float32 overlay-alpha output buffer for display-only Ruby-Red overlay after Grain. */
+  overlayAlphaOut?: Float32Array | null;
+  ditherEnabled?: boolean;
+}
+
+function sampleCrossBlurRgb(
+  buf: Float32Array,
+  rowOff: number,
+  rowUpOff: number,
+  rowDnOff: number,
+  x: number,
+  rad: number,
+  startX: number,
+  maxX: number
+): [number, number, number] {
+  const xLt = x - rad >= startX ? x - rad : startX;
+  const xRt = x + rad < maxX ? x + rad : maxX;
+  const lIdx = (rowOff + xLt) * 3;
+  const rIdx = (rowOff + xRt) * 3;
+  const uIdx = (rowUpOff + x) * 3;
+  const dIdx = (rowDnOff + x) * 3;
+  return [
+    0.25 * (buf[lIdx] + buf[rIdx] + buf[uIdx] + buf[dIdx]),
+    0.25 * (buf[lIdx + 1] + buf[rIdx + 1] + buf[uIdx + 1] + buf[dIdx + 1]),
+    0.25 * (buf[lIdx + 2] + buf[rIdx + 2] + buf[uIdx + 2] + buf[dIdx + 2]),
+  ];
+}
+
+function sampleBilateral5Rgb(
+  buf: Float32Array,
+  cIdx: number,
+  rowOff: number,
+  rowUpOff: number,
+  rowDnOff: number,
+  x: number,
+  rad: number,
+  startX: number,
+  maxX: number,
+  sigmaR: number
+): [number, number, number] {
+  const cR = buf[cIdx];
+  const cG = buf[cIdx + 1];
+  const cB = buf[cIdx + 2];
+  const lum0 = 0.2126 * cR + 0.7152 * cG + 0.0722 * cB;
+  const invSigSq = 1.0 / (sigmaR * sigmaR);
+  const xLt = x - rad >= startX ? x - rad : startX;
+  const xRt = x + rad < maxX ? x + rad : maxX;
+  const nIdx0 = (rowOff + xLt) * 3;
+  const nIdx1 = (rowOff + xRt) * 3;
+  const nIdx2 = (rowUpOff + x) * 3;
+  const nIdx3 = (rowDnOff + x) * 3;
+  let sumR = cR, sumG = cG, sumB = cB, sumW = 1.0;
+  const taps = [nIdx0, nIdx1, nIdx2, nIdx3];
+  for (let k = 0; k < 4; k++) {
+    const ti = taps[k];
+    const tr = buf[ti], tg = buf[ti + 1], tb = buf[ti + 2];
+    const dL = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb - lum0;
+    const w = Math.exp(-(dL * dL) * invSigSq);
+    sumR += tr * w; sumG += tg * w; sumB += tb * w; sumW += w;
+  }
+  const invW = 1.0 / sumW;
+  return [sumR * invW, sumG * invW, sumB * invW];
+}
+
+/**
+ * Applies the display-only Ruby-Red mask overlay onto `dst` AFTER Sharpness, Film Grain,
+ * and TPDF Dithering (preview only; never touches `unclippedDst` or export buffers).
+ */
+export function applyMaskOverlayToRgba(
+  dst: Uint8ClampedArray,
+  overlayAlphaBuf: Float32Array,
+  outW: number,
+  outH: number,
+  startX: number,
+  showShadowClipping: boolean,
+  showHighlightClipping: boolean
+): void {
+  const checkClip = showShadowClipping || showHighlightClipping;
+  for (let y = 0; y < outH; y++) {
+    const rowOff = y * outW;
+    for (let x = startX; x < outW; x++) {
+      const pxIdx = rowOff + x;
+      const alpha = overlayAlphaBuf[pxIdx];
+      if (alpha <= 0.001) continue;
+      const d4 = pxIdx << 2;
+      if (
+        checkClip &&
+        ((showHighlightClipping && dst[d4] === 255 && dst[d4 + 1] === 36 && dst[d4 + 2] === 36) ||
+          (showShadowClipping && dst[d4] === 36 && dst[d4 + 1] === 110 && dst[d4 + 2] === 255))
+      ) {
+        continue;
+      }
+      const blend = 0.55 * clamp01(alpha);
+      const r = dst[d4] / 255.0;
+      const g = dst[d4 + 1] / 255.0;
+      const b = dst[d4 + 2] / 255.0;
+      dst[d4] = (clamp01(r + (0.9 - r) * blend) * 255.0 + 0.5) | 0;
+      dst[d4 + 1] = (clamp01(g + (0.18 - g) * blend) * 255.0 + 0.5) | 0;
+      dst[d4 + 2] = (clamp01(b + (0.18 - b) * blend) * 255.0 + 0.5) | 0;
+    }
+  }
 }
 
 export function runMaskPostPass(
@@ -294,17 +662,29 @@ export function runMaskPostPass(
     showHighlightClipping,
     dst,
     unclippedDst,
+    dstRgb = null,
+    overlayAlphaOut = null,
+    ditherEnabled = false,
   } = ctx;
 
   const maskCount = activeMasks.length;
+  const pv = edits.processVersion === 1 ? 1 : 2;
   const anyMaskNeedsClarity = activeMasks.some(
-    (m) => m.enabled && Math.abs(m.adjustments.clarity) > 1e-4
+    (m) => m.enabled && (Math.abs(m.adjustments.clarity) > 1e-4 || Math.abs(m.adjustments.dehaze ?? 0) > 1e-4)
   );
   const anyMaskNeedsSharp = activeMasks.some(
     (m) => m.enabled && m.adjustments.sharpness > 1e-4
   );
+  const anyMaskNeedsTexture = activeMasks.some(
+    (m) => m.enabled && Math.abs(m.adjustments.texture ?? 0) > 1e-4
+  );
+  const anyMaskNeedsDenoise = activeMasks.some(
+    (m) => m.enabled && (m.adjustments.denoise ?? 0) > 1e-4
+  );
   const clarityRad = getClarityRadius(outW, outH);
   const sharpRad = getSharpnessRadius(outW, outH);
+  const [texR1, texR2] = getTextureRadii(outW, outH);
+  const nrRad = getDenoiseRadius(outW, outH);
   const maxX = outW - 1;
   const maxY = outH - 1;
   const cropX = edits.cropX;
@@ -322,23 +702,27 @@ export function runMaskPostPass(
     const maskV = applyCrop ? vOut : clamp01((vOut - cropY) * invCropH);
     const rowOff = y * outW;
 
-    const yUpC = anyMaskNeedsClarity ? (y > clarityRad ? y - clarityRad : 0) : 0;
-    const yDnC = anyMaskNeedsClarity
-      ? y + clarityRad < maxY
-        ? y + clarityRad
-        : maxY
-      : 0;
-    const rowUpCOff = yUpC * outW;
-    const rowDnCOff = yDnC * outW;
+    if (dstRgb && startX > 0) {
+      for (let x = 0; x < startX; x++) {
+        const pxIdx = rowOff + x;
+        const c3 = pxIdx * 3;
+        dstRgb[c3] = maskRgb[c3];
+        dstRgb[c3 + 1] = maskRgb[c3 + 1];
+        dstRgb[c3 + 2] = maskRgb[c3 + 2];
+        if (overlayAlphaOut) overlayAlphaOut[pxIdx] = 0;
+      }
+    }
 
-    const yUpS = anyMaskNeedsSharp ? (y > sharpRad ? y - sharpRad : 0) : 0;
-    const yDnS = anyMaskNeedsSharp
-      ? y + sharpRad < maxY
-        ? y + sharpRad
-        : maxY
-      : 0;
-    const rowUpSOff = yUpS * outW;
-    const rowDnSOff = yDnS * outW;
+    const rowUpCOff = anyMaskNeedsClarity ? (y > clarityRad ? y - clarityRad : 0) * outW : 0;
+    const rowDnCOff = anyMaskNeedsClarity ? (y + clarityRad < maxY ? y + clarityRad : maxY) * outW : 0;
+    const rowUpSOff = anyMaskNeedsSharp ? (y > sharpRad ? y - sharpRad : 0) * outW : 0;
+    const rowDnSOff = anyMaskNeedsSharp ? (y + sharpRad < maxY ? y + sharpRad : maxY) * outW : 0;
+    const rowUpT1Off = anyMaskNeedsTexture ? (y > texR1 ? y - texR1 : 0) * outW : 0;
+    const rowDnT1Off = anyMaskNeedsTexture ? (y + texR1 < maxY ? y + texR1 : maxY) * outW : 0;
+    const rowUpT2Off = anyMaskNeedsTexture ? (y > texR2 ? y - texR2 : 0) * outW : 0;
+    const rowDnT2Off = anyMaskNeedsTexture ? (y + texR2 < maxY ? y + texR2 : maxY) * outW : 0;
+    const rowUpNrOff = anyMaskNeedsDenoise ? (y > nrRad ? y - nrRad : 0) * outW : 0;
+    const rowDnNrOff = anyMaskNeedsDenoise ? (y + nrRad < maxY ? y + nrRad : maxY) * outW : 0;
 
     for (let x = startX; x < outW; x++) {
       const pxIdx = rowOff + x;
@@ -357,6 +741,8 @@ export function runMaskPostPass(
 
       let blurClarity: [number, number, number] | undefined;
       let blurSharp: [number, number, number] | undefined;
+      let blurTexInner: [number, number, number] | undefined;
+      let blurTexOuter: [number, number, number] | undefined;
       let overlayAlpha = 0.0;
 
       for (let m = 0; m < maskCount; m++) {
@@ -368,47 +754,36 @@ export function runMaskPostPass(
         if (alpha <= 0.001) continue;
 
         const adj = mask.adjustments;
-        if (anyMaskNeedsClarity && Math.abs(adj.clarity) > 1e-4 && !blurClarity) {
-          const xLt = x > clarityRad ? x - clarityRad : 0;
-          const xRt = x + clarityRad < maxX ? x + clarityRad : maxX;
-          const lIdx = (rowOff + xLt) * 3;
-          const rIdx = (rowOff + xRt) * 3;
-          const uIdx = (rowUpCOff + x) * 3;
-          const dIdx = (rowDnCOff + x) * 3;
-          blurClarity = [
-            0.25 * (maskRgb[lIdx] + maskRgb[rIdx] + maskRgb[uIdx] + maskRgb[dIdx]),
-            0.25 *
-              (maskRgb[lIdx + 1] +
-                maskRgb[rIdx + 1] +
-                maskRgb[uIdx + 1] +
-                maskRgb[dIdx + 1]),
-            0.25 *
-              (maskRgb[lIdx + 2] +
-                maskRgb[rIdx + 2] +
-                maskRgb[uIdx + 2] +
-                maskRgb[dIdx + 2]),
-          ];
+        if (
+          anyMaskNeedsClarity &&
+          (Math.abs(adj.clarity) > 1e-4 || Math.abs(adj.dehaze ?? 0) > 1e-4) &&
+          !blurClarity
+        ) {
+          blurClarity = sampleCrossBlurRgb(maskRgb, rowOff, rowUpCOff, rowDnCOff, x, clarityRad, startX, maxX);
         }
         if (anyMaskNeedsSharp && adj.sharpness > 1e-4 && !blurSharp) {
-          const xLt = x > sharpRad ? x - sharpRad : 0;
-          const xRt = x + sharpRad < maxX ? x + sharpRad : maxX;
-          const lIdx = (rowOff + xLt) * 3;
-          const rIdx = (rowOff + xRt) * 3;
-          const uIdx = (rowUpSOff + x) * 3;
-          const dIdx = (rowDnSOff + x) * 3;
-          blurSharp = [
-            0.25 * (maskRgb[lIdx] + maskRgb[rIdx] + maskRgb[uIdx] + maskRgb[dIdx]),
-            0.25 *
-              (maskRgb[lIdx + 1] +
-                maskRgb[rIdx + 1] +
-                maskRgb[uIdx + 1] +
-                maskRgb[dIdx + 1]),
-            0.25 *
-              (maskRgb[lIdx + 2] +
-                maskRgb[rIdx + 2] +
-                maskRgb[uIdx + 2] +
-                maskRgb[dIdx + 2]),
+          blurSharp = sampleCrossBlurRgb(maskRgb, rowOff, rowUpSOff, rowDnSOff, x, sharpRad, startX, maxX);
+        }
+        if (anyMaskNeedsTexture && Math.abs(adj.texture ?? 0) > 1e-4 && !blurTexInner) {
+          const c1 = sampleCrossBlurRgb(maskRgb, rowOff, rowUpT1Off, rowDnT1Off, x, texR1, startX, maxX);
+          const c2 = sampleCrossBlurRgb(maskRgb, rowOff, rowUpT2Off, rowDnT2Off, x, texR2, startX, maxX);
+          blurTexInner = [
+            (2.0 * baseR + 4.0 * c1[0]) / 6.0,
+            (2.0 * baseG + 4.0 * c1[1]) / 6.0,
+            (2.0 * baseB + 4.0 * c1[2]) / 6.0,
           ];
+          blurTexOuter = [
+            (2.0 * baseR + 4.0 * c2[0]) / 6.0,
+            (2.0 * baseG + 4.0 * c2[1]) / 6.0,
+            (2.0 * baseB + 4.0 * c2[2]) / 6.0,
+          ];
+        }
+        let blurDenoise: [number, number, number] | undefined;
+        if (anyMaskNeedsDenoise && (adj.denoise ?? 0) > 1e-4) {
+          const sigmaR = 0.035 + ((adj.denoise ?? 0) / 100.0) * 0.18;
+          blurDenoise = sampleBilateral5Rgb(
+            maskRgb, cIdx, rowOff, rowUpNrOff, rowDnNrOff, x, nrRad, startX, maxX, sigmaR
+          );
         }
 
         const [ar, ag, ab] = applyLocalMaskAdjustmentsPixel(
@@ -417,11 +792,35 @@ export function runMaskPostPass(
           b,
           adj,
           blurClarity,
-          blurSharp
+          blurSharp,
+          pv,
+          {
+            blurClarity,
+            blurSharp,
+            blurTexInner,
+            blurTexOuter,
+            blurDenoise,
+            baseRgb: [baseR, baseG, baseB],
+          }
         );
         r = r + (ar - r) * alpha;
         g = g + (ag - g) * alpha;
         b = b + (ab - b) * alpha;
+      }
+
+      if (dstRgb) {
+        dstRgb[cIdx] = clamp01(r);
+        dstRgb[cIdx + 1] = clamp01(g);
+        dstRgb[cIdx + 2] = clamp01(b);
+        if (overlayAlphaOut) overlayAlphaOut[pxIdx] = overlayAlpha;
+        continue;
+      }
+
+      if (ditherEnabled) {
+        const tpdf = computeTpdfDitherOffset(x, y);
+        r = applyTpdfDitherChannel(r, tpdf);
+        g = applyTpdfDitherChannel(g, tpdf);
+        b = applyTpdfDitherChannel(b, tpdf);
       }
 
       const unclippedR8 = (clamp01(r) * 255 + 0.5) | 0;

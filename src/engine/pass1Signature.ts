@@ -67,7 +67,7 @@ export function computePass1Signature(
 
   return (
     `A|${geomPart}|` +
-    `${edits.lensDistortion},${edits.lensDistortionK2},${edits.lensConstrainCrop ? 1 : 0},${edits.lensChromaticAberration},${edits.lensDefringe},${edits.lensVignette}|` +
+    `${edits.lensDistortion},${edits.lensDistortionK2},${edits.lensConstrainCrop ? 1 : 0},${edits.lensChromaticAberration},${edits.lensCaBlue},${edits.lensDefringe},${edits.lensDefringeGreen},${edits.lensVignette},${edits.lensVignetteK2},${edits.lensTcaRed?.join(",") ?? ""},${edits.lensTcaBlue?.join(",") ?? ""},${edits.lensVignettePoly?.join(",") ?? ""}|` +
     `${edits.cameraProfile}|${edits.processVersion}|` +
     `${edits.temperature},${edits.tint},${edits.exposure},${edits.contrast},` +
     `${edits.highlights},${edits.shadows},${edits.whites},${edits.blacks},${edits.vibrance},${edits.saturation}|` +

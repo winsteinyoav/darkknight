@@ -17,7 +17,7 @@
   padding: 8px 12px;
   margin-bottom: 10px;
   border-radius: 8px;
-  background: #18181e;
+  background: var(--bg-panel);
 }
 
 .dup-preset-label {
@@ -32,7 +32,7 @@
   gap: 3px;
   padding: 2px;
   border-radius: 6px;
-  background: #111115;
+  background: var(--bg-canvas);
 }
 
 .dup-mode-pill {
@@ -52,7 +52,7 @@
 }
 
 .dup-mode-pill.is-active {
-  background: #272731;
+  background: var(--bg-elevated);
   color: var(--text-primary);
 }
 
@@ -109,7 +109,7 @@
 .dup-photo-tile {
   position: relative;
   border-radius: 7px;
-  background: #141418;
+  background: var(--bg-panel);
   padding: 6px;
   transition: box-shadow 120ms ease, opacity 120ms ease;
 }
@@ -144,8 +144,8 @@
   font-weight: 600;
   backdrop-filter: blur(6px);
   pointer-events: none;
-  background: rgba(12, 12, 16, 0.72);
-  color: #d4d4dc;
+  background: rgba(20, 20, 20, 0.72);
+  color: #d4d4d4;
 }
 
 .dup-score-pill.is-high {
@@ -188,8 +188,8 @@
 }
 
 .dup-tile-dec-pill.is-dec-undecided {
-  background: rgba(28, 28, 36, 0.82);
-  color: #b4b4c0;
+  background: rgba(36, 36, 36, 0.82);
+  color: #b4b4b4;
 }
 
 .dup-tile-tags {
@@ -278,7 +278,7 @@
   justify-content: center;
   border: none;
   border-radius: 4px;
-  background: #1c1c22;
+  background: var(--bg-elevated);
   color: var(--text-secondary);
   cursor: pointer;
 }

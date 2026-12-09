@@ -1,15 +1,18 @@
 use rayon::prelude::*;
 
 use crate::imaging::lens::{
-    apply_edge_gated_defringe_f32, apply_lens_color_px, apply_lens_vignette_optical_px,
-    compute_lens_auto_scale,
+    apply_edge_gated_defringe_split_f32, apply_lens_color_px, apply_lens_vignette_optical_px,
+    apply_lens_vignette_poly_px, compute_lens_auto_scale,
 };
 use crate::models::EditSettings;
 
 #[path = "lens_hdr_math.rs"]
 pub(crate) mod math;
 
-use math::{clamp_monotonic_k2, finite_or, validated_len, SrcViewF32};
+use math::{
+    clamp_monotonic_k2, eval_tca_poly_scale, finite_or, is_active_tca_poly,
+    is_active_vignette_poly, resolve_ca_offsets, validated_len, SrcViewF32,
+};
 
 #[cfg(test)]
 const INV_65535: f32 = 1.0 / 65_535.0;
@@ -23,11 +26,29 @@ fn warp_lens_f32_inner(buf: &mut [f32], w: usize, h: usize, e: &EditSettings, ap
     let dist_k2 = finite_or(e.lens_distortion_k2 as f32, 0.0).clamp(-100.0, 100.0);
     let constrain_crop = e.lens_constrain_crop;
     let has_dist = dist.abs() > 1e-4 || dist_k2.abs() > 1e-4;
-    let ca_raw = finite_or(e.lens_chromatic_aberration as f32, 0.0).clamp(-100.0, 100.0);
-    let ca = (ca_raw / 100.0) * 0.006;
-    let has_ca = ca.abs() > 1e-7;
+    let has_tca_red = is_active_tca_poly(e.lens_tca_red);
+    let has_tca_blue = is_active_tca_poly(e.lens_tca_blue);
+    let has_tca_poly = has_tca_red || has_tca_blue;
+    let tca_red = [
+        e.lens_tca_red[0] as f32,
+        e.lens_tca_red[1] as f32,
+        e.lens_tca_red[2] as f32,
+    ];
+    let tca_blue = [
+        e.lens_tca_blue[0] as f32,
+        e.lens_tca_blue[1] as f32,
+        e.lens_tca_blue[2] as f32,
+    ];
+    let (ca_r, ca_b) = resolve_ca_offsets(e.lens_chromatic_aberration as f32, e.lens_ca_blue as f32);
+    let has_ca = has_tca_poly || ca_r.abs() > 1e-7 || ca_b.abs() > 1e-7;
 
     let vig = finite_or(e.lens_vignette as f32, 0.0).clamp(-100.0, 100.0);
+    let has_vig_poly = is_active_vignette_poly(e.lens_vignette_poly);
+    let vig_poly = [
+        e.lens_vignette_poly[0] as f32,
+        e.lens_vignette_poly[1] as f32,
+        e.lens_vignette_poly[2] as f32,
+    ];
     let defringe = finite_or(e.lens_defringe as f32, 0.0).clamp(0.0, 100.0);
     let is_v2 = e.process_version >= 2;
     let inline_defringe = if is_v2 { 0.0 } else { defringe };
@@ -38,22 +59,34 @@ fn warp_lens_f32_inner(buf: &mut [f32], w: usize, h: usize, e: &EditSettings, ap
     let aspect = (w as f32 / (h as f32).max(1.0)).max(0.01);
 
     if !has_dist && !has_ca {
-        if apply_color && (vig.abs() > 1e-4 || inline_defringe > 0.0) {
+        if apply_color && (vig.abs() > 1e-4 || (is_v2 && has_vig_poly) || inline_defringe > 0.0) {
             buf.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
                 let v = (y as f32 + 0.5) * inv_h;
                 for x in 0..w {
                     let i = x * 3;
                     let u = (x as f32 + 0.5) * inv_w;
                     (row[i], row[i + 1], row[i + 2]) = if is_v2 {
-                        apply_lens_vignette_optical_px(
-                            row[i],
-                            row[i + 1],
-                            row[i + 2],
-                            u,
-                            v,
-                            aspect,
-                            vig,
-                        )
+                        if has_vig_poly {
+                            apply_lens_vignette_poly_px(
+                                row[i],
+                                row[i + 1],
+                                row[i + 2],
+                                u,
+                                v,
+                                aspect,
+                                vig_poly,
+                            )
+                        } else {
+                            apply_lens_vignette_optical_px(
+                                row[i],
+                                row[i + 1],
+                                row[i + 2],
+                                u,
+                                v,
+                                aspect,
+                                vig,
+                            )
+                        }
                     } else {
                         apply_lens_color_px(
                             row[i],
@@ -116,17 +149,34 @@ fn warp_lens_f32_inner(buf: &mut [f32], w: usize, h: usize, e: &EditSettings, ap
                 let (uw, vw) = (uw_raw.clamp(0.0, 1.0), vw_raw.clamp(0.0, 1.0));
                 let (r, g, b) = if has_ca {
                     let (du, dv) = (uw - 0.5, vw - 0.5);
+                    let (scale_r, scale_b) = if has_tca_poly {
+                        let r_tca = (du * 2.0 * ax).hypot(dv * 2.0 * ay);
+                        (
+                            if has_tca_red {
+                                eval_tca_poly_scale(r_tca, tca_red[0], tca_red[1], tca_red[2])
+                            } else {
+                                1.0
+                            },
+                            if has_tca_blue {
+                                eval_tca_poly_scale(r_tca, tca_blue[0], tca_blue[1], tca_blue[2])
+                            } else {
+                                1.0
+                            },
+                        )
+                    } else {
+                        (1.0 + ca_r, 1.0 + ca_b)
+                    };
                     (
                         view.sample_channel_clamped(
-                            du * (1.0 + ca) + 0.5,
-                            dv * (1.0 + ca) + 0.5,
+                            du * scale_r + 0.5,
+                            dv * scale_r + 0.5,
                             0,
                             constrain_crop,
                         ),
                         view.sample_channel(uw, vw, 1),
                         view.sample_channel_clamped(
-                            du * (1.0 - ca) + 0.5,
-                            dv * (1.0 - ca) + 0.5,
+                            du * scale_b + 0.5,
+                            dv * scale_b + 0.5,
                             2,
                             constrain_crop,
                         ),
@@ -137,7 +187,11 @@ fn warp_lens_f32_inner(buf: &mut [f32], w: usize, h: usize, e: &EditSettings, ap
 
                 (dst_row[out_i], dst_row[out_i + 1], dst_row[out_i + 2]) = if apply_color {
                     if is_v2 {
-                        apply_lens_vignette_optical_px(r, g, b, uw, vw, aspect, vig)
+                        if has_vig_poly {
+                            apply_lens_vignette_poly_px(r, g, b, uw, vw, aspect, vig_poly)
+                        } else {
+                            apply_lens_vignette_optical_px(r, g, b, uw, vw, aspect, vig)
+                        }
                     } else {
                         apply_lens_color_px(r, g, b, uw, vw, vig, inline_defringe)
                     }
@@ -166,10 +220,17 @@ pub(crate) fn apply_lens_color_only_f32(buf: &mut Vec<f32>, w: usize, h: usize, 
         return;
     }
     let vig = finite_or(e.lens_vignette as f32, 0.0).clamp(-100.0, 100.0);
+    let has_vig_poly = is_active_vignette_poly(e.lens_vignette_poly);
+    let vig_poly = [
+        e.lens_vignette_poly[0] as f32,
+        e.lens_vignette_poly[1] as f32,
+        e.lens_vignette_poly[2] as f32,
+    ];
     let defringe = finite_or(e.lens_defringe as f32, 0.0).clamp(0.0, 100.0);
+    let defringe_green = finite_or(e.lens_defringe_green as f32, 0.0).clamp(0.0, 100.0);
     let is_v2 = e.process_version >= 2;
     let inline_defringe = if is_v2 { 0.0 } else { defringe };
-    if vig.abs() > 1e-4 || inline_defringe > 0.0 {
+    if vig.abs() > 1e-4 || (is_v2 && has_vig_poly) || inline_defringe > 0.0 {
         let stride = w * 3;
         let inv_w = 1.0 / (w as f32);
         let inv_h = 1.0 / (h as f32);
@@ -180,15 +241,27 @@ pub(crate) fn apply_lens_color_only_f32(buf: &mut Vec<f32>, w: usize, h: usize, 
                 let i = x * 3;
                 let u = (x as f32 + 0.5) * inv_w;
                 (row[i], row[i + 1], row[i + 2]) = if is_v2 {
-                    apply_lens_vignette_optical_px(
-                        row[i],
-                        row[i + 1],
-                        row[i + 2],
-                        u,
-                        v,
-                        aspect,
-                        vig,
-                    )
+                    if has_vig_poly {
+                        apply_lens_vignette_poly_px(
+                            row[i],
+                            row[i + 1],
+                            row[i + 2],
+                            u,
+                            v,
+                            aspect,
+                            vig_poly,
+                        )
+                    } else {
+                        apply_lens_vignette_optical_px(
+                            row[i],
+                            row[i + 1],
+                            row[i + 2],
+                            u,
+                            v,
+                            aspect,
+                            vig,
+                        )
+                    }
                 } else {
                     apply_lens_color_px(
                         row[i],
@@ -203,8 +276,8 @@ pub(crate) fn apply_lens_color_only_f32(buf: &mut Vec<f32>, w: usize, h: usize, 
             }
         });
     }
-    if is_v2 && defringe > 0.0 {
-        apply_edge_gated_defringe_f32(buf, w, h, defringe);
+    if is_v2 && (defringe > 0.0 || defringe_green > 0.0) {
+        apply_edge_gated_defringe_split_f32(buf, w, h, defringe, defringe_green);
     }
 }
 
@@ -217,8 +290,9 @@ pub(crate) fn apply_lens_corrections_f32(buf: &mut Vec<f32>, w: usize, h: usize,
     }
     warp_lens_f32_inner(buf, w, h, e, true);
     let defringe = finite_or(e.lens_defringe as f32, 0.0).clamp(0.0, 100.0);
-    if e.process_version >= 2 && defringe > 0.0 {
-        apply_edge_gated_defringe_f32(buf, w, h, defringe);
+    let defringe_green = finite_or(e.lens_defringe_green as f32, 0.0).clamp(0.0, 100.0);
+    if e.process_version >= 2 && (defringe > 0.0 || defringe_green > 0.0) {
+        apply_edge_gated_defringe_split_f32(buf, w, h, defringe, defringe_green);
     }
 }
 

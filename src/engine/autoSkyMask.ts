@@ -25,7 +25,7 @@ import {
   boxFilterMean,
   clamp01,
   filterSignificantComponents,
-  guidedFilterRgb,
+  guidedFilterRgbMultiPass,
   quantizeAlphaToU8,
 } from "./guidedFilter";
 
@@ -327,6 +327,7 @@ export function detectAutoSkyDetailed(
   }
 
   const skySeedLum = seedLumSum / Math.max(1, seedCount);
+  const baseStepCost = Math.min(0.004, 0.48 / Math.max(1, h));
 
   const stepCost = (from: number, to: number, diag: boolean): number => {
     const dR = rArr[to] - rArr[from];
@@ -341,7 +342,7 @@ export function detectAutoSkyDetailed(
     const edgeWeight = bothSky ? 0.28 : 2.2;
     const nonSkyPenalty = Math.pow(Math.max(0, 0.70 - pTo), 1.8) * 3.9;
     const ridgeBarrier = lumDropStep * 4.5 + darkerThanSky * 2.8;
-    return (edgeWeight * colorEdge + nonSkyPenalty + ridgeBarrier + 0.004) * (diag ? 1.35 : 1.0);
+    return (edgeWeight * colorEdge + nonSkyPenalty + ridgeBarrier + baseStepCost) * (diag ? 1.35 : 1.0);
   };
 
   const relax = (i: number, nb: number, diag: boolean) => {
@@ -388,8 +389,9 @@ export function detectAutoSkyDetailed(
   }
   const cleanCoarse = filterSignificantComponents(coarseMask, w, h, 0.36, 0.08);
 
-  // 4. Edge-preserving RGB Guided Filter for crisp tree/mountain/roofline cutouts
-  const guided = guidedFilterRgb(rgba, cleanCoarse, w, h, 4, 0.0022);
+  // 4. Multi-pass edge-aware RGB Guided Filter (r=6, eps=1e-4 -> r=2, eps=5e-5) for razor-sharp
+  //    tree branch, mountain & roofline cutouts at up to 512px resolution with zero halo!
+  const guided = guidedFilterRgbMultiPass(rgba, cleanCoarse, w, h, 6, 1e-4, 2, 5e-5);
 
   let sumAlpha = 0;
   let strongCount = 0;

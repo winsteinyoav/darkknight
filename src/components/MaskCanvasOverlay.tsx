@@ -8,6 +8,7 @@ import {
   BrushPoint,
   MAX_BRUSH_SEGMENTS,
   buildBrushStrokeSegments,
+  getActiveBrushSubMask,
   getBrushToolSettings,
   getMaskBrushStrokes,
   isBrushPaintActive,
@@ -16,7 +17,7 @@ import {
   stepBrushRadius,
   useBrushToolSettings,
 } from "./brushPaintHelper";
-import { bakeMaskStrokesToAlphaMap } from "../engine/maskAtlasCache";
+import { MASK_BRUSH_BAKE_DIM, bakeMaskStrokesToAlphaMap } from "../engine/maskAtlasCache";
 import {
   DragAnchorSnapshot,
   DragHandleKind,
@@ -188,6 +189,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
   const brushSettings = useBrushToolSettings();
   const overlayMode = useMaskOverlayMode();
   const pinsHidden = useOverlayPinsHidden();
+  const activeBrushSubMask = getActiveBrushSubMask(mask, brushSettings);
   const isBrushActive = isBrushPaintActive(mask, brushSettings);
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -208,7 +210,8 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
 
   const notifyDragState = onDragStateChange ?? setIsMaskDragging;
   const applyGeometry = onChangeGeometry ?? updateMask;
-  const effectiveErase = brushSettings.erase || altHeld;
+  const effectiveErase =
+    activeBrushSubMask?.op === "subtract" ? !altHeld : brushSettings.erase || altHeld;
   const showMatteOverlay =
     (showMaskOverlay || draggingHandle !== null || liveStrokePoints !== null) &&
     overlayMode !== "ruby";
@@ -534,8 +537,14 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       activeDragCleanupRef.current = null;
 
       const maskId = mask.id;
-      const existingStrokes = getMaskBrushStrokes(mask);
-      const erase = brushSettings.erase || e.altKey || altHeldRef.current;
+      const targetSubMask = activeBrushSubMask;
+      const existingStrokes = targetSubMask
+        ? (targetSubMask.brushStrokes ?? [])
+        : getMaskBrushStrokes(mask);
+      const erase = targetSubMask
+        ? e.altKey || altHeldRef.current
+        : brushSettings.erase || e.altKey || altHeldRef.current;
+      const isSubtractVisual = targetSubMask ? targetSubMask.op === "subtract" && !erase : erase;
       const strokeSettings = { ...brushSettings, erase };
       const startPt: BrushPoint = {
         x: clamp01((e.clientX - bounds.left) / bounds.width),
@@ -548,15 +557,28 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       const syncMode = isJsdom();
 
       setCursorDomPosition(startPt);
-      setLiveStrokeErase(erase);
+      setLiveStrokeErase(isSubtractVisual);
       setLiveStrokePoints([startPt]);
-      setDragHudLabel(`${erase ? "Erase" : "Brush"} · Size ${brushSettings.radiusPct}% · Feather ${brushSettings.feather}%`);
+      setDragHudLabel(`${isSubtractVisual ? "Subtract" : "Brush"} · Size ${brushSettings.radiusPct}% · Feather ${brushSettings.feather}%`);
       notifyDragState?.(true);
+
+      const buildSubMasksPatch = (nextStrokes: ReturnType<typeof mergeBrushStrokes>) => {
+        const subs = Array.isArray(mask.subMasks) ? mask.subMasks : [];
+        return {
+          subMasks: subs.map((s) =>
+            s.id === targetSubMask?.id ? { ...s, brushStrokes: nextStrokes } : s
+          ),
+        } as unknown as Partial<MaskLayer>;
+      };
 
       const pushPreview = (pts: BrushPoint[]) => {
         const added = buildBrushStrokeSegments(pts, strokeSettings);
         const merged = mergeBrushStrokes(existingStrokes, added);
-        applyGeometry(maskId, { brushStrokes: merged } as unknown as Partial<MaskLayer>, false);
+        if (targetSubMask) {
+          applyGeometry(maskId, buildSubMasksPatch(merged), false);
+        } else {
+          applyGeometry(maskId, { brushStrokes: merged } as unknown as Partial<MaskLayer>, false);
+        }
       };
       pushPreview(rawPoints);
 
@@ -614,9 +636,17 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
           rawPoints.push(endPt);
         }
         const simplified = buildBrushStrokeSegments(rawPoints, strokeSettings);
-        if (existingStrokes.length + simplified.length > MAX_BRUSH_SEGMENTS) {
+        if (targetSubMask) {
+          const finalStrokes = mergeBrushStrokes(existingStrokes, simplified);
+          applyGeometry(
+            maskId,
+            buildSubMasksPatch(finalStrokes),
+            true,
+            targetSubMask.op === "subtract" ? "Subtract Brush Stroke" : "Add Brush Stroke"
+          );
+        } else if (existingStrokes.length + simplified.length > MAX_BRUSH_SEGMENTS) {
           const aspect = bounds.width / Math.max(bounds.height, 1);
-          const baked = bakeMaskStrokesToAlphaMap(mask, simplified, aspect, 256);
+          const baked = bakeMaskStrokesToAlphaMap(mask, simplified, aspect, MASK_BRUSH_BAKE_DIM);
           applyGeometry(
             maskId,
             { type: "alphaMap", alphaMap: baked, brushStrokes: [] } as unknown as Partial<MaskLayer>,
@@ -645,7 +675,7 @@ export const MaskCanvasOverlay: React.FC<MaskCanvasOverlayProps> = ({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [applyGeometry, brushSettings, isBrushActive, mask, notifyDragState, setCursorDomPosition]
+    [activeBrushSubMask, applyGeometry, brushSettings, isBrushActive, mask, notifyDragState, setCursorDomPosition]
   );
 
   const w = size.width;

@@ -144,8 +144,11 @@ export function normalizeEditSettings(
     lensConstrainCrop:
       typeof src.lensConstrainCrop === "boolean" ? src.lensConstrainCrop : true,
     lensChromaticAberration: clamp100(src.lensChromaticAberration),
+    lensCaBlue: clamp100(src.lensCaBlue),
     lensDefringe: clamp0to100(src.lensDefringe),
+    lensDefringeGreen: clamp0to100(src.lensDefringeGreen),
     lensVignette: clamp100(src.lensVignette),
+    lensVignetteK2: clamp100(src.lensVignetteK2),
     perspectiveVertical: clamp100(src.perspectiveVertical),
     perspectiveHorizontal: clamp100(src.perspectiveHorizontal),
     pointCurveRgb: sanitizeCurvePoints(src.pointCurveRgb),
@@ -175,6 +178,39 @@ export function normalizeEditSettings(
 
   if (typeof src.grainSize === "number" && Number.isFinite(src.grainSize)) {
     result.grainSize = clamp0to100(src.grainSize);
+  }
+  if (
+    Array.isArray(src.lensTcaRed) &&
+    src.lensTcaRed.length === 3 &&
+    src.lensTcaRed.every((v) => typeof v === "number" && Number.isFinite(v))
+  ) {
+    result.lensTcaRed = [
+      clampNumber(src.lensTcaRed[0], 0.95, 1.05, 1.0),
+      clampNumber(src.lensTcaRed[1], -0.05, 0.05, 0.0),
+      clampNumber(src.lensTcaRed[2], -0.05, 0.05, 0.0),
+    ];
+  }
+  if (
+    Array.isArray(src.lensTcaBlue) &&
+    src.lensTcaBlue.length === 3 &&
+    src.lensTcaBlue.every((v) => typeof v === "number" && Number.isFinite(v))
+  ) {
+    result.lensTcaBlue = [
+      clampNumber(src.lensTcaBlue[0], 0.95, 1.05, 1.0),
+      clampNumber(src.lensTcaBlue[1], -0.05, 0.05, 0.0),
+      clampNumber(src.lensTcaBlue[2], -0.05, 0.05, 0.0),
+    ];
+  }
+  if (
+    Array.isArray(src.lensVignettePoly) &&
+    src.lensVignettePoly.length === 3 &&
+    src.lensVignettePoly.every((v) => typeof v === "number" && Number.isFinite(v))
+  ) {
+    result.lensVignettePoly = [
+      clampNumber(src.lensVignettePoly[0], -2.0, 2.0, 0.0),
+      clampNumber(src.lensVignettePoly[1], -2.0, 2.0, 0.0),
+      clampNumber(src.lensVignettePoly[2], -2.0, 2.0, 0.0),
+    ];
   }
 
   return result;
@@ -211,6 +247,7 @@ export function formatEditValue(key: EditSettingKey, value: number): string {
     key === "sharpness" ||
     key === "grainAmount" ||
     key === "lensDefringe" ||
+    key === "lensDefringeGreen" ||
     key === "nrLuminance" ||
     key === "nrColor" ||
     key === "nrDetail" ||

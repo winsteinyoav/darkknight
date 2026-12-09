@@ -72,14 +72,18 @@ ${BW_MIX_UNIFORMS_GLSL}
 // Stage E.1: Dehaze
 uniform float u_dehaze;
 
-// Stage A.2: Sprint 6 & v0.30 Optical Lens Corrections (pre-crop)
+// Stage A.2: Sprint 6, v0.30 & v0.84 Full Lensfun Optical Lens Corrections (pre-crop)
 uniform float u_lensDistortion;
 uniform float u_lensDistortionK2;
 uniform int u_lensConstrainCrop;
 uniform float u_imageAspect;
 uniform float u_lensChromaticAberration;
+uniform vec3 u_lensTcaRed;
+uniform vec3 u_lensTcaBlue;
 uniform float u_lensDefringe;
+uniform float u_lensDefringeGreen;
 uniform float u_lensVignette;
+uniform vec3 u_lensVignettePoly;
 
 #ifdef ENABLE_SPOTS
 // Stage A.3: Sprint 7 Spot Removal (Heal & Clone, up to 32 spots)
@@ -110,13 +114,19 @@ void main() {
   }
 
   // Stage A.2 — Optical Lens Corrections (fast-skipped when all distortion/CA/defringe/vignette uniforms are 0)
+  bool hasLensTcaPoly = (
+    (u_lensTcaRed.x > 0.5 && (abs(u_lensTcaRed.x - 1.0) + abs(u_lensTcaRed.y) + abs(u_lensTcaRed.z)) > 0.00001) ||
+    (u_lensTcaBlue.x > 0.5 && (abs(u_lensTcaBlue.x - 1.0) + abs(u_lensTcaBlue.y) + abs(u_lensTcaBlue.z)) > 0.00001)
+  );
+  bool hasLensVigPoly = (abs(u_lensVignettePoly.x) + abs(u_lensVignettePoly.y) + abs(u_lensVignettePoly.z)) > 0.00001;
   bool hasLens = (
     abs(u_lensDistortion) +
     abs(u_lensDistortionK2) +
     abs(u_lensChromaticAberration) +
     abs(u_lensDefringe) +
+    abs(u_lensDefringeGreen) +
     abs(u_lensVignette)
-  ) > 0.0001;
+  ) > 0.0001 || hasLensTcaPoly || hasLensVigPoly;
 
   vec3 rgb = sampleStageAForOutUv(v_texCoord, hasLens);
 
@@ -211,7 +221,7 @@ void main() {
           vec2 uvOut = clamp(ts.xy + vec2(uK.x * rimRx, uK.y * rimRy), 0.0, 1.0);
           vec2 diff = z - uK;
           float wK = oneMinusR2 / max(1e-4, dot(diff, diff));
-          acc += wK * samplePostCrop(uvOut, hasLens);
+          acc += wK * samplePostCropRim(uvOut, hasLens);
           sw += wK;
         }
         rgb = mix(rgb, acc / max(sw, 1e-6), alpha);
@@ -237,8 +247,8 @@ void main() {
         for (int k = 0; k < 16; k++) {
           vec2 uK = rimDirs16[k];
           vec2 dOff = vec2(uK.x * rimRx, uK.y * rimRy);
-          vec3 deltaK = samplePostCrop(ts.xy + dOff, hasLens)
-                      - samplePostCrop(ts.zw + dOff, hasLens);
+          vec3 deltaK = samplePostCropRim(ts.xy + dOff, hasLens)
+                      - samplePostCropRim(ts.zw + dOff, hasLens);
           vec2 diff = z - uK;
           float wK = oneMinusR2 / max(1e-4, dot(diff, diff));
           sumDelta += wK * deltaK;

@@ -21,6 +21,19 @@ pub fn default_grain_size() -> f64 {
     25.0
 }
 
+#[inline]
+fn clamp_tca_poly(poly: [f64; 3]) -> [f64; 3] {
+    if poly[0].is_finite() && poly[0] > 0.5 {
+        [
+            clamp_finite_or(poly[0], 0.95, 1.05, 1.0),
+            clamp_finite(poly[1], -0.05, 0.05),
+            clamp_finite(poly[2], -0.05, 0.05),
+        ]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
 impl HslBandValues {
     pub fn clamped(&self) -> Self {
         Self {
@@ -115,8 +128,13 @@ impl Default for EditSettings {
             lens_distortion_k2: 0.0,
             lens_constrain_crop: true,
             lens_chromatic_aberration: 0.0,
+            lens_ca_blue: 0.0,
+            lens_tca_red: [0.0, 0.0, 0.0],
+            lens_tca_blue: [0.0, 0.0, 0.0],
             lens_defringe: 0.0,
+            lens_defringe_green: 0.0,
             lens_vignette: 0.0,
+            lens_vignette_poly: [0.0, 0.0, 0.0],
             point_curve_rgb: default_identity_curve(),
             point_curve_red: default_identity_curve(),
             point_curve_green: default_identity_curve(),
@@ -207,8 +225,17 @@ impl EditSettings {
             lens_distortion_k2: clamp_finite(self.lens_distortion_k2, -100.0, 100.0),
             lens_constrain_crop: self.lens_constrain_crop,
             lens_chromatic_aberration: clamp_finite(self.lens_chromatic_aberration, -100.0, 100.0),
+            lens_ca_blue: clamp_finite(self.lens_ca_blue, -100.0, 100.0),
+            lens_tca_red: clamp_tca_poly(self.lens_tca_red),
+            lens_tca_blue: clamp_tca_poly(self.lens_tca_blue),
             lens_defringe: clamp_finite(self.lens_defringe, 0.0, 100.0),
+            lens_defringe_green: clamp_finite(self.lens_defringe_green, 0.0, 100.0),
             lens_vignette: clamp_finite(self.lens_vignette, -100.0, 100.0),
+            lens_vignette_poly: [
+                clamp_finite(self.lens_vignette_poly[0], -2.0, 2.0),
+                clamp_finite(self.lens_vignette_poly[1], -2.0, 2.0),
+                clamp_finite(self.lens_vignette_poly[2], -2.0, 2.0),
+            ],
             point_curve_rgb: sanitize_curve_points(&self.point_curve_rgb),
             point_curve_red: sanitize_curve_points(&self.point_curve_red),
             point_curve_green: sanitize_curve_points(&self.point_curve_green),
