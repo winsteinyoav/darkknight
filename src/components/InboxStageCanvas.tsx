@@ -29,6 +29,7 @@ import {
   type HighlightBlinkBus,
   ZoomRetinaTileOverlay,
 } from "./ZoomRetinaTileOverlay";
+import { NativeZoomTileOverlay } from "./NativeZoomTileOverlay";
 import {
   MAX_STAGE_ZOOM,
   MIN_STAGE_ZOOM,
@@ -108,7 +109,7 @@ function computeFitUploadMaxDim(
   } else {
     fitMaxSide = Math.max(availW, availH);
   }
-  const physicalMax = Math.max(960, Math.ceil(fitMaxSide * Math.min(dpr, 2)));
+  const physicalMax = Math.max(960, Math.ceil(fitMaxSide * Math.min(dpr, 3)));
   const bucketed = Math.ceil(physicalMax / 64) * 64;
   return Math.min(hiDpiCap, bucketed);
 }
@@ -493,6 +494,7 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   const [holdBefore, setHoldBefore] = useState(false);
   const [isTouchInteracting, setIsTouchInteracting] = useState(false);
   const [reconnectingHd, setReconnectingHd] = useState(false);
+  const [nativeRegionReady, setNativeRegionReady] = useState(false);
   const [, setViewportBoxTick] = useState(0);
   const lastTouchTsRef = useRef(-Infinity);
   const resetGesturesRef = useRef<() => void>(() => {});
@@ -606,10 +608,11 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
     };
   }, []);
 
+  const hasNativeRegionZoom = typeof backend?.getPhotoFullResRegion === "function";
   const { fullResUrl, fullResMaxDim, isLoadingFullRes, needsGoogleAuth, retryFullRes } =
     useFullResZoomUrl({
       photoId: activePhoto.id,
-      isZoomed: zoom !== "fit",
+      isZoomed: zoom !== "fit" && !hasNativeRegionZoom,
       backend,
     });
   const tileSourceUrl = fullResUrl?.trim() || activePreview?.dataUrl?.trim() || "";
@@ -688,9 +691,9 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
     activePhoto.edits,
     effectiveShowBefore
   );
-  const tileCoveringStage = Boolean(
-    zoom !== "fit" && tileSourceUrl && retinaTileEligibleEdits && !isInteracting
-  );
+  const tileCoveringStage = hasNativeRegionZoom
+    ? Boolean(zoom !== "fit" && nativeRegionReady && !isInteracting)
+    : Boolean(zoom !== "fit" && tileSourceUrl && retinaTileEligibleEdits && !isInteracting);
 
   // Camera-style highlight warning ("blinkies"): pulses clipped highlights (~650ms on / 650ms off)
   // via an imperative subscription bus with ZERO React setState / re-renders per tick.
@@ -712,6 +715,17 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
   const fittedBoxW = fittedCanvasBox?.width ?? 0;
   const fittedBoxH = fittedCanvasBox?.height ?? 0;
   const hasFittedBox = fittedCanvasBox !== null;
+  const inboxZoomScale = stageZoomToCssScale(zoom);
+  const inboxFrameBox = useMemo(
+    () =>
+      hasFittedBox && zoom !== "fit"
+        ? {
+            width: fittedBoxW * inboxZoomScale,
+            height: fittedBoxH * inboxZoomScale,
+          }
+        : null,
+    [hasFittedBox, zoom, fittedBoxW, fittedBoxH, inboxZoomScale]
+  );
   const suppressTransformTransition = isInteracting || isPhotoSwitching;
   const panX = pan.x;
   const panY = pan.y;
@@ -839,29 +853,35 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
             data-testid="inbox-zoom-pill"
             data-zoom-scale={String(stageZoomToCssScale(zoom))}
             data-full-res={
-              fullResUrl
-                ? "ready"
-                : isLoadingFullRes
-                  ? "loading"
-                  : needsGoogleAuth
-                    ? "needs_auth"
-                    : "preview"
+              hasNativeRegionZoom
+                ? nativeRegionReady
+                  ? "ready"
+                  : "loading"
+                : fullResUrl
+                  ? "ready"
+                  : isLoadingFullRes
+                    ? "loading"
+                    : needsGoogleAuth
+                      ? "needs_auth"
+                      : "preview"
             }
             onClick={resetView}
             title="Reset zoom to Fit"
           >
             {stageZoomToCssScale(zoom).toFixed(1)}×
-            {isLoadingFullRes
-              ? " · HD…"
-              : fullResUrl
-                ? fullResMaxDim >= 2000
-                  ? ` · ${fullResMaxDim}px`
-                  : " · HD"
-                : needsGoogleAuth
-                  ? " · Preview"
-                  : activePreview && Math.max(activePreview.width || 0, activePreview.height || 0) > 0
-                    ? ` · ${Math.max(activePreview.width || 0, activePreview.height || 0)}px`
-                    : ""}{" "}
+            {hasNativeRegionZoom
+              ? " · HD"
+              : isLoadingFullRes
+                ? " · HD…"
+                : fullResUrl
+                  ? fullResMaxDim >= 2000
+                    ? ` · ${fullResMaxDim}px`
+                    : " · HD"
+                  : needsGoogleAuth
+                    ? " · Preview"
+                    : activePreview && Math.max(activePreview.width || 0, activePreview.height || 0) > 0
+                      ? ` · ${Math.max(activePreview.width || 0, activePreview.height || 0)}px`
+                      : ""}{" "}
             · Fit
           </button>
         </div>
@@ -903,18 +923,39 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
         );
       })()}
 
-      <ZoomRetinaTileOverlay
-        photo={activePhoto}
-        fullResUrl={tileSourceUrl}
-        showBefore={effectiveShowBefore}
-        blinkBus={blinkBusRef.current}
-        blinkActive={blinkActiveNow}
-        zoom={zoom}
-        pan={pan}
-        isInteracting={isInteracting}
-        viewportBox={currentViewportBox}
-        fittedBox={fittedCanvasBox}
-      />
+      {hasNativeRegionZoom ? (
+        <NativeZoomTileOverlay
+          photoId={activePhoto.id}
+          fullWidth={activePhoto.width || activePreview?.width || 0}
+          fullHeight={activePhoto.height || activePreview?.height || 0}
+          edits={activePhoto.edits}
+          backend={backend}
+          zoom={inboxZoomScale}
+          pan={pan}
+          viewportBox={currentViewportBox}
+          frameBox={inboxFrameBox}
+          positioningMode="viewport"
+          isInteracting={isInteracting}
+          showBefore={effectiveShowBefore}
+          blinkBus={blinkBusRef.current}
+          blinkActive={blinkActiveNow}
+          onActiveChange={setNativeRegionReady}
+          testId="inbox-retina-tile-canvas"
+        />
+      ) : (
+        <ZoomRetinaTileOverlay
+          photo={activePhoto}
+          fullResUrl={tileSourceUrl}
+          showBefore={effectiveShowBefore}
+          blinkBus={blinkBusRef.current}
+          blinkActive={blinkActiveNow}
+          zoom={zoom}
+          pan={pan}
+          isInteracting={isInteracting}
+          viewportBox={currentViewportBox}
+          fittedBox={fittedCanvasBox}
+        />
+      )}
 
       <div
         className={`inbox-single-pane${swipe.isCardEntering ? " is-card-entering" : ""}`}
@@ -948,8 +989,8 @@ export const InboxStageCanvas = React.memo<InboxStageCanvasProps>(function Inbox
           blinkBus={blinkBusRef.current}
           blinkActive={blinkActiveNow}
           suppressBlink={tileCoveringStage}
-          isZoomed={zoom !== "fit" && !retinaTileEligibleEdits}
-          fullResUrl={retinaTileEligibleEdits ? null : fullResUrl}
+          isZoomed={zoom !== "fit" && !hasNativeRegionZoom && !retinaTileEligibleEdits}
+          fullResUrl={hasNativeRegionZoom || retinaTileEligibleEdits ? null : fullResUrl}
           viewportBoxRef={viewportBoxRef}
           isMobile={isMobile}
           ensurePreview={ensurePreview}

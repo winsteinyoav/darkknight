@@ -134,7 +134,9 @@ export function buildSprint1To8ClipboardEdits(
 
 export const AUTO_ENHANCE_INT_KEYS = [
   "temperature", "tint", "contrast", "highlights", "shadows",
-  "whites", "blacks", "clarity", "vibrance", "saturation", "dehaze",
+  "whites", "blacks", "texture", "clarity", "vibrance", "saturation", "dehaze",
+  "curveHighlights", "curveLights", "curveDarks", "curveShadows",
+  "vignette", "splitHighlightSat", "splitShadowSat",
 ] as const;
 
 /**
@@ -158,6 +160,12 @@ export function interpolateAutoEnhanceEdits(
   for (const key of AUTO_ENHANCE_INT_KEYS) {
     const rounded = Math.round(base[key] + (target[key] - base[key]) * f);
     patch[key] = rounded === 0 ? 0 : rounded;
+  }
+  if (clamped > 0 && (target.splitShadowSat > 0 || target.splitHighlightSat > 0)) {
+    patch.splitShadowHue = target.splitShadowHue;
+    patch.splitHighlightHue = target.splitHighlightHue;
+    patch.splitBalance = target.splitBalance;
+    patch.splitBlending = target.splitBlending;
   }
   return clampEditSettings({ ...base, ...patch });
 }

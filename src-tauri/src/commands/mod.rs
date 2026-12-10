@@ -36,6 +36,7 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::db::CatalogDb;
+use crate::imaging::FullResDecodeCache;
 use crate::models::PhotoRecord;
 
 #[cfg(feature = "desktop")]
@@ -54,6 +55,7 @@ pub use trash::*;
 pub struct CatalogService {
     db: CatalogDb,
     cache_dir: PathBuf,
+    pub fullres_cache: FullResDecodeCache,
 }
 
 impl CatalogService {
@@ -66,8 +68,13 @@ impl CatalogService {
             )
         })?;
         let _ = crate::imaging::cache::ensure_preview_cache_version(&cache_dir);
+        let _ = crate::imaging::cleanup_stale_region_files(&cache_dir);
         let db = CatalogDb::open(&db_path)?;
-        Ok(Self { db, cache_dir })
+        Ok(Self {
+            db,
+            cache_dir,
+            fullres_cache: FullResDecodeCache::new(),
+        })
     }
 
     pub fn cache_dir(&self) -> &Path {

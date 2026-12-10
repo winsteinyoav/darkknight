@@ -3,7 +3,7 @@ import { isMobileMemoryConstrained } from "./deviceProfile";
 
 export const DECODED_IMAGE_CACHE_MAX_ENTRIES = 8;
 export const DESKTOP_DECODED_IMAGE_CACHE_MAX_ENTRIES = 16;
-export const MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES = 8;
+export const MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES = 4;
 
 export interface CachedDecodedImage {
   img: HTMLImageElement;

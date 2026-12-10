@@ -170,7 +170,13 @@ export const MobileDevelopHud: React.FC = () => {
           className="mobile-hud-btn"
           data-testid="mobile-hud-auto"
           disabled={!canAuto}
-          onClick={() => applyAutoEnhance()}
+          onClick={() => {
+            if (resetUndoGuard) {
+              clearGuardTimer();
+              setResetUndoGuard(null);
+            }
+            applyAutoEnhance();
+          }}
           aria-label="Auto enhance photo"
         >
           <Sparkles size={16} />

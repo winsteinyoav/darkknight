@@ -47,7 +47,17 @@ export function computeIsoNoiseFloor(exifIso?: number | null): number {
 }
 interface ToneParams {
   temp: number; tint: number; exp: number; con: number; hi: number; sh: number;
-  wh: number; bl: number; vib: number; clarity: number; dh: number;
+  wh: number; bl: number; vib: number; sat: number; tex: number; clarity: number; dh: number;
+  cH: number; cL: number; cD: number; cS: number;
+}
+interface SpatialSceneFeatures {
+  topHalfWarmFrac: number;
+  topSunsetSkyFrac: number;
+  topMeanY: number;
+  botMeanY: number;
+  topDarkFrac: number;
+  centerP50: number;
+  darkFoliageFrac: number;
 }
 interface SampleFeatures {
   srcClipHigh: number; brightNeutralRatio: number; skyRatio: number; foliageRatio: number;
@@ -60,6 +70,7 @@ interface SampleFeatures {
 }
 interface InternalAnalysis {
   metrics: SceneMetrics;
+  spatial: SpatialSceneFeatures;
   sampleR: Float32Array; sampleG: Float32Array; sampleB: Float32Array; sampleCount: number;
 }
 
@@ -135,6 +146,10 @@ function runInternalAnalysis(
         meanLum: 0.5, meanSat: 0, p90Sat: 0, clipHighRatio: 0, clipLowRatio: 0,
         warmFraction: 0, skinFraction: 0, estimatedNoise: 0, sogR: 0.5, sogG: 0.5, sogB: 0.5,
       },
+      spatial: {
+        topHalfWarmFrac: 0, topSunsetSkyFrac: 0, topMeanY: 0.5, botMeanY: 0.5,
+        topDarkFrac: 0, centerP50: 0.5, darkFoliageFrac: 0,
+      },
       sampleR: new Float32Array(0), sampleG: new Float32Array(0), sampleB: new Float32Array(0), sampleCount: 0,
     };
   }
@@ -149,13 +164,15 @@ function runInternalAnalysis(
 
   const lumaGrid = new Float32Array(total);
   const skinMask = new Uint8Array(total);
-  const lumaBins = new Uint32Array(256), satBins = new Uint32Array(256);
+  const lumaBins = new Uint32Array(256), satBins = new Uint32Array(256), centerLumaBins = new Uint32Array(256);
   const clipStride = total > 4800 ? Math.max(1, Math.floor(total / 4800)) : 1;
   const maxSamples = Math.ceil(total / clipStride);
   const sampleR = new Float32Array(maxSamples), sampleG = new Float32Array(maxSamples), sampleB = new Float32Array(maxSamples);
 
   let sampleCount = 0, gridIdx = 0, sumLum = 0, sumSat = 0, clipHigh = 0, clipLow = 0, warmCount = 0, skinCount = 0;
   let borderSkin = 0, borderTotal = 0, centerSkin = 0, centerTotal = 0;
+  let topWarmCount = 0, topSunsetCount = 0, topDarkCount = 0, topLumSum = 0, topCount = 0;
+  let botLumSum = 0, botCount = 0, centerLumCount = 0, darkFolCount = 0;
   let sumR6 = 0, sumG6 = 0, sumB6 = 0, sogCount = 0, allR6 = 0, allG6 = 0, allB6 = 0;
 
   const bX0 = Math.max(1, Math.floor(aw * 0.1));
@@ -166,6 +183,12 @@ function runInternalAnalysis(
   const cX1 = Math.ceil(aw * 0.8);
   const cY0 = Math.floor(ah * 0.2);
   const cY1 = Math.ceil(ah * 0.8);
+  const subCX0 = Math.floor(aw * 0.25);
+  const subCX1 = Math.ceil(aw * 0.75);
+  const subCY0 = Math.floor(ah * 0.25);
+  const subCY1 = Math.ceil(ah * 0.75);
+  const topYEnd = Math.ceil(ah * 0.45);
+  const botYStart = Math.floor(ah * 0.55);
 
   for (let ay = 0; ay < ah; ay++) {
     const sy0 = needsAreaAvg ? Math.floor(ay * scaleY) : ay;
@@ -173,6 +196,9 @@ function runInternalAnalysis(
     const subStepY = sy1 - sy0 > 4 ? Math.ceil((sy1 - sy0) / 4) : 1;
     const inBorderY = ay < bY0 || ay >= bY1;
     const inCenterY = ay >= cY0 && ay < cY1;
+    const inSubCenterY = ay >= subCY0 && ay < subCY1;
+    const inTopZone = ay < topYEnd;
+    const inBotZone = ay >= botYStart;
 
     for (let ax = 0; ax < aw; ax++) {
       let r: number, g: number, b: number;
@@ -221,11 +247,17 @@ function runInternalAnalysis(
 
       gridIdx++;
       sumLum += lum;
-      lumaBins[lum >= 1 ? 255 : (lum * 255 + 0.5) | 0]++;
+      const lumBin = lum >= 1 ? 255 : (lum * 255 + 0.5) | 0;
+      lumaBins[lumBin]++;
+      if (inSubCenterY && ax >= subCX0 && ax < subCX1) {
+        centerLumaBins[lumBin]++;
+        centerLumCount++;
+      }
       const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
       const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
       if (maxC >= 0.99) clipHigh++;
       if (minC <= 0.01) clipLow++;
+      if (g > r * 1.04 && g > b * 1.18 && r > b * 1.08 && maxC > 0.04) darkFolCount++;
       const d = maxC - minC;
       let sat = 0;
       if (d > 1e-6) {
@@ -234,6 +266,18 @@ function runInternalAnalysis(
         const hue = maxC === r ? ((g - b) / d + (g < b ? 6.0 : 0.0)) * 60.0
           : maxC === g ? ((b - r) / d + 2.0) * 60.0 : ((r - g) / d + 4.0) * 60.0;
         if (hue >= 10.0 && hue <= 55.0 && sat > 0.25) warmCount++;
+      }
+      if (inTopZone) {
+        topCount++;
+        topLumSum += lum;
+        if (lum < 0.12) topDarkCount++;
+        if (r > g * 1.08 && r > b * 1.28 && lum > 0.20) {
+          topWarmCount++;
+          if (r > g * 1.10 && r > b * 1.40 && sat > 0.28) topSunsetCount++;
+        }
+      } else if (inBotZone) {
+        botCount++;
+        botLumSum += lum;
       }
       sumSat += sat;
       satBins[sat >= 1 ? 255 : (sat * 255 + 0.5) | 0]++;
@@ -305,6 +349,15 @@ function runInternalAnalysis(
       sogG: Math.pow((sogCount > 0 ? sumG6 : allG6) / denom, 1 / 6),
       sogB: Math.pow((sogCount > 0 ? sumB6 : allB6) / denom, 1 / 6),
     },
+    spatial: {
+      topHalfWarmFrac: topCount > 0 ? topWarmCount / topCount : 0,
+      topSunsetSkyFrac: topCount > 0 ? topSunsetCount / topCount : 0,
+      topMeanY: topCount > 0 ? topLumSum / topCount : sumLum / total,
+      botMeanY: botCount > 0 ? botLumSum / botCount : sumLum / total,
+      topDarkFrac: topCount > 0 ? topDarkCount / topCount : 0,
+      centerP50: centerLumCount > 0 ? findBinPercentile(centerLumaBins, centerLumCount, 0.50) : findBinPercentile(lumaBins, total, 0.50),
+      darkFoliageFrac: darkFolCount / total,
+    },
     sampleR, sampleG, sampleB, sampleCount,
   };
 }
@@ -364,7 +417,7 @@ function analyzeSamples(
     if (lum > 0.75) brightM++;
     if (lum >= 0.18 && lum <= 0.68) midM++;
     if (isInclusiveSkin(r, g, b)) skinC++;
-    const isSky = mx > 0.38 && b > r * 1.18 && b > g * 1.04;
+    const isSky = mx > 0.38 && b > r * 1.18 && b > g * 1.04 && sat > 0.22;
     const isFol = g > r * 1.12 && g > b * 1.12 && mx > 0.15;
     if (isSky) skyC++;
     if (isFol) folC++;
@@ -404,19 +457,85 @@ function analyzeSamples(
   };
 }
 
-function classifyScene(m: SceneMetrics, sf: SampleFeatures, highKeyConf: number): SceneClass {
+function isUnderexposedForestScene(m: SceneMetrics, spf: SpatialSceneFeatures): boolean {
+  return (
+    m.p50 < 0.24 &&
+    (spf.darkFoliageFrac > 0.12 ||
+      (m.estimatedNoise < 0.020 && m.p95 > 0.35 && spf.darkFoliageFrac > 0.08))
+  );
+}
+
+function isDimWarmIndoorScene(m: SceneMetrics, spf: SpatialSceneFeatures): boolean {
+  return (
+    m.p50 < 0.24 &&
+    m.p99 > 0.75 &&
+    m.p95 > 0.52 &&
+    m.warmFraction > 0.55 &&
+    m.meanSat > 0.45 &&
+    m.estimatedNoise < 0.020 &&
+    spf.topDarkFrac < 0.62
+  );
+}
+
+function classifyScene(
+  m: SceneMetrics,
+  sf: SampleFeatures,
+  spf: SpatialSceneFeatures,
+  highKeyConf: number
+): SceneClass {
   if (sf.p90Sat < 0.06 || (sf.p90Sat < 0.09 && m.meanSat < 0.035)) return "monochrome";
-  const daylightCanopy = sf.daylightSkyRatio >= 0.05 || (sf.sunlitFoliageRatio >= 0.08 && m.p95 >= 0.80);
+  const daylightCanopy =
+    sf.daylightSkyRatio >= 0.05 || (sf.sunlitFoliageRatio >= 0.08 && m.p95 >= 0.80);
+  const underexposedForest = isUnderexposedForestScene(m, spf);
+  const dimWarmIndoor = isDimWarmIndoorScene(m, spf);
   const darkFrame = m.p50 < 0.22 && (m.p95 < 0.72 || m.p75 < 0.36);
-  if (darkFrame && !daylightCanopy) return "night";
+
   if (darkFrame && daylightCanopy && (m.p95 >= 0.80 || sf.srcClipHigh > 0.02)) return "backlit";
-  if (m.warmFraction > 0.22 && m.warmFraction > sf.skinFrac + 0.12 && sf.illumR > sf.illumB * 1.15 && m.p50 >= 0.18) {
+  if (darkFrame && !daylightCanopy && !underexposedForest && !dimWarmIndoor) return "night";
+
+  const sp = m.p95 - m.p05;
+  // Backlit check before sunset so warm golden-hour backlit portraits classify as backlit
+  if (
+    (sp > 0.76 && m.p25 < 0.24 && (m.p95 > 0.86 || sf.srcClipHigh > 0.025)) ||
+    ((sf.srcClipHigh > 0.05 || m.p95 > 0.92) &&
+      spf.centerP50 < 0.48 &&
+      m.p95 - spf.centerP50 > 0.42)
+  ) {
+    return "backlit";
+  }
+
+  // Sunset / golden hour: upper-half warm sky + brighter sky than foreground
+  if (
+    m.p50 >= 0.16 &&
+    spf.topMeanY > spf.botMeanY * 1.15 &&
+    (spf.topSunsetSkyFrac > 0.14 ||
+      (spf.topHalfWarmFrac > 0.20 && m.warmFraction > 0.18 && sf.illumR > sf.illumB * 1.12))
+  ) {
     return "sunset";
   }
-  const sp = m.p95 - m.p05;
-  if (sp > 0.76 && m.p25 < 0.24 && (m.p95 > 0.86 || sf.srcClipHigh > 0.025)) return "backlit";
-  if (sp < 0.48 && highKeyConf <= 0.35) return "flat";
-  if (m.p50 >= 0.36 && m.p50 <= 0.60 && m.p05 >= 0.04 && m.p05 <= 0.18 && m.p95 >= 0.76 && m.p95 <= 0.94 && sf.srcClipHigh < 0.02) {
+
+  // Flat / overcast / hazy (excluding high-key snow and dark underexposed daylight/indoor)
+  if (
+    highKeyConf <= 0.35 &&
+    !underexposedForest &&
+    !dimWarmIndoor &&
+    (sp < 0.48 ||
+      (sp < 0.62 && m.p01 > 0.06) ||
+      (m.p05 > 0.18 && sp < 0.65) ||
+      (m.p01 >= 0.075 && m.meanSat < 0.16))
+  ) {
+    return "flat";
+  }
+
+  if (
+    m.p50 >= 0.36 &&
+    m.p50 <= 0.60 &&
+    m.p05 >= 0.04 &&
+    m.p05 <= 0.18 &&
+    m.p95 >= 0.76 &&
+    m.p95 <= 0.94 &&
+    sf.srcClipHigh < 0.02
+  ) {
     return "well-exposed";
   }
   return "general";
@@ -429,7 +548,8 @@ function evaluateProjectedClip(a: InternalAnalysis, p: ToneParams, isV2: boolean
   const rWb = 1.0 + t * 0.25 + gS * 0.05, gWb = 1.0 - gS * 0.2, bWb = 1.0 - t * 0.25 + gS * 0.05;
   const expG = Math.pow(2.0, p.exp / 2.2), slope = 1.0 + p.con * 0.005;
   const shA = p.sh * 0.0045, hiA = p.hi * 0.0045, blA = p.bl * 0.0035, whA = p.wh * 0.0035;
-  const vibB = p.vib * 0.01, dh = p.dh * 0.01, dh14 = dh * 0.14, dhG = 1.0 + dh * 0.28, dhL = dh * 0.04, dhS = 1.0 + dh * 0.22;
+  const vibB = p.vib * 0.01, satS = 1.0 + p.sat * 0.01;
+  const dh = p.dh * 0.01, dh14 = dh * 0.14, dhG = 1.0 + dh * 0.28, dhL = dh * 0.04, dhS = 1.0 + dh * 0.22;
   const v2Params = isV2
     ? precomputeBasicParams({
         ...createDefaultEditSettings(),
@@ -443,9 +563,13 @@ function evaluateProjectedClip(a: InternalAnalysis, p: ToneParams, isV2: boolean
         whites: p.wh,
         blacks: p.bl,
         vibrance: p.vib,
+        saturation: p.sat,
       })
     : null;
   const { sampleR, sampleG, sampleB } = a;
+  // v2 Filmic highlight rolloff smoothly compresses highlights without hard clip
+  const hiThresh = isV2 ? 0.992 : 0.99;
+  const cLAmt = p.cL * 0.0022;
   let clipAny = 0, clipLuma = 0;
 
   for (let i = 0; i < n; i++) {
@@ -462,15 +586,28 @@ function evaluateProjectedClip(a: InternalAnalysis, p: ToneParams, isV2: boolean
         const vs = 1.0 + vibB * (1.0 - (mx - mn)), l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         r = clamp(l2 + (r - l2) * vs, 0, 1); g = clamp(l2 + (g - l2) * vs, 0, 1); b = clamp(l2 + (b - l2) * vs, 0, 1);
       }
+      if (p.sat !== 0) {
+        const l3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = clamp(l3 + (r - l3) * satS, 0, 1); g = clamp(l3 + (g - l3) * satS, 0, 1); b = clamp(l3 + (b - l3) * satS, 0, 1);
+      }
     } else {
       [r, g, b] = applyV2StageBToneToRgb(r, g, b, v2Params);
       if (p.vib !== 0) {
         [r, g, b] = applyV2VibranceToRgb(r, g, b, v2Params.vibBase);
       }
+      if (p.sat !== 0) {
+        const l3 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = clamp(l3 + (r - l3) * satS, 0, 1); g = clamp(l3 + (g - l3) * satS, 0, 1); b = clamp(l3 + (b - l3) * satS, 0, 1);
+      }
+    }
+    if (cLAmt !== 0) {
+      const lc = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const wL = lc > 0.35 ? Math.sin(clamp((lc - 0.35) / 0.65, 0, 1) * Math.PI) : 0;
+      const dL = cLAmt * wL;
+      r = clamp(r + dL, 0, 1); g = clamp(g + dL, 0, 1); b = clamp(b + dL, 0, 1);
     }
     if (p.dh !== 0) {
       if (isV2) {
-        // v0.84.0: Model Sprint 2 v2 Koschmieder DCP Dehaze accurately instead of legacy v1 per-pixel dehaze
         const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
         const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
         [r, g, b] = applyDcpDehazePixel(r, g, b, minC, p.dh, maxC);
@@ -481,8 +618,8 @@ function evaluateProjectedClip(a: InternalAnalysis, p: ToneParams, isV2: boolean
         r = clamp(ld + (r - ld) * dhS, 0, 1); g = clamp(ld + (g - ld) * dhS, 0, 1); b = clamp(ld + (b - ld) * dhS, 0, 1);
       }
     }
-    if (r >= 0.99 || g >= 0.99 || b >= 0.99) clipAny++;
-    if (0.2126 * r + 0.7152 * g + 0.0722 * b >= 0.99) clipLuma++;
+    if (r >= hiThresh || g >= hiThresh || b >= hiThresh) clipAny++;
+    if (0.2126 * r + 0.7152 * g + 0.0722 * b >= hiThresh) clipLuma++;
   }
   return [clipAny / n, clipLuma / n];
 }
@@ -512,161 +649,503 @@ export function evaluateProjectedClipForEdits(
       wh: e.whites,
       bl: e.blacks,
       vib: e.vibrance,
+      sat: e.saturation,
+      tex: e.texture,
       clarity: e.clarity,
       dh: e.dehaze,
+      cH: e.curveHighlights,
+      cL: e.curveLights,
+      cD: e.curveDarks,
+      cS: e.curveShadows,
     },
     e.processVersion !== 1
   );
 }
 
+function solveBlacks(p01Val: number, maxNeg: number, gain = 140): number {
+  return p01Val > 0.035 ? rc(-((p01Val - 0.035) * gain), -maxNeg, 0) : 0;
+}
+
 function solveSceneParams(
-  m: SceneMetrics, sf: SampleFeatures, scene: SceneClass, highKeyConf: number, style: AutoStyle
+  m: SceneMetrics,
+  sf: SampleFeatures,
+  spf: SpatialSceneFeatures,
+  scene: SceneClass,
+  highKeyConf: number,
+  style: AutoStyle
 ): ToneParams {
   const { p01, p05, p25, p50, p95, p99, estimatedNoise: ns } = m;
   const mono = scene === "monochrome", sp = p95 - p05;
+  const underexposedForest = isUnderexposedForestScene(m, spf);
+  const isSevereUnderexposedForest =
+    underexposedForest && p50 < 0.16 && spf.darkFoliageFrac > 0.12;
+  const dimWarmIndoor = isDimWarmIndoorScene(m, spf);
+  const isHeavyHaze = scene === "flat" && p05 >= 0.25 && sp <= 0.55 && m.meanSat < 0.14;
+  const isOvercastFlat = scene === "flat" && !isHeavyHaze && p50 >= 0.30 && p50 <= 0.55;
+  const isNeonCityNight = scene === "night" && p95 > 0.48 && p50 >= 0.13 && ns < 0.025;
+  const foliageFrac = Math.max(sf.foliageRatio, spf.darkFoliageFrac);
+
+  // Disable false portrait skin damping on sunset clouds, neon walls, forest bark, & terracotta pots
+  const effectiveSkinConf =
+    scene === "sunset" || scene === "night" || underexposedForest
+      ? 0
+      : ss(0.10, 0.16, sf.skinFrac);
+
   const adapt = 0.65 * (0.30 + 0.70 * ss(0.02, 0.18, sf.neuFrac));
   const rawTemp = rc(((sf.illumLinB - sf.illumLinR) / Math.max(sf.illumLinR + sf.illumLinB, 0.05)) * 125.0 * adapt, -45, 45);
   const rbL = 0.5 * (sf.illumLinR + sf.illumLinB);
   const rawTint = rc(((sf.illumLinG - rbL) / Math.max(sf.illumLinG + rbL, 0.05)) * 135.0 * adapt, -35, 35);
-  const skinConf = ss(0.03, 0.15, sf.skinFrac);
   const neuGreen = sf.neuFrac >= 0.08 && sf.neuG > 0.5 * (sf.neuR + sf.neuB) * 1.05;
 
-  let temp = mono ? 0 : rawTemp, tint = mono ? 0 : rawTint;
+  let temp = mono ? 0 : rawTemp;
+  let tint = mono ? 0 : rawTint;
+
   if (!mono) {
-    if (scene === "sunset" || (m.warmFraction > 0.22 && m.warmFraction > sf.skinFrac + 0.12 && sf.illumR > sf.illumB * 1.15 && p50 >= 0.18)) {
-      if (temp < 0) temp = Math.max(-6, roundAway(temp * 0.15));
-      tint = clamp(tint, -12, 12);
+    const isGoldenOutdoor =
+      scene === "sunset" ||
+      (spf.topSunsetSkyFrac > 0.11 &&
+        spf.topMeanY > spf.botMeanY * 1.15 &&
+        !dimWarmIndoor &&
+        scene !== "night");
+    const isStrongIndoorTungsten =
+      !isGoldenOutdoor &&
+      foliageFrac < 0.08 &&
+      (dimWarmIndoor || (sf.illumR > sf.illumB * 1.50 && m.warmFraction > 0.45 && p50 < 0.35));
+
+    if (scene === "sunset") {
+      // Protect & enrich golden-hour sunset warmth
+      temp = clamp(Math.max(5, roundAway(temp * 0.2 + 5)), 4, 6);
+      tint = clamp(tint, -2, 3);
+    } else if (isGoldenOutdoor) {
+      // Golden rim light / warm sunlit sky (e.g., backlit golden portrait): never cool!
+      temp = clamp(Math.max(2, roundAway(temp * 0.2 + 2)), 2, 5);
+      tint = clamp(tint, -2, 2);
+    } else if (isSevereUnderexposedForest) {
+      // Sunlit emerald redwood forest: warm golden sunbeams, zero cool/magenta shift
+      temp = 2;
+      tint = 0;
+    } else if (foliageFrac > 0.14 && (underexposedForest || !neuGreen)) {
+      // Forest / nature / ferns: NEVER cool blue-purple and NEVER push magenta tint
+      temp = clamp(temp, -2, 4);
+      tint = clamp(tint, -2, 1);
+    } else if (scene === "night") {
+      // Night neon / city alley: zero green-cyan shift; keep crisp neon glow
+      const extremeTungsten = sf.illumR > sf.illumB * 1.75 && m.warmFraction > 0.75;
+      if (isNeonCityNight && !extremeTungsten) {
+        temp = clamp(roundAway(temp * 0.30), -2, 1);
+        tint = clamp(roundAway(tint * 0.35), -1, 1);
+      } else {
+        temp = clamp(temp, extremeTungsten ? -10 : -4, 4);
+        tint = clamp(tint, -2, 2);
+      }
+    } else if (isStrongIndoorTungsten) {
+      // Tasteful partial tungsten cleanup while keeping cozy warm indoor ambiance
+      const cleaned = rawTemp < -4 ? roundAway(rawTemp * 0.6) : -7;
+      temp = clamp(cleaned, -12, -5);
+      tint = clamp(roundAway(rawTint * 0.4), -3, 0);
+    } else {
+      if (sf.illumR > sf.illumB * 1.30) temp = Math.max(temp, -15);
+      if (scene === "backlit") {
+        // Backlit subjects: add subtle flattering golden warmth instead of turning skin grey-blue
+        if (effectiveSkinConf > 0.3 && sf.illumR >= sf.illumB * 0.92) {
+          temp = clamp(Math.max(temp, 2), 2, 3);
+          tint = clamp(tint, -2, 2);
+        } else {
+          temp = clamp(Math.max(temp, -2), -2, 6);
+          tint = clamp(tint, -3, 3);
+        }
+      } else if (effectiveSkinConf > 0) {
+        // Indoor tungsten portraits still neutralize cleanly when neutral wall has orange cast
+        const hasWarmNeutralWall = sf.neuFrac >= 0.08 && sf.neuR > sf.neuB * 1.18;
+        const minTemp = hasWarmNeutralWall
+          ? style === "portrait" ? -18 : -14
+          : -4;
+        temp = Math.max(temp, roundAway(lerp(-45, minTemp, effectiveSkinConf)));
+        tint = clamp(
+          tint,
+          roundAway(lerp(-35, -10, effectiveSkinConf)),
+          roundAway(lerp(35, rawTint > 12 && neuGreen ? 24 : 8, effectiveSkinConf))
+        );
+      }
+      if (scene === "flat" && highKeyConf <= 0.35 && (sf.illumB > sf.illumR * 1.02 || m.sogB > m.sogR * 1.015)) {
+        // Subtle warming on cool grey overcast skies & hazy water
+        temp = clamp(Math.max(temp, 3), 2, 6);
+        tint = clamp(tint, -2, 2);
+      }
+      if (sf.skyRatio > 0.15) {
+        temp = Math.min(temp, roundAway(lerp(45, 10, ss(0.15, 0.25, sf.skyRatio))));
+      }
+      if (foliageFrac > 0.12 && !neuGreen) {
+        tint = Math.min(tint, 2);
+      }
+      // Bright sunlit scenes with mild warm stone/walls (not indoor tungsten cast): preserve sunny warmth
+      const isWarmTungstenNeutral = sf.neuFrac >= 0.08 && sf.neuR > sf.neuB * 1.25;
+      if (scene === "well-exposed" && !isWarmTungstenNeutral && sf.illumR <= sf.illumB * 1.32 && temp < -1) {
+        temp = clamp(roundAway(temp * 0.25), -1, 1);
+        tint = clamp(roundAway(tint * 0.35), -1, 1);
+      } else if (p50 > 0.35 && sf.illumR <= sf.illumB * 1.32 && !isWarmTungstenNeutral && temp < -4) {
+        temp = clamp(roundAway(temp * 0.35), -4, 4);
+      }
+      if (sf.neuFrac < 0.08 && sf.illumR <= sf.illumB * 1.35) {
+        temp = clamp(temp, -6, 6);
+      }
     }
-    if (sf.illumR > sf.illumB * 1.30) temp = Math.max(temp, -15);
-    if (skinConf > 0) {
-      temp = Math.max(temp, roundAway(lerp(-45, style === "portrait" ? -18 : -12, skinConf)));
-      tint = clamp(tint, roundAway(lerp(-35, -14, skinConf)), roundAway(lerp(35, rawTint > 18 && neuGreen ? 24 : 14, skinConf)));
-    }
-    if (sf.skyRatio > 0.15) temp = Math.min(temp, roundAway(lerp(45, 10, ss(0.15, 0.25, sf.skyRatio))));
-    if (sf.foliageRatio > 0.15 && !neuGreen) tint = Math.min(tint, roundAway(lerp(35, 8, ss(0.15, 0.25, sf.foliageRatio))));
   }
 
   const silConf = ss(0.20, 0.42, sf.darkMass) * ss(0.22, 0.45, sf.brightMass) * (1.0 - ss(0.12, 0.28, sf.midMass));
   let exp = 0, con = 0, hi = 0, sh = 0, wh = 0, bl = 0, dh = 0;
+  let tex = 0, cH = 0, cL = 0, cD = 0, cS = 0;
+
   if (scene === "night") {
-    const dt = ss(0.10, 0.20, p50);
-    exp = roundStep(clamp((lerp(0.18, 0.26, dt) - p50) * 1.5, -0.25, lerp(0.25, 0.45, dt)));
-    con = rc((0.50 - sp) * 20, -5, 10);
-    hi = p95 > 0.65 ? rc(-((p95 - 0.60) * 90), -35, -15) : 0;
-    sh = rc(lerp(16, 24, dt), 0, 24);
-    wh = p95 > 0.75 ? rc((0.92 - p99) * 40, -15, 5) : rc(Math.max(0, 0.80 - p99) * 30, 0, 10);
-    bl = rc(-Math.max(0, p01 - 0.05) * 80, -12, 0);
+    if (isNeonCityNight) {
+      // Cinematic low-noise neon city night: glowing highlights, crisp wet reflections, rich punch
+      exp = roundStep(clamp((0.26 - p50) * 1.6, 0.15, 0.20));
+      con = rc(14 + Math.max(0, 0.56 - sp) * 20, 14, 18);
+      hi = -18;
+      sh = rc(22 + Math.max(0, 0.10 - p25) * 80, 22, 26);
+      wh = p99 < 0.94 ? rc((0.94 - p99) * 140, 14, 18) : 6;
+      bl = 0;
+      dh = 0;
+      tex = 10;
+      cL = 12;
+      cD = -5;
+    } else {
+      const dt = ss(0.10, 0.20, p50);
+      const isStarryLowKey = p95 < 0.35 || ns > 0.025;
+      exp = roundStep(clamp((lerp(0.16, 0.24, dt) - p50) * 1.4, -0.20, lerp(0.20, 0.25, dt)));
+      con = rc(6 + Math.max(0, 0.52 - sp) * 18, 4, ns > 0.025 ? 6 : 14);
+      hi = p95 > 0.45 ? rc(-((p95 - 0.38) * 75), -40, -15) : 0;
+      sh = rc(lerp(14, 20, dt), 0, 20);
+      wh = p99 < 0.92 ? rc((0.92 - p99) * 35, 0, 8) : 0;
+      bl = p01 > 0.08 ? solveBlacks(p01, 6, 80) : 0;
+      dh = 0;
+      tex = !isStarryLowKey && ns < 0.018 ? 6 : 0;
+      cL = ns > 0.025 ? 4 : 8;
+      cD = isStarryLowKey ? 0 : -4;
+    }
   } else if (scene === "backlit") {
-    exp = roundStep(clamp((0.40 - p50) * 1.1, -0.35, 0.45));
-    con = rc((0.84 - sp) * 40, -10, 8);
-    hi = rc(-(35 + Math.max(0, p95 - 0.82) * 170), -65, -35);
-    const shRaw = rc(28 + Math.max(0, 0.24 - p25) * 120, 28, 52);
-    sh = rc(lerp(shRaw, Math.min(shRaw, 18), silConf), 0, 52);
-    wh = rc((0.92 - p99) * 90, -25, 10);
-    bl = rc(-((p01 - 0.03) * 120), -15, 12);
-    dh = ns < 0.028 ? 4 : 0;
+    const isPortraitBacklit = effectiveSkinConf > 0.3;
+    exp = isPortraitBacklit
+      ? p50 < 0.32
+        ? roundStep(clamp((0.46 - p50) * 1.25, 0.28, 0.45))
+        : roundStep(clamp((0.56 - spf.centerP50) * 1.85, 0.28, 0.35))
+      : p50 < 0.32
+        ? roundStep(clamp((0.40 - p50) * 1.15, 0.15, 0.45))
+        : roundStep(clamp((0.52 - spf.centerP50) * 1.8, 0.15, 0.30));
+    con = rc(10 + Math.max(0, 0.85 - sp) * 20, 10, 16);
+    hi = isPortraitBacklit
+      ? rc(-(36 + Math.max(0, p95 - 0.84) * 55), -45, -38)
+      : rc(-(35 + Math.max(0, p95 - 0.82) * 130), -56, -35);
+    const shRaw = isPortraitBacklit
+      ? rc(38 + Math.max(0, 0.40 - p25) * 90, 38, 45)
+      : rc(28 + Math.max(0, 0.38 - p25) * 95, 28, 44);
+    sh = rc(lerp(shRaw, Math.min(shRaw, 18), silConf), 0, 45);
+    wh = isPortraitBacklit ? 8 : sf.srcClipHigh > 0.08 ? 4 : rc((0.95 - p99) * 80, 0, 10);
+    bl = solveBlacks(p01, isPortraitBacklit ? 8 : 10, 105);
+    dh = 0;
+    tex = ns < 0.025 ? (isPortraitBacklit ? 6 : 10) : 0;
+    cL = isPortraitBacklit ? 12 : 10;
+    cD = isPortraitBacklit ? -5 : -6;
   } else if (scene === "flat") {
-    exp = roundStep(clamp((0.46 - p50) * 1.8, -0.80, 0.90));
-    con = rc(16 + Math.max(0, 0.48 - sp) * 45, 16, 28);
-    hi = rc(-Math.max(0, p95 - 0.80) * 150, -30, 0);
-    sh = rc(Math.max(0, 0.18 - p05) * 120, 0, 24);
-    wh = rc((0.92 - p99) * 90, -15, 32);
-    bl = rc(-((p01 - 0.04) * 150), -35, 15);
-    dh = ns < 0.028 ? rc(8 + Math.max(0, 0.48 - sp) * 22, 8, 14) : 0;
+    const isHazy = p01 >= 0.16 && sp < 0.58;
+    if (isHeavyHaze) {
+      // Heavy atmospheric haze (misty skyline/bridge/water): real atmospheric clearing, zero crush
+      exp = roundStep(clamp((0.54 - p50) * 1.55, -0.45, -0.35));
+      con = rc(30 + Math.max(0, 0.52 - sp) * 40, 30, 34);
+      hi = rc(-Math.max(0, p95 - 0.84) * 140, -24, 0);
+      sh = 0;
+      wh = p99 < 0.96 ? rc((0.96 - p99) * 140, 6, 14) : 0;
+      bl = solveBlacks(p01, 34, 120);
+      dh = ns < 0.028 ? rc(32 + Math.max(0, 0.52 - sp) * 80, 32, 40) : 0;
+      tex = ns < 0.025 ? 20 : 0;
+      cL = 8;
+      cD = -18;
+    } else if (isOvercastFlat) {
+      // Overcast landscape (alpine lake/mountains): lift midtones & foliage cleanly so it comes alive
+      exp = roundStep(clamp((0.54 - p50) * 1.65, 0.18, 0.25));
+      con = rc(20 + Math.max(0, 0.78 - sp) * 24, 20, 26);
+      hi = rc(-Math.max(0, p95 - 0.82) * 140, -24, 0);
+      sh = rc(18 + Math.max(0, 0.32 - p25) * 110, 22, 28);
+      wh = p99 < 0.97 ? rc((0.97 - p99) * 210, 12, 16) : 6;
+      bl = solveBlacks(p01, 10, 120);
+      dh = ns < 0.028 ? rc(12 + Math.max(0, 0.78 - sp) * 25, 12, 16) : 0;
+      tex = ns < 0.025 ? 16 : 0;
+      cL = 12;
+      cD = -8;
+    } else {
+      exp =
+        isHazy && p50 > 0.62
+          ? roundStep(clamp((0.56 - p50) * 1.1, -0.35, -0.10))
+          : roundStep(clamp((0.46 - p50) * 1.7, -0.45, 0.85));
+      con = isHazy
+        ? rc(22 + Math.max(0, 0.55 - sp) * 30, 22, 30)
+        : rc(18 + Math.max(0, 0.72 - sp) * 24, 18, 28);
+      hi = rc(-Math.max(0, p95 - 0.82) * 140, -28, 0);
+      sh = p05 < 0.16 ? rc((0.16 - p05) * 140, 0, 24) : 0;
+      wh = p99 < 0.96 ? rc((0.96 - p99) * 140, 4, 24) : 0;
+      bl = isHazy ? solveBlacks(p01, 20, 120) : solveBlacks(p01, 16, 150);
+      dh =
+        ns < 0.028
+          ? isHazy
+            ? rc(18 + Math.max(0, 0.55 - sp) * 35, 18, 26)
+            : rc(10 + Math.max(0, 0.60 - sp) * 20, 10, 16)
+          : 0;
+      tex = ns < 0.025 ? (isHazy ? 16 : 14) : 0;
+      cL = isHazy ? 8 : 10;
+      cD = isHazy ? -14 : -10;
+    }
   } else if (scene === "well-exposed") {
-    exp = roundStep(clamp((0.48 - p50) * 0.65, -0.15, 0.15));
-    con = rc((0.76 - sp) * 28, -8, 8);
-    hi = rc(-Math.max(0, p95 - 0.86) * 100, -12, 0);
-    sh = rc(Math.max(0, 0.10 - p05) * 120, 0, 12);
-    wh = rc((0.94 - p99) * 50, -8, 10);
-    bl = rc(-((p01 - 0.03) * 80), -10, 8);
+    exp = roundStep(clamp((0.46 - p50) * 0.60, -0.15, 0.15));
+    con = rc(4 + Math.max(0, 0.78 - sp) * 16, 4, 8);
+    hi = p95 > 0.78 ? rc(-((p95 - 0.78) * 180 + 10), -24, -14) : 0;
+    sh = p25 < 0.28 ? rc(16 + (0.28 - p25) * 150, 18, 24) : rc(Math.max(0, 0.14 - p05) * 140, 0, 16);
+    wh = p99 < 0.96 ? rc((0.96 - p99) * 160, 8, 12) : 4;
+    bl = solveBlacks(p01, 6, 100);
+    dh = 0;
+    tex = ns < 0.025 ? 12 : 0;
+    cL = 10;
+    cD = -8;
   } else if (scene === "sunset") {
-    exp = roundStep(clamp((0.44 - p50) * 1.4, -0.60, 0.65));
-    con = rc((0.72 - sp) * 45, -10, 22);
-    hi = rc(-Math.max(0, p95 - 0.78) * 200, -55, 0);
-    sh = rc(Math.max(0, 0.16 - p05) * 190, 0, 38);
-    wh = rc((0.93 - p99) * 100, -20, 25);
-    bl = rc(-((p01 - 0.03) * 140), -25, 15);
-    dh = ns < 0.028 && sp < 0.65 ? 4 : 0;
+    exp = roundStep(clamp((0.40 - p50) * 1.35, -0.35, 0.45));
+    con = rc(12 + Math.max(0, 0.78 - sp) * 22, 12, 18);
+    hi = rc(-Math.max(0, p95 - 0.65) * 180 - 14, -48, -22);
+    sh = p05 < 0.18 ? rc(18 + (0.18 - p05) * 165, 16, 46) : 0;
+    wh = p99 < 0.95 ? rc((0.95 - p99) * 85, 6, 14) : 0;
+    bl = p05 < 0.06 ? 0 : solveBlacks(p01, 8, 100);
+    dh = ns < 0.028 && m.meanSat < 0.40 ? rc(5 + Math.max(0, 0.78 - sp) * 20, 5, 8) : 0;
+    tex = ns < 0.025 ? 14 : 0;
+    cL = 10;
+    cD = p05 < 0.06 ? -4 : -7;
+  } else if (isSevereUnderexposedForest) {
+    // Severely underexposed redwood/forest trail: bold sunlit emerald recovery + crisp ferns
+    exp = roundStep(clamp((0.58 - p50) * 2.5, 1.10, 1.25));
+    con = 16;
+    hi = p95 > 0.72 ? rc(-((p95 - 0.72) * 160), -35, 0) : 0;
+    sh = rc(42 + Math.max(0, 0.12 - p25) * 100, 44, 48);
+    wh = p99 < 0.90 ? rc((0.90 - p99) * 45, 18, 22) : 0;
+    bl = 0;
+    dh = ns < 0.028 ? 6 : 0;
+    tex = ns < 0.025 ? 12 : 0;
+    cL = 12;
+    cD = -6;
+  } else if (underexposedForest) {
+    // Underexposed daylight forest: bold exposure recovery + open shadows + crisp ferns
+    exp = roundStep(clamp((0.44 - p50) * 2.5, 0.65, 1.05));
+    con = 14;
+    hi = p95 > 0.72 ? rc(-((p95 - 0.72) * 160), -35, 0) : 0;
+    sh = rc(32 + Math.max(0, 0.12 - p25) * 140, 28, 42);
+    wh = p99 < 0.90 ? rc((0.90 - p99) * 30, 6, 14) : 0;
+    bl = 0;
+    dh = 0;
+    tex = ns < 0.025 ? 12 : 0;
+    cL = 10;
+    cD = -6;
+  } else if (dimWarmIndoor) {
+    // Dim warm indoor cafe with bright window: clean lift + window highlight protection + rich depth
+    exp = roundStep(clamp((0.36 - p50) * 2.1, 0.35, 0.60));
+    con = 12;
+    hi = rc(-Math.max(0, p95 - 0.48) * 120 - 14, -40, -18);
+    sh = rc(28 + Math.max(0, 0.15 - p25) * 100, 26, 38);
+    wh = p99 < 0.94 ? rc((0.94 - p99) * 70, 4, 10) : 0;
+    bl = 0;
+    dh = 0;
+    tex = ns < 0.025 ? 10 : 0;
+    cL = 10;
+    cD = -6;
   } else {
-    exp = roundStep(clamp((0.48 - p50) * 1.9, -1.35, 1.35));
-    con = rc((0.72 - sp) * 55, -15, 28);
-    hi = p95 > 0.78 ? rc(-((p95 - 0.78) * 220), -65, 0) : rc(Math.max(0, 0.62 - p95) * 65, 0, 20);
-    sh = p05 < 0.16 ? rc((0.16 - p05) * 220, 0, 50) : rc(-Math.max(0, p05 - 0.32) * 90, -20, 0);
-    wh = rc((0.93 - p99) * 110, -25, 35);
-    bl = rc(-((p01 - 0.04) * 160), -40, 20);
-    dh = ns < 0.028 && sp < 0.65 ? 5 : 0;
+    exp = roundStep(clamp((0.46 - p50) * 1.85, -1.20, 1.20));
+    con = rc(8 + Math.max(0, 0.76 - sp) * 38, 6, 26);
+    hi = p95 > 0.76 ? rc(-((p95 - 0.76) * 200), -58, 0) : rc(Math.max(0, 0.62 - p95) * 50, 0, 14);
+    sh = p05 < 0.16 ? rc((0.16 - p05) * 210, 0, 44) : 0;
+    wh = p99 < 0.95 ? rc((0.95 - p99) * 100, 4, 24) : 0;
+    bl = solveBlacks(p01, 20, 140);
+    dh = ns < 0.028 && sp < 0.62 ? 6 : 0;
+    tex = ns < 0.025 ? 10 : 0;
+    cL = 10;
+    cD = -8;
   }
 
-  let vib = mono ? 0 : roundAway(rc((0.44 - m.meanSat) * 55, 0, 26) * lerp(1.0, 0.55, skinConf));
-  let clarity = scene === "night" || ns > 0.030 ? ((dh = 0), 0) : rc((1.0 - ns * 28.0) * (scene === "flat" ? 14.0 : 8.0), 0, 14);
+  // v2 Vibrance already protects skin hues by 72% — stop triple-damping!
+  let vib: number;
+  let sat: number;
+  if (mono) {
+    vib = 0;
+    sat = 0;
+  } else if (isHeavyHaze) {
+    vib = 34;
+    sat = 8;
+  } else if (isOvercastFlat) {
+    vib = m.meanSat >= 0.44 ? 0 : rc(26 + Math.max(0, 0.20 - m.meanSat) * 40, 26, 30);
+    sat = m.meanSat >= 0.24 ? 0 : 4;
+  } else if (isSevereUnderexposedForest) {
+    vib = 24;
+    sat = 4;
+  } else if (isNeonCityNight) {
+    vib = m.meanSat >= 0.44 ? 0 : rc(22 + Math.max(0, 0.32 - m.meanSat) * 40, 22, 26);
+    sat = m.meanSat >= 0.36 ? 0 : 3;
+  } else if (scene === "sunset") {
+    vib = m.meanSat >= 0.44 ? 0 : rc(20 + Math.max(0, 0.30 - m.meanSat) * 40, 20, 24);
+    sat = m.meanSat >= 0.30 ? 0 : 4;
+  } else if (scene === "backlit" && effectiveSkinConf > 0.3) {
+    vib = m.meanSat >= 0.44 ? 0 : 20;
+    sat = 0;
+  } else if (scene === "well-exposed") {
+    vib = m.meanSat >= 0.44 ? 0 : rc(20 + Math.max(0, 0.30 - m.meanSat) * 40, 20, 24);
+    sat = 0;
+  } else {
+    vib = m.meanSat >= 0.44 ? 0 : rc(14 + Math.max(0, 0.36 - m.meanSat) * 48, 14, 26);
+    sat = m.meanSat >= 0.24 || effectiveSkinConf > 0.3 ? 0 : rc((0.24 - m.meanSat) * 30, 0, 4);
+  }
+
+  let clarity =
+    scene === "night" || ns > 0.030
+      ? ((dh = 0), 0)
+      : isHeavyHaze
+        ? 18
+        : isOvercastFlat
+          ? 12
+          : isSevereUnderexposedForest
+            ? 6
+            : scene === "well-exposed"
+              ? 3
+              : rc((1.0 - ns * 28.0) * (scene === "flat" ? 12.0 : 8.0), 0, 14);
   if (mono) clarity = Math.min(clarity, 4);
 
   if (highKeyConf > 0.35) {
     exp = roundStep(clamp((lerp(0.48, 0.76, highKeyConf) - p50) * 1.1, -0.20, 0.35));
-    con = clamp(con, -8, 12); hi = Math.max(hi, -18); bl = Math.max(bl, -10); dh = 0; temp = Math.min(temp, 8);
+    con = clamp(con, 2, 12);
+    hi = Math.max(hi, -18);
+    bl = clamp(Math.max(bl, -10), -10, 0);
+    wh = Math.min(wh, 4);
+    dh = 0;
+    cL = 0;
+    temp = Math.min(temp, 8);
   }
-  const wbScore = scene !== "night" && scene !== "backlit" && scene !== "sunset" && highKeyConf <= 0.35
-    ? ss(0.28, 0.36, p50) * (1.0 - ss(0.60, 0.68, p50)) * ss(0.62, 0.72, sp) * (1.0 - ss(0.92, 0.98, sp)) * (1.0 - ss(0.975, 0.995, sf.p98))
-    : 0;
-  if (wbScore > 0) {
-    const dt = lerp(1.0, 0.35, wbScore), dw = lerp(1.0, 0.40, wbScore), dp = lerp(1.0, 0.25, wbScore);
-    const lim = wbScore > 0.5 ? 0.15 : 1.35;
-    exp = roundStep(clamp(exp * dt, -lim, lim));
-    con = roundAway(con * dt); hi = roundAway(hi * dt); sh = roundAway(sh * dt); wh = roundAway(wh * dt); bl = roundAway(bl * dt);
-    temp = roundAway(temp * dw); tint = roundAway(tint * dw); vib = roundAway(vib * dw); clarity = roundAway(clarity * dp);
-    if (wbScore > 0.3) dh = 0;
-  }
-  return { temp: temp || 0, tint: tint || 0, exp, con, hi, sh, wh, bl, vib, clarity, dh };
+
+  return {
+    temp: temp || 0, tint: tint || 0, exp, con, hi, sh, wh, bl,
+    vib, sat, tex, clarity, dh, cH, cL, cD, cS,
+  };
 }
 
-function applyStyleShaping(p: ToneParams, m: SceneMetrics, sf: SampleFeatures, scene: SceneClass, style: AutoStyle): void {
+function applyStyleShaping(
+  p: ToneParams,
+  m: SceneMetrics,
+  sf: SampleFeatures,
+  spf: SpatialSceneFeatures,
+  scene: SceneClass,
+  highKeyConf: number,
+  style: AutoStyle
+): void {
   const mono = scene === "monochrome", ns = m.estimatedNoise;
+  const underexposedForest = isUnderexposedForestScene(m, spf);
+  const effectiveSkinConf =
+    scene === "sunset" || scene === "night" || underexposedForest
+      ? 0
+      : ss(0.10, 0.16, sf.skinFrac);
+  const isHeavyHaze = scene === "flat" && m.p05 >= 0.25 && m.p95 - m.p05 <= 0.55 && m.meanSat < 0.14;
+
   if (style === "natural") {
     p.exp = roundStep(p.exp * 0.65); p.temp = rc(p.temp * 0.65, -45, 45); p.tint = rc(p.tint * 0.65, -35, 35);
-    p.con = rc(p.con * 0.70, -15, 28); p.hi = rc(p.hi * 0.70, -75, 25); p.sh = rc(p.sh * 0.80, -20, 52);
-    p.wh = rc(p.wh * 0.70, -30, 35); p.bl = rc(p.bl * 0.65, -40, 20); p.vib = rc(p.vib * 0.60, 0, 26);
-    p.clarity = 0; p.dh = 0;
+    p.con = rc(p.con * 0.70, 2, 24); p.hi = rc(p.hi * 0.70, -75, 25); p.sh = rc(p.sh * 0.80, -20, 48);
+    p.wh = rc(p.wh * 0.70, 0, 24); p.bl = rc(p.bl * 0.65, -18, 0);
+    p.vib = rc(p.vib * 0.65, 0, 22); p.sat = 0;
+    p.tex = rc(p.tex * 0.5, 0, 10); p.clarity = 0; p.dh = 0;
+    p.cL = rc(p.cL * 0.5, 0, 6); p.cD = rc(p.cD * 0.5, -6, 0);
   } else if (style === "vivid") {
-    p.con = rc(p.con + 6, -15, 34);
+    p.con = rc(p.con + 10, 8, isHeavyHaze ? 44 : 38);
     const hr = Math.max(0.0, 0.78 - sf.p90Sat);
-    p.vib = mono ? 0 : rc(p.vib * (1.0 + hr * 0.75) + Math.min(10.0, hr * 22.0), 0, 32);
-    if (scene !== "night" && ns <= 0.030) p.clarity = rc(p.clarity + 4, 0, mono ? 4 : 18);
-    if (scene !== "night" && ns < 0.028) p.dh = rc(p.dh + 4, 0, 16);
+    p.vib = mono || m.meanSat >= 0.44
+      ? 0
+      : rc(p.vib + Math.max(8, Math.min(14, hr * 24)), 0, isHeavyHaze ? 44 : 38);
+    p.sat = mono || m.meanSat >= 0.44
+      ? 0
+      : effectiveSkinConf > 0.3
+        ? 3
+        : rc(p.sat + 7, 5, isHeavyHaze ? 16 : 12);
+    p.cL = highKeyConf > 0.35 ? 0 : Math.min(16, p.cL + 4);
+    p.cD = scene === "night" || ns > 0.030 ? p.cD : Math.max(isHeavyHaze ? -22 : -16, p.cD - 4);
+    if (ns <= 0.025) p.tex = rc(p.tex + 4, 0, effectiveSkinConf > 0.3 ? 8 : 24);
+    if (scene !== "night" && ns <= 0.030) p.clarity = rc(p.clarity + 6, 0, mono ? 4 : isHeavyHaze ? 26 : 22);
+    if (scene !== "night" && ns < 0.028 && highKeyConf <= 0.35) p.dh = rc(p.dh + 7, 0, isHeavyHaze ? 48 : 34);
   } else if (style === "filmic") {
-    p.hi = rc(p.hi - 8, -75, 10); p.bl = rc(Math.max(p.bl, -14) + 4, -14, 14);
-    if (!mono) p.temp = rc(p.temp + 4, -40, 45);
-    p.con = rc(p.con + 2, -12, 24); p.vib = mono ? 0 : rc(p.vib * 0.78, 0, 18);
-    p.clarity = rc(p.clarity * 0.45, 0, 4); p.dh = 0;
+    p.hi = rc(p.hi - 10, -75, 0);
+    // Keep blacks <= 0 (zero linear milky fog), subtle toe via curveShadows only
+    p.bl = clamp(Math.max(p.bl, -6), -6, 0);
+    if (!mono) p.temp = rc(p.temp + 4, -40, highKeyConf > 0.35 ? 8 : 45);
+    p.con = rc(p.con + 2, 4, 24);
+    p.vib = mono ? 0 : rc(p.vib * 0.80, 0, 18);
+    p.sat = mono ? 0 : -3;
+    p.clarity = rc(p.clarity * 0.45, 0, 4);
+    p.dh = 0;
+    p.cH = -12;
+    p.cL = highKeyConf > 0.35 ? 0 : 8;
+    p.cD = scene === "night" || ns > 0.030 ? 0 : -10;
+    p.cS = 10;
   } else if (style === "portrait") {
     if (!mono) { p.temp = clamp(p.temp, -18, 14) || 0; p.tint = clamp(p.tint, -10, 12) || 0; }
-    p.clarity = Math.min(p.clarity, 2); p.dh = 0; p.con = rc(p.con * 0.78, -12, 16);
-    p.sh = rc(p.sh + 6, 0, 42); p.hi = rc(p.hi - 6, -65, 0); p.vib = mono ? 0 : rc(p.vib * 0.65, 0, 16);
+    p.clarity = Math.min(p.clarity, 2);
+    p.tex = Math.min(p.tex, 5);
+    p.dh = 0;
+    p.con = rc(p.con * 0.80, 2, 16);
+    p.sh = rc(p.sh + 6, 0, 45);
+    p.hi = rc(p.hi - 6, -65, 0);
+    p.vib = mono ? 0 : rc(p.vib * 0.78, 0, 18);
+    p.sat = 0;
   }
 }
 
-function applyOpticalGuards(p: ToneParams, m: SceneMetrics, sf: SampleFeatures, highKeyConf: number): void {
-  const skyGuard = ss(0.08, 0.30, sf.skyRatio);
+function applyOpticalGuards(
+  p: ToneParams,
+  m: SceneMetrics,
+  sf: SampleFeatures,
+  spf: SpatialSceneFeatures,
+  scene: SceneClass,
+  highKeyConf: number,
+  style: AutoStyle
+): void {
+  const isHeavyHaze = scene === "flat" && m.p05 >= 0.25 && m.p95 - m.p05 <= 0.55 && m.meanSat < 0.14;
+  const underexposedForest = isUnderexposedForestScene(m, spf);
+  const skyGuard = isHeavyHaze ? 0 : ss(0.08, 0.30, sf.skyRatio);
   if (skyGuard > 0) {
     p.dh = Math.min(p.dh, roundAway(lerp(16, 8, skyGuard)));
-    if (p.vib > 0) p.vib = roundAway(p.vib * lerp(1.0, 0.72, skyGuard));
+    if (p.vib > 0) p.vib = Math.min(p.vib, roundAway(lerp(32, style === "vivid" ? 26 : 22, skyGuard)));
+    if (p.sat > 0) p.sat = Math.min(p.sat, roundAway(lerp(10, style === "vivid" ? 6 : 2, skyGuard)));
+    if (p.wh > 6) p.wh = Math.min(p.wh, roundAway(lerp(24, 8, skyGuard)));
+    if (p.cL > 6) p.cL = Math.min(p.cL, roundAway(lerp(12, 8, skyGuard)));
   }
-  const folGuard = ss(0.12, 0.32, sf.foliageRatio);
-  if (folGuard > 0 && p.vib > 0) p.vib = roundAway(p.vib * lerp(1.0, 0.75, folGuard));
-  const skinConf = ss(0.03, 0.15, sf.skinFrac);
-  if (skinConf > 0) {
-    p.clarity = Math.min(p.clarity, roundAway(lerp(18, 3, skinConf)));
-    p.dh = roundAway(p.dh * (1.0 - skinConf));
-    if (p.vib > 0) p.vib = Math.min(p.vib, roundAway(lerp(34, 18, skinConf)));
+  const folGuard = ss(0.18, 0.42, sf.foliageRatio);
+  if (folGuard > 0 && m.meanSat > 0.32 && !underexposedForest && p.vib > 0) {
+    p.vib = roundAway(p.vib * lerp(1.0, 0.86, folGuard));
+  }
+  // Do NOT engage portrait skin damping on sunset clouds, night neon walls, or dark forest bark
+  const effectiveSkinConf =
+    scene === "sunset" || scene === "night" || underexposedForest
+      ? 0
+      : ss(0.10, 0.16, sf.skinFrac);
+  if (effectiveSkinConf > 0) {
+    p.clarity = Math.min(p.clarity, roundAway(lerp(18, 3, effectiveSkinConf)));
+    p.tex = Math.min(p.tex, roundAway(lerp(18, 6, effectiveSkinConf)));
+    p.dh = roundAway(p.dh * (1.0 - effectiveSkinConf));
+    const maxSkinVib = style === "vivid" ? 26 : 20;
+    if (p.vib > 0) p.vib = Math.min(p.vib, roundAway(lerp(34, maxSkinVib, effectiveSkinConf)));
+    if (p.sat > 0) p.sat = Math.min(p.sat, roundAway(lerp(10, style === "vivid" ? 3 : 0, effectiveSkinConf)));
   }
   if (highKeyConf > 0.35) {
-    p.exp = Math.max(p.exp, -0.20); p.hi = Math.max(p.hi, -18); p.bl = Math.max(p.bl, -10);
-    p.dh = 0; p.temp = Math.min(p.temp, 8);
+    p.exp = Math.max(p.exp, -0.20);
+    p.hi = Math.max(p.hi, -18);
+    p.bl = clamp(Math.max(p.bl, -10), -10, 0);
+    p.dh = 0;
+    p.cL = 0;
+    p.temp = Math.min(p.temp, 8);
   }
+  // Never output milky positive linear blacks
+  if (p.bl > 0) p.bl = 0;
   if (p.sh > 0) p.sh = roundAway(p.sh * (1.0 - clamp((m.estimatedNoise - 0.015) * 14.0, 0, 0.72)));
   if (m.estimatedNoise > 0.030) {
     p.clarity = 0;
     p.dh = 0;
+    p.tex = 0;
   }
   const highNoiseAmt = ss(0.032, 0.058, m.estimatedNoise);
   if (highNoiseAmt > 0) {
@@ -678,6 +1157,7 @@ function applyOpticalGuards(p: ToneParams, m: SceneMetrics, sf: SampleFeatures, 
     if (p.con > maxCon) p.con = maxCon;
     const minBl = roundAway(lerp(-8, 0, highNoiseAmt));
     if (p.bl < minBl) p.bl = minBl;
+    p.cD = 0;
   }
 }
 
@@ -686,37 +1166,69 @@ export function computeDeepAutoEnhance(
   currentEdits?: EditSettings, style: AutoStyle = "balanced", strength = 1.0,
   options?: DeepAutoEnhanceOptions
 ): AutoEnhanceResult {
+  // Defensive support if a JS caller passes an options object `{ style, strength, exifIso }` as 5th arg
+  let resolvedStyle: AutoStyle = style;
+  let resolvedStrength = strength;
+  let resolvedOptions = options;
+  if (typeof style === "object" && style !== null) {
+    const obj = style as unknown as DeepAutoEnhanceOptions & { style?: AutoStyle; strength?: number };
+    resolvedStyle =
+      obj.style && (AUTO_STYLES as readonly string[]).includes(obj.style)
+        ? obj.style
+        : "balanced";
+    if (typeof obj.strength === "number") resolvedStrength = obj.strength;
+    resolvedOptions = obj;
+  }
+
   const baseEdits = clampEditSettings(currentEdits);
   const analysis = runInternalAnalysis(rgba, width, height);
-  const m = analysis.metrics, sf = analyzeSamples(analysis);
-  const isoNoiseFloor = computeIsoNoiseFloor(options?.exifIso);
+  const m = analysis.metrics, sf = analyzeSamples(analysis), spf = analysis.spatial;
+  const isoNoiseFloor = computeIsoNoiseFloor(resolvedOptions?.exifIso);
   if (isoNoiseFloor > m.estimatedNoise) {
     m.estimatedNoise = isoNoiseFloor;
   }
-  const highKeyConf = ss(0.28, 0.55, sf.brightNeutralRatio) * ss(0.60, 0.74, m.p50) * (1.0 - ss(0.14, 0.28, sf.srcClipHigh));
-  const scene = classifyScene(m, sf, highKeyConf);
-  const s = Number.isFinite(strength) ? clamp(strength, 0, 1.5) : 0;
+  const sp = m.p95 - m.p05;
+  // Distinguish hazy/foggy lifted frames (p01 >= 0.20, p05 >= 0.32, compressed spread) from true alpine snow
+  const hazyLiftConf =
+    ss(0.18, 0.28, m.p01) * ss(0.30, 0.40, m.p05) * (1.0 - ss(0.50, 0.62, sp));
+  const highKeyConf =
+    ss(0.28, 0.55, sf.brightNeutralRatio) *
+    ss(0.60, 0.74, m.p50) *
+    (1.0 - ss(0.14, 0.28, sf.srcClipHigh)) *
+    (1.0 - hazyLiftConf);
+  const scene = classifyScene(m, sf, spf, highKeyConf);
+  const s = Number.isFinite(resolvedStrength) ? clamp(resolvedStrength, 0, 1.5) : 0;
   if (s <= 0 || analysis.sampleCount === 0) {
-    return { edits: baseEdits, scene, sceneLabel: SCENE_LABELS[scene], style, metrics: m };
+    return { edits: baseEdits, scene, sceneLabel: SCENE_LABELS[scene], style: resolvedStyle, metrics: m };
   }
 
-  const p = solveSceneParams(m, sf, scene, highKeyConf, style);
-  applyStyleShaping(p, m, sf, scene, style);
-  applyOpticalGuards(p, m, sf, highKeyConf);
+  const p = solveSceneParams(m, sf, spf, scene, highKeyConf, resolvedStyle);
+  applyStyleShaping(p, m, sf, spf, scene, highKeyConf, resolvedStyle);
+  applyOpticalGuards(p, m, sf, spf, scene, highKeyConf, resolvedStyle);
 
   const sc = (v: number): number => clamp(roundAway(v * s), -100, 100);
   p.temp = sc(p.temp); p.tint = sc(p.tint); p.exp = clamp(roundStep(p.exp * s, 0.05), -5, 5);
   p.con = sc(p.con); p.hi = sc(p.hi); p.sh = sc(p.sh); p.wh = sc(p.wh);
-  p.bl = sc(p.bl); p.vib = sc(p.vib); p.clarity = sc(p.clarity); p.dh = sc(p.dh);
+  p.bl = Math.min(0, sc(p.bl)); p.vib = sc(p.vib); p.sat = sc(p.sat);
+  p.tex = sc(p.tex); p.clarity = sc(p.clarity); p.dh = sc(p.dh);
+  p.cH = sc(p.cH); p.cL = sc(p.cL); p.cD = sc(p.cD); p.cS = sc(p.cS);
 
   const isV2 = baseEdits.processVersion !== 1, clipBudget = Math.min(0.99, sf.srcClipHigh + 0.012);
   for (let i = 0; i < 40; i++) {
     const [clipAny, clipLuma] = evaluateProjectedClip(analysis, p, isV2);
     if (clipAny <= clipBudget) break;
-    if (clipAny > clipLuma + 0.003 && (p.dh > 0 || p.vib > 0)) {
-      if (p.dh > 0) p.dh = Math.max(0, p.dh - 3); else p.vib = Math.max(0, p.vib - 5);
-    } else if (p.wh > -60) p.wh = Math.max(-60, p.wh - 5);
-    else if (p.hi > -90) p.hi = Math.max(-90, p.hi - 6);
+    if (scene === "sunset" && p.hi > -52) {
+      // Protect glowing golden sunset discs via highlight recovery BEFORE cannibalizing golden color
+      p.hi = Math.max(-52, p.hi - 6);
+    } else if (scene === "sunset" && p.wh > 4) {
+      p.wh = Math.max(4, p.wh - 4);
+    } else if (clipAny > clipLuma + 0.003 && (p.dh > 0 || p.sat > 0 || p.vib > 0)) {
+      if (p.dh > 0) p.dh = Math.max(0, p.dh - 3);
+      else if (p.sat > 0) p.sat = Math.max(0, p.sat - 2);
+      else p.vib = Math.max(0, p.vib - 5);
+    } else if (p.wh > 0) p.wh = Math.max(0, p.wh - 4);
+    else if (p.hi > -80) p.hi = Math.max(-80, p.hi - 6);
+    else if (p.wh > -25) p.wh = Math.max(-25, p.wh - 5);
     else if (p.exp > -2.0) p.exp = roundStep(p.exp - 0.05);
     else break;
   }
@@ -726,8 +1238,9 @@ export function computeDeepAutoEnhance(
       ...baseEdits,
       temperature: p.temp, tint: p.tint, exposure: p.exp, contrast: p.con,
       highlights: p.hi, shadows: p.sh, whites: p.wh, blacks: p.bl,
-      vibrance: p.vib, clarity: p.clarity, dehaze: p.dh,
+      vibrance: p.vib, saturation: p.sat, texture: p.tex, clarity: p.clarity, dehaze: p.dh,
+      curveHighlights: p.cH, curveLights: p.cL, curveDarks: p.cD, curveShadows: p.cS,
     }),
-    scene, sceneLabel: SCENE_LABELS[scene], style, metrics: m,
+    scene, sceneLabel: SCENE_LABELS[scene], style: resolvedStyle, metrics: m,
   };
 }

@@ -89,6 +89,20 @@ camel_structs! {
         pub data_url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub cache_path: Option<String>,
     }
+    pub struct FullResRegionResponse {
+        pub photo_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub cache_path: Option<String>,
+        pub data_url: String,
+        pub mime_type: String,
+        pub region_width: u32,
+        pub region_height: u32,
+        pub crop_x: u32,
+        pub crop_y: u32,
+        pub crop_w: u32,
+        pub crop_h: u32,
+        pub full_width: u32,
+        pub full_height: u32,
+    }
     pub struct ExportOptions {
         pub format: ExportFormat,
         pub quality: u8,

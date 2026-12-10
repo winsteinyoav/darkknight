@@ -65,6 +65,17 @@ export interface BackendService {
     photoId: string,
     options?: { forExport?: boolean }
   ): Promise<ImageDataResponse | null>;
+  /** Decodes a cropped full-resolution native sensor region on demand for true 1:1 zoom & live editing (v0.87.0). */
+  getPhotoFullResRegion?(
+    photoId: string,
+    normX: number,
+    normY: number,
+    normW: number,
+    normH: number,
+    targetMaxEdge: number
+  ): Promise<import("../../types/ipc").FullResRegionResponse>;
+  /** Evicts the Rust 1-slot full-resolution decode cache to reclaim RAM on view transitions (v0.87.0). */
+  evictFullResDecodeCache?(): Promise<void>;
   /** Loads preserved original binary metadata packet (EXIF TIFF, XMP, ICC, IPTC) for lossless export splicing. */
   getPhotoOriginalMetadata?(photoId: string): Promise<OriginalMetadataPacket | null>;
   updatePhotoMetadata(photoId: string, patch: PhotoMetadataPatch): Promise<PhotoRecord>;

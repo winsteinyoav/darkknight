@@ -110,7 +110,7 @@ void main() {
   vec2 srcUv = mapOutputToSourceUv(v_texCoord);
 
   if (u_showBefore == 1) {
-    vec3 beforeRgb = clamp(texture(u_image, srcUv).rgb, 0.0, 1.0);
+    vec3 beforeRgb = clamp(texture(u_image, toSourceTexUv(srcUv)).rgb, 0.0, 1.0);
     fragColor = vec4(beforeRgb, 1.0);
     return;
   }

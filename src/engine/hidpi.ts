@@ -1,14 +1,14 @@
 /**
- * HiDPI (`devicePixelRatio`) & Idle Prefetch Utilities (Deepening Sprint D3 / ARCH-024)
- * Caps effective DPR at 2x to keep Retina/4K crisp without excess VRAM allocation.
+ * HiDPI (`devicePixelRatio`) & Idle Prefetch Utilities (Deepening Sprint D3 / ARCH-024 / v0.87.0)
+ * Caps effective DPR at 3x to match high-density Android OLED & Retina screens without OS upscaling.
  */
 
 import { isMobileMemoryConstrained } from "./deviceProfile";
 
-export const MAX_EFFECTIVE_DPR = 2;
+export const MAX_EFFECTIVE_DPR = 3;
 export const BASE_UPLOAD_MAX_DIM = 1600;
 export const MAX_HIDPI_UPLOAD_DIM = 3200;
-export const MOBILE_MAX_UPLOAD_DIM = 2048;
+export const MOBILE_MAX_UPLOAD_DIM = 2560;
 export const FULL_RES_MOBILE_UPLOAD_DIM = 4096;
 export const FULL_RES_DESKTOP_UPLOAD_DIM = 8192;
 

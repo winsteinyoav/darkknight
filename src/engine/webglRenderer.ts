@@ -90,6 +90,22 @@ export interface RenderTileOptions {
   destByteOffset?: number;
 }
 
+export interface RegionSourceMeta {
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  fullW: number;
+  fullH: number;
+}
+
+export interface ViewportRegionRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 const MAX_TILE_SLICE_CANVAS_PIXELS = 15_900_000;
 
 const SPOT_RIM_DIRS: ReadonlyArray<readonly [number, number]> = [
@@ -672,7 +688,11 @@ export class DevelopRenderer {
   private readonly uniformScratch = createUniformScratch();
   private readonly tileUniformLocCache = new WeakMap<
     WebGLProgram,
-    { fboRect: WebGLUniformLocation | null; outRect: WebGLUniformLocation | null }
+    {
+      fboRect: WebGLUniformLocation | null;
+      outRect: WebGLUniformLocation | null;
+      tileSrcRect: WebGLUniformLocation | null;
+    }
   >();
   private readonly pass1TileUniformLocCache = new WeakMap<
     WebGLProgram,
@@ -710,6 +730,18 @@ export class DevelopRenderer {
   private resizeObserver: ResizeObserver | null = null;
   private lastImageSource: CpuImageInput | null = null;
   private lastMaxDimension = 1600;
+  private regionSrcRect: [number, number, number, number] | null = null;
+  private regionSrcFullSize: [number, number] | null = null;
+  private regionMeta: RegionSourceMeta | null = null;
+  private lastRegionPass1: {
+    p1X: number;
+    p1Y: number;
+    p1W: number;
+    p1H: number;
+    effectiveFullOutW: number;
+    effectiveFullOutH: number;
+    basePass1Sig: string;
+  } | null = null;
   private lastRenderState: {
     edits: EditSettings; showBefore: boolean; splitPosition: number; options?: DevelopRenderOptions;
   } | null = null;
@@ -822,6 +854,7 @@ export class DevelopRenderer {
     this.lastPass1Signature = "";
     this.lastDehazeSignature = "";
     this.lastDenoiseSignature = "";
+    this.lastRegionPass1 = null;
     this.sourceVersion += 1;
     this.uniformScratch.lastPointCurveSig = "";
     this.programCache.clearGlHandleRefs();
@@ -878,12 +911,17 @@ export class DevelopRenderer {
   private getTileUniformLocations(
     gl: WebGL2RenderingContext,
     program: WebGLProgram
-  ): { fboRect: WebGLUniformLocation | null; outRect: WebGLUniformLocation | null } {
+  ): {
+    fboRect: WebGLUniformLocation | null;
+    outRect: WebGLUniformLocation | null;
+    tileSrcRect: WebGLUniformLocation | null;
+  } {
     let entry = this.tileUniformLocCache.get(program);
     if (!entry) {
       entry = {
         fboRect: gl.getUniformLocation(program, "u_tileFboRect"),
         outRect: gl.getUniformLocation(program, "u_tileOutRect"),
+        tileSrcRect: gl.getUniformLocation(program, "u_tileSrcRect"),
       };
       this.tileUniformLocCache.set(program, entry);
     }
@@ -1096,6 +1134,10 @@ export class DevelopRenderer {
 
     this.lastImageSource = img;
     this.lastMaxDimension = maxDimension;
+    this.regionSrcRect = null;
+    this.regionSrcFullSize = null;
+    this.regionMeta = null;
+    this.lastRegionPass1 = null;
     this.sourceSampleImageData = this.sourceAnalysisCache = null;
     this.hasHistReadback = false;
     this.sourceVersion += 1;
@@ -1141,6 +1183,636 @@ export class DevelopRenderer {
       if (!this.sourceHistogram && this.sourceImageData) {
         this.sourceHistogram = computeHistogramFromRgba(this.sourceImageData.data, 2);
       }
+    }
+  }
+
+  /**
+   * Uploads a decoded native-resolution sensor sub-region (`cropX, cropY, cropW, cropH` in
+   * full-source `[0, 1]` UV coordinates of a `fullW × fullH` photo) ONCE into `sourceTexture`
+   * for zero-upload 60 FPS live editing and panning via `renderViewportRegion()`.
+   */
+  public setRegionSource(
+    img: HTMLImageElement | HTMLCanvasElement | ImageBitmap,
+    meta: RegionSourceMeta
+  ): void {
+    const naturalW = "naturalWidth" in img ? img.naturalWidth : img.width;
+    const naturalH = "naturalHeight" in img ? img.naturalHeight : img.height;
+    if (
+      naturalW <= 0 ||
+      naturalH <= 0 ||
+      !Number.isFinite(meta.cropW) ||
+      !Number.isFinite(meta.cropH) ||
+      meta.cropW <= 1e-6 ||
+      meta.cropH <= 1e-6 ||
+      meta.fullW <= 0 ||
+      meta.fullH <= 0
+    ) {
+      return;
+    }
+
+    if (!this.initialized) {
+      this.ensureInitialized();
+    }
+
+    const fullW = Math.max(1, Math.round(meta.fullW));
+    const fullH = Math.max(1, Math.round(meta.fullH));
+    // Defensive pixel->normalized conversion if a caller passes source pixel rects (> 1.0)
+    const isPixelRect =
+      meta.cropX > 1 || meta.cropY > 1 || meta.cropW > 1 || meta.cropH > 1;
+    const rawCropX = isPixelRect ? meta.cropX / fullW : meta.cropX;
+    const rawCropY = isPixelRect ? meta.cropY / fullH : meta.cropY;
+    const rawCropW = isPixelRect ? meta.cropW / fullW : meta.cropW;
+    const rawCropH = isPixelRect ? meta.cropH / fullH : meta.cropH;
+    const cropX = clamp01(rawCropX);
+    const cropY = clamp01(rawCropY);
+    const cropW = Math.max(1e-5, Math.min(1 - cropX, rawCropW));
+    const cropH = Math.max(1e-5, Math.min(1 - cropY, rawCropH));
+
+    this.lastImageSource = img;
+    this.regionSrcRect = [cropX, cropY, cropW, cropH];
+    this.regionSrcFullSize = [fullW, fullH];
+    this.regionMeta = { cropX, cropY, cropW, cropH, fullW, fullH };
+    this.sourceSampleImageData = this.sourceAnalysisCache = null;
+    this.hasHistReadback = false;
+    this.sourceVersion += 1;
+    this.lastPass1Signature = "";
+    this.lastDehazeSignature = "";
+    this.lastDenoiseSignature = "";
+    this.lastRegionPass1 = null;
+    this.fboManager.invalidatePass1();
+    this.retouchCache.invalidate();
+
+    const maxTex = this.getMaxTextureSize();
+    const scale = maxTex && Math.max(naturalW, naturalH) > maxTex
+      ? maxTex / Math.max(naturalW, naturalH)
+      : 1;
+    const targetW = Math.max(1, Math.round(naturalW * scale));
+    const targetH = Math.max(1, Math.round(naturalH * scale));
+    this.imageWidth = targetW;
+    this.imageHeight = targetH;
+    this.lastMaxDimension = Math.max(targetW, targetH);
+
+    const sourceTexture = this.fboManager.getSourceTexture();
+    if (this.gl && sourceTexture && !this.isContextLost()) {
+      let uploadSource: TexImageSource = img;
+      if (naturalW > targetW || naturalH > targetH) {
+        const surface = ensureResizeSurface2d(this.resizeSurface, targetW, targetH);
+        if (surface) {
+          surface.ctx.clearRect(0, 0, targetW, targetH);
+          surface.ctx.imageSmoothingEnabled = true;
+          surface.ctx.imageSmoothingQuality = "high";
+          surface.ctx.drawImage(img, 0, 0, targetW, targetH);
+          uploadSource = surface.canvas;
+        }
+      }
+      if (typeof this.gl.activeTexture === "function" && typeof this.gl.TEXTURE0 === "number") {
+        this.gl.activeTexture(this.gl.TEXTURE0);
+      }
+      this.gl.bindTexture(this.gl.TEXTURE_2D, sourceTexture);
+      this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, 1);
+      this.gl.texImage2D(
+        this.gl.TEXTURE_2D,
+        0,
+        this.gl.RGBA,
+        this.gl.RGBA,
+        this.gl.UNSIGNED_BYTE,
+        uploadSource
+      );
+    }
+  }
+
+  /**
+   * Renders the visible post-crop viewport region `viewRectNorm` at live 60 FPS using the
+   * region texture uploaded via `setRegionSource()`, preserving 1:1 native pixel density
+   * at >= 100% zoom, 100% scale-invariant spatial filter radii from 1.05x to 800%,
+   * full Pass-1 / Dehaze / Denoise FBO caching when scrubbing Pass-2 sliders, and
+   * native Split Curtain + Highlight Blinkies via `u_tileSrcRect`.
+   */
+  public renderViewportRegion(
+    rawEdits: EditSettings,
+    viewRectNorm: ViewportRegionRect,
+    canvasPxW: number,
+    canvasPxH: number,
+    showBefore = false,
+    splitPosition: number | null = -1,
+    options?: DevelopRenderOptions
+  ): void {
+    if (!this.regionSrcRect || !this.regionSrcFullSize || !this.regionMeta) return;
+    if (this.imageWidth <= 0 || this.imageHeight <= 0) return;
+    if (!this.initialized) {
+      this.ensureInitialized();
+    }
+
+    const gl = this.gl;
+    const pass1Base = this.programCache.getPass1Base();
+    const pass2Base = this.programCache.getPass2Base();
+    const sourceTexture = this.fboManager.getSourceTexture();
+    const pass1Fbo = this.fboManager.getPass1Fbo();
+    const pass1Tex = this.fboManager.getPass1Tex();
+    if (!gl || this.isContextLost() || !pass1Base || !pass2Base || !sourceTexture || !pass1Fbo || !pass1Tex) {
+      return;
+    }
+
+    const vx = clamp01(viewRectNorm.x);
+    const vy = clamp01(viewRectNorm.y);
+    const vw = Math.max(1e-5, Math.min(1 - vx, viewRectNorm.w));
+    const vh = Math.max(1e-5, Math.min(1 - vy, viewRectNorm.h));
+
+    const maxTex = this.getMaxTextureSize() ?? 4096;
+    const targetCanvasW = Math.max(1, Math.min(maxTex, Math.round(canvasPxW)));
+    const targetCanvasH = Math.max(1, Math.min(maxTex, Math.round(canvasPxH)));
+    if (this.canvas.width !== targetCanvasW || this.canvas.height !== targetCanvasH) {
+      this.canvas.width = targetCanvasW;
+      this.canvas.height = targetCanvasH;
+    }
+    this.renderWidth = targetCanvasW;
+    this.renderHeight = targetCanvasH;
+
+    const edits = normalizeEditSettings(rawEdits);
+    const normOpts = normalizeDevelopRenderOptions(options);
+    const {
+      showShadowClipping,
+      showHighlightClipping,
+      highlightBlinkOverlay,
+      clippingThresholdMode,
+      showMaskOverlay,
+      activeMaskId,
+      softProofMode,
+      splitOrientation,
+    } = normOpts;
+    const numSplit = typeof splitPosition === "number" ? splitPosition : -1;
+    const activeSplit = !showBefore && numSplit >= 0 && numSplit <= 1 ? numSplit : -1;
+    const enableSoftProof = softProofMode && !showBefore;
+
+    const [fullW, fullH] = this.regionSrcFullSize;
+    const regionSrcRect = this.regionSrcRect;
+    const fullNativeOut = getOutputDimensions(fullW, fullH, edits, true);
+    const fullRotW = fullNativeOut.rotWidth;
+    const fullRotH = fullNativeOut.rotHeight;
+
+    const visNativeW = fullNativeOut.width * vw;
+    const visNativeH = fullNativeOut.height * vh;
+    let effectiveFullOutW: number;
+    let effectiveFullOutH: number;
+    if (visNativeW <= targetCanvasW && visNativeH <= targetCanvasH) {
+      // >= 1:1 zoom: run Pass 1 at exact 1:1 native sensor pixel density
+      effectiveFullOutW = fullNativeOut.width;
+      effectiveFullOutH = fullNativeOut.height;
+    } else {
+      // Intermediate zoom: match canvas pixel density so spatial filter radii stay 100% scale-invariant
+      const densityScale = Math.min(
+        1.0,
+        targetCanvasW / Math.max(1, visNativeW),
+        targetCanvasH / Math.max(1, visNativeH)
+      );
+      effectiveFullOutW = Math.max(1, Math.round(fullNativeOut.width * densityScale));
+      effectiveFullOutH = Math.max(1, Math.round(fullNativeOut.height * densityScale));
+    }
+
+    const computePass1RegionBounds = (outW: number, outH: number, haloOverride?: number) => {
+      const halo = haloOverride ?? computeTileHaloPx(edits, outW, outH);
+      const tX = Math.max(0, Math.min(outW - 1, Math.floor(vx * outW)));
+      const tY = Math.max(0, Math.min(outH - 1, Math.floor(vy * outH)));
+      const tR = Math.max(tX + 1, Math.min(outW, Math.ceil((vx + vw) * outW)));
+      const tB = Math.max(tY + 1, Math.min(outH, Math.ceil((vy + vh) * outH)));
+      const p1X = Math.max(0, tX - halo);
+      const p1Y = Math.max(0, tY - halo);
+      const p1R = Math.min(outW, tR + halo);
+      const p1B = Math.min(outH, tB + halo);
+      return {
+        p1X,
+        p1Y,
+        p1W: Math.max(1, p1R - p1X),
+        p1H: Math.max(1, p1B - p1Y),
+      };
+    };
+
+    const requiredHalo = computeTileHaloPx(edits, effectiveFullOutW, effectiveFullOutH);
+    const baselineHalo = Math.max(
+      requiredHalo,
+      Math.min(96, Math.ceil(Math.max(effectiveFullOutW, effectiveFullOutH) * 0.012) + 8)
+    );
+    let reqBounds = computePass1RegionBounds(effectiveFullOutW, effectiveFullOutH, requiredHalo);
+    let bounds = computePass1RegionBounds(effectiveFullOutW, effectiveFullOutH, baselineHalo);
+    if (Math.max(bounds.p1W, bounds.p1H) > maxTex) {
+      const clampScale = (maxTex - 4) / Math.max(bounds.p1W, bounds.p1H);
+      effectiveFullOutW = Math.max(1, Math.floor(effectiveFullOutW * clampScale));
+      effectiveFullOutH = Math.max(1, Math.floor(effectiveFullOutH * clampScale));
+      const clampedReqHalo = computeTileHaloPx(edits, effectiveFullOutW, effectiveFullOutH);
+      reqBounds = computePass1RegionBounds(effectiveFullOutW, effectiveFullOutH, clampedReqHalo);
+      bounds = computePass1RegionBounds(effectiveFullOutW, effectiveFullOutH, clampedReqHalo);
+    }
+
+    const basePass1Sig = computePass1Signature(
+      this.sourceVersion,
+      effectiveFullOutW,
+      effectiveFullOutH,
+      true,
+      showBefore,
+      edits
+    );
+
+    // Reuse already-cached Pass-1 FBO bounds whenever they cover the required halo & match Pass-1 edits
+    // (guarantees 0 Pass-1 redraws when toggling/scrubbing Clarity, Texture, Sharpness, NR, Grain, Masks, Split!)
+    const prevRegion = this.lastRegionPass1;
+    if (
+      prevRegion &&
+      this.fboManager.hasValidPass1() &&
+      prevRegion.effectiveFullOutW === effectiveFullOutW &&
+      prevRegion.effectiveFullOutH === effectiveFullOutH &&
+      prevRegion.basePass1Sig === basePass1Sig &&
+      prevRegion.p1X <= reqBounds.p1X &&
+      prevRegion.p1Y <= reqBounds.p1Y &&
+      prevRegion.p1X + prevRegion.p1W >= reqBounds.p1X + reqBounds.p1W &&
+      prevRegion.p1Y + prevRegion.p1H >= reqBounds.p1Y + reqBounds.p1H
+    ) {
+      bounds = {
+        p1X: prevRegion.p1X,
+        p1Y: prevRegion.p1Y,
+        p1W: prevRegion.p1W,
+        p1H: prevRegion.p1H,
+      };
+    }
+
+    const { p1X, p1Y, p1W, p1H } = bounds;
+    const p1NormX = p1X / effectiveFullOutW;
+    const p1NormY = p1Y / effectiveFullOutH;
+    const p1NormW = p1W / effectiveFullOutW;
+    const p1NormH = p1H / effectiveFullOutH;
+
+    const { prebakedRemove, textureChanged } = this.retouchCache.syncSourceTexture(
+      gl,
+      sourceTexture,
+      this.lastImageSource,
+      this.imageWidth,
+      this.imageHeight,
+      this.sourceVersion,
+      edits,
+      showBefore,
+      this.regionMeta
+    );
+    const nonPrebakedSpots =
+      prebakedRemove && edits.spots.some(isPrebakedRetouchSpot)
+        ? edits.spots.filter((s) => !isPrebakedRetouchSpot(s))
+        : edits.spots;
+    const fullOutAspect = effectiveFullOutW / Math.max(effectiveFullOutH, 1);
+    const activeSpots = nonPrebakedSpots.filter((s) =>
+      doesSpotIntersectTile(s, p1NormX, p1NormY, p1NormW, p1NormH, fullOutAspect)
+    );
+
+    const tileCropRemap = computePass1TileCropRemap(p1NormX, p1NormY, p1NormW, p1NormH);
+    const pass1Edits: EditSettings = {
+      ...edits,
+      cropX: tileCropRemap.cropX,
+      cropY: tileCropRemap.cropY,
+      cropW: tileCropRemap.cropW,
+      cropH: tileCropRemap.cropH,
+      spots: activeSpots,
+    };
+
+    const pass1Sig = `R|${p1X},${p1Y},${p1W},${p1H}|${basePass1Sig}`;
+    const vao = this.fboManager.getVao();
+
+    const runRegionPass1 = (): boolean => {
+      const activePass1 =
+        this.programCache.getPass1Variant(gl, !showBefore && pass1Edits.spots.length > 0) ?? pass1Base;
+      bindPass1Uniforms({
+        gl,
+        program: activePass1.program,
+        vao,
+        sourceTexture,
+        pointCurveLutTex: this.fboManager.getPointCurveLutTex(),
+        pointCurveLutSize: this.fboManager.getPointCurveLutSize(),
+        pointCurveLutIsFloat: this.fboManager.isPointCurveLutFloat(),
+        u1: activePass1.uniforms,
+        scratch: this.uniformScratch,
+        edits: pass1Edits,
+        showBefore,
+        applyCrop: false,
+        outW: p1W,
+        outH: p1H,
+        rotWidth: fullRotW,
+        rotHeight: fullRotH,
+      });
+      const p1TileLocs = this.getPass1TileUniformLocations(gl, activePass1.program);
+      if (p1TileLocs.p1TileRect) {
+        gl.uniform4f(p1TileLocs.p1TileRect, p1NormX, p1NormY, p1NormW, p1NormH);
+      }
+      if (p1TileLocs.fullCropRect) {
+        gl.uniform4f(p1TileLocs.fullCropRect, edits.cropX, edits.cropY, edits.cropW, edits.cropH);
+      }
+      if (p1TileLocs.srcRect) {
+        gl.uniform4f(
+          p1TileLocs.srcRect,
+          regionSrcRect[0],
+          regionSrcRect[1],
+          regionSrcRect[2],
+          regionSrcRect[3]
+        );
+      }
+      if (p1TileLocs.srcFullSize) {
+        gl.uniform2f(p1TileLocs.srcFullSize, fullW, fullH);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
+      gl.viewport(0, 0, p1W, p1H);
+      clearBoundColorBuffer(gl);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      // Reset Pass-1 tile uniforms so any subsequent full-frame render() stays pristine
+      if (p1TileLocs.p1TileRect) gl.uniform4f(p1TileLocs.p1TileRect, 0, 0, 0, 0);
+      if (p1TileLocs.fullCropRect) gl.uniform4f(p1TileLocs.fullCropRect, 0, 0, 1, 1);
+      if (p1TileLocs.srcRect) gl.uniform4f(p1TileLocs.srcRect, 0, 0, 0, 0);
+      if (p1TileLocs.srcFullSize) gl.uniform2f(p1TileLocs.srcFullSize, 0, 0);
+      if (checkFatalFboDrawError(gl)) {
+        return false;
+      }
+      this.fboManager.markPass1Valid();
+      this.fboManager.invalidateDehaze();
+      this.lastPass1Signature = pass1Sig;
+      this.lastRegionPass1 = {
+        p1X,
+        p1Y,
+        p1W,
+        p1H,
+        effectiveFullOutW,
+        effectiveFullOutH,
+        basePass1Sig,
+      };
+      this.pass1RenderCount += 1;
+      return true;
+    };
+
+    const renderRegionPasses = (allowHdrRetry: boolean): boolean => {
+      if (!this.fboManager.ensurePass1Size(gl, p1W, p1H)) return false;
+
+      let pass1Updated = false;
+      if (textureChanged || pass1Sig !== this.lastPass1Signature || !this.fboManager.hasValidPass1()) {
+        if (!runRegionPass1()) {
+          if (allowHdrRetry && this.fboManager.getHdrFboMode() === "rgba16f") {
+            this.fboManager.downgradeHdrToRgba8(gl);
+            this.lastPass1Signature = "";
+            this.lastDehazeSignature = "";
+            this.lastDenoiseSignature = "";
+            return renderRegionPasses(false);
+          }
+          return false;
+        }
+        pass1Updated = true;
+      }
+
+      let activePass1Tex = pass1Tex;
+      let skipDcpDehaze = false;
+      let dehazeUpdated = false;
+      if (needsDehazePingPong(edits, showBefore) && this.fboManager.ensureDehazeSize(gl, p1W, p1H)) {
+        if (!this.fboManager.hasValidPass1()) {
+          if (!runRegionPass1()) return false;
+          pass1Updated = true;
+        }
+        const dehazeFbo = this.fboManager.getDehazeFbo();
+        const dehazeTex = this.fboManager.getDehazeTex();
+        if (dehazeFbo && dehazeTex) {
+          const dehazeSig = `${pass1Sig}|${edits.dehaze}`;
+          if (pass1Updated || dehazeSig !== this.lastDehazeSignature || !this.fboManager.hasValidDehaze()) {
+            if (
+              !this.executeDehazePingPongPass(
+                gl,
+                pass1Tex,
+                dehazeFbo,
+                p1W,
+                p1H,
+                effectiveFullOutW,
+                effectiveFullOutH,
+                edits.dehaze
+              )
+            ) {
+              if (allowHdrRetry && this.fboManager.getHdrFboMode() === "rgba16f") {
+                this.fboManager.downgradeHdrToRgba8(gl);
+                this.lastPass1Signature = "";
+                this.lastDehazeSignature = "";
+                this.lastDenoiseSignature = "";
+                return renderRegionPasses(false);
+              }
+              return false;
+            }
+            this.fboManager.markDehazeValid();
+            this.fboManager.invalidateDenoise();
+            this.lastDehazeSignature = dehazeSig;
+            dehazeUpdated = true;
+          }
+          activePass1Tex = dehazeTex;
+          skipDcpDehaze = true;
+        }
+      }
+
+      let pass2Edits = edits;
+      let skipDenoise = false;
+      let forceDither = false;
+      if (needsDenoiseSharpPingPong(edits, showBefore) && this.fboManager.ensureDenoiseSize(gl, p1W, p1H)) {
+        if (!this.fboManager.hasValidPass1()) {
+          if (!runRegionPass1()) return false;
+          pass1Updated = true;
+          if (skipDcpDehaze) {
+            const dehazeFbo = this.fboManager.getDehazeFbo();
+            const dehazeTex = this.fboManager.getDehazeTex();
+            if (dehazeFbo && dehazeTex) {
+              if (
+                !this.executeDehazePingPongPass(
+                  gl,
+                  pass1Tex,
+                  dehazeFbo,
+                  p1W,
+                  p1H,
+                  effectiveFullOutW,
+                  effectiveFullOutH,
+                  edits.dehaze
+                )
+              ) {
+                return false;
+              }
+              this.fboManager.markDehazeValid();
+              this.fboManager.invalidateDenoise();
+              this.lastDehazeSignature = `${pass1Sig}|${edits.dehaze}`;
+              activePass1Tex = dehazeTex;
+              dehazeUpdated = true;
+            }
+          }
+        }
+        const denoiseFbo = this.fboManager.getDenoiseFbo();
+        const denoiseTex = this.fboManager.getDenoiseTex();
+        if (denoiseFbo && denoiseTex) {
+          const denoiseSig = computePreDenoiseSignature(pass1Sig, edits, true);
+          if (
+            pass1Updated ||
+            dehazeUpdated ||
+            denoiseSig !== this.lastDenoiseSignature ||
+            !this.fboManager.hasValidDenoise()
+          ) {
+            if (
+              !this.executePreSharpenDenoisePass(
+                gl,
+                activePass1Tex,
+                denoiseFbo,
+                edits,
+                true,
+                p1W,
+                p1H,
+                effectiveFullOutW,
+                effectiveFullOutH,
+                fullRotW,
+                fullRotH,
+                skipDcpDehaze,
+                [p1NormX, p1NormY, p1NormW, p1NormH]
+              )
+            ) {
+              if (allowHdrRetry && this.fboManager.getHdrFboMode() === "rgba16f") {
+                this.fboManager.downgradeHdrToRgba8(gl);
+                this.lastPass1Signature = "";
+                this.lastDehazeSignature = "";
+                this.lastDenoiseSignature = "";
+                return renderRegionPasses(false);
+              }
+              return false;
+            }
+            this.fboManager.markDenoiseValid();
+            this.lastDenoiseSignature = denoiseSig;
+          }
+          activePass1Tex = denoiseTex;
+          pass2Edits = buildPostDenoiseFinishEdits(edits);
+          skipDcpDehaze = true;
+          skipDenoise = true;
+          forceDither = hasToneOrColorEditsForDither(edits);
+        }
+      }
+
+      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } =
+        this.resolvePass2Program(
+          gl,
+          pass2Edits,
+          showBefore,
+          enableSoftProof,
+          fullOutAspect,
+          skipDcpDehaze,
+          skipDenoise
+        );
+
+      bindPass2Uniforms({
+        gl,
+        program: activePass2.program,
+        vao,
+        pass1Tex: activePass1Tex,
+        sourceTexture,
+        u2: activePass2.uniforms,
+        scratch: this.uniformScratch,
+        edits: pass2Edits,
+        showBefore,
+        activeSplit,
+        splitOrientation,
+        applyCrop: true,
+        outW: effectiveFullOutW,
+        outH: effectiveFullOutH,
+        rotWidth: fullRotW,
+        rotHeight: fullRotH,
+        targetW: effectiveFullOutW,
+        targetH: effectiveFullOutH,
+        showShadowClipping,
+        showHighlightClipping,
+        highlightBlinkOverlay,
+        clippingThresholdMode,
+        showMaskOverlay,
+        activeMaskId,
+        softProofMode: enableSoftProof,
+        lut3dTexture,
+        lut3dSize,
+        lut3dIntensity,
+        maskAtlasTexture,
+        forceDither,
+        skipDcpDehaze,
+        skipDenoise,
+      });
+
+      const fboX = clamp01((vx - p1NormX) / Math.max(1e-6, p1NormW));
+      const fboW = Math.max(1e-6, Math.min(1 - fboX, vw / Math.max(1e-6, p1NormW)));
+      const fboBottom = clamp01((p1NormY + p1NormH - (vy + vh)) / Math.max(1e-6, p1NormH));
+      const fboH = Math.max(1e-6, Math.min(1 - fboBottom, vh / Math.max(1e-6, p1NormH)));
+
+      gl.uniform2f(activePass2.uniforms.u_fboTexelSize, 1.0 / p1W, 1.0 / p1H);
+      const tileLocs = this.getTileUniformLocations(gl, activePass2.program);
+      if (tileLocs.fboRect) {
+        gl.uniform4f(tileLocs.fboRect, fboX, fboBottom, fboW, fboH);
+      }
+      if (tileLocs.outRect) {
+        gl.uniform4f(tileLocs.outRect, vx, vy, vw, vh);
+      }
+      if (tileLocs.tileSrcRect) {
+        gl.uniform4f(
+          tileLocs.tileSrcRect,
+          regionSrcRect[0],
+          regionSrcRect[1],
+          regionSrcRect[2],
+          regionSrcRect[3]
+        );
+      }
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, gl.drawingBufferWidth || targetCanvasW, gl.drawingBufferHeight || targetCanvasH);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      this.pass2RenderCount += 1;
+
+      // Reset tile & region uniforms so any subsequent full-frame render() is 100% unaffected
+      if (tileLocs.fboRect) gl.uniform4f(tileLocs.fboRect, 0, 0, 0, 0);
+      if (tileLocs.outRect) gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
+      if (tileLocs.tileSrcRect) gl.uniform4f(tileLocs.tileSrcRect, 0, 0, 0, 0);
+      return true;
+    };
+
+    renderRegionPasses(true);
+  }
+
+  /**
+   * Shrinks Pass-1 / Dehaze / Denoise FBOs, `sourceTexture`, and the canvas backing store
+   * to `1×1` when returning to `"fit"` — freeing 100% of Tier-2 VRAM while keeping compiled
+   * shader programs alive for instant re-entry on next zoom!
+   */
+  public releaseFbos(): void {
+    const gl = this.gl;
+    if (gl && !this.isContextLost()) {
+      this.fboManager.ensurePass1Size(gl, 1, 1);
+      if (this.fboManager.getDehazeTex()) {
+        this.fboManager.ensureDehazeSize(gl, 1, 1);
+      }
+      if (this.fboManager.getDenoiseTex()) {
+        this.fboManager.ensureDenoiseSize(gl, 1, 1);
+      }
+      const sourceTexture = this.fboManager.getSourceTexture();
+      if (sourceTexture) {
+        if (typeof gl.activeTexture === "function" && typeof gl.TEXTURE0 === "number") {
+          gl.activeTexture(gl.TEXTURE0);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+      }
+      this.fboManager.invalidatePass1();
+    }
+    this.retouchCache.invalidate();
+    this.lastPass1Signature = "";
+    this.lastDehazeSignature = "";
+    this.lastDenoiseSignature = "";
+    this.regionSrcRect = null;
+    this.regionSrcFullSize = null;
+    this.regionMeta = null;
+    this.lastRegionPass1 = null;
+    this.lastImageSource = null;
+    this.imageWidth = 0;
+    this.imageHeight = 0;
+    this.renderWidth = 0;
+    this.renderHeight = 0;
+    if (this.canvas.width !== 1 || this.canvas.height !== 1) {
+      this.canvas.width = 1;
+      this.canvas.height = 1;
+    }
+    if (this.resizeSurface.canvas) {
+      this.resizeSurface.canvas.width = 0;
+      this.resizeSurface.canvas.height = 0;
     }
   }
 
@@ -1199,7 +1871,9 @@ export class DevelopRenderer {
       this.cachedCssHeight = rect.height;
       this.hasMeasuredCssSize = true;
     }
-    const backingMaxDim = Math.max(this.lastMaxDimension, outW, outH);
+    const maxTex = this.getMaxTextureSize();
+    const rawMaxDim = Math.max(this.lastMaxDimension, outW, outH);
+    const backingMaxDim = maxTex ? Math.min(maxTex, rawMaxDim) : rawMaxDim;
     const size = computeHiDpiBackingSize(
       outW,
       outH,
@@ -1208,9 +1882,8 @@ export class DevelopRenderer {
       dpr,
       backingMaxDim
     );
-    const maxTex = this.getMaxTextureSize();
-    if (maxTex && Math.max(size.width, size.height) > maxTex) {
-      const s = maxTex / Math.max(size.width, size.height);
+    if (Math.max(size.width, size.height) > backingMaxDim) {
+      const s = backingMaxDim / Math.max(size.width, size.height);
       return { width: Math.max(1, Math.round(size.width * s)), height: Math.max(1, Math.round(size.height * s)) };
     }
     return size;
@@ -1986,6 +2659,7 @@ export class DevelopRenderer {
       this.resizeSurface.canvas.height = 0;
     }
     this.lastImageSource = this.lastRenderState = this.resizeSurface.canvas = this.resizeSurface.ctx = null;
+    this.regionSrcRect = this.regionSrcFullSize = this.regionMeta = this.lastRegionPass1 = null;
     this.initialized = false;
     this.onModeChange = undefined;
   }

@@ -747,12 +747,12 @@ describe("S4.5 Store Performance, Histogram Isolation, Virtualization & Storage 
         height: 939,
       });
 
-      // Clamp DPR > 2 down to 2
+      // Clamp DPR > 3 down to 3 (v0.87.0 supports 2.625x-3x Android OLED displays crisply)
       Object.defineProperty(window, "devicePixelRatio", {
         configurable: true,
         value: 3.5,
       });
-      expect(getEffectiveDpr()).toBe(2);
+      expect(getEffectiveDpr()).toBe(3);
       Object.defineProperty(window, "devicePixelRatio", {
         configurable: true,
         value: 2,

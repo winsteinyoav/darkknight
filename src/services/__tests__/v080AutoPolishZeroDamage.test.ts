@@ -413,16 +413,16 @@ describe("v0.80.2 — Zero Auto-Polish Image Damage (Black-Crush Guard, High-ISO
       const { deep, edits, dst } = runAutoPolishLook(portrait, W, H, look);
       expect(deep.metrics.skinFraction).toBeGreaterThan(0.14);
 
-      // Verify skin-tone parameter caps
+      // Verify skin-tone parameter caps (v2 Vibrance provides 72% native skin-hue protection)
       if (look === "balanced") {
         expect(edits.contrast).toBeLessThanOrEqual(22);
         expect(edits.blacks).toBeGreaterThanOrEqual(-15);
-        expect(edits.vibrance).toBeLessThanOrEqual(10);
+        expect(edits.vibrance).toBeLessThanOrEqual(22);
         expect(edits.saturation).toBeLessThanOrEqual(0);
       } else {
         expect(edits.contrast).toBeLessThanOrEqual(28);
         expect(edits.blacks).toBeGreaterThanOrEqual(-20);
-        expect(edits.vibrance).toBeLessThanOrEqual(14);
+        expect(edits.vibrance).toBeLessThanOrEqual(26);
         expect(edits.saturation).toBeLessThanOrEqual(2);
       }
       expect(edits.dehaze).toBe(0);

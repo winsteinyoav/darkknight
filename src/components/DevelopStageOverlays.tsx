@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlertTriangle, MoveHorizontal, MoveVertical, RotateCcw } from "lucide-react";
 import { computeNeutralizingWb, getOutputDimensions } from "../engine/colorPipeline";
-import { computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
+import { computeHiDpiUploadMaxDim, computeTrue1to1CssSize, getEffectiveDpr } from "../engine/hidpi";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import {
   applyCurveTatDelta, applyHslTatDelta, computeCurveTatWeights, computeHslTatWeights,
@@ -200,7 +200,7 @@ export const BeforeSideBySidePane: React.FC<BeforeSideBySidePaneProps> = React.m
       loadCachedPreviewImage(previewUrl)
         .then(({ img }) => {
           if (cancelled || !rendererRef.current) return;
-          rendererRef.current.setImage(img, 1200, null);
+          rendererRef.current.setImage(img, computeHiDpiUploadMaxDim(getEffectiveDpr()), null);
           setSrcDims({
             width: rendererRef.current.imageWidth,
             height: rendererRef.current.imageHeight,

@@ -10,6 +10,7 @@ use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageReader};
 use uuid::Uuid;
 
+use crate::imaging::fullres_cache::FullResDecodeCache;
 use crate::imaging::{
     cr3, encode_jpeg_bytes, encode_png_bytes, normalize_path, open_dynamic_image,
     resize_down_only_owned,
@@ -19,12 +20,12 @@ use crate::raw;
 
 pub const THUMBNAIL_MAX_EDGE: u32 = 400;
 pub const THUMBNAIL_JPEG_QUALITY: u8 = 82;
-pub const PREVIEW_MAX_EDGE: u32 = 2048;
-pub const PREVIEW_JPEG_QUALITY: u8 = 92;
+pub const PREVIEW_MAX_EDGE: u32 = 3072;
+pub const PREVIEW_JPEG_QUALITY: u8 = 95;
 
-/// Preview cache format version. Bumping this invalidates stale `<cache_dir>/previews/*.jpg`
+/// Preview cache format version. Bumping this invalidates stale `<cache_dir>/previews/*`
 /// entries once on upgrade while leaving `thumbs/`, `drive-sync/`, and user originals untouched.
-pub const PREVIEW_CACHE_VERSION: &str = "2";
+pub const PREVIEW_CACHE_VERSION: &str = "3";
 const PREVIEW_CACHE_VERSION_FILE: &str = ".cache_version";
 
 /// Minimum longest-edge pixel dimension required to accept an embedded worldwide RAW JPEG
@@ -137,11 +138,13 @@ pub fn ensure_preview_cache_version(cache_dir: &Path) -> Result<usize, String> {
         if let Ok(entries) = fs::read_dir(&previews_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                let is_jpg = path
+                let is_preview_image = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("jpg"));
-                if is_jpg && entry.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                    .is_some_and(|e| {
+                        e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("png")
+                    });
+                if is_preview_image && entry.metadata().map(|m| m.is_file()).unwrap_or(false) {
                     if fs::remove_file(&path).is_ok() {
                         purged += 1;
                     }
@@ -464,12 +467,17 @@ fn load_embedded_raw_preview(source_path: &Path) -> Option<DynamicImage> {
     None
 }
 
-fn open_preview_source_image(source_path: &Path) -> Result<DynamicImage, String> {
+/// Shared upright full-resolution source image loader used by both Tier-1 Develop previews
+/// (`3072px` Fit view) and Tier-2 native 1:1 full-resolution zoom regions so both share the
+/// exact same RAW demosaic + sanity fallback + native HEIF + EXIF orientation pipeline with
+/// 0% color, white-balance, or orientation shift.
+pub(crate) fn open_fullres_source_image(source_path: &Path) -> Result<DynamicImage, String> {
     // Sprint 1 (v0.81.0) WYSIWYG RAW Develop Preview:
     // Keep fast embedded JPEGs strictly for Grid thumbnails (`open_thumbnail_source_image`),
-    // while Develop previews decode RAW files through the EXACT SAME `raw::decode_raw_image`
-    // MHC demosaic + fixed color matrix used on Export. Fall back to embedded camera JPEG ONLY
-    // if `rawler` returns unsupported/error OR fails the decoded preview sanity guard.
+    // while Develop previews & 1:1 zoom decode RAW files through the EXACT SAME
+    // `raw::decode_raw_image` MHC demosaic + fixed color matrix used on Export. Fall back to
+    // embedded camera JPEG ONLY if `rawler` returns unsupported/error OR fails the decoded
+    // preview sanity guard.
     if raw::is_raw_path(source_path) {
         match raw::decode_raw_image(source_path) {
             Ok(decoded) => {
@@ -496,12 +504,19 @@ fn open_preview_source_image(source_path: &Path) -> Result<DynamicImage, String>
         }
     }
     if crate::imaging::heif_native::is_heif_path(source_path) {
+        return crate::imaging::heif_native::decode_heif_native(source_path);
+    }
+    open_dynamic_image(source_path)
+}
+
+fn open_preview_source_image(source_path: &Path) -> Result<DynamicImage, String> {
+    if crate::imaging::heif_native::is_heif_path(source_path) {
         return crate::imaging::heif_native::decode_heif_thumbnail_native(
             source_path,
             PREVIEW_MAX_EDGE,
         );
     }
-    open_dynamic_image(source_path)
+    open_fullres_source_image(source_path)
 }
 
 /// Generates (or loads from disk cache) a fast JPEG thumbnail (max 400px longest edge, q82),
@@ -565,13 +580,14 @@ pub fn get_or_generate_thumbnail_fast(
     get_or_generate_thumbnail_with_options(photo, cache_dir, false)
 }
 
-/// Generates (or loads from disk cache) a high-quality develop preview (max 2048px longest edge,
-/// JPEG q92 or PNG if source has alpha), optionally omitting Base64 `data_url` when
-/// `include_data_url == false` and `cache_path` succeeds.
-pub fn get_or_generate_preview_with_options(
+/// Generates (or loads from disk cache) a high-quality develop preview (max 3072px longest edge,
+/// JPEG q95 or PNG if source has alpha), optionally seeding `fullres_cache` on preview cache miss
+/// so immediate 1:1 zoom hits RAM without re-demosaicing camera RAWs.
+pub fn get_or_generate_preview_with_cache(
     photo: &PhotoRecord,
     cache_dir: &Path,
     include_data_url: bool,
+    fullres_cache: Option<&FullResDecodeCache>,
 ) -> Result<ImageDataResponse, String> {
     let _ = ensure_preview_cache_version(cache_dir);
     let source_path = Path::new(&photo.file_path);
@@ -596,13 +612,30 @@ pub fn get_or_generate_preview_with_options(
         return Ok(hit);
     }
 
-    let img = open_preview_source_image(source_path)?;
-    let resized = resize_down_only_owned(img, PREVIEW_MAX_EDGE, FilterType::CatmullRom);
-    let width = resized.width();
-    let height = resized.height();
+    let resized_owned: DynamicImage;
+    let cached_arc;
+    let target: &DynamicImage = match fullres_cache {
+        Some(cache) if !crate::imaging::heif_native::is_heif_path(source_path) => {
+            cached_arc = cache.get_or_decode(source_path)?;
+            if cached_arc.width().max(cached_arc.height()) <= PREVIEW_MAX_EDGE {
+                cached_arc.as_ref()
+            } else {
+                resized_owned =
+                    cached_arc.resize(PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE, FilterType::CatmullRom);
+                &resized_owned
+            }
+        }
+        _ => {
+            let img = open_preview_source_image(source_path)?;
+            resized_owned = resize_down_only_owned(img, PREVIEW_MAX_EDGE, FilterType::CatmullRom);
+            &resized_owned
+        }
+    };
+    let width = target.width();
+    let height = target.height();
 
-    if resized.color().has_alpha() {
-        let bytes = encode_png_bytes(&resized)?;
+    if target.color().has_alpha() {
+        let bytes = encode_png_bytes(target)?;
         let resolved_cache_path = if write_bytes_atomically(&png_path, &bytes).is_ok() {
             let _ = fs::remove_file(&jpg_path);
             maybe_sweep_disk_cache(cache_dir);
@@ -620,7 +653,7 @@ pub fn get_or_generate_preview_with_options(
             include_data_url,
         ))
     } else {
-        let bytes = encode_jpeg_bytes(&resized, PREVIEW_JPEG_QUALITY)?;
+        let bytes = encode_jpeg_bytes(target, PREVIEW_JPEG_QUALITY)?;
         let resolved_cache_path = if write_bytes_atomically(&jpg_path, &bytes).is_ok() {
             let _ = fs::remove_file(&png_path);
             maybe_sweep_disk_cache(cache_dir);
@@ -638,6 +671,17 @@ pub fn get_or_generate_preview_with_options(
             include_data_url,
         ))
     }
+}
+
+/// Generates (or loads from disk cache) a high-quality develop preview (max 3072px longest edge,
+/// JPEG q95 or PNG if source has alpha), optionally omitting Base64 `data_url` when
+/// `include_data_url == false` and `cache_path` succeeds.
+pub fn get_or_generate_preview_with_options(
+    photo: &PhotoRecord,
+    cache_dir: &Path,
+    include_data_url: bool,
+) -> Result<ImageDataResponse, String> {
+    get_or_generate_preview_with_cache(photo, cache_dir, include_data_url, None)
 }
 
 /// Generates (or loads from disk cache) a high-quality develop preview with inline Base64
@@ -788,7 +832,11 @@ mod tests {
         fs::write(&thumb_a, b"thumb-ok").unwrap();
         fs::write(&drive_file, b"drive-ok").unwrap();
 
-        // First call purges stale v1 preview JPEGs and writes version "2"
+        assert_eq!(PREVIEW_CACHE_VERSION, "3");
+        assert_eq!(PREVIEW_MAX_EDGE, 3072);
+        assert_eq!(PREVIEW_JPEG_QUALITY, 95);
+
+        // First call purges stale unversioned preview JPEGs and writes version "3"
         let purged = ensure_preview_cache_version(cache_dir).expect("version migration");
         assert_eq!(purged, 2);
         assert!(!stale_a.exists());
@@ -802,21 +850,31 @@ mod tests {
             PREVIEW_CACHE_VERSION
         );
 
-        // Write a fresh v2 preview JPEG; subsequent calls must preserve it cleanly
-        let fresh_v2 = previews_dir.join("photo-fresh.jpg");
-        fs::write(&fresh_v2, b"fresh-v2-preview").unwrap();
+        // Write a fresh v3 preview JPEG; subsequent calls must preserve it cleanly
+        let fresh_v3 = previews_dir.join("photo-fresh.jpg");
+        fs::write(&fresh_v3, b"fresh-v3-preview").unwrap();
         let purged_again = ensure_preview_cache_version(cache_dir).expect("idempotent check");
         assert_eq!(purged_again, 0);
         assert!(
-            fresh_v2.exists(),
-            "v2 preview cache file must be preserved on subsequent calls"
+            fresh_v3.exists(),
+            "v3 preview cache file must be preserved on subsequent calls"
         );
 
-        // Explicit v1 version file also triggers clean purge once
-        fs::write(previews_dir.join(PREVIEW_CACHE_VERSION_FILE), "1").unwrap();
-        let purged_v1 = ensure_preview_cache_version(cache_dir).expect("v1 -> v2 purge");
-        assert_eq!(purged_v1, 1);
-        assert!(!fresh_v2.exists());
+        // Explicit v2 version file (stale 2048px previews) triggers clean purge once on v3 upgrade
+        let stale_v2_png = previews_dir.join("photo-alpha.png");
+        fs::write(&stale_v2_png, b"stale-v2-png").unwrap();
+        fs::write(previews_dir.join(PREVIEW_CACHE_VERSION_FILE), "2").unwrap();
+        let purged_v2 = ensure_preview_cache_version(cache_dir).expect("v2 -> v3 purge");
+        assert_eq!(purged_v2, 2);
+        assert!(!fresh_v3.exists());
+        assert!(!stale_v2_png.exists());
         assert!(thumb_a.exists());
+        assert!(drive_file.exists());
+        assert_eq!(
+            fs::read_to_string(previews_dir.join(PREVIEW_CACHE_VERSION_FILE))
+                .unwrap()
+                .trim(),
+            "3"
+        );
     }
 }

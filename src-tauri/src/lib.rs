@@ -262,6 +262,8 @@ pub fn run() {
             commands::list_photos,
             commands::get_photo_thumbnail,
             commands::get_photo_preview,
+            commands::get_photo_fullres_region,
+            commands::evict_fullres_decode_cache,
             commands::update_photo_metadata,
             commands::update_photo_edits,
             commands::reset_photo_edits,

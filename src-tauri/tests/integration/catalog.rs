@@ -263,7 +263,7 @@ fn test_thumbnails_and_previews_dimensions_and_caching() {
 
     // Large RGB landscape photo (2400x1600) to test downscaling for both thumb (400px) and preview (2048px)
     let large_path = media_dir.path().join("large_landscape.jpg");
-    DynamicImage::ImageRgb8(create_colorful_rgb_image(2400, 1600))
+    DynamicImage::ImageRgb8(create_colorful_rgb_image(3600, 2400))
         .save(&large_path)
         .unwrap();
 
@@ -312,11 +312,14 @@ fn test_thumbnails_and_previews_dimensions_and_caching() {
     assert_eq!(thumb_cached.width, thumb.width);
     assert_eq!(thumb_cached.height, thumb.height);
 
-    // Large preview: max edge 2048
+    // Large preview: max edge PREVIEW_MAX_EDGE (3072)
     let preview = service.get_photo_preview(&large.id).unwrap();
     assert_eq!(preview.mime_type, "image/jpeg");
     assert!(preview.data_url.starts_with("data:image/jpeg;base64,"));
-    assert_eq!(preview.width.max(preview.height), 2048);
+    assert_eq!(
+        preview.width.max(preview.height),
+        darkknight_lib::imaging::PREVIEW_MAX_EDGE
+    );
 
     // Small alpha photo: no upscaling, preview uses PNG
     let alpha_thumb = service.get_photo_thumbnail(&alpha.id).unwrap();
@@ -328,6 +331,42 @@ fn test_thumbnails_and_previews_dimensions_and_caching() {
     assert_eq!(alpha_preview.height, 120);
     assert_eq!(alpha_preview.mime_type, "image/png");
     assert!(alpha_preview.data_url.starts_with("data:image/png;base64,"));
+
+    // v0.87.0: Full-res region zoom via CatalogService + camelCase JSON contract + explicit evict
+    let region = service
+        .get_photo_fullres_region(&large.id, 0.25, 0.25, 0.25, 0.25, 1024)
+        .expect("get_photo_fullres_region must succeed");
+    assert_eq!(region.photo_id, large.id);
+    assert_eq!(region.mime_type, "image/png");
+    assert!(region.data_url.is_empty());
+    assert!(region
+        .cache_path
+        .as_deref()
+        .is_some_and(|p| Path::new(p).is_file()));
+    assert_eq!(region.full_width, 3600);
+    assert_eq!(region.full_height, 2400);
+    assert_eq!(region.crop_x, 900);
+    assert_eq!(region.crop_y, 600);
+    assert_eq!(region.crop_w, 900);
+    assert_eq!(region.crop_h, 600);
+    assert_eq!(region.region_width, 900);
+    assert_eq!(region.region_height, 600);
+
+    let json = serde_json::to_value(&region).unwrap();
+    assert_eq!(json["photoId"].as_str(), Some(large.id.as_str()));
+    assert_eq!(json["mimeType"].as_str(), Some("image/png"));
+    assert_eq!(json["regionWidth"].as_u64(), Some(900));
+    assert_eq!(json["regionHeight"].as_u64(), Some(600));
+    assert_eq!(json["cropX"].as_u64(), Some(900));
+    assert_eq!(json["cropY"].as_u64(), Some(600));
+    assert_eq!(json["cropW"].as_u64(), Some(900));
+    assert_eq!(json["cropH"].as_u64(), Some(600));
+    assert_eq!(json["fullWidth"].as_u64(), Some(3600));
+    assert_eq!(json["fullHeight"].as_u64(), Some(2400));
+    assert!(json["cachePath"].as_str().is_some());
+
+    service.evict_fullres_decode_cache().unwrap();
+    assert!(service.fullres_cache.is_empty());
 }
 
 #[test]

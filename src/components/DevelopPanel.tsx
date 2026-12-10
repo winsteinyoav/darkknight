@@ -210,14 +210,14 @@ export const DevelopPanel: React.FC = React.memo(() => {
               <button
                 type="button" data-testid="btn-auto-tone" className="dk-btn dk-btn-subtle auto-tone-btn"
                 disabled={disabled || !sourceHistogram} onClick={applyAutoTone}
-                title="Auto Tone — balance tone from source histogram"
+                title="Auto — unified scene-adaptive tone, curve & color polish"
               >
                 <Wand2 size={11} /><span>Auto</span>
               </button>
               <button
                 type="button" data-testid="btn-auto-enhance" className="dk-btn dk-btn-subtle auto-enhance-btn"
                 disabled={disabled || !sourceHistogram} onClick={applyAutoEnhance}
-                title="Auto Enhance (Shift+A) — Scene-Adaptive WB, Tone & Presence"
+                title="Auto Enhance (Shift+A) — Scene-Adaptive WB, Tone, Curve & Presence"
               >
                 <Sparkles size={11} /><span>Enhance</span>
               </button>

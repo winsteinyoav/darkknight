@@ -6,7 +6,8 @@ import {
   cloneSpotRemovals, normalizeEditSettings, XmpSidecarResult,
 } from "../types/darkknight";
 import { computeAutoEnhanceWithScene, computeAutoTone } from "../engine/autoTone";
-import { AUTO_STYLE_LABELS, AutoStyle } from "../engine/sceneAutoEnhance";
+import { AUTO_STYLE_LABELS, AutoStyle, computeDeepAutoEnhance } from "../engine/sceneAutoEnhance";
+import { shapeInboxLookEdits } from "../services/triageAutoEnhance";
 import { PhotoHistory, pushHistory } from "../engine/historyStack";
 import { BackendService } from "../services/backend";
 import {
@@ -444,14 +445,41 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
     }
   };
 
-  const applyAutoTone = () => {
-    const current = getLivePhoto();
-    const srcHist = getCurrentSourceHistogram();
-    if (!current || !srcHist) return;
-    applyDiscreteEdit(current.id, "Auto Tone", computeAutoTone(srcHist, current.edits));
-  };
+  const resetAutoLookFields = (edits: EditSettings): EditSettings =>
+    normalizeEditSettings({
+      ...edits,
+      bwEnabled: false,
+      temperature: 0,
+      tint: 0,
+      exposure: 0,
+      contrast: 0,
+      highlights: 0,
+      shadows: 0,
+      whites: 0,
+      blacks: 0,
+      vibrance: 0,
+      saturation: 0,
+      texture: 0,
+      clarity: 0,
+      dehaze: 0,
+      vignette: 0,
+      curveHighlights: 0,
+      curveLights: 0,
+      curveDarks: 0,
+      curveShadows: 0,
+      splitHighlightHue: 0,
+      splitHighlightSat: 0,
+      splitShadowHue: 0,
+      splitShadowSat: 0,
+      splitBalance: 0,
+      splitBlending: 50,
+    });
 
-  const runAutoEnhanceForStyle = (style: AutoStyle, preserveAmount = false) => {
+  const runAutoEnhanceForStyle = (
+    style: AutoStyle,
+    preserveAmount = false,
+    historyLabelOverride?: string
+  ) => {
     const current = getLivePhoto();
     const srcHist = getCurrentSourceHistogram();
     const srcRgba = current ? getSourceAnalysisBuffer(current.id) : null;
@@ -462,31 +490,92 @@ export function createDevelopWorkflowActions(deps: DevelopWorkflowActionDeps) {
       existing && existing.photoId === current.id
         ? existing.baselineEdits
         : normalizeEditSettings(current.edits);
-    // Clear Inbox B&W override when switching to a color Auto-Enhance style in Develop
+    // Cleanly reset all auto-owned look fields when re-running Auto or switching styles
+    const cleanBaseline = resetAutoLookFields(rawBaseline);
     const baselineEdits = rawBaseline.bwEnabled
       ? { ...rawBaseline, bwEnabled: false }
       : rawBaseline;
+    const exifIso = current.exif?.iso ?? null;
 
-    const fallbackHist = srcHist ?? {
-      r: new Uint32Array(256), g: new Uint32Array(256), b: new Uint32Array(256),
-      luma: new Uint32Array(256), maxCount: 1, pixelCount: 0,
-    };
-    const result = computeAutoEnhanceWithScene(fallbackHist, baselineEdits, null, srcRgba, style);
-    const targetEdits = normalizeEditSettings({ ...result.edits, bwEnabled: false });
+    let resultScene: AutoEnhanceSceneInfo["scene"];
+    let resultSceneLabel: string;
+    let shapedEdits: EditSettings;
+
+    if (
+      srcRgba &&
+      srcRgba.width > 0 &&
+      srcRgba.height > 0 &&
+      srcRgba.data.length >= srcRgba.width * srcRgba.height * 4
+    ) {
+      const deep = computeDeepAutoEnhance(
+        srcRgba.data,
+        srcRgba.width,
+        srcRgba.height,
+        cleanBaseline,
+        style,
+        1.0,
+        { exifIso }
+      );
+      resultScene = deep.scene;
+      resultSceneLabel = deep.sceneLabel;
+      shapedEdits =
+        style === "portrait"
+          ? deep.edits
+          : shapeInboxLookEdits(
+              deep,
+              style,
+              srcRgba.data,
+              srcRgba.width,
+              srcRgba.height,
+              exifIso
+            );
+    } else {
+      const fallbackHist = srcHist ?? {
+        r: new Uint32Array(256), g: new Uint32Array(256), b: new Uint32Array(256),
+        luma: new Uint32Array(256), maxCount: 1, pixelCount: 0,
+      };
+      const fallback = computeAutoEnhanceWithScene(
+        fallbackHist,
+        cleanBaseline,
+        null,
+        null,
+        style,
+        { exifIso }
+      );
+      resultScene = fallback.scene;
+      resultSceneLabel = fallback.sceneLabel;
+      shapedEdits = fallback.edits;
+    }
+
+    const targetEdits = normalizeEditSettings({ ...shapedEdits, bwEnabled: false });
     const amount = preserveAmount && existing && existing.photoId === current.id ? existing.amount : 100;
     const appliedEdits =
       amount === 100
         ? targetEdits
         : interpolateAutoEnhanceEdits(baselineEdits, targetEdits, amount);
-    const label = style === "balanced" ? "Auto Enhance" : `Auto Enhance (${AUTO_STYLE_LABELS[style]})`;
+    const label =
+      historyLabelOverride ??
+      (style === "balanced" ? "Auto Enhance" : `Auto Enhance (${AUTO_STYLE_LABELS[style]})`);
 
     applyDiscreteEdit(current.id, label, appliedEdits);
     autoEnhanceSessionRef.current = {
       photoId: current.id, baselineEdits, targetEdits,
-      amount, scene: result.scene, label: result.sceneLabel, style,
+      amount, scene: resultScene, label: resultSceneLabel, style,
     };
     setAutoEnhanceAmountState(amount);
-    setLastAutoEnhanceScene({ photoId: current.id, scene: result.scene, label: result.sceneLabel, style });
+    setLastAutoEnhanceScene({ photoId: current.id, scene: resultScene, label: resultSceneLabel, style });
+  };
+
+  const applyAutoTone = () => {
+    const current = getLivePhoto();
+    const srcRgba = current ? getSourceAnalysisBuffer(current.id) : null;
+    if (current && srcRgba && srcRgba.width > 0 && srcRgba.height > 0) {
+      runAutoEnhanceForStyle(autoEnhanceStyleRef.current, false, "Auto Tone");
+      return;
+    }
+    const srcHist = getCurrentSourceHistogram();
+    if (!current || !srcHist) return;
+    applyDiscreteEdit(current.id, "Auto Tone", computeAutoTone(srcHist, current.edits));
   };
 
   const applyAutoEnhance = () => {

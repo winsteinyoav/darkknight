@@ -26,6 +26,15 @@ export interface RemoveSpotRoiCluster {
   spots: SpotRemoval[];
 }
 
+export interface RetouchSourceSubRect {
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  fullW: number;
+  fullH: number;
+}
+
 interface CachedSolvedRoi {
   roi: RemoveSpotRoiPx;
   canvas: HTMLCanvasElement;
@@ -208,6 +217,72 @@ export function mapSpotToSourceUvSpace(
 }
 
 /**
+ * Remaps a spot already in full-source UV space `[0, 1]^2` into the local `[0, 1]^2` UV space
+ * of a cropped sensor region texture (`cropX, cropY, cropW, cropH` of `fullW × fullH`).
+ * Returns `null` when the spot's footprint does not intersect the region texture.
+ */
+export function remapSourceSpotToSubRect(
+  spot: SpotRemoval,
+  sub: RetouchSourceSubRect
+): SpotRemoval | null {
+  if (
+    !Number.isFinite(sub.cropW) ||
+    !Number.isFinite(sub.cropH) ||
+    sub.cropW <= 1e-6 ||
+    sub.cropH <= 1e-6 ||
+    sub.fullW <= 0 ||
+    sub.fullH <= 0
+  ) {
+    return null;
+  }
+
+  const localTargetX = (spot.targetX - sub.cropX) / sub.cropW;
+  const localTargetY = (spot.targetY - sub.cropY) / sub.cropH;
+  const localSourceX = (spot.sourceX - sub.cropX) / sub.cropW;
+  const localSourceY = (spot.sourceY - sub.cropY) / sub.cropH;
+  const localRadius = spot.radius / sub.cropH;
+
+  let localPoints: Array<[number, number]> | undefined;
+  let minU = localTargetX;
+  let maxU = localTargetX;
+  let minV = localTargetY;
+  let maxV = localTargetY;
+  if (Array.isArray(spot.points) && spot.points.length > 0) {
+    minU = Infinity;
+    maxU = -Infinity;
+    minV = Infinity;
+    maxV = -Infinity;
+    localPoints = spot.points.map(([pu, pv]) => {
+      const lu = (pu - sub.cropX) / sub.cropW;
+      const lv = (pv - sub.cropY) / sub.cropH;
+      if (lu < minU) minU = lu;
+      if (lu > maxU) maxU = lu;
+      if (lv < minV) minV = lv;
+      if (lv > maxV) maxV = lv;
+      return [lu, lv] as [number, number];
+    });
+  }
+
+  const regionAspect = Math.max((sub.cropW * sub.fullW) / Math.max(1e-4, sub.cropH * sub.fullH), 1e-4);
+  const ru = localRadius / regionAspect;
+  const rv = localRadius;
+  // Skip spots strictly outside the cropped region's [0, 1] footprint
+  if (maxU + ru < 0 || minU - ru > 1 || maxV + rv < 0 || minV - rv > 1) {
+    return null;
+  }
+
+  return {
+    ...spot,
+    targetX: localTargetX,
+    targetY: localTargetY,
+    sourceX: localSourceX,
+    sourceY: localSourceY,
+    radius: localRadius,
+    ...(localPoints ? { points: localPoints } : {}),
+  };
+}
+
+/**
  * Builds the cache invalidation key for prebaked retouch ROIs, including active Stage A.1
  * geometry and Stage A.2 optical lens distortion parameters whenever non-identity.
  */
@@ -216,10 +291,17 @@ export function buildRetouchSpotKey(
   imageWidth: number,
   imageHeight: number,
   edits: EditSettings,
-  prebakedSpots: readonly SpotRemoval[]
+  prebakedSpots: readonly SpotRemoval[],
+  sourceSubRect?: RetouchSourceSubRect | null
 ): string {
   if (prebakedSpots.length === 0) return "";
   let key = `v${sourceVersion}@${imageWidth}x${imageHeight}|`;
+  if (sourceSubRect) {
+    key +=
+      `sub:${sourceSubRect.cropX.toFixed(5)},${sourceSubRect.cropY.toFixed(5)},` +
+      `${sourceSubRect.cropW.toFixed(5)},${sourceSubRect.cropH.toFixed(5)}:` +
+      `${sourceSubRect.fullW}x${sourceSubRect.fullH}|`;
+  }
   if (hasGeometryOrLensTransform(edits)) {
     key +=
       `g:${edits.rotation},${edits.flipH ? 1 : 0},${edits.flipV ? 1 : 0},` +
@@ -827,7 +909,8 @@ export class WebglRetouchCache {
     imageHeight: number,
     sourceVersion: number,
     edits: EditSettings,
-    showBefore = false
+    showBefore = false,
+    sourceSubRect?: RetouchSourceSubRect | null
   ): boolean {
     if (!cleanSource || imageWidth <= 0 || imageHeight <= 0) {
       return false;
@@ -846,7 +929,8 @@ export class WebglRetouchCache {
       imageWidth,
       imageHeight,
       edits,
-      rawPrebakedSpots
+      rawPrebakedSpots,
+      sourceSubRect
     );
     if (
       this.cachedRois.length > 0 &&
@@ -862,10 +946,18 @@ export class WebglRetouchCache {
       return false;
     }
 
-    // Map post-crop/post-geometry/post-lens spots into exact raw source-image UV coordinates
-    const sourceSpots = hasGeometryOrLensTransform(edits)
-      ? rawPrebakedSpots.map((s) => mapSpotToSourceUvSpace(s, edits, imageWidth, imageHeight))
+    // Map post-crop/post-geometry/post-lens spots into exact raw source-image UV coordinates,
+    // and remap into local region texture UV space when operating on a cropped 1:1 sensor region.
+    const fullW = sourceSubRect ? sourceSubRect.fullW : imageWidth;
+    const fullH = sourceSubRect ? sourceSubRect.fullH : imageHeight;
+    const fullSourceSpots = hasGeometryOrLensTransform(edits)
+      ? rawPrebakedSpots.map((s) => mapSpotToSourceUvSpace(s, edits, fullW, fullH))
       : rawPrebakedSpots;
+    const sourceSpots = sourceSubRect
+      ? fullSourceSpots
+          .map((s) => remapSourceSpotToSubRect(s, sourceSubRect))
+          .filter((s): s is SpotRemoval => s !== null)
+      : fullSourceSpots;
 
     const clusters = mergeOverlappingRemoveSpotRois(imageWidth, imageHeight, sourceSpots);
     if (clusters.length === 0) {
@@ -995,7 +1087,8 @@ export class WebglRetouchCache {
     imageHeight: number,
     sourceVersion: number,
     edits: EditSettings,
-    showBefore: boolean
+    showBefore: boolean,
+    sourceSubRect?: RetouchSourceSubRect | null
   ): { prebakedRemove: boolean; textureChanged: boolean } {
     if (!cleanSource || imageWidth <= 0 || imageHeight <= 0) {
       return { prebakedRemove: false, textureChanged: false };
@@ -1029,7 +1122,8 @@ export class WebglRetouchCache {
       imageWidth,
       imageHeight,
       edits,
-      rawPrebakedSpots
+      rawPrebakedSpots,
+      sourceSubRect
     );
     if (
       this.isPrebakedOnGpu &&
@@ -1055,7 +1149,8 @@ export class WebglRetouchCache {
       imageHeight,
       sourceVersion,
       edits,
-      showBefore
+      showBefore,
+      sourceSubRect
     );
     if (!prepared) {
       return { prebakedRemove: false, textureChanged: false };

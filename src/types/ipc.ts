@@ -524,3 +524,20 @@ export interface DriveCacheEvictResult {
   remainingBytes: number;
   remainingFiles: number;
 }
+
+// --- Sprint v0.87.0: True 1:1 Native-Pixel Zoom & Full-Resolution Live Editing ---
+
+export interface FullResRegionResponse {
+  photoId: string;
+  cachePath?: string | null;
+  dataUrl: string;
+  mimeType: string;
+  regionWidth: number;
+  regionHeight: number;
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  fullWidth: number;
+  fullHeight: number;
+}

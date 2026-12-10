@@ -20,6 +20,7 @@ pub mod exposure_fusion;
 pub mod focus_analysis;
 pub(crate) mod focus_probes;
 pub mod frame_border;
+pub mod fullres_cache;
 pub mod geometry;
 pub mod halation;
 pub mod hdr_export;
@@ -74,9 +75,10 @@ pub use bw_mix::apply_bw_mix;
 pub use cache::{
     cleanup_photo_cache, compute_disk_cache_bytes, enforce_disk_cache_limit,
     ensure_preview_cache_version, get_or_generate_preview, get_or_generate_preview_fast,
-    get_or_generate_preview_with_options, get_or_generate_thumbnail,
-    get_or_generate_thumbnail_fast, get_or_generate_thumbnail_with_options, is_cache_entry_fresh,
-    is_decoded_preview_sane, preview_cache_paths, thumbnail_cache_path, write_bytes_atomically,
+    get_or_generate_preview_with_cache, get_or_generate_preview_with_options,
+    get_or_generate_thumbnail, get_or_generate_thumbnail_fast,
+    get_or_generate_thumbnail_with_options, is_cache_entry_fresh, is_decoded_preview_sane,
+    preview_cache_paths, thumbnail_cache_path, write_bytes_atomically,
     DEFAULT_DISK_CACHE_MAX_BYTES, PREVIEW_CACHE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_MAX_EDGE,
     THUMBNAIL_JPEG_QUALITY, THUMBNAIL_MAX_EDGE,
 };
@@ -116,6 +118,11 @@ pub use focus_analysis::{compute_focus_analysis, FocusAnalysis, FocusVerdict};
 pub use frame_border::{
     apply_frame_border_dynamic, apply_frame_border_u16, apply_frame_border_u8, border_mat_rgb,
     compute_border_padding, format_exif_mat_caption,
+};
+pub use fullres_cache::{
+    cleanup_stale_region_files, FullResCacheKey, FullResDecodeCache,
+    DEFAULT_FULLRES_CACHE_CAPACITY, FULLRES_REGIONS_SUBDIR, FULLRES_REGION_MAX_EDGE,
+    FULLRES_REGION_MIN_EDGE, FULLRES_REGION_RING_MAX_FILES,
 };
 pub use geometry::apply_geometry;
 pub use halation::{

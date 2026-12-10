@@ -18,6 +18,7 @@ import { sortPhotosChronologicalAsc } from "./shortcutActions";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useTouchPinchPan } from "./useTouchPinchPan";
 import { useFullResZoomUrl } from "./useFullResZoomUrl";
+import { NativeZoomTileOverlay } from "./NativeZoomTileOverlay";
 import { MobileDevelopStageControls } from "./MobileDevelopStageControls";
 import { CropToolbar, setCropAspectFlipped } from "./CropOverlay";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -49,6 +50,28 @@ import {
 } from "./developStageHelpers";
 
 const MASK_PICK_FLASH_MS = 700;
+
+/**
+ * Anchors `sourceDims` to true native sensor dimensions (`photo.width × photo.height`)
+ * whenever valid and aspect-consistent within 2% of the loaded Tier-1 preview so
+ * 100% (1:1) zoom represents true 1:1 native sensor pixels even with 2560px previews.
+ */
+function resolveNativeSourceDims(
+  photo: { width?: number; height?: number } | null | undefined,
+  loadedW: number,
+  loadedH: number
+): { width: number; height: number } {
+  const nw = photo?.width ?? 0;
+  const nh = photo?.height ?? 0;
+  if (nw > 0 && nh > 0 && loadedW > 0 && loadedH > 0) {
+    const nativeAr = nw / nh;
+    const loadedAr = loadedW / loadedH;
+    if (Math.abs(nativeAr - loadedAr) / Math.max(nativeAr, loadedAr) <= 0.02) {
+      return { width: nw, height: nh };
+    }
+  }
+  return { width: Math.max(1, loadedW), height: Math.max(1, loadedH) };
+}
 
 function isSpacePanIgnoredTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -178,6 +201,7 @@ const DevelopStageInner: React.FC = () => {
   const [tatHud, setTatHud] = useState<TatDragHudState | null>(null);
   const [prefetchCount, setPrefetchCount] = useState(0);
   const [holdBeforePreview, setHoldBeforePreview] = useState(false);
+  const [developViewportBox, setDevelopViewportBox] = useState<{ width: number; height: number } | null>(null);
 
   const showReferenceSplit = Boolean(vp.referenceViewActive && !vp.cropMode && selectedPhoto);
   const showSideBySide = Boolean(sideBySideActive && !vp.cropMode && selectedPhoto && !showReferenceSplit);
@@ -197,10 +221,11 @@ const DevelopStageInner: React.FC = () => {
   const isAutoMaskOverlay = Boolean(vp.isMaskDragging && !vp.showMaskOverlay && effectiveMaskOverlay);
   const showClipping = vp.showShadowClipping || vp.showHighlightClipping;
   const { backend } = useStoreInternals();
+  const hasNativeRegionZoom = typeof backend?.getPhotoFullResRegion === "function";
   const isZoomed = vp.zoomLevel !== "fit";
   const { fullResUrl } = useFullResZoomUrl({
     photoId: selectedPhoto?.id ?? null,
-    isZoomed,
+    isZoomed: isZoomed && !hasNativeRegionZoom,
     backend,
   });
   const loadedUploadMaxDimRef = useRef<number>(0);
@@ -243,7 +268,42 @@ const DevelopStageInner: React.FC = () => {
 
   useEffect(() => {
     setDevelopImportSelectionGuard(true);
-    return () => setDevelopImportSelectionGuard(false);
+    return () => {
+      setDevelopImportSelectionGuard(false);
+      void backend?.evictFullResDecodeCache?.();
+    };
+  }, [backend]);
+
+  // Measure Develop stage viewport bounds for Tier-2 native 1:1 region overlay placement
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const updateBox = (w: number, h: number) => {
+      if (w > 20 && h > 20) {
+        const nw = Math.round(w * 10) / 10;
+        const nh = Math.round(h * 10) / 10;
+        setDevelopViewportBox((prev) =>
+          prev && prev.width === nw && prev.height === nh ? prev : { width: nw, height: nh }
+        );
+      }
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (entry) updateBox(entry.contentRect.width, entry.contentRect.height);
+      });
+      ro.observe(el);
+      const rect = el.getBoundingClientRect();
+      updateBox(rect.width, rect.height);
+      return () => ro.disconnect();
+    }
+    const onResize = () => {
+      const rect = el.getBoundingClientRect();
+      updateBox(rect.width, rect.height);
+    };
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, []);
 
   // Spacebar temporary Hand Pan (works seamlessly while in Crop/Mask/Spot/WB/TAT without exiting tool!)
@@ -392,7 +452,10 @@ const DevelopStageInner: React.FC = () => {
       setPreviewError("Source File Offline / Missing");
       return;
     }
-    const uploadMaxDim = isZoomed ? computeFullResUploadMaxDim() : computeHiDpiUploadMaxDim(dpr);
+    const uploadMaxDim =
+      isZoomed && !hasNativeRegionZoom
+        ? computeFullResUploadMaxDim()
+        : computeHiDpiUploadMaxDim(dpr);
     if (
       loadedPhotoIdRef.current === selectedPhoto.id &&
       loadedDataUrlRef.current === effectiveUrl &&
@@ -420,7 +483,9 @@ const DevelopStageInner: React.FC = () => {
             : renderer.getSourceAnalysisBuffer(512, 384)
         );
         if (!isSamePhotoUpgrade) {
-          setSourceDims({ width: renderer.imageWidth, height: renderer.imageHeight });
+          setSourceDims(
+            resolveNativeSourceDims(selectedPhoto, renderer.imageWidth, renderer.imageHeight)
+          );
         }
         loadedPhotoIdRef.current = selectedPhoto.id;
         loadedDataUrlRef.current = effectiveUrl;
@@ -645,6 +710,22 @@ const DevelopStageInner: React.FC = () => {
 
   const touchZoomScale = vp.zoomLevel === "fit" ? 0 : Number(vp.zoomLevel);
   const touchZoomCss = computeTrue1to1CssSize(dims.width, dims.height, dpr);
+  const developFrameBox = useMemo(() => {
+    if (!isZoomed) return null;
+    return {
+      width: Math.max(1, Math.round(touchZoomCss.cssWidth * touchZoomScale)),
+      height: Math.max(1, Math.round(touchZoomCss.cssHeight * touchZoomScale)),
+    };
+  }, [isZoomed, touchZoomCss.cssWidth, touchZoomCss.cssHeight, touchZoomScale]);
+  const developOverlayZoom = useMemo(() => {
+    if (!isZoomed || !developFrameBox) return 1;
+    if (!developViewportBox || developViewportBox.width <= 20 || developViewportBox.height <= 20) {
+      return Math.max(touchZoomScale, 1.1);
+    }
+    const ar = Math.max(1, dims.width) / Math.max(1, dims.height);
+    const fitW = Math.min(developViewportBox.width, developViewportBox.height * ar);
+    return Math.max(touchZoomScale, developFrameBox.width / Math.max(1, fitW));
+  }, [isZoomed, developFrameBox, developViewportBox, dims.width, dims.height, touchZoomScale]);
   const getDevelopMaxPan = useCallback(
     (lvl: number | "fit") => {
       const z = lvl === "fit" ? 0 : Number(lvl);
@@ -1102,6 +1183,33 @@ const DevelopStageInner: React.FC = () => {
                 onPointerLeave={handleCanvasPointerLeave}
                 onClick={handleCanvasClick}
               />
+              {hasNativeRegionZoom && selectedPhoto && effectiveEdits && (
+                <NativeZoomTileOverlay
+                  photoId={selectedPhoto.id}
+                  fullWidth={sourceDims.width}
+                  fullHeight={sourceDims.height}
+                  edits={effectiveEdits}
+                  backend={backend}
+                  zoom={developOverlayZoom}
+                  pan={vp.panOffset}
+                  viewportBox={developViewportBox}
+                  frameBox={developFrameBox}
+                  positioningMode="frame"
+                  disabled={vp.cropMode || !isPhotoPixelsReady}
+                  isInteracting={isPanning}
+                  showBefore={effectiveShowBefore}
+                  splitPosition={isSplit ? vp.splitPosition : -1}
+                  splitOrientation={vp.splitOrientation}
+                  showShadowClipping={vp.showShadowClipping}
+                  showHighlightClipping={vp.showHighlightClipping}
+                  clippingThresholdMode={effectiveThresholdMode}
+                  showMaskOverlay={effectiveMaskOverlay && maskOverlayMode === "ruby"}
+                  activeMaskId={activeMask?.id ?? null}
+                  softProofMode={effectiveSoftProof}
+                  visualizeSpotsFilter={effectiveVisualizeSpots}
+                  testId="develop-native-zoom-overlay"
+                />
+              )}
               <div
                 style={
                   spacePanActive

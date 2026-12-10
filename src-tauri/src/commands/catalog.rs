@@ -10,9 +10,9 @@ use walkdir::WalkDir;
 use super::CatalogService;
 use crate::imaging;
 use crate::models::{
-    AutoStackResult, CatalogScanReport, ColorLabel, EditSettings, Flag, ImageDataResponse,
-    ImportFolderResult, IptcMetadata, ListPhotosFilter, PhotoMetadataPatch, PhotoRecord,
-    ShiftCaptureTimeInput, ShiftCaptureTimeResult, StackOperationResult,
+    AutoStackResult, CatalogScanReport, ColorLabel, EditSettings, Flag, FullResRegionResponse,
+    ImageDataResponse, ImportFolderResult, IptcMetadata, ListPhotosFilter, PhotoMetadataPatch,
+    PhotoRecord, ShiftCaptureTimeInput, ShiftCaptureTimeResult, StackOperationResult,
 };
 
 /// Auto-ingests an adjacent `.xmp` sidecar into `record` during import when present.
@@ -310,12 +310,50 @@ impl CatalogService {
 
     pub fn get_photo_preview(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
         let photo = self.get_photo_or_err(photo_id)?;
-        imaging::get_or_generate_preview(&photo, &self.cache_dir)
+        imaging::get_or_generate_preview_with_cache(
+            &photo,
+            &self.cache_dir,
+            true,
+            Some(&self.fullres_cache),
+        )
     }
 
     pub fn get_photo_preview_fast(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
         let photo = self.get_photo_or_err(photo_id)?;
-        imaging::get_or_generate_preview_fast(&photo, &self.cache_dir)
+        imaging::get_or_generate_preview_with_cache(
+            &photo,
+            &self.cache_dir,
+            false,
+            Some(&self.fullres_cache),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_photo_fullres_region(
+        &self,
+        photo_id: &str,
+        norm_x: f64,
+        norm_y: f64,
+        norm_w: f64,
+        norm_h: f64,
+        target_max_edge: u32,
+    ) -> Result<FullResRegionResponse, String> {
+        let photo = self.get_photo_or_err(photo_id)?;
+        self.fullres_cache.render_fullres_region(
+            &self.cache_dir,
+            &photo.id,
+            Path::new(&photo.file_path),
+            norm_x,
+            norm_y,
+            norm_w,
+            norm_h,
+            target_max_edge,
+        )
+    }
+
+    pub fn evict_fullres_decode_cache(&self) -> Result<(), String> {
+        self.fullres_cache.evict_all();
+        Ok(())
     }
 
     pub fn update_photo_metadata(
@@ -404,6 +442,15 @@ super::tauri_blocking_commands! {
     list_photos(filter: Option<ListPhotosFilter>) -> Vec<PhotoRecord>, "List photos" => |s| s.list_photos(filter);
     get_photo_thumbnail(photo_id: String) -> ImageDataResponse, "Thumbnail generation" => |s| s.get_photo_thumbnail_fast(&photo_id);
     get_photo_preview(photo_id: String) -> ImageDataResponse, "Preview generation" => |s| s.get_photo_preview_fast(&photo_id);
+    get_photo_fullres_region(
+        photo_id: String,
+        norm_x: f64,
+        norm_y: f64,
+        norm_w: f64,
+        norm_h: f64,
+        target_max_edge: u32,
+    ) -> FullResRegionResponse, "Full-res region render" => |s| s.get_photo_fullres_region(&photo_id, norm_x, norm_y, norm_w, norm_h, target_max_edge);
+    evict_fullres_decode_cache() -> (), "Evict full-res decode cache" => |s| s.evict_fullres_decode_cache();
     update_photo_metadata(photo_id: String, patch: PhotoMetadataPatch) -> PhotoRecord, "Update metadata" => |s| s.update_photo_metadata(&photo_id, patch);
     delete_photo_from_catalog(photo_id: String) -> bool, "Delete photo" => |s| s.delete_photo_from_catalog(&photo_id);
     restore_photo_to_catalog(photo_id: String) -> Option<PhotoRecord>, "Restore photo" => |s| s.restore_photo_to_catalog(&photo_id);

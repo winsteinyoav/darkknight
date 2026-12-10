@@ -22,6 +22,7 @@ import type {
   DriveSyncProgressEvent,
   DriveSyncResult,
   DriveTrashResult,
+  FullResRegionResponse,
   GoogleOAuthClientImportResult,
 } from "../../types/ipc";
 import { applyFilterAndSort } from "./browserCatalog";
@@ -271,6 +272,47 @@ export function createTauriClient(
       if (isDemoOrDemoCopy(photoId)) return demoFallback.getPhotoPreview(photoId);
       const res = await invokeCmd<TauriImageDataResponse>("get_photo_preview", { photoId });
       return resolveDesktopImageResponse(res);
+    },
+
+    async getPhotoFullResRegion(
+      photoId: string,
+      normX: number,
+      normY: number,
+      normW: number,
+      normH: number,
+      targetMaxEdge: number
+    ): Promise<FullResRegionResponse> {
+      if (isDemoOrDemoCopy(photoId)) {
+        throw new Error("Full-resolution region decode is unavailable for synthetic demo photos");
+      }
+      const res = await invokeCmd<FullResRegionResponse>("get_photo_fullres_region", {
+        photoId,
+        normX,
+        normY,
+        normW,
+        normH,
+        targetMaxEdge: Math.max(64, Math.round(targetMaxEdge)),
+      });
+      const resolved = await resolveDesktopImageResponse({
+        photoId: res.photoId,
+        width: res.regionWidth,
+        height: res.regionHeight,
+        mimeType: res.mimeType,
+        dataUrl: res.dataUrl,
+        cachePath: res.cachePath,
+      });
+      return {
+        ...res,
+        dataUrl: resolved.dataUrl,
+      };
+    },
+
+    async evictFullResDecodeCache(): Promise<void> {
+      try {
+        await invokeCmd<void>("evict_fullres_decode_cache");
+      } catch {
+        // Non-fatal if cache is already empty or command unavailable
+      }
     },
 
     async updatePhotoMetadata(

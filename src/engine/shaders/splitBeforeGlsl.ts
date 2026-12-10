@@ -14,7 +14,8 @@ uniform float u_straightenScale;
 uniform float u_rotAspect;
 uniform int u_rotation;
 uniform int u_flipH;
-uniform int u_flipV;`;
+uniform int u_flipV;
+uniform vec4 u_tileSrcRect;`;
 
 export const SPLIT_BEFORE_FUNCTIONS_GLSL = `vec2 mapSplitBeforeUv(vec2 outUv) {
   vec2 uv = (u_applyCrop == 1) ? (u_cropRect.xy + outUv * u_cropRect.zw) : outUv;
@@ -40,5 +41,9 @@ export const SPLIT_BEFORE_FUNCTIONS_GLSL = `vec2 mapSplitBeforeUv(vec2 outUv) {
   if (u_rotation == 90) srcUv = vec2(uv.y, 1.0 - uv.x);
   else if (u_rotation == 180) srcUv = vec2(1.0 - uv.x, 1.0 - uv.y);
   else if (u_rotation == 270) srcUv = vec2(1.0 - uv.y, uv.x);
-  return clamp(srcUv, 0.0, 1.0);
+  vec2 clamped = clamp(srcUv, 0.0, 1.0);
+  if (u_tileSrcRect.z > 0.0 && u_tileSrcRect.w > 0.0) {
+    return clamp((clamped - u_tileSrcRect.xy) / u_tileSrcRect.zw, 0.0, 1.0);
+  }
+  return clamped;
 }`;

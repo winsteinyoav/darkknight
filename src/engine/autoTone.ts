@@ -3,6 +3,7 @@ import { HistogramData } from "./colorPipeline";
 import {
   AutoEnhanceResult,
   AutoStyle,
+  DeepAutoEnhanceOptions,
   SCENE_LABELS,
   SceneClass,
   computeDeepAutoEnhance,
@@ -74,40 +75,43 @@ export function computeAutoTone(
   const p95 = findPercentile(sourceHistogram.luma, total, 0.95);
   const p99 = findPercentile(sourceHistogram.luma, total, 0.99);
 
-  const isHighKey = p50 > 0.68 && p05 < 0.45 && p95 < 0.96;
+  const isHighKey = p50 > 0.68 && p05 < 0.36 && p95 < 0.96;
   const isDarkNight = p50 < 0.16 && (p01 <= 0.04 || p95 >= 0.50);
 
-  let exposure = roundStep(clamp((0.48 - p50) * 2.2, -1.5, 1.5));
+  let exposure = roundStep(clamp((0.46 - p50) * 1.9, -1.25, 1.25));
 
   let highlights = 0;
   if (p95 > 0.78) {
-    highlights = clamp(-roundAway((p95 - 0.78) * 220), -60, 0);
+    highlights = clamp(-roundAway((p95 - 0.78) * 200), -58, 0);
   } else if (p95 < 0.65) {
-    highlights = clamp(roundAway((0.65 - p95) * 80), 0, 25);
+    highlights = clamp(roundAway((0.65 - p95) * 65), 0, 18);
   }
 
   let shadows = 0;
   if (p05 < 0.16) {
-    shadows = clamp(roundAway((0.16 - p05) * 240), 0, 55);
-  } else if (p05 > 0.3) {
-    shadows = clamp(-roundAway((p05 - 0.3) * 100), -25, 0);
+    shadows = clamp(roundAway((0.16 - p05) * 220), 0, 48);
+  } else if (p05 > 0.32) {
+    shadows = clamp(-roundAway((p05 - 0.32) * 80), -18, 0);
   }
 
-  const whites = clamp(roundAway((0.94 - p99) * 140), -25, 45);
-  let blacks = clamp(-roundAway((p01 - 0.04) * 180), -45, 25);
+  const whites = p99 < 0.96 ? clamp(roundAway((0.96 - p99) * 120), 0, 32) : 0;
+  // Never emit milky positive linear blacks on normal scenes
+  let blacks = p01 > 0.035 ? clamp(-roundAway((p01 - 0.035) * 150), -35, 0) : 0;
   const spread = p95 - p05;
-  let contrast = clamp(roundAway((0.72 - spread) * 65), -20, 35);
+  // Never flatten contrast negative on normal scenes
+  let contrast = clamp(roundAway(6 + Math.max(0, 0.76 - spread) * 50), 4, 30);
 
   if (isHighKey) {
     exposure = roundStep(clamp((0.74 - p50) * 1.1, -0.20, 0.30));
     highlights = clamp(highlights, -18, 0);
-    blacks = clamp(blacks, -10, 15);
-    contrast = clamp(contrast, -8, 12);
+    blacks = clamp(blacks, -10, 0);
+    contrast = clamp(contrast, 2, 12);
   } else if (isDarkNight) {
     const cap = p50 < 0.12 ? 0.25 : 0.40;
     exposure = roundStep(clamp((0.20 - p50) * 1.4, -0.20, cap));
     shadows = clamp(roundAway(shadows * 0.40), 0, 20);
     blacks = Math.min(0, blacks);
+    contrast = clamp(contrast, 4, 14);
   }
 
   return clampEditSettings({
@@ -327,7 +331,8 @@ export function computeAutoEnhanceWithScene(
   currentEdits?: EditSettings | null,
   sourceRgbStats?: SourceRgbStats | null,
   sourceRgba?: SourceRgbaBuffer | null,
-  style: AutoStyle = "balanced"
+  style: AutoStyle = "balanced",
+  options?: DeepAutoEnhanceOptions
 ): Pick<AutoEnhanceResult, "edits" | "scene" | "sceneLabel" | "style"> {
   if (
     sourceRgba &&
@@ -340,7 +345,9 @@ export function computeAutoEnhanceWithScene(
       sourceRgba.width,
       sourceRgba.height,
       currentEdits ?? undefined,
-      style
+      style,
+      1.0,
+      options
     );
     return {
       edits: deep.edits,
