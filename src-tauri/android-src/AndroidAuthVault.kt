@@ -60,7 +60,7 @@ class AndroidAuthVault(
         private const val ACCESS_TOKEN_FRESH_MARGIN_MS = 120_000L
         private const val HTTP_CONNECT_TIMEOUT_MS = 20_000
         private const val HTTP_READ_TIMEOUT_MS = 25_000
-        private const val DEFAULT_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+        private const val DEFAULT_SCOPE = "https://www.googleapis.com/auth/drive"
     }
 
     private data class VaultData(
@@ -151,6 +151,7 @@ class AndroidAuthVault(
             (data.accessToken.isNotBlank() && data.expiresAtMs > now + 30_000L)
         return JSONObject()
             .put("hasClientConfig", data.clientId.isNotBlank())
+            .put("isBundledConfig", BundledOAuthConfig.IS_BUNDLED && data.clientId == BundledOAuthConfig.CLIENT_ID)
             .put("clientId", data.clientId)
             .put("connected", connected)
             .put("scopes", data.scopes)
@@ -927,26 +928,38 @@ class AndroidAuthVault(
         }
     }
 
+    private fun applyBundledFallback(data: VaultData): VaultData {
+        if (data.clientId.isBlank() && BundledOAuthConfig.IS_BUNDLED && BundledOAuthConfig.CLIENT_ID.isNotBlank()) {
+            return data.copy(
+                clientId = BundledOAuthConfig.CLIENT_ID,
+                clientSecret = BundledOAuthConfig.CLIENT_SECRET,
+            )
+        }
+        return data
+    }
+
     private fun readVaultLocked(): VaultData {
         val file = vaultFile()
-        if (!file.isFile || file.length() == 0L) return VaultData()
+        if (!file.isFile || file.length() == 0L) return applyBundledFallback(VaultData())
         return try {
             val raw = file.readBytes()
             val plaintext = decryptBytes(raw)
             val json = JSONObject(String(plaintext, Charsets.UTF_8))
-            VaultData(
-                clientId = json.optString("clientId", ""),
-                clientSecret = json.optString("clientSecret", ""),
-                refreshToken = json.optString("refreshToken", ""),
-                accessToken = json.optString("accessToken", ""),
-                expiresAtMs = json.optLong("expiresAtMs", 0L),
-                scopes = json.optString("scopes", ""),
+            applyBundledFallback(
+                VaultData(
+                    clientId = json.optString("clientId", ""),
+                    clientSecret = json.optString("clientSecret", ""),
+                    refreshToken = json.optString("refreshToken", ""),
+                    accessToken = json.optString("accessToken", ""),
+                    expiresAtMs = json.optLong("expiresAtMs", 0L),
+                    scopes = json.optString("scopes", ""),
+                )
             )
         } catch (e: Exception) {
             // Keystore invalidated, tampered, or corrupted blob — wipe cleanly and never crash
             Log.w(TAG, "OAuth vault unreadable or invalidated; resetting vault cleanly: ${e.javaClass.simpleName}")
             deleteVaultFilesLocked()
-            VaultData()
+            applyBundledFallback(VaultData())
         }
     }
 

@@ -69,6 +69,7 @@ export interface AndroidTrashResult {
 
 export interface AndroidAuthStatus {
   hasClientConfig: boolean;
+  isBundledConfig?: boolean;
   clientId: string | null;
   connected: boolean;
   scopes: string[];
@@ -500,6 +501,7 @@ export function getAndroidAuthStatus(): AndroidAuthStatus | null {
     const parsed = JSON.parse(raw) as Partial<AndroidAuthStatus>;
     const normalized: AndroidAuthStatus = {
       hasClientConfig: Boolean(parsed.hasClientConfig),
+      isBundledConfig: Boolean(parsed.isBundledConfig),
       clientId: typeof parsed.clientId === "string" && parsed.clientId.trim() ? parsed.clientId.trim() : null,
       connected: Boolean(parsed.connected),
       scopes: Array.isArray(parsed.scopes) ? parsed.scopes.map(String) : [],

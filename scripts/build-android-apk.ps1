@@ -3,7 +3,9 @@ param(
   [string]$Arch = "x86_64",
   [ValidateSet("debug", "release")]
   [string]$Profile = "debug",
-  [switch]$SkipFrontend
+  [switch]$SkipFrontend,
+  [switch]$BundleLocalOAuth,
+  [string]$OAuthJsonPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,7 +34,10 @@ try {
   }
 
   Write-Output "=== 2/4 Syncing Tracked Android Native Sources ==="
-  & powershell -NoProfile -ExecutionPolicy Bypass -File "$repoRoot\scripts\sync-android-gen.ps1"
+  $syncArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$repoRoot\scripts\sync-android-gen.ps1")
+  if ($BundleLocalOAuth) { $syncArgs += "-BundleLocalOAuth" }
+  if ($OAuthJsonPath) { $syncArgs += @("-OAuthJsonPath", $OAuthJsonPath) }
+  & powershell @syncArgs
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   Write-Output "=== 3/4 Cross-Compiling Rust ($($cfg.Triple), $Profile) ==="

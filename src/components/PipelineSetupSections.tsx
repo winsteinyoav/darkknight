@@ -59,6 +59,7 @@ interface GoogleAccountRowProps {
   googleClientId: string;
   googleClientSecret?: string;
   hasAndroidClientConfig?: boolean;
+  isBundledAndroidOAuth?: boolean;
   authBusy: boolean;
   onChangeClientId: (v: string) => void;
   onBlurClientId: () => void;
@@ -76,6 +77,7 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
   googleClientId,
   googleClientSecret = "",
   hasAndroidClientConfig = false,
+  isBundledAndroidOAuth = false,
   authBusy,
   onChangeClientId,
   onBlurClientId,
@@ -103,7 +105,9 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
   const statusText = isAndroid
     ? connected
       ? "Connected · Encrypted Keystore"
-      : "Sign-in required for Drive & Photos"
+      : isBundledAndroidOAuth
+        ? "Tap to sign in via Chrome"
+        : "Sign-in required for Drive & Photos"
     : connected
       ? isDesktop
         ? "Connected · Keychain"
@@ -136,7 +140,15 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
             onClick={onSignIn}
           >
             {authBusy ? <Loader2 size={13} className="spin" /> : <Cloud size={13} />}
-            <span>{connected ? (isAndroid ? "Reconnect" : "Refresh") : "Sign in"}</span>
+            <span>
+              {connected
+                ? isAndroid
+                  ? "Reconnect"
+                  : "Refresh"
+                : isAndroid && isBundledAndroidOAuth
+                  ? "Sign in with Google"
+                  : "Sign in"}
+            </span>
           </button>
           {(isAndroid || !isDesktop) && connected && (
             <button
@@ -151,7 +163,7 @@ const PipelineGoogleAccountRow: React.FC<GoogleAccountRowProps> = ({
         </div>
       </div>
 
-      {isAndroid && (
+      {isAndroid && !isBundledAndroidOAuth && (
         <>
           <input
             ref={jsonInputRef}
@@ -301,6 +313,7 @@ export interface SourcesStageProps {
   googleClientId: string;
   googleClientSecret?: string;
   hasAndroidClientConfig?: boolean;
+  isBundledAndroidOAuth?: boolean;
   hasValidWebProxy: boolean;
   authBusy: boolean;
   wifiOnlyBackgroundSync?: boolean;
@@ -333,6 +346,7 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
   googleClientId,
   googleClientSecret = "",
   hasAndroidClientConfig = false,
+  isBundledAndroidOAuth = false,
   hasValidWebProxy,
   authBusy,
   wifiOnlyBackgroundSync = true,
@@ -688,6 +702,7 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
           googleClientId={googleClientId}
           googleClientSecret={googleClientSecret}
           hasAndroidClientConfig={hasAndroidClientConfig}
+          isBundledAndroidOAuth={isBundledAndroidOAuth}
           authBusy={authBusy}
           onChangeClientId={onChangeClientId}
           onBlurClientId={onBlurClientId}
@@ -866,6 +881,7 @@ export interface DestinationStageProps {
   googleClientId: string;
   googleClientSecret?: string;
   hasAndroidClientConfig?: boolean;
+  isBundledAndroidOAuth?: boolean;
   authBusy: boolean;
   onSelectDestKind: (kind: PipelineDestinationKind) => void;
   onUpdateDest: (patch: Partial<PipelineDestinationConfig>) => void;
@@ -891,6 +907,7 @@ export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
   googleClientId,
   googleClientSecret = "",
   hasAndroidClientConfig = false,
+  isBundledAndroidOAuth = false,
   authBusy,
   onSelectDestKind,
   onUpdateDest,
@@ -1112,6 +1129,7 @@ export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
           googleClientId={googleClientId}
           googleClientSecret={googleClientSecret}
           hasAndroidClientConfig={hasAndroidClientConfig}
+          isBundledAndroidOAuth={isBundledAndroidOAuth}
           authBusy={authBusy}
           onChangeClientId={onChangeClientId}
           onBlurClientId={onBlurClientId}
