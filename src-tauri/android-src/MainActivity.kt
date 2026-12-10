@@ -126,6 +126,20 @@ class MainActivity : TauriActivity() {
         }, 1500)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::authVault.isInitialized) {
+            authVault.onActivityResumed()
+        }
+    }
+
+    override fun onPause() {
+        if (::authVault.isInitialized) {
+            authVault.onActivityPaused()
+        }
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

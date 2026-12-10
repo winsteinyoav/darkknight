@@ -1,7 +1,7 @@
 {
   "name": "darkknight",
   "private": true,
-  "version": "0.86.1",
+  "version": "0.86.2",
   "description": "Fast, hands-free on-the-fly photo pipeline for Desktop (Tauri v2) and Installable Mobile PWA",
   "type": "module",
   "scripts": {

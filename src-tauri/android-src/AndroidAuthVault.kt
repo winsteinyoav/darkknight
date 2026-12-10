@@ -1,7 +1,12 @@
 package com.darkknight.app
 
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -13,16 +18,20 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
@@ -93,14 +102,28 @@ class AndroidAuthVault(
 
     private val activeServerSocket = AtomicReference<ServerSocket?>(null)
     private val pendingFlowRef = AtomicReference<PendingOAuthFlow?>(null)
+    private val foregroundResumedLatch = AtomicReference<CountDownLatch?>(null)
+
+    @Volatile
+    private var isActivityForeground: Boolean = true
 
     fun attachWebView(webView: WebView) {
         webViewRef = webView
     }
 
+    fun onActivityResumed() {
+        isActivityForeground = true
+        foregroundResumedLatch.getAndSet(null)?.countDown()
+    }
+
+    fun onActivityPaused() {
+        isActivityForeground = false
+    }
+
     fun destroy() {
         closeActiveLoopbackServer()
         pendingFlowRef.set(null)
+        foregroundResumedLatch.getAndSet(null)?.countDown()
     }
 
     /**
@@ -115,6 +138,8 @@ class AndroidAuthVault(
         val scheme = uri.scheme?.lowercase() ?: return
         if (scheme == "darkknight" && uri.host.equals("oauth-done", ignoreCase = true)) {
             Log.d(TAG, "OAuth Custom Tab returned to DarkKnight cleanly")
+            isActivityForeground = true
+            foregroundResumedLatch.getAndSet(null)?.countDown()
             return
         }
         if (scheme == "com.darkknight.app") {
@@ -352,6 +377,11 @@ class AndroidAuthVault(
 
                             if (target.startsWith("/callback")) {
                                 callbackUri = Uri.parse("http://127.0.0.1$target")
+                                // Arm foreground latch before sending 302 so token exchange waits until
+                                // MainActivity is back in foreground and Android netd allows DNS lookup.
+                                if (!isActivityForeground) {
+                                    foregroundResumedLatch.set(CountDownLatch(1))
+                                }
                                 val response =
                                     "HTTP/1.1 302 Found\r\n" +
                                     "Location: darkknight://oauth-done\r\n" +
@@ -486,7 +516,24 @@ class AndroidAuthVault(
                         params["client_secret"] = current.clientSecret
                     }
 
-                    val (httpCode, body) = postForm(GOOGLE_TOKEN_ENDPOINT, params)
+                    // Wait briefly for DarkKnight to return to foreground after Chrome Custom Tab closes
+            // so Android 12-17 background UID network/DNS restrictions are lifted before token exchange.
+            val fgLatch = foregroundResumedLatch.get()
+            if (fgLatch != null) {
+                try {
+                    fgLatch.await(2_500, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                foregroundResumedLatch.compareAndSet(fgLatch, null)
+                try {
+                    Thread.sleep(250)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+
+            val (httpCode, body) = postForm(GOOGLE_TOKEN_ENDPOINT, params)
                     val json = try {
                         JSONObject(body)
                     } catch (_: Exception) {
@@ -686,6 +733,23 @@ class AndroidAuthVault(
                 params["client_secret"] = flow.clientSecret
             }
 
+            // Wait briefly for DarkKnight to return to foreground after Chrome Custom Tab closes
+            // so Android 12-17 background UID network/DNS restrictions are lifted before token exchange.
+            val fgLatch = foregroundResumedLatch.get()
+            if (fgLatch != null) {
+                try {
+                    fgLatch.await(2_500, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                foregroundResumedLatch.compareAndSet(fgLatch, null)
+                try {
+                    Thread.sleep(250)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+
             val (httpCode, body) = postForm(GOOGLE_TOKEN_ENDPOINT, params)
             val json = try {
                 JSONObject(body)
@@ -838,33 +902,103 @@ class AndroidAuthVault(
             .toString()
     }
 
+    private fun openHttpsConnection(endpoint: String, attempt: Int): HttpsURLConnection {
+        val url = URL(endpoint)
+        val cm = try {
+            activity.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        } catch (_: Exception) {
+            null
+        }
+        if (cm != null) {
+            // Attempt 0..1: prefer Android's activeNetwork directly (respects active Wi-Fi/VPN cleanly)
+            if (attempt <= 1) {
+                val active = cm.activeNetwork
+                if (active != null) {
+                    try {
+                        val opened = active.openConnection(url)
+                        if (opened is HttpsURLConnection) return opened
+                    } catch (_: Exception) {
+                    }
+                }
+            } else {
+                // Later retries after UnknownHostException: try any validated internet network
+                // (helps when a VPN tunnel drops DNS briefly during foreground switch)
+                val candidates = mutableListOf<Network>()
+                cm.activeNetwork?.let { candidates.add(it) }
+                try {
+                    @Suppress("DEPRECATION")
+                    for (net in cm.allNetworks) {
+                        if (net !in candidates) {
+                            val caps = cm.getNetworkCapabilities(net) ?: continue
+                            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                            ) {
+                                candidates.add(net)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                val pick = candidates.getOrNull((attempt - 1) % candidates.size.coerceAtLeast(1))
+                if (pick != null) {
+                    try {
+                        val opened = pick.openConnection(url)
+                        if (opened is HttpsURLConnection) return opened
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        return url.openConnection() as HttpsURLConnection
+    }
+
     private fun postForm(endpoint: String, params: Map<String, String>): Pair<Int, String> {
         val formBody = params.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
-        val conn = (URL(endpoint).openConnection() as HttpsURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = HTTP_CONNECT_TIMEOUT_MS
-            readTimeout = HTTP_READ_TIMEOUT_MS
-            doOutput = true
-            useCaches = false
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            val bytes = formBody.toByteArray(Charsets.UTF_8)
-            conn.setFixedLengthStreamingMode(bytes.size)
-            conn.outputStream.use { out ->
-                out.write(bytes)
-                out.flush()
+        val bytes = formBody.toByteArray(Charsets.UTF_8)
+        val backoffMs = longArrayOf(0L, 450L, 1_000L, 1_800L, 2_600L)
+        var lastErr: Exception? = null
+
+        for (attempt in backoffMs.indices) {
+            if (backoffMs[attempt] > 0L) {
+                try {
+                    Thread.sleep(backoffMs[attempt])
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            return code to responseText
-        } finally {
-            conn.disconnect()
+            val conn = openHttpsConnection(endpoint, attempt).apply {
+                requestMethod = "POST"
+                connectTimeout = HTTP_CONNECT_TIMEOUT_MS
+                readTimeout = HTTP_READ_TIMEOUT_MS
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                return code to responseText
+            } catch (e: UnknownHostException) {
+                lastErr = e
+                Log.w(TAG, "postForm DNS retry ${attempt + 1}/${backoffMs.size} for $endpoint: ${e.message}")
+            } catch (e: IOException) {
+                lastErr = e
+                Log.w(TAG, "postForm IO retry ${attempt + 1}/${backoffMs.size} for $endpoint: ${e.message}")
+            } finally {
+                conn.disconnect()
+            }
         }
+        throw lastErr ?: IOException("Network request to $endpoint failed after retries")
     }
 
     private fun dispatchAuthCallback(reqId: String, payload: JSONObject) {
