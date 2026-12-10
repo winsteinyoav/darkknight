@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { GoogleAppSetupGuideModal } from "./GoogleAppSetupGuideModal";
+import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
 import type {
   PipelineDestinationConfig,
   PipelineDestinationKind,
@@ -173,6 +174,7 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
   onSignIn,
   onSignOut,
 }) => {
+  const isAndroid = isAndroidNativeRuntime();
   const sourceCards: Array<{
     kind: PipelineSourceKind;
     title: string;
@@ -180,6 +182,17 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
     badge: string;
     icon: React.ReactNode;
   }> = [
+    ...(isAndroid
+      ? [
+          {
+            kind: "local_folder" as PipelineSourceKind,
+            title: "Android Gallery & RAWs",
+            desc: "Scan DCIM, Camera Roll, SD card, or pick .CR3 / DNG / JPEG locally.",
+            badge: "Local Native",
+            icon: <FolderOpen size={17} />,
+          },
+        ]
+      : []),
     {
       kind: "google_drive",
       title: "image.canon / Drive",
@@ -187,15 +200,19 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
       badge: ".CR3 First",
       icon: <HardDrive size={17} />,
     },
-    {
-      kind: isDesktop ? "local_folder" : "device_picker",
-      title: isDesktop ? "Local Folder / SD" : "iPhone / Device Photos",
-      desc: isDesktop
-        ? "Import .CR3, DNG, HEIC, or JPEG folders from disk."
-        : "Pick photos or .CR3 RAWs from Photos or Files.",
-      badge: "Offline",
-      icon: <FolderOpen size={17} />,
-    },
+    ...(!isAndroid
+      ? [
+          {
+            kind: (isDesktop ? "local_folder" : "device_picker") as PipelineSourceKind,
+            title: isDesktop ? "Local Folder / SD" : "iPhone / Device Photos",
+            desc: isDesktop
+              ? "Import .CR3, DNG, HEIC, or JPEG folders from disk."
+              : "Pick photos or .CR3 RAWs from Photos or Files.",
+            badge: "Offline",
+            icon: <FolderOpen size={17} />,
+          },
+        ]
+      : []),
     {
       kind: "google_photos",
       title: "Google Photos",
@@ -299,9 +316,14 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
         <div className="pipeline-subpanel">
           <div className="pipeline-setting-row">
             <div className="pipeline-setting-meta">
-              <strong>Local Source Folder</strong>
+              <strong>{isAndroid ? "Android Photos & SD Card" : "Local Source Folder"}</strong>
               {localSourcePath ? (
                 <code>{localSourcePath}</code>
+              ) : isAndroid ? (
+                <span className="pipeline-account-status is-ok">
+                  <Check size={12} strokeWidth={2.75} className="status-check" aria-hidden="true" />
+                  Auto-scans Device Gallery (DCIM &amp; RAWs)
+                </span>
               ) : (
                 <span className="pipeline-account-status is-warn">
                   <span className="status-dot" aria-hidden="true" />
@@ -314,7 +336,7 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
               className="dk-btn dk-btn-secondary"
               onClick={() => onPickDesktopFolder("source_local")}
             >
-              Browse…
+              {isAndroid ? "Pick Folder / SD…" : "Browse…"}
             </button>
           </div>
         </div>
@@ -517,45 +539,63 @@ export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
   onSignIn,
   onSignOut,
 }) => {
+  const isAndroid = isAndroidNativeRuntime();
   const destCards: Array<{
     kind: PipelineDestinationKind;
     title: string;
     desc: string;
     badge: string;
     icon: React.ReactNode;
-  }> = isDesktop
+  }> = isAndroid
     ? [
         {
-          kind: "google_photos",
-          title: "Google Photos",
-          desc: "Auto-deliver full-res Ultra HDR JPEGs to your album.",
-          badge: "Cloud",
-          icon: <CloudUpload size={17} />,
-        },
-        {
-          kind: "local_folder",
-          title: "Local Export Folder",
-          desc: "Silently export full-res copies when you approve a shot.",
-          badge: "Disk",
+          kind: "mobile_share",
+          title: "Android Gallery",
+          desc: "Saves full-res 4:4:4 JPEGs + EXIF/GPS/XMP directly into Pictures/DarkKnight.",
+          badge: "Unlimited",
           icon: <FolderOpen size={17} />,
         },
-      ]
-    : [
-        {
-          kind: "mobile_share",
-          title: "Save to Device Photos",
-          desc: "Pre-renders approved shots for 1-tap Camera Roll save.",
-          badge: "Zero Setup",
-          icon: <Share2 size={17} />,
-        },
         {
           kind: "google_photos",
           title: "Google Photos",
-          desc: "Auto-upload approved full-res JPEGs straight to your album.",
+          desc: "Auto-deliver full-res Ultra HDR JPEGs to your cloud album.",
           badge: "Cloud",
           icon: <CloudUpload size={17} />,
         },
-      ];
+      ]
+    : isDesktop
+      ? [
+          {
+            kind: "google_photos",
+            title: "Google Photos",
+            desc: "Auto-deliver full-res Ultra HDR JPEGs to your album.",
+            badge: "Cloud",
+            icon: <CloudUpload size={17} />,
+          },
+          {
+            kind: "local_folder",
+            title: "Local Export Folder",
+            desc: "Silently export full-res copies when you approve a shot.",
+            badge: "Disk",
+            icon: <FolderOpen size={17} />,
+          },
+        ]
+      : [
+          {
+            kind: "mobile_share",
+            title: "Save to Device Photos",
+            desc: "Pre-renders approved shots for 1-tap Camera Roll save.",
+            badge: "Zero Setup",
+            icon: <Share2 size={17} />,
+          },
+          {
+            kind: "google_photos",
+            title: "Google Photos",
+            desc: "Auto-upload approved full-res JPEGs straight to your album.",
+            badge: "Cloud",
+            icon: <CloudUpload size={17} />,
+          },
+        ];
 
   return (
     <div className="pipeline-stage-panel" data-testid="pipeline-panel-destination">
@@ -592,6 +632,21 @@ export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
       </div>
 
       <div className="pipeline-subpanel">
+        {isAndroid && draftDest.kind === "mobile_share" && (
+          <label className="pipeline-field">
+            <span>Android Gallery Album (Pictures/…)</span>
+            <input
+              type="text"
+              className="dk-input"
+              data-testid="input-pipeline-android-album"
+              value={draftDest.albumTitle ?? "DarkKnight"}
+              onChange={(e) => onUpdateDest({ albumTitle: e.target.value })}
+              onBlur={onBlurAlbum}
+              placeholder="DarkKnight"
+            />
+          </label>
+        )}
+
         {draftDest.kind === "google_photos" && (
           <>
             <label className="pipeline-field">

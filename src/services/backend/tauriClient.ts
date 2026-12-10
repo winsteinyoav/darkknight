@@ -20,6 +20,11 @@ import { applyFilterAndSort } from "./browserCatalog";
 import { createTauriCloudMethods } from "./cloudMethods";
 import { createTauriClientStudioMethods } from "./tauriClientStudio";
 import {
+  isAndroidNativeRuntime,
+  pickAndroidFolder,
+  requestTrashAndroidPhotos,
+} from "../androidNativeBridge";
+import {
   BackendService,
   BrowserBackendOptions,
   TauriImageDataResponse,
@@ -281,14 +286,63 @@ export function createTauriClient(
       const total = diskIds.length + fallbackIds.length;
 
       if (diskIds.length > 0) {
-        const res = await invokeCmd<import("../../types/ipc").TrashPhotosResult>(
-          "trash_photos_from_disk",
-          { photoIds: diskIds }
-        );
-        trashedIds.push(...res.trashedIds);
-        failed.push(...res.failed);
-        freedBytes += res.freedBytes;
-        options?.onProgress?.(diskIds.length, total);
+        if (isAndroidNativeRuntime()) {
+          const allCatalog = await invokeCmd<PhotoRecord[]>("list_photos", { filter: null });
+          const byId = new Map(allCatalog.map((p) => [p.id, p]));
+          const idByPath = new Map<string, string[]>();
+          const paths: string[] = [];
+          for (const id of diskIds) {
+            const p = byId.get(id);
+            if (!p) {
+              failed.push({ photoId: id, fileName: id, error: "Photo not found in catalog" });
+              continue;
+            }
+            if (!idByPath.has(p.filePath)) {
+              idByPath.set(p.filePath, []);
+              paths.push(p.filePath);
+            }
+            idByPath.get(p.filePath)!.push(id);
+          }
+          if (paths.length > 0) {
+            const androidRes = await requestTrashAndroidPhotos(paths);
+            if (!androidRes.cancelled && androidRes.trashedPaths.length > 0) {
+              const confirmedIds: string[] = [];
+              for (const tp of androidRes.trashedPaths) {
+                const ids = idByPath.get(tp);
+                if (ids) confirmedIds.push(...ids);
+              }
+              if (confirmedIds.length > 0) {
+                const fin = await invokeCmd<import("../../types/ipc").TrashPhotosResult>(
+                  "finalize_external_trash",
+                  { photoIds: confirmedIds }
+                );
+                trashedIds.push(...fin.trashedIds);
+                failed.push(...fin.failed);
+                freedBytes += fin.freedBytes;
+              }
+            }
+            for (const fp of androidRes.failedPaths) {
+              for (const id of idByPath.get(fp) ?? []) {
+                const rec = byId.get(id);
+                failed.push({
+                  photoId: id,
+                  fileName: rec?.fileName ?? id,
+                  error: "Could not move item to Android Trash",
+                });
+              }
+            }
+          }
+          options?.onProgress?.(diskIds.length, total);
+        } else {
+          const res = await invokeCmd<import("../../types/ipc").TrashPhotosResult>(
+            "trash_photos_from_disk",
+            { photoIds: diskIds }
+          );
+          trashedIds.push(...res.trashedIds);
+          failed.push(...res.failed);
+          freedBytes += res.freedBytes;
+          options?.onProgress?.(diskIds.length, total);
+        }
       }
       if (fallbackIds.length > 0 && demoFallback.trashPhotos) {
         const fallbackOpts: TrashPhotosOptions | undefined = options?.onProgress
@@ -307,6 +361,10 @@ export function createTauriClient(
     },
 
     async pickImportFolder(): Promise<string | null> {
+      if (isAndroidNativeRuntime()) {
+        const picked = await pickAndroidFolder();
+        return !picked.cancelled && picked.importsDir ? picked.importsDir : null;
+      }
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({
         directory: true,
@@ -320,6 +378,11 @@ export function createTauriClient(
       defaultFileName: string,
       format: ExportFormat
     ): Promise<string | null> {
+      if (isAndroidNativeRuntime()) {
+        const ext = format === "png" ? "png" : format === "webp" ? "webp" : format === "avif" || format === "hdrAvif" ? "avif" : format === "tiff16" || format === "tiff32f" ? "tif" : "jpg";
+        const base = defaultFileName.replace(/\.[^.]+$/, "");
+        return `Pictures/DarkKnight/${base}_edited.${ext}`;
+      }
       const { save } = await import("@tauri-apps/plugin-dialog");
       const meta: Record<ExportFormat, { ext: string; name: string; exts: string[] }> = {
         jpeg: { ext: "jpg", name: "JPEG Image", exts: ["jpg", "jpeg"] },
@@ -342,6 +405,9 @@ export function createTauriClient(
     },
 
     async pickExportDirectory(): Promise<string | null> {
+      if (isAndroidNativeRuntime()) {
+        return "Pictures/DarkKnight";
+      }
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({
         directory: true,

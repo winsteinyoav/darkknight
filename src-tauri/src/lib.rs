@@ -12,11 +12,13 @@ pub mod xmp;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "desktop")]
 use std::sync::Arc;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 use std::time::Duration;
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+#[cfg(all(feature = "desktop", any(target_os = "android", target_os = "ios")))]
+use tauri::Manager;
 
 #[cfg(feature = "desktop")]
 use crate::commands::{AppState, CatalogService};
@@ -77,7 +79,7 @@ impl CloseFlushState {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 #[tauri::command]
 fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlushState>) {
     if state.acknowledge_flush() {
@@ -85,7 +87,13 @@ fn confirm_close_ready(window: tauri::Window, state: tauri::State<'_, CloseFlush
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+fn confirm_close_ready(state: tauri::State<'_, CloseFlushState>) {
+    let _ = state.acknowledge_flush();
+}
+
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 fn handle_close_flush<FPrevent, FFinish>(
     app_handle: tauri::AppHandle,
     emit_window: &impl Emitter<tauri::Wry>,
@@ -176,7 +184,7 @@ pub fn resolve_catalog_data_dir(
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let default_dir = app
@@ -189,6 +197,9 @@ pub fn run() {
             let cache_dir = data_dir.join("cache");
             let _ = std::fs::create_dir_all(&cache_dir);
             let _ = app.asset_protocol_scope().allow_directory(&cache_dir, true);
+            let android_imports_dir = data_dir.join("android-imports");
+            let _ = std::fs::create_dir_all(&android_imports_dir);
+            let _ = app.asset_protocol_scope().allow_directory(&android_imports_dir, true);
 
             let service =
                 Arc::new(CatalogService::new(db_path, cache_dir).map_err(std::io::Error::other)?);
@@ -223,20 +234,24 @@ pub fn run() {
             install_macos_menu(app)?;
 
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let win_clone = window.clone();
-                handle_close_flush(
-                    window.app_handle().clone(),
-                    window,
-                    || api.prevent_close(),
-                    move || {
-                        let _ = win_clone.close();
-                    },
-                );
-            }
-        })
+        });
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.on_window_event(|window, event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let win_clone = window.clone();
+            handle_close_flush(
+                window.app_handle().clone(),
+                window,
+                || api.prevent_close(),
+                move || {
+                    let _ = win_clone.close();
+                },
+            );
+        }
+    });
+
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             confirm_close_ready,
             commands::import_folder,
@@ -247,9 +262,11 @@ pub fn run() {
             commands::update_photo_edits,
             commands::reset_photo_edits,
             commands::export_photo,
+            commands::export_photo_to_temp,
             commands::delete_photo_from_catalog,
             commands::restore_photo_to_catalog,
             commands::trash_photos_from_disk,
+            commands::finalize_external_trash,
             commands::list_presets,
             commands::create_preset,
             commands::delete_preset,
@@ -306,6 +323,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building DarkKnight Tauri application");
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {
             crate::imaging::cull_scan::cancel_background_cache_worker();
@@ -320,4 +338,7 @@ pub fn run() {
             }
         }
     });
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    app.run(|_app_handle, _event| {});
 }

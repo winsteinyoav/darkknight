@@ -133,6 +133,7 @@ export interface ExportOptions {
   format: ExportFormat;
   quality: number;
   outputPath: string;
+  maxEdge?: number | null;
   watermark?: WatermarkOptions | null;
   includeExif?: boolean;
   outputSharpening?: OutputSharpeningOptions | null;

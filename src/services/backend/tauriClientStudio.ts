@@ -31,6 +31,10 @@ import {
   sanitizeOutputSharpeningOptions,
 } from "../../types/darkknight";
 import { BackendService, cloneExportPreset, cloneRecord } from "./types";
+import {
+  isAndroidNativeRuntime,
+  saveFileToAndroidGallery,
+} from "../androidNativeBridge";
 
 export interface TauriClientStudioContext {
   demoFallback: BackendService;
@@ -43,6 +47,7 @@ export interface TauriClientStudioContext {
 export type TauriClientStudioMethods = Pick<
   BackendService,
   | "exportPhoto"
+  | "exportPhotoToTemp"
   | "exportBatch"
   | "listCollections"
   | "createCollection"
@@ -78,6 +83,25 @@ export function createTauriClientStudioMethods(
   const { demoFallback, demoCopyIds, isDemoEnabled, isDemoOrDemoCopy, invokeCmd } = ctx;
 
   return {
+    async exportPhotoToTemp(
+      photoId: string,
+      options: Partial<ExportOptions>
+    ): Promise<ExportResult> {
+      const cleanSharpen = sanitizeOutputSharpeningOptions(options.outputSharpening);
+      const cleanBorder = sanitizeExportBorderOptions(options.border);
+      return invokeCmd<ExportResult>("export_photo_to_temp", {
+        photoId,
+        format: options.format ?? "jpeg",
+        quality: options.quality ?? 98,
+        includeExif: options.includeExif ?? true,
+        colorSpace: sanitizeExportColorSpace(options.colorSpace),
+        maxEdge: options.maxEdge ?? null,
+        watermark: options.watermark ?? null,
+        outputSharpening: cleanSharpen ?? null,
+        border: cleanBorder ?? null,
+      });
+    },
+
     async exportPhoto(photoId: string, options: ExportOptions): Promise<ExportResult> {
       const cleanSharpen = sanitizeOutputSharpeningOptions(options.outputSharpening);
       const cleanBorder = sanitizeExportBorderOptions(options.border);
@@ -92,6 +116,42 @@ export function createTauriClientStudioMethods(
       if (!cleanBorder) delete normalizedOptions.border;
       if (isDemoOrDemoCopy(photoId)) {
         return demoFallback.exportPhoto(photoId, normalizedOptions);
+      }
+      if (isAndroidNativeRuntime()) {
+        const tempRes = await invokeCmd<ExportResult>("export_photo_to_temp", {
+          photoId,
+          format: normalizedOptions.format,
+          quality: normalizedOptions.quality,
+          includeExif: normalizedOptions.includeExif ?? true,
+          colorSpace: normalizedOptions.colorSpace ?? "srgb",
+          maxEdge: normalizedOptions.maxEdge ?? null,
+          watermark: normalizedOptions.watermark ?? null,
+          outputSharpening: normalizedOptions.outputSharpening ?? null,
+          border: normalizedOptions.border ?? null,
+        });
+        const mime =
+          normalizedOptions.format === "png"
+            ? "image/png"
+            : normalizedOptions.format === "webp"
+              ? "image/webp"
+              : normalizedOptions.format === "avif" || normalizedOptions.format === "hdrAvif"
+                ? "image/avif"
+                : normalizedOptions.format === "tiff16" || normalizedOptions.format === "tiff32f"
+                  ? "image/tiff"
+                  : "image/jpeg";
+        const rawName = (normalizedOptions.outputPath || "").split(/[\\/]/).pop() || "";
+        const displayName = rawName.trim() || tempRes.outputPath.split(/[\\/]/).pop() || `darkknight_${photoId.slice(0, 8)}.jpg`;
+        const saved = await saveFileToAndroidGallery({
+          srcPath: tempRes.outputPath,
+          displayName,
+          mimeType: mime,
+          albumSubdir: "DarkKnight",
+        });
+        return {
+          ...tempRes,
+          outputPath: `${saved.relativePath}/${saved.displayName}`,
+          fileSize: saved.bytesWritten || tempRes.fileSize,
+        };
       }
       return invokeCmd<ExportResult>("export_photo", {
         photoId,
@@ -116,6 +176,75 @@ export function createTauriClientStudioMethods(
         normalizedOptions.photoIds.length > 0 &&
         normalizedOptions.photoIds.every((id) => isDemoOrDemoCopy(id));
       if (allDemo) return demoFallback.exportBatch(normalizedOptions);
+      if (isAndroidNativeRuntime()) {
+        const items: BatchExportResult["items"] = [];
+        let succeededCount = 0;
+        let failedCount = 0;
+        const mime =
+          normalizedOptions.format === "png"
+            ? "image/png"
+            : normalizedOptions.format === "webp"
+              ? "image/webp"
+              : normalizedOptions.format === "avif" || normalizedOptions.format === "hdrAvif"
+                ? "image/avif"
+                : normalizedOptions.format === "tiff16" || normalizedOptions.format === "tiff32f"
+                  ? "image/tiff"
+                  : "image/jpeg";
+        for (let idx = 0; idx < normalizedOptions.photoIds.length; idx += 1) {
+          const pid = normalizedOptions.photoIds[idx];
+          try {
+            const tempRes = await invokeCmd<ExportResult>("export_photo_to_temp", {
+              photoId: pid,
+              format: normalizedOptions.format,
+              quality: normalizedOptions.quality,
+              includeExif: normalizedOptions.includeExif ?? true,
+              colorSpace: normalizedOptions.colorSpace ?? "srgb",
+              maxEdge: normalizedOptions.maxEdge ?? null,
+              watermark: normalizedOptions.watermark ?? null,
+              outputSharpening: normalizedOptions.outputSharpening ?? null,
+              border: normalizedOptions.border ?? null,
+            });
+            const tempName = tempRes.outputPath.split(/[\\/]/).pop() || `photo_${idx + 1}.jpg`;
+            const cleanName = tempName.replace(/^[0-9a-f-]{36}_/i, "");
+            const saved = await saveFileToAndroidGallery({
+              srcPath: tempRes.outputPath,
+              displayName: cleanName,
+              mimeType: mime,
+              albumSubdir: "DarkKnight",
+            });
+            succeededCount += 1;
+            items.push({
+              photoId: pid,
+              fileName: saved.displayName,
+              outputPath: `${saved.relativePath}/${saved.displayName}`,
+              width: tempRes.width,
+              height: tempRes.height,
+              fileSize: saved.bytesWritten || tempRes.fileSize,
+              success: true,
+              error: null,
+            });
+          } catch (err) {
+            failedCount += 1;
+            items.push({
+              photoId: pid,
+              fileName: pid,
+              outputPath: "",
+              width: 0,
+              height: 0,
+              fileSize: 0,
+              success: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        return {
+          totalCount: normalizedOptions.photoIds.length,
+          succeededCount,
+          failedCount,
+          outputDir: "Pictures/DarkKnight",
+          items,
+        };
+      }
       return invokeCmd<BatchExportResult>("export_batch", {
         options: normalizedOptions,
       });

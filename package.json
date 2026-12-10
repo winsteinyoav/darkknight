@@ -23,11 +23,13 @@
     "bench": "vitest run --config vitest.perf.config.ts",
     "test:perf:cpu": "vitest run --config vitest.perf.config.ts",
     "test:perf:browser": "playwright test --config playwright.perf.config.ts",
-    "test:perf": "npm run test:perf:cpu && npm run test:perf:browser"
+    "test:perf": "npm run test:perf:cpu && npm run test:perf:browser",
+    "android:build:emulator": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Arch x86_64 -Profile debug",
+    "android:build:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Arch arm64 -Profile release"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.2.0",
-    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/api": "~2.11.0",
+    "@tauri-apps/plugin-dialog": "~2.7.0",
     "libheif-js": "^1.23.5",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",

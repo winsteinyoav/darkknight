@@ -19,6 +19,7 @@ use url::Url;
 
 use super::{open_google_url_in_browser, GooglePhotosAuthStatus};
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const KEYRING_SERVICE: &str = "com.darkknight.app.google_photos";
 const KEYRING_SECRET_KEY: &str = "oauth_client_secret";
 const KEYRING_REFRESH_KEY: &str = "oauth_refresh_token";
@@ -40,12 +41,19 @@ fn token_cache() -> &'static Mutex<CachedTokenState> {
     TOKEN_CACHE.get_or_init(|| Mutex::new(CachedTokenState::default()))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn keyring_set(key: &str, value: &str) -> bool {
     keyring::Entry::new(KEYRING_SERVICE, key)
         .and_then(|e| e.set_password(value))
         .is_ok()
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn keyring_set(_key: &str, _value: &str) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn keyring_get(key: &str) -> Option<String> {
     keyring::Entry::new(KEYRING_SERVICE, key)
         .ok()
@@ -53,11 +61,20 @@ fn keyring_get(key: &str) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn keyring_get(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn keyring_delete(key: &str) {
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, key) {
         let _ = entry.delete_credential();
     }
 }
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn keyring_delete(_key: &str) {}
 
 pub fn store_client_secret(secret: &str) -> bool {
     let clean = secret.trim().to_string();

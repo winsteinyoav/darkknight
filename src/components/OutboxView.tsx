@@ -45,6 +45,7 @@ import {
 } from "../services/trashExecution";
 import { OutboxPhotoCard } from "./OutboxPhotoCard";
 import { TrashConfirmModal } from "./TrashConfirmModal";
+import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
 
 export const OutboxView: React.FC = () => {
   const { isDesktop, setActiveModule, showToast } = useUi();
@@ -231,9 +232,11 @@ export const OutboxView: React.FC = () => {
   const destLabel =
     config.destination?.kind === "google_photos"
       ? `Google Photos${config.destination.albumTitle ? ` · ${config.destination.albumTitle}` : ""}`
-      : config.destination?.kind === "local_folder"
-        ? "Local Export Folder"
-        : "Save to Device";
+      : isAndroidNativeRuntime()
+        ? `Android Gallery · Pictures/${config.destination?.albumTitle?.trim() || "DarkKnight"}`
+        : config.destination?.kind === "local_folder"
+          ? "Local Export Folder"
+          : "Save to Device";
 
   const needsGoogleReconnect =
     !isDesktop &&

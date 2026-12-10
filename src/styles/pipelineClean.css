@@ -150,7 +150,7 @@
 }
 .inbox-look-popover-row, .inbox-look-popover-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
 .inbox-action-dock.is-clean-swipe-dock {
-  flex-shrink: 0; padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  flex-shrink: 0; padding: 8px 12px calc(10px + var(--sab, env(safe-area-inset-bottom, 0px)));
   background: rgba(9, 10, 14, 0.94); border-top: 1px solid rgba(255, 255, 255, 0.06);
   display: flex; align-items: center; justify-content: center; gap: 8px;
 }
@@ -213,8 +213,8 @@
   background: radial-gradient(circle at top, #131826 0%, #090a0d 62%);
 }
 .pipeline-view { flex: 1; min-height: 0; width: 100%; overflow-y: auto; scrollbar-gutter: stable; background: #090a0d; }
-.pipeline-view.is-gate { padding: calc(20px + var(--sat, env(safe-area-inset-top, 0px))) 16px calc(32px + env(safe-area-inset-bottom, 0px)); background: transparent; }
-.pipeline-view.is-live { padding: 14px 16px calc(32px + env(safe-area-inset-bottom, 0px)); }
+.pipeline-view.is-gate { padding: calc(20px + var(--sat, env(safe-area-inset-top, 0px))) 16px calc(32px + var(--sab, env(safe-area-inset-bottom, 0px))); background: transparent; }
+.pipeline-view.is-live { padding: 14px 16px calc(32px + var(--sab, env(safe-area-inset-bottom, 0px))); }
 .pipeline-container {
   width: 100%;
   max-width: 760px;
@@ -544,10 +544,10 @@
   .outbox-header { padding: 8px 10px; gap: 8px; }
   .outbox-header-actions { width: 100%; justify-content: space-between; }
   .outbox-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .inbox-action-dock.is-clean-swipe-dock { gap: 4px; padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .inbox-action-dock.is-clean-swipe-dock { gap: 4px; padding: 6px 6px calc(8px + var(--sab, env(safe-area-inset-bottom, 0px))); }
   .inbox-action-dock.is-clean-swipe-dock .inbox-dock-btn { flex: 1; min-width: 0; padding: 4px 3px; font-size: 10.5px; }
-  .is-clean-pipeline .dk-toast { top: auto; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); }
-  .pipeline-view.is-live { padding: 10px 12px calc(24px + env(safe-area-inset-bottom, 0px)); }
+  .is-clean-pipeline .dk-toast { top: auto; bottom: calc(74px + var(--sab, env(safe-area-inset-bottom, 0px))); }
+  .pipeline-view.is-live { padding: 10px 12px calc(24px + var(--sab, env(safe-area-inset-bottom, 0px))); }
   .pipeline-sandbox-banner {
     flex-direction: column;
     align-items: stretch;

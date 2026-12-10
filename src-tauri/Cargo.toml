@@ -15,7 +15,7 @@ ai-superres = []
 
 [lib]
 name = "darkknight_lib"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
 name = "darkknight"
@@ -42,11 +42,11 @@ walkdir = "2"
 base64 = "0.22"
 rayon = "1.10"
 sha2 = "0.10"
-ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 url = "2"
-keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 trash = "5"
 
 [dev-dependencies]

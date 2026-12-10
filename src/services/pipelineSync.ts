@@ -16,6 +16,11 @@ import {
   signInWithGoogleWeb,
 } from "./googleWebAuth";
 import { updatePipelineSourceSyncCursor } from "./pipelineConfig";
+import {
+  ensureAndroidMediaPermission,
+  isAndroidNativeRuntime,
+  scanAndroidGallery,
+} from "./androidNativeBridge";
 import { filterUnprocessedCloudItems, lookupProcessedPhoto } from "./processedLedger";
 import { getMediaFormatRank, normalizeMediaStem } from "./rawPairDedupe";
 import {
@@ -145,18 +150,37 @@ async function runPipelineSyncInternal(options: {
         skippedProcessedCount += res.skipped;
         upgradedToCr3Count += res.upgraded;
         fastPreviewCount += res.fastPreviews;
-      } else if (src.kind === "local_folder" && isDesktop && src.localPath) {
-        const msg = `Scanning ${src.localPath}…`;
-        onStatus?.(msg);
-        updateSyncStatus({ phase: "listing", message: msg });
-        const res = await backend.importFolder(src.localPath);
-        if (res.photos.length > 0) {
-          await applyLedgerFlags(res.photos);
-          await refreshCatalog();
+      } else if (src.kind === "local_folder" && isDesktop && (src.localPath || isAndroidNativeRuntime())) {
+        let targetDir = src.localPath?.trim() || "";
+        if (!targetDir && isAndroidNativeRuntime()) {
+          const permMsg = "Requesting Android Gallery access…";
+          onStatus?.(permMsg);
+          updateSyncStatus({ phase: "listing", message: permMsg });
+          const perm = await ensureAndroidMediaPermission();
+          if (!perm.granted) {
+            throw new Error("Android photo permission denied — grant Photos access or use Pick Photos / .CR3");
+          }
+          const scanMsg = "Scanning Android Gallery & RAWs (DCIM)…";
+          onStatus?.(scanMsg);
+          updateSyncStatus({ phase: "listing", message: scanMsg });
+          const scanned = await scanAndroidGallery({ maxItems: 500 });
+          targetDir = scanned.importsDir;
         }
-        importedCount += res.importedCount;
-        skippedProcessedCount += res.skippedCount;
-        updatePipelineSourceSyncCursor(src.id, new Date().toISOString());
+        if (targetDir) {
+          const msg = isAndroidNativeRuntime()
+            ? "Importing Android photos & RAWs…"
+            : `Scanning ${targetDir}…`;
+          onStatus?.(msg);
+          updateSyncStatus({ phase: "listing", message: msg });
+          const res = await backend.importFolder(targetDir);
+          if (res.photos.length > 0) {
+            await applyLedgerFlags(res.photos);
+            await refreshCatalog();
+          }
+          importedCount += res.importedCount;
+          skippedProcessedCount += res.skippedCount;
+          updatePipelineSourceSyncCursor(src.id, new Date().toISOString());
+        }
       } else if (src.kind === "google_photos" && allowInteractiveAuth && openGooglePhotosPicker) {
         openGooglePhotosPicker();
         triggeredDevicePicker = true;

@@ -71,6 +71,7 @@ export interface BackendService {
   updatePhotoEdits(photoId: string, edits: EditSettings): Promise<PhotoRecord>;
   resetPhotoEdits(photoId: string): Promise<PhotoRecord>;
   exportPhoto(photoId: string, options: ExportOptions): Promise<ExportResult>;
+  exportPhotoToTemp?(photoId: string, options: Partial<ExportOptions>): Promise<ExportResult>;
   deletePhotoFromCatalog(photoId: string): Promise<boolean>;
   restorePhotoToCatalog?(photoId: string): Promise<PhotoRecord | null>;
   /** Moves confirmed photos to OS Recycle Bin / Trash (Desktop) or Google Drive Trash (30-day recoverable). */

@@ -11,6 +11,10 @@ dist/
 dist-ssr/
 release-dist/
 *.local
+*.apk
+*.aab
+*.jks
+*.keystore
 
 # Test & coverage outputs
 coverage/

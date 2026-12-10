@@ -251,11 +251,44 @@ impl CatalogService {
             freed_bytes,
         })
     }
+
+    /// Removes catalog rows and cached thumbnails for photos that were ALREADY confirmed
+    /// trashed by an external OS Trash sheet (e.g. Android 11+ `MediaStore.createTrashRequest()`).
+    pub fn finalize_external_trash(
+        &self,
+        photo_ids: Vec<String>,
+    ) -> Result<TrashPhotosResult, String> {
+        let unique_ids = dedup_and_cap_photo_ids(photo_ids);
+        let mut trashed_ids = Vec::new();
+        let mut failed = Vec::new();
+        let mut freed_bytes: u64 = 0;
+
+        for id in unique_ids {
+            match self.db.get_photo(&id)? {
+                Some(photo) => {
+                    let _ = self.db.hard_delete_photo(&photo.id);
+                    imaging::cleanup_photo_cache(&self.cache_dir, &photo.id);
+                    freed_bytes = freed_bytes.saturating_add(photo.file_size);
+                    trashed_ids.push(photo.id);
+                }
+                None => {
+                    failed.push(trash_failure(id.clone(), id, "Photo not found in catalog"));
+                }
+            }
+        }
+
+        Ok(TrashPhotosResult {
+            trashed_ids,
+            failed,
+            freed_bytes,
+        })
+    }
 }
 
 #[cfg(feature = "desktop")]
 super::tauri_blocking_commands! {
     trash_photos_from_disk(photo_ids: Vec<String>) -> TrashPhotosResult, "Trash photos" => |s| s.trash_photos_from_disk(photo_ids);
+    finalize_external_trash(photo_ids: Vec<String>) -> TrashPhotosResult, "Finalize external trash" => |s| s.finalize_external_trash(photo_ids);
 }
 
 #[cfg(test)]

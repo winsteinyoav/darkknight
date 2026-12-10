@@ -35,6 +35,11 @@ import { syncPipelineSources } from "./services/pipelineSync";
 import { getValidGoogleAccessToken, useGoogleWebAuth } from "./services/googleWebAuth";
 import { isSlowOrMeteredConnection } from "./services/driveFileMeta";
 import { requestPersistentOfflineStorage } from "./services/backend/browserCacheHygiene";
+import {
+  isAndroidNativeRuntime,
+  pickAndroidPhotos,
+  registerAndroidBackHandler,
+} from "./services/androidNativeBridge";
 
 const LazyBatchExportModal = lazy(() =>
   import("./components/BatchExportModal").then((m) => ({
@@ -268,6 +273,52 @@ const DarkKnightWorkspace: React.FC = () => {
     }
   }, [activeModule]);
 
+  // Android Native: hardware / gesture Back button & native SAF multi-photo picker
+  const activeModuleRef = useRef(activeModule);
+  activeModuleRef.current = activeModule;
+  const returnModuleRef = useRef(returnModule);
+  returnModuleRef.current = returnModule;
+
+  useEffect(() => {
+    if (!isAndroidNativeRuntime()) return;
+    const unregBack = registerAndroidBackHandler(() => {
+      if (activeModuleRef.current === "develop") {
+        setActiveModule(returnModuleRef.current);
+        return true;
+      }
+      if (activeModuleRef.current === "library" || activeModuleRef.current === "pipeline") {
+        setActiveModule("inbox");
+        return true;
+      }
+      return false;
+    });
+    const onAndroidPickPhotos = () => {
+      void pickAndroidPhotos()
+        .then(async (res) => {
+          if (res.cancelled || res.stagedCount <= 0) return;
+          const imp = await backend.importFolder(res.importsDir);
+          await bridgeRef.current.refreshCatalog();
+          showToast(
+            `Imported ${imp.importedCount} photo${imp.importedCount === 1 ? "" : "s"}`,
+            "Ready in Swipe Review",
+            "success"
+          );
+        })
+        .catch((err) => {
+          showToast(
+            "Photo import failed",
+            err instanceof Error ? err.message : String(err),
+            "error"
+          );
+        });
+    };
+    window.addEventListener("dk-trigger-device-picker", onAndroidPickPhotos);
+    return () => {
+      unregBack();
+      window.removeEventListener("dk-trigger-device-picker", onAndroidPickPhotos);
+    };
+  }, [backend, bridgeRef, setActiveModule, showToast]);
+
   // Wire Outbox delivery worker to live backend + catalog readiness (never fails cold-boot items!)
   useEffect(() => {
     configureOutboxWorkerContext({
@@ -408,7 +459,13 @@ const DarkKnightWorkspace: React.FC = () => {
         />
         <PipelineSetupView
           isGate
-          onTriggerDevicePicker={() => gateFileInputRef.current?.click()}
+          onTriggerDevicePicker={() => {
+            if (isAndroidNativeRuntime()) {
+              window.dispatchEvent(new Event("dk-trigger-device-picker"));
+            } else {
+              gateFileInputRef.current?.click();
+            }
+          }}
         />
         <LazyDialogsHost />
         <Toast />

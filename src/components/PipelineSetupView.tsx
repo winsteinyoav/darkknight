@@ -57,6 +57,7 @@ import {
   PipelineSourcesStage,
 } from "./PipelineSetupSections";
 import { PipelineMaintenanceDrawer } from "./PipelineMaintenanceDrawer";
+import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
 import {
   PipelineStageHeader,
   PipelineStageId,
@@ -100,7 +101,16 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const [draftSources, setDraftSources] = useState<PipelineSourceConfig[]>(() =>
     config.sources.length > 0
       ? config.sources
-      : [defaultSourceForKind(isDesktop ? "google_drive" : "device_picker", isDesktop)]
+      : [
+          defaultSourceForKind(
+            isAndroidNativeRuntime()
+              ? "local_folder"
+              : isDesktop
+                ? "google_drive"
+                : "device_picker",
+            isDesktop
+          ),
+        ]
   );
   const [draftDest, setDraftDest] = useState<PipelineDestinationConfig>(() =>
     config.destination ??

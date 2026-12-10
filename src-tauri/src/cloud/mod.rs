@@ -14,6 +14,7 @@ pub mod picker_helpers;
 pub mod relink;
 
 use std::ops::Deref;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -158,12 +159,17 @@ pub fn open_google_url_in_browser(url: &str) -> Result<(), String> {
             .map_err(|e| format!("Failed to open browser on macOS: {}", e))?;
         Ok(())
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
     {
         Command::new("xdg-open")
             .arg(clean)
             .spawn()
             .map_err(|e| format!("Failed to open browser on Linux: {}", e))?;
         Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = clean;
+        Err("External browser launch on mobile is handled by the system WebView / Intent".to_string())
     }
 }

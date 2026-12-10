@@ -5,6 +5,7 @@ import type {
   PipelineSourceConfig,
 } from "../types/pipeline";
 import { normalizeCloudflareProxyUrl } from "./cloudflareBridge";
+import { isAndroidNativeRuntime } from "./androidNativeBridge";
 
 const PIPELINE_CONFIG_KEY = "dk_pipeline_config_v1";
 
@@ -12,13 +13,14 @@ export function defaultDestinationForPlatform(
   isDesktop: boolean,
   overrides?: Partial<PipelineDestinationConfig>
 ): PipelineDestinationConfig {
+  const isAndroid = isAndroidNativeRuntime();
   return {
-    kind: isDesktop ? "google_photos" : "mobile_share",
+    kind: isDesktop && !isAndroid ? "google_photos" : "mobile_share",
     albumTitle: "DarkKnight",
     outputDir: null,
-    format: isDesktop ? "ultraHdrJpeg" : "jpeg",
+    format: isDesktop && !isAndroid ? "ultraHdrJpeg" : "jpeg",
     quality: 98,
-    writeXmpSidecar: isDesktop,
+    writeXmpSidecar: isDesktop && !isAndroid,
     autoDeliverOnApprove: true,
     ...overrides,
   };
@@ -173,7 +175,7 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
         return googleConnected && (isDesktop || hasValidWebProxy);
       }
       if (src.kind === "local_folder") {
-        return !isDesktop || Boolean(src.localPath?.trim());
+        return !isDesktop || isAndroidNativeRuntime() || Boolean(src.localPath?.trim());
       }
       return true;
     });

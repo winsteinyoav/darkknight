@@ -14,6 +14,7 @@ import { getCloudflareProxyUrl, publishBlobViaCloudflareProxy } from "./cloudfla
 import { isSlowOrMeteredConnection } from "./driveFileMeta";
 import { getValidGoogleAccessToken, invalidateGoogleAccessTokenInRam } from "./googleWebAuth";
 import { isSampleSandboxActive, loadPipelineConfig } from "./pipelineConfig";
+import { isAndroidNativeRuntime, saveFileToAndroidGallery } from "./androidNativeBridge";
 import { recordProcessedPhoto } from "./processedLedger";
 import { normalizeMediaStem } from "./rawPairDedupe";
 import { removeOutboxItem } from "./outboxStore";
@@ -420,6 +421,49 @@ export async function executeOutboxDelivery(
       });
       recordProcessedPhoto(photo, "delivered", {
         destinationKind: "google_photos",
+        editHash: renderedHash,
+        sourceUid: photo.sourceUid ?? null,
+      });
+      return;
+    }
+
+    // Android Native Tauri path: render full-res 4:4:4 JPEG / Ultra HDR JPEG + full EXIF/GPS/XMP/ICC
+    // in native Rust and stream directly into Android MediaStore (`Pictures/DarkKnight`) — UNLIMITED batch, zero share-sheet cap!
+    if (
+      ctx.isDesktop &&
+      isAndroidNativeRuntime() &&
+      (destKind === "mobile_share" || destKind === "local_folder") &&
+      typeof ctx.backend.exportPhotoToTemp === "function"
+    ) {
+      updateItem(item.photoId, { status: "uploading" });
+      const stem = normalizeMediaStem(photo.fileName) || photo.id.slice(0, 8);
+      const fmt = cfg.destination?.format ?? "jpeg";
+      const ext = fmt === "webp" ? "webp" : fmt === "hdrAvif" ? "avif" : "jpg";
+      const mime = fmt === "webp" ? "image/webp" : fmt === "hdrAvif" ? "image/avif" : "image/jpeg";
+      const tempRes = await ctx.backend.exportPhotoToTemp(photo.id, {
+        format: fmt,
+        quality: destQuality,
+        includeExif: true,
+        colorSpace: "srgb",
+      });
+      if (!isStillActive(item.photoId, runId)) return;
+      const saved = await saveFileToAndroidGallery({
+        srcPath: tempRes.outputPath,
+        displayName: `${stem}_edited.${ext}`,
+        mimeType: mime,
+        albumSubdir: destAlbum || "DarkKnight",
+      });
+      if (!isStillActive(item.photoId, runId)) return;
+      updateItem(item.photoId, {
+        status: "delivered",
+        waitingReason: null,
+        deliveredAt: new Date().toISOString(),
+        editHash: renderedHash,
+        exportedPath: `${saved.relativePath}/${saved.displayName}`,
+        lastError: null,
+      });
+      recordProcessedPhoto(photo, "delivered", {
+        destinationKind: destKind,
         editHash: renderedHash,
         sourceUid: photo.sourceUid ?? null,
       });
