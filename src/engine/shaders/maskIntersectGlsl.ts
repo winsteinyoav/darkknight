@@ -11,12 +11,16 @@ uniform vec4 u_maskIntersectB[MAX_MASKS]; // (colorSatMin, 0, 0, 0)`;
 export const MASK_INTERSECT_FUNCTIONS_GLSL = `float evalLuminanceRangeAlpha(float lumaMin, float lumaMax, float feather, vec3 rgb) {
   float lum = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
   float f = max(0.01, (clamp(feather, 0.0, 100.0) / 100.0) * 0.35);
+  float lowE0 = lumaMin - f;
+  float lowE1 = max(lumaMin + f * 0.25, lowE0 + 1e-5);
   float lowRamp = (lumaMin <= 0.001)
     ? 1.0
-    : smoothstep(lumaMin - f, lumaMin + f * 0.25, lum);
+    : smoothstep(lowE0, lowE1, lum);
+  float highE0 = lumaMax - f * 0.25;
+  float highE1 = max(lumaMax + f, highE0 + 1e-5);
   float highRamp = (lumaMax >= 0.999)
     ? 1.0
-    : (1.0 - smoothstep(lumaMax - f * 0.25, lumaMax + f, lum));
+    : (1.0 - smoothstep(highE0, highE1, lum));
   return clamp(lowRamp * highRamp, 0.0, 1.0);
 }
 
@@ -34,9 +38,13 @@ float evalColorRangeAlpha(float colorHue, float colorRange, float colorSatMin, f
   float hueDist = min(rawDiff, 360.0 - rawDiff);
   float halfW = clamp(colorRange, 5.0, 90.0);
   float fDeg = max(1.0, (clamp(colorFeather, 0.0, 100.0) / 100.0) * halfW);
-  float hueAlpha = 1.0 - smoothstep(max(0.0, halfW - fDeg * 0.5), halfW + fDeg * 0.5, hueDist);
+  float hueE0 = max(0.0, halfW - fDeg * 0.5);
+  float hueE1 = max(halfW + fDeg * 0.5, hueE0 + 1e-5);
+  float hueAlpha = 1.0 - smoothstep(hueE0, hueE1, hueDist);
   float satMin = clamp(colorSatMin, 0.0, 1.0), satRamp = max(0.02, satMin * 0.4 + 0.03);
-  float satAlpha = (satMin <= 0.001) ? 1.0 : smoothstep(max(0.0, satMin - satRamp), satMin + satRamp * 0.5, S);
+  float satE0 = max(0.0, satMin - satRamp);
+  float satE1 = max(satMin + satRamp * 0.5, satE0 + 1e-5);
+  float satAlpha = (satMin <= 0.001) ? 1.0 : smoothstep(satE0, satE1, S);
   return clamp(hueAlpha * satAlpha, 0.0, 1.0);
 }
 

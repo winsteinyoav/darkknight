@@ -8,9 +8,49 @@ import {
 export const HISTOGRAM_FBO_WIDTH = 160;
 export const HISTOGRAM_FBO_HEIGHT = 120;
 
+function activateTexture0(gl: WebGL2RenderingContext): void {
+  if (typeof gl.activeTexture === "function" && typeof gl.TEXTURE0 === "number") {
+    gl.activeTexture(gl.TEXTURE0);
+  }
+}
+
+function drainGlErrors(gl: WebGL2RenderingContext): number {
+  if (typeof gl.getError !== "function") return 0;
+  let firstErr = 0;
+  for (let i = 0; i < 8; i++) {
+    const err = gl.getError();
+    if (!err) break;
+    if (firstErr === 0) firstErr = err;
+  }
+  return firstErr;
+}
+
+function clearBoundFramebuffer(
+  gl: WebGL2RenderingContext,
+  width: number,
+  height: number,
+  r = 0,
+  g = 0,
+  b = 0,
+  a = 1
+): void {
+  if (typeof gl.viewport === "function" && width > 0 && height > 0) {
+    gl.viewport(0, 0, width, height);
+  }
+  if (
+    typeof gl.clearColor === "function" &&
+    typeof gl.clear === "function" &&
+    typeof gl.COLOR_BUFFER_BIT === "number"
+  ) {
+    gl.clearColor(r, g, b, a);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+}
+
 export function createLinearTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
   const tex = gl.createTexture();
   if (!tex) return null;
+  activateTexture0(gl);
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -50,8 +90,6 @@ export class WebglFboManager {
   private denoiseHeight = 0;
   private denoiseValid = false;
   private useHdrFbo = false;
-  private hdrFormatVerified = false;
-  private rgba8FormatVerified = false;
   private hdrFboMode: HdrFboMode = "rgba8";
 
   private histFbo: WebGLFramebuffer | null = null;
@@ -119,6 +157,7 @@ export class WebglFboManager {
       this.lastLut3dKey = "";
     }
     if (this.lastLut3dKey !== resolved.key) {
+      activateTexture0(gl);
       gl.bindTexture(gl.TEXTURE_3D, this.lut3dTex);
       gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -138,6 +177,7 @@ export class WebglFboManager {
         gl.UNSIGNED_BYTE,
         resolved.rgba8Data
       );
+      gl.bindTexture(gl.TEXTURE_3D, null);
       this.lastLut3dKey = resolved.key;
     }
     return this.lut3dTex;
@@ -179,6 +219,7 @@ export class WebglFboManager {
 
     // Initialize 1024x1 RGBA16F identity point-curve LUT when supported (core WebGL2),
     // with graceful fallback to 256x1 RGBA8 for minimal/legacy contexts.
+    activateTexture0(gl);
     gl.bindTexture(gl.TEXTURE_2D, pointCurveLutTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     let lutIsFloat = false;
@@ -236,6 +277,7 @@ export class WebglFboManager {
     }
 
     // Initialize dedicated 160x120 Histogram FBO once
+    activateTexture0(gl);
     gl.bindTexture(gl.TEXTURE_2D, histTex);
     gl.texImage2D(
       gl.TEXTURE_2D, 0, gl.RGBA8, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT,
@@ -243,7 +285,12 @@ export class WebglFboManager {
     );
     gl.bindFramebuffer(gl.FRAMEBUFFER, histFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, histTex, 0);
+    activateTexture0(gl);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     const histStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (histStatus === gl.FRAMEBUFFER_COMPLETE) {
+      clearBoundFramebuffer(gl, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT, 0, 0, 0, 1);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     if (histStatus !== gl.FRAMEBUFFER_COMPLETE) {
@@ -265,8 +312,6 @@ export class WebglFboManager {
     this.pass1Height = 0;
     this.pass1Valid = false;
     this.useHdrFbo = hdrSupported;
-    this.hdrFormatVerified = hdrSupported;
-    this.rgba8FormatVerified = false;
     this.histTex = histTex;
     this.histFbo = histFbo;
     this.setHdrFboMode(hdrSupported ? "rgba16f" : "rgba8");
@@ -286,20 +331,105 @@ export class WebglFboManager {
     }
 
     try {
+      drainGlErrors(gl);
+      activateTexture0(gl);
       gl.bindTexture(gl.TEXTURE_2D, pass1Tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1, 1, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      const texErr = drainGlErrors(gl);
       gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pass1Tex, 0);
+      activateTexture0(gl);
+      gl.bindTexture(gl.TEXTURE_2D, null);
       const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      if (status !== gl.FRAMEBUFFER_COMPLETE && typeof gl.getError === "function") {
-        gl.getError();
+      if (texErr !== 0 || status !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        drainGlErrors(gl);
+        return false;
       }
-      return status === gl.FRAMEBUFFER_COMPLETE;
+      // Verify a real clear into the RGBA16F attachment succeeds without driver errors
+      clearBoundFramebuffer(gl, 1, 1, 0.25, 0.5, 0.75, 1.0);
+      const clearErr = drainGlErrors(gl);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return clearErr === 0;
     } catch {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      drainGlErrors(gl);
       return false;
     }
+  }
+
+  private allocateAndVerifyFboTexture(
+    gl: WebGL2RenderingContext,
+    fbo: WebGLFramebuffer,
+    tex: WebGLTexture,
+    width: number,
+    height: number,
+    useHdr: boolean
+  ): boolean {
+    drainGlErrors(gl);
+    activateTexture0(gl);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    if (useHdr && typeof gl.RGBA16F === "number" && typeof gl.HALF_FLOAT === "number") {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    const texErr = drainGlErrors(gl);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    // Unbind color attachment from TEXTURE0 before status/clear so tile GPUs never observe a feedback loop
+    activateTexture0(gl);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (texErr !== 0 || status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      drainGlErrors(gl);
+      return false;
+    }
+    clearBoundFramebuffer(gl, width, height, 0, 0, 0, 1);
+    const clearErr = drainGlErrors(gl);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return clearErr === 0;
+  }
+
+  /**
+   * Immediately downgrades ALL offscreen FBOs (`pass1Tex`, `dehazeTex`, `denoiseTex`) from
+   * `RGBA16F` to `RGBA8` (`UNSIGNED_BYTE`) if a full-resolution float allocation/draw fails
+   * (OOM or mobile driver bug), verifying `FRAMEBUFFER_COMPLETE` cleanly.
+   */
+  public downgradeHdrToRgba8(
+    gl: WebGL2RenderingContext,
+    skipFbo?: "pass1" | "dehaze" | "denoise"
+  ): boolean {
+    this.useHdrFbo = false;
+    this.pass1Valid = false;
+    this.dehazeValid = false;
+    this.denoiseValid = false;
+    this.setHdrFboMode("rgba8");
+
+    let ok = true;
+    if (skipFbo !== "pass1" && this.pass1Fbo && this.pass1Tex && this.pass1Width > 0 && this.pass1Height > 0) {
+      if (!this.allocateAndVerifyFboTexture(gl, this.pass1Fbo, this.pass1Tex, this.pass1Width, this.pass1Height, false)) {
+        this.pass1Width = 0;
+        this.pass1Height = 0;
+        ok = false;
+      }
+    }
+    if (skipFbo !== "dehaze" && this.dehazeFbo && this.dehazeTex && this.dehazeWidth > 0 && this.dehazeHeight > 0) {
+      if (!this.allocateAndVerifyFboTexture(gl, this.dehazeFbo, this.dehazeTex, this.dehazeWidth, this.dehazeHeight, false)) {
+        this.dehazeWidth = 0;
+        this.dehazeHeight = 0;
+        ok = false;
+      }
+    }
+    if (skipFbo !== "denoise" && this.denoiseFbo && this.denoiseTex && this.denoiseWidth > 0 && this.denoiseHeight > 0) {
+      if (!this.allocateAndVerifyFboTexture(gl, this.denoiseFbo, this.denoiseTex, this.denoiseWidth, this.denoiseHeight, false)) {
+        this.denoiseWidth = 0;
+        this.denoiseHeight = 0;
+        ok = false;
+      }
+    }
+    return ok;
   }
 
   public ensurePass1Size(gl: WebGL2RenderingContext, width: number, height: number): boolean {
@@ -307,46 +437,20 @@ export class WebglFboManager {
     if (this.pass1Width === width && this.pass1Height === height) return true;
     this.pass1Valid = false;
 
-    gl.bindTexture(gl.TEXTURE_2D, this.pass1Tex);
-
     if (this.useHdrFbo && typeof gl.RGBA16F === "number" && typeof gl.HALF_FLOAT === "number") {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
-      if (this.hdrFormatVerified) {
+      if (this.allocateAndVerifyFboTexture(gl, this.pass1Fbo, this.pass1Tex, width, height, true)) {
         this.pass1Width = width;
         this.pass1Height = height;
         this.setHdrFboMode("rgba16f");
         return true;
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.pass1Fbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.pass1Tex, 0);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        this.hdrFormatVerified = true;
-        this.pass1Width = width;
-        this.pass1Height = height;
-        this.setHdrFboMode("rgba16f");
-        return true;
-      }
-      if (typeof gl.getError === "function") gl.getError();
-      this.useHdrFbo = false;
-      this.hdrFormatVerified = false;
-      this.setHdrFboMode("rgba8");
-      gl.bindTexture(gl.TEXTURE_2D, this.pass1Tex);
+      this.downgradeHdrToRgba8(gl, "pass1");
     }
 
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    if (this.rgba8FormatVerified) {
-      this.pass1Width = width;
-      this.pass1Height = height;
-      return true;
+    if (!this.allocateAndVerifyFboTexture(gl, this.pass1Fbo, this.pass1Tex, width, height, false)) {
+      return false;
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.pass1Fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.pass1Tex, 0);
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (status !== gl.FRAMEBUFFER_COMPLETE) return false;
 
-    this.rgba8FormatVerified = true;
     this.pass1Width = width;
     this.pass1Height = height;
     return true;
@@ -375,18 +479,16 @@ export class WebglFboManager {
     if (this.dehazeWidth === width && this.dehazeHeight === height) return true;
     this.dehazeValid = false;
 
-    gl.bindTexture(gl.TEXTURE_2D, this.dehazeTex);
     if (this.useHdrFbo && typeof gl.RGBA16F === "number" && typeof gl.HALF_FLOAT === "number") {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      if (this.allocateAndVerifyFboTexture(gl, this.dehazeFbo, this.dehazeTex, width, height, true)) {
+        this.dehazeWidth = width;
+        this.dehazeHeight = height;
+        return true;
+      }
+      this.downgradeHdrToRgba8(gl, "dehaze");
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.dehazeFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.dehazeTex, 0);
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (status !== gl.FRAMEBUFFER_COMPLETE) {
-      if (typeof gl.getError === "function") gl.getError();
+
+    if (!this.allocateAndVerifyFboTexture(gl, this.dehazeFbo, this.dehazeTex, width, height, false)) {
       return false;
     }
     this.dehazeWidth = width;
@@ -418,18 +520,16 @@ export class WebglFboManager {
     if (this.denoiseWidth === width && this.denoiseHeight === height) return true;
     this.denoiseValid = false;
 
-    gl.bindTexture(gl.TEXTURE_2D, this.denoiseTex);
     if (this.useHdrFbo && typeof gl.RGBA16F === "number" && typeof gl.HALF_FLOAT === "number") {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      if (this.allocateAndVerifyFboTexture(gl, this.denoiseFbo, this.denoiseTex, width, height, true)) {
+        this.denoiseWidth = width;
+        this.denoiseHeight = height;
+        return true;
+      }
+      this.downgradeHdrToRgba8(gl, "denoise");
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.denoiseFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.denoiseTex, 0);
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (status !== gl.FRAMEBUFFER_COMPLETE) {
-      if (typeof gl.getError === "function") gl.getError();
+
+    if (!this.allocateAndVerifyFboTexture(gl, this.denoiseFbo, this.denoiseTex, width, height, false)) {
       return false;
     }
     this.denoiseWidth = width;
@@ -461,8 +561,6 @@ export class WebglFboManager {
     this.denoiseHeight = 0;
     this.denoiseValid = false;
     this.useHdrFbo = false;
-    this.hdrFormatVerified = false;
-    this.rgba8FormatVerified = false;
     this.histFbo = null;
     this.histTex = null;
     if (notifyHdrChange) {

@@ -726,6 +726,9 @@ export class WebglRetouchCache {
       imageHeight
     );
     const maxStripH = Math.max(1, Math.min(roi.rh, Math.floor(MAX_RETOUCH_ROI_PIXELS / Math.max(1, roi.rw))));
+    if (typeof gl.activeTexture === "function" && typeof gl.TEXTURE0 === "number") {
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     for (let yOff = 0; yOff < roi.rh; yOff += maxStripH) {
@@ -761,6 +764,9 @@ export class WebglRetouchCache {
     solved: CachedSolvedRoi
   ): void {
     const { roi, canvas, isDownscaled } = solved;
+    if (typeof gl.activeTexture === "function" && typeof gl.TEXTURE0 === "number") {
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     if (!isDownscaled && roi.workW === roi.rw && roi.workH === roi.rh) {

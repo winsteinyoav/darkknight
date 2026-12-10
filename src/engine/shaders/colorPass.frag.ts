@@ -16,6 +16,8 @@ import { COLOR_PASS_HELPERS_GLSL } from "./colorPassHelpers.glsl";
  */
 export const COLOR_PASS_FRAGMENT_SHADER_SOURCE = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 #ifdef ENABLE_SPOTS
 #define MAX_SPOTS 64
@@ -24,8 +26,8 @@ precision highp float;
 in vec2 v_texCoord;
 out vec4 fragColor;
 
-uniform sampler2D u_image;
-uniform sampler2D u_pointCurveLut;
+uniform highp sampler2D u_image;
+uniform highp sampler2D u_pointCurveLut;
 
 // Stage B.0: Sprint 9 Camera Color Profile (0=standard, 1=portrait, 2=landscape, 3=neutral, 4=monochrome)
 uniform int u_cameraProfile;
@@ -149,7 +151,8 @@ void main() {
       if (dist >= radius) continue;
 
       float inner = radius * clamp(1.0 - sp.y / 100.0, 0.0, 0.999);
-      float alpha = (1.0 - smoothstep(inner, radius, dist)) * (sp.z / 100.0);
+      float outer = max(radius, inner + 1e-5);
+      float alpha = (1.0 - smoothstep(inner, outer, dist)) * (sp.z / 100.0);
       if (alpha <= 0.0001) continue;
 
       int sMode = int(sp.w + 0.5);
@@ -186,7 +189,8 @@ void main() {
                                     postCropUv.y - (ts.y - radius * 0.24)));
           float catchR = max(radius * 0.16, 0.0001);
           if (cDist < catchR) {
-            pupil = mix(pupil, vec3(0.92, 0.93, 0.96), 1.0 - smoothstep(catchR * 0.2, catchR, cDist));
+            float catchInner = catchR * 0.2;
+            pupil = mix(pupil, vec3(0.92, 0.93, 0.96), 1.0 - smoothstep(catchInner, max(catchR, catchInner + 1e-5), cDist));
           }
         }
         rgb = mix(rgb, pupil, a);

@@ -444,27 +444,40 @@ fn normalize_mosaic(
             samples.len()
         ));
     }
-    let inv = [0, 1, 2, 3].map(|c| 1.0 / (wl[c] - bl[c]).max(1.0));
-    let active = cfa.filter(|c| c.width > 0 && c.height > 0);
-    let bayer = active.filter(|c| c.width == 2 && c.height == 2).map(|b| {
-        [
-            [b.color_at(0, 0).min(3), b.color_at(0, 1).min(3)],
-            [b.color_at(1, 0).min(3), b.color_at(1, 1).min(3)],
-        ]
+    let inv = [0, 1, 2, 3].map(|c| {
+        let span = wl[c] - bl[c];
+        if span.is_finite() && span > 1e-6 {
+            1.0 / span
+        } else {
+            0.0
+        }
     });
+    let active = cfa.filter(|c| c.width > 0 && c.height > 0);
+    let is_bayer_2x2 = active.is_some_and(|c| c.width == 2 && c.height == 2);
     let mut mosaic = vec![0.0_f32; expected];
     mosaic.par_chunks_mut(w).enumerate().for_each(|(y, dst)| {
         let src = &samples[y * w..(y + 1) * w];
-        for (x, slot) in dst.iter_mut().enumerate() {
-            let c = match bayer {
-                Some(m) => m[y & 1][x & 1],
-                None => active.map_or(1, |cf| cf.color_at(y, x).min(3)),
-            };
-            *slot = if src[x].is_finite() {
-                ((src[x] - bl[c]) * inv[c]).max(0.0)
-            } else {
-                0.0
-            };
+        if is_bayer_2x2 {
+            // `rawler::BlackLevel::as_bayer_array()` & `WhiteLevel::as_bayer_array()` are in
+            // 2×2 spatial Bayer order `((y & 1) << 1) | (x & 1)` (row-major `[0,1,2,3]`).
+            let row_base = (y & 1) << 1;
+            for (x, slot) in dst.iter_mut().enumerate() {
+                let cell = row_base | (x & 1);
+                *slot = if src[x].is_finite() {
+                    ((src[x] - bl[cell]) * inv[cell]).max(0.0)
+                } else {
+                    0.0
+                };
+            }
+        } else {
+            for (x, slot) in dst.iter_mut().enumerate() {
+                let c = active.map_or(1, |cf| cf.color_at(y, x).min(3));
+                *slot = if src[x].is_finite() {
+                    ((src[x] - bl[c]) * inv[c]).max(0.0)
+                } else {
+                    0.0
+                };
+            }
         }
     });
     Ok(mosaic)
@@ -558,11 +571,14 @@ pub fn demosaic_bayer_streaming_rows<S: RawSample, F: FnMut(usize, usize, [f32; 
         return Err("RAW crop rectangle out of sensor bounds".to_string());
     }
     let pat = bayer_2x2(cfa).ok_or("Streaming MHC requires a 2x2 Bayer CFA")?;
-    let cfa_idx = [
-        [cfa.color_at(0, 0).min(3), cfa.color_at(0, 1).min(3)],
-        [cfa.color_at(1, 0).min(3), cfa.color_at(1, 1).min(3)],
-    ];
-    let inv = [0, 1, 2, 3].map(|c| 1.0 / (wl[c] - bl[c]).max(1.0));
+    let inv = [0, 1, 2, 3].map(|c| {
+        let span = wl[c] - bl[c];
+        if span.is_finite() && span > 1e-6 {
+            1.0 / span
+        } else {
+            0.0
+        }
+    });
     let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
 
     // 5-row sliding ring buffer (~124 KB for 6192px sensor width)
@@ -570,10 +586,11 @@ pub fn demosaic_bayer_streaming_rows<S: RawSample, F: FnMut(usize, usize, [f32; 
     let mut cached_sy = [usize::MAX; 5];
     let fill_row = |sy: usize, dst: &mut [f32]| {
         let src = &samples[sy * sensor_w..(sy + 1) * sensor_w];
-        let row_cfa = cfa_idx[sy & 1];
+        // 2×2 spatial Bayer cell index matching `rawler::BlackLevel::as_bayer_array()`
+        let row_base = (sy & 1) << 1;
         for (x, slot) in dst.iter_mut().enumerate() {
-            let c = row_cfa[x & 1];
-            *slot = ((src[x].to_f32() - bl[c]) * inv[c]).max(0.0);
+            let cell = row_base | (x & 1);
+            *slot = ((src[x].to_f32() - bl[cell]) * inv[cell]).max(0.0);
         }
     };
 
@@ -1175,5 +1192,89 @@ mod xtrans_tests {
             hdr_out[mid + 1],
             hdr_out[mid + 2]
         );
+    }
+
+    #[test]
+    fn test_bayer_2x2_spatial_black_white_indexing_all_four_cells() {
+        // Distinct black and white levels for every single 2×2 Bayer cell:
+        // cell 0 = (0,0) R, cell 1 = (0,1) Gr, cell 2 = (1,0) Gb, cell 3 = (1,1) B
+        // Previously, `cfa.color_at(y, x)` mapped B to index 2 and NEVER read index 3!
+        let cfa = parse_cfa("RGGB").expect("RGGB");
+        let (w, h) = (16usize, 16usize);
+        let bl = [100.0_f32, 300.0, 700.0, 1500.0];
+        let wl = [10100.0_f32, 10300.0, 10700.0, 11500.0]; // span = 10000 for every cell
+
+        // Populate every photosite so that `(sample - bl[cell]) / (wl[cell] - bl[cell]) == 0.50`
+        // for all 4 spatial cells (0, 1, 2, 3).
+        let mut samples = vec![0.0_f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let cell = ((y & 1) << 1) | (x & 1);
+                samples[y * w + x] = bl[cell] + 0.50 * (wl[cell] - bl[cell]);
+            }
+        }
+
+        // 1. normalize_mosaic must yield exact 0.50 at every cell including cell 2 (Gb) & cell 3 (B)
+        let mosaic = normalize_mosaic(&samples, w, h, Some(&cfa), bl, wl).expect("normalize_mosaic");
+        for y in 0..h {
+            for x in 0..w {
+                let v = mosaic[y * w + x];
+                assert!(
+                    (v - 0.50).abs() < 1e-5,
+                    "Cell ({},{}) [idx {}] must normalize to 0.50, got {}",
+                    x,
+                    y,
+                    ((y & 1) << 1) | (x & 1),
+                    v
+                );
+            }
+        }
+
+        // 2. demosaic_bayer_mhc_linear must produce neutral [0.50, 0.50, 0.50] at interior pixels
+        let mhc = demosaic_bayer_mhc_linear(&samples, w, h, &cfa, bl, wl).expect("mhc");
+        let mid_px = mhc[8 * w + 8];
+        for c in 0..3 {
+            assert!(
+                (mid_px[c] - 0.50).abs() < 1e-4,
+                "MHC channel {} must be 0.50 with 2x2 spatial bl/wl, got {:?}",
+                c,
+                mid_px
+            );
+        }
+
+        // 3. demosaic_bayer_streaming_rows must match bit-identically with 2x2 spatial bl/wl
+        let crop = CropRect {
+            x: 2,
+            y: 2,
+            w: w - 4,
+            h: h - 4,
+        };
+        let mut streamed = vec![[0.0_f32; 3]; crop.w * crop.h];
+        demosaic_bayer_streaming_rows(
+            &samples,
+            w,
+            h,
+            crop,
+            &cfa,
+            bl,
+            wl,
+            [1.0; 4],
+            IDENTITY_3X3,
+            |ox, oy, lin| {
+                streamed[oy * crop.w + ox] = lin;
+            },
+        )
+        .expect("streaming MHC must succeed");
+        for (i, px) in streamed.iter().enumerate() {
+            for c in 0..3 {
+                assert!(
+                    (px[c] - 0.50).abs() < 1e-4,
+                    "Streaming MHC pixel {} ch {} must be 0.50 with 2x2 spatial bl/wl, got {:?}",
+                    i,
+                    c,
+                    px
+                );
+            }
+        }
     }
 }

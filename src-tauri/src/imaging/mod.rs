@@ -73,11 +73,12 @@ pub use bracket_align::{
 pub use bw_mix::apply_bw_mix;
 pub use cache::{
     cleanup_photo_cache, compute_disk_cache_bytes, enforce_disk_cache_limit,
-    get_or_generate_preview, get_or_generate_preview_fast, get_or_generate_preview_with_options,
-    get_or_generate_thumbnail, get_or_generate_thumbnail_fast,
-    get_or_generate_thumbnail_with_options, is_cache_entry_fresh, preview_cache_paths,
-    thumbnail_cache_path, write_bytes_atomically, DEFAULT_DISK_CACHE_MAX_BYTES,
-    PREVIEW_JPEG_QUALITY, PREVIEW_MAX_EDGE, THUMBNAIL_JPEG_QUALITY, THUMBNAIL_MAX_EDGE,
+    ensure_preview_cache_version, get_or_generate_preview, get_or_generate_preview_fast,
+    get_or_generate_preview_with_options, get_or_generate_thumbnail,
+    get_or_generate_thumbnail_fast, get_or_generate_thumbnail_with_options, is_cache_entry_fresh,
+    is_decoded_preview_sane, preview_cache_paths, thumbnail_cache_path, write_bytes_atomically,
+    DEFAULT_DISK_CACHE_MAX_BYTES, PREVIEW_CACHE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_MAX_EDGE,
+    THUMBNAIL_JPEG_QUALITY, THUMBNAIL_MAX_EDGE,
 };
 pub use color_space::{
     convert_dynamic_image_color_space, convert_rgb16_color_space, convert_rgb8_color_space,

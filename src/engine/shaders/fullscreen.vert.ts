@@ -1,5 +1,6 @@
 export const PASS1_VERTEX_SHADER_SOURCE = `#version 300 es
 precision highp float;
+precision highp int;
 
 const vec2 POSITIONS[4] = vec2[4](
   vec2(-1.0, -1.0),
@@ -25,6 +26,7 @@ void main() {
 
 export const PASS2_VERTEX_SHADER_SOURCE = `#version 300 es
 precision highp float;
+precision highp int;
 
 const vec2 POSITIONS[4] = vec2[4](
   vec2(-1.0, -1.0),

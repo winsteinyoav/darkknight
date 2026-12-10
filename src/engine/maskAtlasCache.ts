@@ -693,6 +693,9 @@ export class WebglMaskAtlasManager {
       const atlasH = this.tileH * MASK_ATLAS_ROWS;
       const tex = gl.createTexture();
       if (!tex) return null;
+      if (typeof gl.activeTexture === "function" && typeof gl.TEXTURE0 === "number") {
+        gl.activeTexture(gl.TEXTURE0);
+      }
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -731,6 +734,9 @@ export class WebglMaskAtlasManager {
 
       rasterizeMaskTileR8(m, aspect, this.tileScratchR8, this.tileW, this.tileH);
       if (!bound) {
+        if (typeof gl.activeTexture === "function" && typeof gl.TEXTURE0 === "number") {
+          gl.activeTexture(gl.TEXTURE0);
+        }
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
         bound = true;

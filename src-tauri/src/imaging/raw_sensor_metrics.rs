@@ -330,25 +330,14 @@ pub fn analyze_raw_sensor_direct(path: &Path) -> Option<RawSensorMetrics> {
         _ => return None,
     };
     let g_offsets = find_strict_bayer_2x2_green_offsets(cfa)?;
-    let raw_bl = raw.blacklevel.as_bayer_array();
-    let raw_wl = raw.whitelevel.as_bayer_array();
     let (plane, bl, wl) = match &raw.data {
-        RawImageData::Integer(v) => (RawSamplePlane::U16(v.as_slice()), raw_bl, raw_wl),
+        RawImageData::Integer(v) => {
+            let (bl, wl) = crate::raw::sanitize_raw_black_white_levels(&raw, v);
+            (RawSamplePlane::U16(v.as_slice()), bl, wl)
+        }
         RawImageData::Float(v) => {
-            // Handle normalized [0.0, 1.0] float DNGs cleanly (mirrors src-tauri/src/raw/mod.rs)
-            let sample_step = (v.len() / 2048).max(1);
-            let max_sample = v
-                .iter()
-                .step_by(sample_step)
-                .copied()
-                .filter(|x| x.is_finite())
-                .fold(0.0_f32, f32::max);
-            let is_norm = max_sample <= 2.0 && raw_wl.iter().any(|&w| w > 2.0);
-            if is_norm {
-                (RawSamplePlane::F32(v.as_slice()), [0.0; 4], [1.0; 4])
-            } else {
-                (RawSamplePlane::F32(v.as_slice()), raw_bl, raw_wl)
-            }
+            let (bl, wl) = crate::raw::sanitize_raw_float_black_white_levels(&raw, v);
+            (RawSamplePlane::F32(v.as_slice()), bl, wl)
         }
     };
     let crop = resolve_crop_rect(&raw)

@@ -7,6 +7,7 @@
 //! so portrait, overscanned, and cropped RAW HDR exports (`Tiff32f`, `UltraHdrJpeg`,
 //! `HdrAvif`) retain genuine `> 1.0` sensor highlight headroom.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use image::{DynamicImage, RgbImage};
@@ -18,8 +19,9 @@ use crate::imaging::hdr_export::{linear_srgb_to_rec2020, render_linear_rec2020_h
 use crate::models::EditSettings;
 use crate::raw::{
     apply_matrix_3x3_unclamped, compute_cam_to_srgb_matrix, compute_wb_coeffs,
-    demosaic_bayer_mhc_linear, is_raw_path, normalize_wb_coeffs, resolve_crop_rect,
-    resolve_raw_orientation,
+    decode_raw_file_safe, demosaic_bayer_mhc_linear, is_raw_path, normalize_wb_coeffs,
+    resolve_crop_rect, resolve_raw_orientation, sanitize_raw_black_white_levels,
+    sanitize_raw_float_black_white_levels,
 };
 
 pub(crate) fn crop_f32_rgb(
@@ -149,10 +151,18 @@ pub(crate) fn apply_discrete_geometry_f32(
 /// Decodes a camera RAW file into upright, active-area-cropped, unclamped scene-referred
 /// Linear Rec.2020 `f32` RGB (preserving wide-gamut primaries and `> 1.0` specular peaks).
 pub fn decode_raw_unclamped_rec2020_headroom(source_path: &Path) -> Option<(Vec<f32>, u32, u32)> {
+    catch_unwind(AssertUnwindSafe(|| {
+        decode_raw_unclamped_rec2020_headroom_inner(source_path)
+    }))
+    .ok()
+    .flatten()
+}
+
+fn decode_raw_unclamped_rec2020_headroom_inner(source_path: &Path) -> Option<(Vec<f32>, u32, u32)> {
     if !is_raw_path(source_path) {
         return None;
     }
-    let raw = rawler::decode_file(source_path).ok()?;
+    let raw = decode_raw_file_safe(source_path).ok()?;
     if raw.cpp != 1 || raw.width == 0 || raw.height == 0 {
         return None;
     }
@@ -163,21 +173,14 @@ pub fn decode_raw_unclamped_rec2020_headroom(source_path: &Path) -> Option<(Vec<
     if cfa.width == 0 || cfa.height == 0 {
         return None;
     }
-    let raw_bl = raw.blacklevel.as_bayer_array();
-    let raw_wl = raw.whitelevel.as_bayer_array();
     let (samples, bl, wl): (Vec<f32>, [f32; 4], [f32; 4]) = match &raw.data {
-        RawImageData::Integer(v) => (v.par_iter().map(|&x| x as f32).collect(), raw_bl, raw_wl),
+        RawImageData::Integer(v) => {
+            let (bl, wl) = sanitize_raw_black_white_levels(&raw, v);
+            (v.par_iter().map(|&x| x as f32).collect(), bl, wl)
+        }
         RawImageData::Float(v) => {
-            let max_s = v
-                .iter()
-                .copied()
-                .filter(|x| x.is_finite())
-                .fold(0.0_f32, f32::max);
-            if max_s <= 2.0 && raw_wl[1] > 1.0 {
-                (v.clone(), [0.0; 4], [1.0; 4])
-            } else {
-                (v.clone(), raw_bl, raw_wl)
-            }
+            let (bl, wl) = sanitize_raw_float_black_white_levels(&raw, v);
+            (v.clone(), bl, wl)
         }
     };
     let wb = normalize_wb_coeffs(compute_wb_coeffs(&raw));

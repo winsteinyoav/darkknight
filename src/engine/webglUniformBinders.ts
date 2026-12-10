@@ -173,6 +173,15 @@ export interface Pass1BindArgs {
   rotHeight: number;
 }
 
+function unbindTextureUnit(gl: WebGL2RenderingContext, unitOffset: number, include3d = false): void {
+  if (typeof gl.activeTexture !== "function" || typeof gl.TEXTURE0 !== "number") return;
+  gl.activeTexture(gl.TEXTURE0 + unitOffset);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  if (include3d && typeof gl.TEXTURE_3D === "number") {
+    gl.bindTexture(gl.TEXTURE_3D, null);
+  }
+}
+
 export function bindPass1Uniforms(args: Pass1BindArgs): void {
   const {
     gl, program, vao, sourceTexture, pointCurveLutTex,
@@ -183,6 +192,10 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
 
   gl.useProgram(program);
   if (vao) gl.bindVertexArray(vao);
+
+  // Explicitly unbind unused texture units (TEXTURE2..TEXTURE3) so no FBO attachment can alias a sampler unit
+  unbindTextureUnit(gl, 2, true);
+  unbindTextureUnit(gl, 3, false);
 
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
@@ -349,6 +362,8 @@ export function bindPass1Uniforms(args: Pass1BindArgs): void {
       scratch.lastPointCurveSig = sig;
     }
   }
+  // Always restore active texture unit to TEXTURE0 so subsequent texture allocations never leak onto TEXTURE1
+  gl.activeTexture(gl.TEXTURE0);
 }
 
 export interface Pass2BindArgs {
@@ -420,7 +435,7 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     gl.uniform1i(u2.u_splitOrientation, splitOrientation === "horizontal" ? 1 : 0);
   }
   if ((activeSplit >= 0 || highlightBlinkOverlay) && sourceTexture && u2.u_sourceTex) {
-    gl.activeTexture(gl.TEXTURE1);
+    gl.activeTexture(gl.TEXTURE0 + 1);
     gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
     gl.uniform1i(u2.u_sourceTex, 1);
     gl.uniform1f(u2.u_perspectiveVertical, edits.perspectiveVertical);
@@ -431,6 +446,10 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     gl.uniform1i(u2.u_rotation, edits.rotation);
     gl.uniform1i(u2.u_flipH, edits.flipH ? 1 : 0);
     gl.uniform1i(u2.u_flipV, edits.flipV ? 1 : 0);
+  } else {
+    // Explicitly unbind TEXTURE1 and reset u_sourceTex -> 0 so an FBO target can NEVER alias unit 1
+    unbindTextureUnit(gl, 1, false);
+    if (u2.u_sourceTex) gl.uniform1i(u2.u_sourceTex, 0);
   }
   gl.uniform4f(u2.u_cropRect, edits.cropX, edits.cropY, edits.cropW, edits.cropH);
   gl.uniform1i(u2.u_applyCrop, applyCrop ? 1 : 0);
@@ -582,10 +601,16 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     if (u2.u_maskIntersectA) gl.uniform4fv(u2.u_maskIntersectA, scratch.maskIntersectAArray);
     if (u2.u_maskIntersectB) gl.uniform4fv(u2.u_maskIntersectB, scratch.maskIntersectBArray);
     if (u2.u_maskAtlasTex && maskAtlasTexture) {
-      gl.activeTexture(gl.TEXTURE3);
+      gl.activeTexture(gl.TEXTURE0 + 3);
       gl.bindTexture(gl.TEXTURE_2D, maskAtlasTexture);
       gl.uniform1i(u2.u_maskAtlasTex, 3);
+    } else {
+      unbindTextureUnit(gl, 3, false);
+      if (u2.u_maskAtlasTex) gl.uniform1i(u2.u_maskAtlasTex, 0);
     }
+  } else {
+    unbindTextureUnit(gl, 3, false);
+    if (u2.u_maskAtlasTex) gl.uniform1i(u2.u_maskAtlasTex, 0);
   }
 
   gl.uniform1i(u2.u_showMaskOverlay, showMaskOverlay && activeIdx >= 0 ? 1 : 0);
@@ -606,15 +631,19 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
     gl.uniform1i(u2.u_softProofMode, softProofMode ? 1 : 0);
   }
   if (u2.u_lut3dTex && lut3dTexture && lut3dSize > 1) {
-    gl.activeTexture(gl.TEXTURE2);
+    gl.activeTexture(gl.TEXTURE0 + 2);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindTexture(gl.TEXTURE_3D, lut3dTexture);
     gl.uniform1i(u2.u_lut3dTex, 2);
     if (u2.u_lutSize) gl.uniform1f(u2.u_lutSize, lut3dSize);
     if (u2.u_lutIntensity) gl.uniform1f(u2.u_lutIntensity, lut3dIntensity);
-  } else if (u2.u_lutIntensity) {
-    gl.uniform1f(u2.u_lutIntensity, 0);
+  } else {
+    unbindTextureUnit(gl, 2, true);
+    if (u2.u_lutIntensity) gl.uniform1f(u2.u_lutIntensity, 0);
   }
   if (u2.u_halationAmount) gl.uniform1f(u2.u_halationAmount, edits.halationAmount);
   if (u2.u_halationThreshold) gl.uniform1f(u2.u_halationThreshold, edits.halationThreshold);
   if (u2.u_halationSpread) gl.uniform1f(u2.u_halationSpread, edits.halationSpread);
+  // Always restore active texture unit to TEXTURE0
+  gl.activeTexture(gl.TEXTURE0);
 }

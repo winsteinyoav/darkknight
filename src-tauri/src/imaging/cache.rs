@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageReader};
+use image::{DynamicImage, GenericImageView, ImageReader};
 use uuid::Uuid;
 
 use crate::imaging::{
@@ -21,6 +21,11 @@ pub const THUMBNAIL_MAX_EDGE: u32 = 400;
 pub const THUMBNAIL_JPEG_QUALITY: u8 = 82;
 pub const PREVIEW_MAX_EDGE: u32 = 2048;
 pub const PREVIEW_JPEG_QUALITY: u8 = 92;
+
+/// Preview cache format version. Bumping this invalidates stale `<cache_dir>/previews/*.jpg`
+/// entries once on upgrade while leaving `thumbs/`, `drive-sync/`, and user originals untouched.
+pub const PREVIEW_CACHE_VERSION: &str = "2";
+const PREVIEW_CACHE_VERSION_FILE: &str = ".cache_version";
 
 /// Minimum longest-edge pixel dimension required to accept an embedded worldwide RAW JPEG
 /// directly for Develop preview generation; smaller icon thumbnails fall back to `open_dynamic_image`.
@@ -112,6 +117,51 @@ pub fn preview_cache_paths(cache_dir: &Path, photo_id: &str) -> (PathBuf, PathBu
     )
 }
 
+/// Ensures `<cache_dir>/previews/.cache_version` matches `PREVIEW_CACHE_VERSION`.
+/// If missing or mismatched (e.g., upgrading from v0.86.2 where stale `.CR3` preview JPEGs
+/// may exist), deletes stale `*.jpg` files in `<cache_dir>/previews/` ONLY (never touching
+/// `thumbs/`, `drive-sync/`, or user originals) and writes `PREVIEW_CACHE_VERSION`.
+/// Returns the number of stale preview JPEGs purged.
+pub fn ensure_preview_cache_version(cache_dir: &Path) -> Result<usize, String> {
+    let previews_dir = cache_dir.join("previews");
+    let version_file = previews_dir.join(PREVIEW_CACHE_VERSION_FILE);
+
+    if let Ok(existing) = fs::read_to_string(&version_file) {
+        if existing.trim() == PREVIEW_CACHE_VERSION {
+            return Ok(0);
+        }
+    }
+
+    let mut purged = 0usize;
+    if previews_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&previews_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_jpg = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("jpg"));
+                if is_jpg && entry.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                    if fs::remove_file(&path).is_ok() {
+                        purged += 1;
+                    }
+                }
+            }
+        }
+    } else {
+        fs::create_dir_all(&previews_dir).map_err(|e| {
+            format!(
+                "Failed to create preview cache directory '{}': {}",
+                previews_dir.display(),
+                e
+            )
+        })?;
+    }
+
+    write_bytes_atomically(&version_file, PREVIEW_CACHE_VERSION.as_bytes())?;
+    Ok(purged)
+}
+
 /// Returns `true` if `cache_path` exists and its modification time is at least as new as
 /// `source_path`'s modification time (or if `source_path` is temporarily unavailable).
 /// If the original file on disk was modified after the cache entry was written, returns `false`
@@ -149,7 +199,9 @@ pub fn compute_disk_cache_bytes(cache_dir: &Path) -> u64 {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("part") {
+            if path.extension().and_then(|e| e.to_str()) == Some("part")
+                || path.file_name().and_then(|n| n.to_str()) == Some(PREVIEW_CACHE_VERSION_FILE)
+            {
                 continue;
             }
             if let Ok(meta) = entry.metadata() {
@@ -181,7 +233,9 @@ pub fn enforce_disk_cache_limit(cache_dir: &Path, max_bytes: u64) -> Result<usiz
                 continue;
             };
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("part") {
+            if path.extension().and_then(|e| e.to_str()) == Some("part")
+                || path.file_name().and_then(|n| n.to_str()) == Some(PREVIEW_CACHE_VERSION_FILE)
+            {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
@@ -290,29 +344,156 @@ fn open_thumbnail_source_image(source_path: &Path) -> Result<DynamicImage, Strin
     open_dynamic_image(source_path)
 }
 
+#[inline]
+fn sample_rgb8_at(img: &DynamicImage, x: u32, y: u32) -> [u8; 3] {
+    match img {
+        DynamicImage::ImageRgb8(buf) => buf.get_pixel(x, y).0,
+        DynamicImage::ImageRgba8(buf) => {
+            let p = buf.get_pixel(x, y).0;
+            [p[0], p[1], p[2]]
+        }
+        DynamicImage::ImageRgb16(buf) => {
+            let p = buf.get_pixel(x, y).0;
+            [(p[0] >> 8) as u8, (p[1] >> 8) as u8, (p[2] >> 8) as u8]
+        }
+        DynamicImage::ImageRgba16(buf) => {
+            let p = buf.get_pixel(x, y).0;
+            [(p[0] >> 8) as u8, (p[1] >> 8) as u8, (p[2] >> 8) as u8]
+        }
+        DynamicImage::ImageLuma8(buf) => {
+            let v = buf.get_pixel(x, y).0[0];
+            [v, v, v]
+        }
+        DynamicImage::ImageLuma16(buf) => {
+            let v = (buf.get_pixel(x, y).0[0] >> 8) as u8;
+            [v, v, v]
+        }
+        other => {
+            let p = other.get_pixel(x, y).0;
+            [p[0], p[1], p[2]]
+        }
+    }
+}
+
+/// Fast strided pixel sanity guard for decoded RAW previews (`<= 64×64` sample grid).
+/// Rejects catastrophic RAW decode corruption such as:
+/// - "Starry Night" black/white-level blowout (>60% pitch-black `(0,0,0)` AND >10% hard-clipped
+///   saturated RGB primary spikes, or >60% `(0,0,0)` + >10% clipped with <5% midtones),
+/// - Near-uniform all-black decode failure (>99% pixels `<= 3`),
+/// while allowing normal dark/night-sky photography with natural shadows, sky glow, and stars.
+pub fn is_decoded_preview_sane(img: &DynamicImage) -> bool {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let step_x = (w / 64).max(1);
+    let step_y = (h / 64).max(1);
+
+    let mut total = 0usize;
+    let mut exact_black = 0usize;
+    let mut near_black = 0usize;
+    let mut saturated_spike = 0usize;
+    let mut any_clipped = 0usize;
+    let mut midtone = 0usize;
+
+    let mut y = 0u32;
+    while y < h {
+        let mut x = 0u32;
+        while x < w {
+            let [r, g, b] = sample_rgb8_at(img, x, y);
+            total += 1;
+            if r == 0 && g == 0 && b == 0 {
+                exact_black += 1;
+            }
+            if r <= 3 && g <= 3 && b <= 3 {
+                near_black += 1;
+            }
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            if max_c >= 250 {
+                any_clipped += 1;
+                if min_c <= 10 {
+                    saturated_spike += 1;
+                }
+            }
+            if (10..=244).contains(&max_c) {
+                midtone += 1;
+            }
+            x = x.saturating_add(step_x);
+        }
+        y = y.saturating_add(step_y);
+    }
+
+    if total == 0 {
+        return false;
+    }
+
+    let inv = 1.0 / total as f64;
+    let exact_black_ratio = exact_black as f64 * inv;
+    let near_black_ratio = near_black as f64 * inv;
+    let saturated_spike_ratio = saturated_spike as f64 * inv;
+    let any_clipped_ratio = any_clipped as f64 * inv;
+    let midtone_ratio = midtone as f64 * inv;
+
+    if exact_black_ratio > 0.60 && saturated_spike_ratio > 0.10 {
+        return false;
+    }
+    if exact_black_ratio > 0.60 && any_clipped_ratio > 0.10 && midtone_ratio < 0.05 {
+        return false;
+    }
+    if near_black_ratio > 0.99 {
+        return false;
+    }
+
+    true
+}
+
+fn load_embedded_raw_preview(source_path: &Path) -> Option<DynamicImage> {
+    if raw::raw_format_for_path(source_path) == Some("cr3") {
+        if let Some(embedded) = raw::decode_cr3_preview_image(source_path) {
+            if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE {
+                return Some(embedded);
+            }
+        }
+    }
+    if let Some(embedded) = raw::decode_worldwide_raw_preview_image(source_path) {
+        if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE {
+            return Some(embedded);
+        }
+    }
+    None
+}
+
 fn open_preview_source_image(source_path: &Path) -> Result<DynamicImage, String> {
     // Sprint 1 (v0.81.0) WYSIWYG RAW Develop Preview:
     // Keep fast embedded JPEGs strictly for Grid thumbnails (`open_thumbnail_source_image`),
     // while Develop previews decode RAW files through the EXACT SAME `raw::decode_raw_image`
     // MHC demosaic + fixed color matrix used on Export. Fall back to embedded camera JPEG ONLY
-    // if `rawler` returns unsupported/error for an exotic or synthetic RAW variant.
+    // if `rawler` returns unsupported/error OR fails the decoded preview sanity guard.
     if raw::is_raw_path(source_path) {
-        if let Ok(decoded) = raw::decode_raw_image(source_path) {
-            return Ok(decoded);
-        }
-        if raw::raw_format_for_path(source_path) == Some("cr3") {
-            if let Some(embedded) = raw::decode_cr3_preview_image(source_path) {
-                if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE {
+        match raw::decode_raw_image(source_path) {
+            Ok(decoded) => {
+                if is_decoded_preview_sane(&decoded) {
+                    return Ok(decoded);
+                }
+                if let Some(embedded) = load_embedded_raw_preview(source_path) {
+                    if is_decoded_preview_sane(&embedded) {
+                        eprintln!(
+                            "Warning: RAW preview sanity check failed for '{}'; falling back to embedded camera preview JPEG",
+                            source_path.display()
+                        );
+                        return Ok(embedded);
+                    }
+                }
+                return Ok(decoded);
+            }
+            Err(err) => {
+                if let Some(embedded) = load_embedded_raw_preview(source_path) {
                     return Ok(embedded);
                 }
+                return Err(err);
             }
         }
-        if let Some(embedded) = raw::decode_worldwide_raw_preview_image(source_path) {
-            if embedded.width().max(embedded.height()) >= MIN_EMBEDDED_PREVIEW_MAX_EDGE {
-                return Ok(embedded);
-            }
-        }
-        return raw::decode_raw_image(source_path);
     }
     if crate::imaging::heif_native::is_heif_path(source_path) {
         return crate::imaging::heif_native::decode_heif_thumbnail_native(
@@ -392,6 +573,7 @@ pub fn get_or_generate_preview_with_options(
     cache_dir: &Path,
     include_data_url: bool,
 ) -> Result<ImageDataResponse, String> {
+    let _ = ensure_preview_cache_version(cache_dir);
     let source_path = Path::new(&photo.file_path);
     let (jpg_path, png_path) = preview_cache_paths(cache_dir, &photo.id);
 
@@ -511,5 +693,130 @@ fn build_image_response(
         mime_type: mime_type.to_string(),
         data_url,
         cache_path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_is_decoded_preview_sane_catches_starry_night_and_allows_night_sky() {
+        // 1. Synthetic "Starry Night" corruption: 75% pitch-black (0,0,0) + 25% hard-clipped RGB dots
+        let mut starry = RgbImage::from_pixel(64, 64, Rgb([0, 0, 0]));
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                if (x + y * 3) % 4 == 0 {
+                    let color = match (x + y) % 3 {
+                        0 => Rgb([255, 0, 0]),
+                        1 => Rgb([0, 255, 0]),
+                        _ => Rgb([0, 0, 255]),
+                    };
+                    starry.put_pixel(x, y, color);
+                }
+            }
+        }
+        assert!(
+            !is_decoded_preview_sane(&DynamicImage::ImageRgb8(starry)),
+            "Starry-night black + clipped RGB primary spikes must fail sanity guard"
+        );
+
+        // 2. Near-uniform all-black decode failure must fail sanity guard
+        let all_black = RgbImage::from_pixel(64, 64, Rgb([0, 0, 0]));
+        assert!(
+            !is_decoded_preview_sane(&DynamicImage::ImageRgb8(all_black)),
+            "All-black decoded preview must fail sanity guard"
+        );
+
+        // 3. Normal dark night-sky photo (deep blue-black sky + horizon glow + ~2% white/warm stars)
+        let mut night_sky = RgbImage::new(64, 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let px = if y >= 50 {
+                    Rgb([0, 0, 0]) // dark foreground silhouette
+                } else if (x * 17 + y * 31) % 53 == 0 {
+                    Rgb([252, 250, 240]) // natural star pinpoint (~1.9% of pixels)
+                } else {
+                    let glow = ((y as f32 / 50.0) * 18.0) as u8;
+                    Rgb([5 + glow / 3, 8 + glow / 2, 16 + glow])
+                };
+                night_sky.put_pixel(x, y, px);
+            }
+        }
+        assert!(
+            is_decoded_preview_sane(&DynamicImage::ImageRgb8(night_sky)),
+            "Normal dark night-sky photograph must pass sanity guard"
+        );
+
+        // 4. High-contrast silhouette photo (>65% pure black shadows + 2% white stars + 33% dim midtones)
+        let mut dark_silhouette = RgbImage::from_pixel(64, 64, Rgb([0, 0, 0]));
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                if y < 20 {
+                    dark_silhouette.put_pixel(x, y, Rgb([28, 34, 48]));
+                } else if (x * 13 + y * 29) % 71 == 0 {
+                    dark_silhouette.put_pixel(x, y, Rgb([255, 255, 255]));
+                }
+            }
+        }
+        assert!(
+            is_decoded_preview_sane(&DynamicImage::ImageRgb8(dark_silhouette)),
+            "Dark silhouette photo with natural stars must pass sanity guard"
+        );
+    }
+
+    #[test]
+    fn test_ensure_preview_cache_version_purges_stale_once_and_preserves_v2_and_other_dirs() {
+        let tmp = TempDir::new().unwrap();
+        let cache_dir = tmp.path();
+        let previews_dir = cache_dir.join("previews");
+        let thumbs_dir = cache_dir.join("thumbs");
+        let drive_dir = cache_dir.join("drive-sync");
+        fs::create_dir_all(&previews_dir).unwrap();
+        fs::create_dir_all(&thumbs_dir).unwrap();
+        fs::create_dir_all(&drive_dir).unwrap();
+
+        // Populate unversioned (v1) stale preview JPEGs + unrelated dirs that must NEVER be touched
+        let stale_a = previews_dir.join("photo-a.jpg");
+        let stale_b = previews_dir.join("photo-b.jpg");
+        let thumb_a = thumbs_dir.join("photo-a.jpg");
+        let drive_file = drive_dir.join("synced.cr3");
+        fs::write(&stale_a, b"stale-v1-a").unwrap();
+        fs::write(&stale_b, b"stale-v1-b").unwrap();
+        fs::write(&thumb_a, b"thumb-ok").unwrap();
+        fs::write(&drive_file, b"drive-ok").unwrap();
+
+        // First call purges stale v1 preview JPEGs and writes version "2"
+        let purged = ensure_preview_cache_version(cache_dir).expect("version migration");
+        assert_eq!(purged, 2);
+        assert!(!stale_a.exists());
+        assert!(!stale_b.exists());
+        assert!(thumb_a.exists(), "thumbs/ must never be touched");
+        assert!(drive_file.exists(), "drive-sync/ must never be touched");
+        assert_eq!(
+            fs::read_to_string(previews_dir.join(PREVIEW_CACHE_VERSION_FILE))
+                .unwrap()
+                .trim(),
+            PREVIEW_CACHE_VERSION
+        );
+
+        // Write a fresh v2 preview JPEG; subsequent calls must preserve it cleanly
+        let fresh_v2 = previews_dir.join("photo-fresh.jpg");
+        fs::write(&fresh_v2, b"fresh-v2-preview").unwrap();
+        let purged_again = ensure_preview_cache_version(cache_dir).expect("idempotent check");
+        assert_eq!(purged_again, 0);
+        assert!(
+            fresh_v2.exists(),
+            "v2 preview cache file must be preserved on subsequent calls"
+        );
+
+        // Explicit v1 version file also triggers clean purge once
+        fs::write(previews_dir.join(PREVIEW_CACHE_VERSION_FILE), "1").unwrap();
+        let purged_v1 = ensure_preview_cache_version(cache_dir).expect("v1 -> v2 purge");
+        assert_eq!(purged_v1, 1);
+        assert!(!fresh_v2.exists());
+        assert!(thumb_a.exists());
     }
 }

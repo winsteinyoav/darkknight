@@ -107,6 +107,33 @@ function clamp01(v: number): number {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
+function clearBoundColorBuffer(gl: WebGL2RenderingContext): void {
+  if (
+    typeof gl.clearColor === "function" &&
+    typeof gl.clear === "function" &&
+    typeof gl.COLOR_BUFFER_BIT === "number"
+  ) {
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+}
+
+function checkFatalFboDrawError(gl: WebGL2RenderingContext): boolean {
+  if (typeof gl.getError !== "function") return false;
+  const oom = typeof gl.OUT_OF_MEMORY === "number" ? gl.OUT_OF_MEMORY : 0x0505;
+  const invalidFbo =
+    typeof gl.INVALID_FRAMEBUFFER_OPERATION === "number"
+      ? gl.INVALID_FRAMEBUFFER_OPERATION
+      : 0x0506;
+  let fatal = false;
+  for (let i = 0; i < 8; i++) {
+    const err = gl.getError();
+    if (!err) break;
+    if (err === oom || err === invalidFbo) fatal = true;
+  }
+  return fatal;
+}
+
 /**
  * Returns true strictly when Pass 1 Stage A is a pure axis-aligned affine transform
  * (crop + 90-degree rotation + flip, with zero straighten, perspective, optical lens, or spots).
@@ -929,7 +956,7 @@ export class DevelopRenderer {
     rotHeight: number,
     skipDcpDehaze: boolean,
     tileOutRect?: [number, number, number, number]
-  ): void {
+  ): boolean {
     const preEdits: EditSettings = {
       ...edits,
       sharpness: 0,
@@ -942,8 +969,7 @@ export class DevelopRenderer {
     const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity } = this.resolvePass2Program(
       gl, preEdits, false, false, postCropAspect, skipDcpDehaze, false
     );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, denoiseFbo);
-    gl.viewport(0, 0, fboW, fboH);
+    // Bind input textures & unbind unused texture units BEFORE binding target FBO (zero feedback loops)
     bindPass2Uniforms({
       gl,
       program: activePass2.program,
@@ -987,10 +1013,14 @@ export class DevelopRenderer {
         gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
       }
     }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, denoiseFbo);
+    gl.viewport(0, 0, fboW, fboH);
+    clearBoundColorBuffer(gl);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     if (tileOutRect && tileLocs.outRect) {
       gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
     }
+    return !checkFatalFboDrawError(gl);
   }
 
   /**
@@ -1006,7 +1036,7 @@ export class DevelopRenderer {
     fullOutW: number,
     fullOutH: number,
     dehazeAmount: number
-  ): void {
+  ): boolean {
     const dehazeProg =
       this.programCache.getPass2Variant(gl, false, false, false, false, true, false, false) ??
       this.programCache.getPass2Base()!;
@@ -1015,8 +1045,7 @@ export class DevelopRenderer {
       processVersion: 2,
       dehaze: dehazeAmount,
     };
-    gl.bindFramebuffer(gl.FRAMEBUFFER, dehazeFbo);
-    gl.viewport(0, 0, fboW, fboH);
+    // Bind input textures & unbind unused texture units BEFORE binding target FBO (zero feedback loops)
     bindPass2Uniforms({
       gl,
       program: dehazeProg.program,
@@ -1049,7 +1078,11 @@ export class DevelopRenderer {
     const tileLocs = this.getTileUniformLocations(gl, dehazeProg.program);
     if (tileLocs.fboRect) gl.uniform4f(tileLocs.fboRect, 0, 0, 0, 0);
     if (tileLocs.outRect) gl.uniform4f(tileLocs.outRect, 0, 0, 0, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dehazeFbo);
+    gl.viewport(0, 0, fboW, fboH);
+    clearBoundColorBuffer(gl);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return !checkFatalFboDrawError(gl);
   }
 
   public setImage(img: CpuImageInput, maxDimension = 1600, cachedSourceHistogram?: HistogramData | null): void {
@@ -1096,6 +1129,9 @@ export class DevelopRenderer {
         }
       }
       this.gl.viewport(0, 0, targetW, targetH);
+      if (typeof this.gl.activeTexture === "function" && typeof this.gl.TEXTURE0 === "number") {
+        this.gl.activeTexture(this.gl.TEXTURE0);
+      }
       this.gl.bindTexture(this.gl.TEXTURE_2D, sourceTexture);
       this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, 1);
       this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, uploadSource);
@@ -1249,11 +1285,9 @@ export class DevelopRenderer {
           ? { ...edits, spots: edits.spots.filter((s) => !isPrebakedRetouchSpot(s)) }
           : edits;
       const pass1Sig = computePass1Signature(this.sourceVersion, outW, outH, applyCrop, showBefore, edits);
-      let pass1Updated = false;
-      if (textureChanged || pass1Sig !== this.lastPass1Signature || !this.fboManager.hasValidPass1()) {
+
+      const runPass1 = (): boolean => {
         const activePass1 = this.programCache.getPass1Variant(gl, !showBefore && pass1Edits.spots.length > 0) ?? pass1Base;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
-        gl.viewport(0, 0, outW, outH);
         bindPass1Uniforms({
           gl, program: activePass1.program, vao, sourceTexture,
           pointCurveLutTex: this.fboManager.getPointCurveLutTex(),
@@ -1262,79 +1296,155 @@ export class DevelopRenderer {
           u1: activePass1.uniforms,
           scratch: this.uniformScratch, edits: pass1Edits, showBefore, applyCrop, outW, outH, rotWidth, rotHeight,
         });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
+        gl.viewport(0, 0, outW, outH);
+        clearBoundColorBuffer(gl);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        if (checkFatalFboDrawError(gl)) {
+          return false;
+        }
         this.fboManager.markPass1Valid();
         this.fboManager.invalidateDehaze();
         this.lastPass1Signature = pass1Sig;
         this.pass1RenderCount += 1;
-        pass1Updated = true;
-      }
+        return true;
+      };
 
-      let activePass1Tex = pass1Tex;
-      let skipDcpDehaze = false;
-      let dehazeUpdated = false;
-      if (needsDehazePingPong(edits, showBefore) && this.fboManager.ensureDehazeSize(gl, outW, outH)) {
-        const dehazeFbo = this.fboManager.getDehazeFbo();
-        const dehazeTex = this.fboManager.getDehazeTex();
-        if (dehazeFbo && dehazeTex) {
-          const dehazeSig = `${pass1Sig}|${edits.dehaze}`;
-          if (pass1Updated || dehazeSig !== this.lastDehazeSignature || !this.fboManager.hasValidDehaze()) {
-            this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, outW, outH, outW, outH, edits.dehaze);
-            this.fboManager.markDehazeValid();
-            this.fboManager.invalidateDenoise();
-            this.lastDehazeSignature = dehazeSig;
-            dehazeUpdated = true;
+      const renderWebglPasses = (allowHdrRetry: boolean): boolean => {
+        if (!this.fboManager.ensurePass1Size(gl, outW, outH)) return false;
+
+        let pass1Updated = false;
+        if (textureChanged || pass1Sig !== this.lastPass1Signature || !this.fboManager.hasValidPass1()) {
+          if (!runPass1()) {
+            if (allowHdrRetry && this.fboManager.getHdrFboMode() === "rgba16f") {
+              this.fboManager.downgradeHdrToRgba8(gl);
+              this.lastPass1Signature = "";
+              this.lastDehazeSignature = "";
+              this.lastDenoiseSignature = "";
+              return renderWebglPasses(false);
+            }
+            return false;
           }
-          activePass1Tex = dehazeTex;
-          skipDcpDehaze = true;
+          pass1Updated = true;
         }
-      }
 
-      let pass2Edits = edits;
-      let skipDenoise = false;
-      let forceDither = false;
-      if (needsDenoiseSharpPingPong(edits, showBefore) && this.fboManager.ensureDenoiseSize(gl, outW, outH)) {
-        const denoiseFbo = this.fboManager.getDenoiseFbo();
-        const denoiseTex = this.fboManager.getDenoiseTex();
-        if (denoiseFbo && denoiseTex) {
-          const denoiseSig = computePreDenoiseSignature(pass1Sig, edits, applyCrop);
-          if (pass1Updated || dehazeUpdated || denoiseSig !== this.lastDenoiseSignature || !this.fboManager.hasValidDenoise()) {
-            this.executePreSharpenDenoisePass(
-              gl, activePass1Tex, denoiseFbo, edits, applyCrop,
-              outW, outH, outW, outH, rotWidth, rotHeight, skipDcpDehaze
-            );
-            this.fboManager.markDenoiseValid();
-            this.lastDenoiseSignature = denoiseSig;
+        let activePass1Tex = pass1Tex;
+        let skipDcpDehaze = false;
+        let dehazeUpdated = false;
+        if (needsDehazePingPong(edits, showBefore) && this.fboManager.ensureDehazeSize(gl, outW, outH)) {
+          // If ensureDehazeSize downgraded RGBA16F -> RGBA8, pass1Tex was re-allocated as RGBA8: re-run Pass 1 first!
+          if (!this.fboManager.hasValidPass1()) {
+            if (!runPass1()) return false;
+            pass1Updated = true;
           }
-          activePass1Tex = denoiseTex;
-          pass2Edits = buildPostDenoiseFinishEdits(edits);
-          skipDcpDehaze = true;
-          skipDenoise = true;
-          forceDither = hasToneOrColorEditsForDither(edits);
+          const dehazeFbo = this.fboManager.getDehazeFbo();
+          const dehazeTex = this.fboManager.getDehazeTex();
+          if (dehazeFbo && dehazeTex) {
+            const dehazeSig = `${pass1Sig}|${edits.dehaze}`;
+            if (pass1Updated || dehazeSig !== this.lastDehazeSignature || !this.fboManager.hasValidDehaze()) {
+              if (!this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, outW, outH, outW, outH, edits.dehaze)) {
+                if (allowHdrRetry && this.fboManager.getHdrFboMode() === "rgba16f") {
+                  this.fboManager.downgradeHdrToRgba8(gl);
+                  this.lastPass1Signature = "";
+                  this.lastDehazeSignature = "";
+                  this.lastDenoiseSignature = "";
+                  return renderWebglPasses(false);
+                }
+                return false;
+              }
+              this.fboManager.markDehazeValid();
+              this.fboManager.invalidateDenoise();
+              this.lastDehazeSignature = dehazeSig;
+              dehazeUpdated = true;
+            }
+            activePass1Tex = dehazeTex;
+            skipDcpDehaze = true;
+          }
         }
-      }
 
-      const postCropAspect = applyCrop
-        ? outW / Math.max(outH, 1)
-        : (outW * Math.max(edits.cropW, 1e-4)) / Math.max(outH * Math.max(edits.cropH, 1e-4), 1);
-      const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } = this.resolvePass2Program(
-        gl, pass2Edits, showBefore, enableSoftProof, postCropAspect, skipDcpDehaze, skipDenoise
-      );
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, backingW, backingH);
-      bindPass2Uniforms({
-        gl, program: activePass2.program, vao, pass1Tex: activePass1Tex, sourceTexture, u2: activePass2.uniforms,
-        scratch: this.uniformScratch, edits: pass2Edits, showBefore, activeSplit, splitOrientation, applyCrop,
-        outW, outH, rotWidth, rotHeight, targetW: outW, targetH: outH, showShadowClipping, showHighlightClipping,
-        highlightBlinkOverlay,
-        clippingThresholdMode, showMaskOverlay, activeMaskId, softProofMode: enableSoftProof,
-        lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture, forceDither, skipDcpDehaze, skipDenoise,
-      });
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      this.pass2RenderCount += 1;
-      return;
+        let pass2Edits = edits;
+        let skipDenoise = false;
+        let forceDither = false;
+        if (needsDenoiseSharpPingPong(edits, showBefore) && this.fboManager.ensureDenoiseSize(gl, outW, outH)) {
+          // If ensureDenoiseSize downgraded RGBA16F -> RGBA8, rebuild Pass 1 (and Dehaze if active) in RGBA8!
+          if (!this.fboManager.hasValidPass1()) {
+            if (!runPass1()) return false;
+            pass1Updated = true;
+            if (skipDcpDehaze) {
+              const dehazeFbo = this.fboManager.getDehazeFbo();
+              const dehazeTex = this.fboManager.getDehazeTex();
+              if (dehazeFbo && dehazeTex) {
+                if (!this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, outW, outH, outW, outH, edits.dehaze)) {
+                  return false;
+                }
+                this.fboManager.markDehazeValid();
+                this.fboManager.invalidateDenoise();
+                this.lastDehazeSignature = `${pass1Sig}|${edits.dehaze}`;
+                activePass1Tex = dehazeTex;
+                dehazeUpdated = true;
+              }
+            }
+          }
+          const denoiseFbo = this.fboManager.getDenoiseFbo();
+          const denoiseTex = this.fboManager.getDenoiseTex();
+          if (denoiseFbo && denoiseTex) {
+            const denoiseSig = computePreDenoiseSignature(pass1Sig, edits, applyCrop);
+            if (pass1Updated || dehazeUpdated || denoiseSig !== this.lastDenoiseSignature || !this.fboManager.hasValidDenoise()) {
+              if (
+                !this.executePreSharpenDenoisePass(
+                  gl, activePass1Tex, denoiseFbo, edits, applyCrop,
+                  outW, outH, outW, outH, rotWidth, rotHeight, skipDcpDehaze
+                )
+              ) {
+                if (allowHdrRetry && this.fboManager.getHdrFboMode() === "rgba16f") {
+                  this.fboManager.downgradeHdrToRgba8(gl);
+                  this.lastPass1Signature = "";
+                  this.lastDehazeSignature = "";
+                  this.lastDenoiseSignature = "";
+                  return renderWebglPasses(false);
+                }
+                return false;
+              }
+              this.fboManager.markDenoiseValid();
+              this.lastDenoiseSignature = denoiseSig;
+            }
+            activePass1Tex = denoiseTex;
+            pass2Edits = buildPostDenoiseFinishEdits(edits);
+            skipDcpDehaze = true;
+            skipDenoise = true;
+            forceDither = hasToneOrColorEditsForDither(edits);
+          }
+        }
+
+        const postCropAspect = applyCrop
+          ? outW / Math.max(outH, 1)
+          : (outW * Math.max(edits.cropW, 1e-4)) / Math.max(outH * Math.max(edits.cropH, 1e-4), 1);
+        const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } = this.resolvePass2Program(
+          gl, pass2Edits, showBefore, enableSoftProof, postCropAspect, skipDcpDehaze, skipDenoise
+        );
+        bindPass2Uniforms({
+          gl, program: activePass2.program, vao, pass1Tex: activePass1Tex, sourceTexture, u2: activePass2.uniforms,
+          scratch: this.uniformScratch, edits: pass2Edits, showBefore, activeSplit, splitOrientation, applyCrop,
+          outW, outH, rotWidth, rotHeight, targetW: outW, targetH: outH, showShadowClipping, showHighlightClipping,
+          highlightBlinkOverlay,
+          clippingThresholdMode, showMaskOverlay, activeMaskId, softProofMode: enableSoftProof,
+          lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture, forceDither, skipDcpDehaze, skipDenoise,
+        });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, gl.drawingBufferWidth || backingW, gl.drawingBufferHeight || backingH);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        this.pass2RenderCount += 1;
+        return true;
+      };
+
+      if (renderWebglPasses(true)) {
+        return;
+      }
     }
 
+    if (!this.sourceImageData) {
+      this.prepareCpuFallbackFromLastImage();
+    }
     if (!this.sourceImageData) return;
     const cpuResult = renderCpu2dFrame({
       sourceImageData: this.sourceImageData, imageWidth: this.imageWidth, imageHeight: this.imageHeight,
@@ -1388,8 +1498,6 @@ export class DevelopRenderer {
       const { rotWidth, rotHeight } = getOutputDimensions(
         this.imageWidth, this.imageHeight, edits, applyCropHist
       );
-      gl.bindFramebuffer(gl.FRAMEBUFFER, histFbo);
-      gl.viewport(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT);
       bindPass2Uniforms({
         gl, program: activePass2.program, vao: this.fboManager.getVao(), pass1Tex: histInputTex,
         sourceTexture: this.fboManager.getSourceTexture(), u2: activePass2.uniforms,
@@ -1401,11 +1509,19 @@ export class DevelopRenderer {
         lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture, ditherEnabled: false,
         skipDcpDehaze: histSkipDehaze, skipDenoise: useDenoiseHistTex,
       });
+      gl.bindFramebuffer(gl.FRAMEBUFFER, histFbo);
+      gl.viewport(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT);
+      clearBoundColorBuffer(gl);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.readPixels(0, 0, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, readback);
       this.hasHistReadback = true;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, this.canvas.width || w, this.canvas.height || h);
+      gl.viewport(
+        0,
+        0,
+        gl.drawingBufferWidth || this.canvas.width || w,
+        gl.drawingBufferHeight || this.canvas.height || h
+      );
       publishScopeReadbackFrame(readback, HISTOGRAM_FBO_WIDTH, HISTOGRAM_FBO_HEIGHT);
       return computeHistogramFromRgba(readback, 1);
     }
@@ -1568,6 +1684,9 @@ export class DevelopRenderer {
           drawH
         );
       }
+      if (typeof gl.activeTexture === "function" && typeof gl.TEXTURE0 === "number") {
+        gl.activeTexture(gl.TEXTURE0);
+      }
       gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, surface.canvas);
@@ -1610,89 +1729,140 @@ export class DevelopRenderer {
     };
 
     const vao = this.fboManager.getVao();
-    const activePass1 = this.programCache.getPass1Variant(gl, pass1Edits.spots.length > 0) ?? pass1Base;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
-    gl.viewport(0, 0, p1W, p1H);
-    bindPass1Uniforms({
-      gl,
-      program: activePass1.program,
-      vao,
-      sourceTexture,
-      pointCurveLutTex: this.fboManager.getPointCurveLutTex(),
-      pointCurveLutSize: this.fboManager.getPointCurveLutSize(),
-      pointCurveLutIsFloat: this.fboManager.isPointCurveLutFloat(),
-      u1: activePass1.uniforms,
-      scratch: this.uniformScratch,
-      edits: pass1Edits,
-      showBefore: false,
-      applyCrop: false,
-      outW: p1W,
-      outH: p1H,
-      rotWidth: fullRotW,
-      rotHeight: fullRotH,
-    });
-    const p1TileLocs = this.getPass1TileUniformLocations(gl, activePass1.program);
-    if (p1TileLocs.p1TileRect) {
-      gl.uniform4f(p1TileLocs.p1TileRect, p1NormX, p1NormY, p1NormW, p1NormH);
+    const runTilePass1 = (): boolean => {
+      const activePass1 = this.programCache.getPass1Variant(gl, pass1Edits.spots.length > 0) ?? pass1Base;
+      bindPass1Uniforms({
+        gl,
+        program: activePass1.program,
+        vao,
+        sourceTexture,
+        pointCurveLutTex: this.fboManager.getPointCurveLutTex(),
+        pointCurveLutSize: this.fboManager.getPointCurveLutSize(),
+        pointCurveLutIsFloat: this.fboManager.isPointCurveLutFloat(),
+        u1: activePass1.uniforms,
+        scratch: this.uniformScratch,
+        edits: pass1Edits,
+        showBefore: false,
+        applyCrop: false,
+        outW: p1W,
+        outH: p1H,
+        rotWidth: fullRotW,
+        rotHeight: fullRotH,
+      });
+      const p1TileLocs = this.getPass1TileUniformLocations(gl, activePass1.program);
+      if (p1TileLocs.p1TileRect) {
+        gl.uniform4f(p1TileLocs.p1TileRect, p1NormX, p1NormY, p1NormW, p1NormH);
+      }
+      if (p1TileLocs.fullCropRect) {
+        gl.uniform4f(p1TileLocs.fullCropRect, edits.cropX, edits.cropY, edits.cropW, edits.cropH);
+      }
+      if (p1TileLocs.srcRect) {
+        gl.uniform4f(
+          p1TileLocs.srcRect,
+          sliceSrcRect[0],
+          sliceSrcRect[1],
+          sliceSrcRect[2],
+          sliceSrcRect[3]
+        );
+      }
+      if (p1TileLocs.srcFullSize) {
+        gl.uniform2f(p1TileLocs.srcFullSize, sliceSrcFullSize[0], sliceSrcFullSize[1]);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, pass1Fbo);
+      gl.viewport(0, 0, p1W, p1H);
+      clearBoundColorBuffer(gl);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      // Reset Pass 1 tile uniforms so any subsequent full-frame render() stays pristine
+      if (p1TileLocs.p1TileRect) gl.uniform4f(p1TileLocs.p1TileRect, 0, 0, 0, 0);
+      if (p1TileLocs.fullCropRect) gl.uniform4f(p1TileLocs.fullCropRect, 0, 0, 1, 1);
+      if (p1TileLocs.srcRect) gl.uniform4f(p1TileLocs.srcRect, 0, 0, 0, 0);
+      if (p1TileLocs.srcFullSize) gl.uniform2f(p1TileLocs.srcFullSize, 0, 0);
+      this.fboManager.invalidatePass1();
+      this.lastPass1Signature = "";
+      this.lastDehazeSignature = "";
+      this.lastDenoiseSignature = "";
+      this.pass1RenderCount += 1;
+      return !checkFatalFboDrawError(gl);
+    };
+
+    if (!runTilePass1()) {
+      if (this.fboManager.getHdrFboMode() === "rgba16f") {
+        this.fboManager.downgradeHdrToRgba8(gl);
+        if (!this.fboManager.ensurePass1Size(gl, p1W, p1H) || !runTilePass1()) {
+          return false;
+        }
+      } else {
+        return false;
+      }
     }
-    if (p1TileLocs.fullCropRect) {
-      gl.uniform4f(p1TileLocs.fullCropRect, edits.cropX, edits.cropY, edits.cropW, edits.cropH);
-    }
-    if (p1TileLocs.srcRect) {
-      gl.uniform4f(
-        p1TileLocs.srcRect,
-        sliceSrcRect[0],
-        sliceSrcRect[1],
-        sliceSrcRect[2],
-        sliceSrcRect[3]
-      );
-    }
-    if (p1TileLocs.srcFullSize) {
-      gl.uniform2f(p1TileLocs.srcFullSize, sliceSrcFullSize[0], sliceSrcFullSize[1]);
-    }
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    // Reset Pass 1 tile uniforms so any subsequent full-frame render() stays pristine
-    if (p1TileLocs.p1TileRect) gl.uniform4f(p1TileLocs.p1TileRect, 0, 0, 0, 0);
-    if (p1TileLocs.fullCropRect) gl.uniform4f(p1TileLocs.fullCropRect, 0, 0, 1, 1);
-    if (p1TileLocs.srcRect) gl.uniform4f(p1TileLocs.srcRect, 0, 0, 0, 0);
-    if (p1TileLocs.srcFullSize) gl.uniform2f(p1TileLocs.srcFullSize, 0, 0);
-    this.fboManager.invalidatePass1();
-    this.lastPass1Signature = "";
-    this.lastDehazeSignature = "";
-    this.lastDenoiseSignature = "";
-    this.pass1RenderCount += 1;
 
     let tilePass1Tex = pass1Tex;
     let skipTileDehaze = false;
-    if (needsDehazePingPong(edits, false) && this.fboManager.ensureDehazeSize(gl, p1W, p1H)) {
-      const dehazeFbo = this.fboManager.getDehazeFbo();
-      const dehazeTex = this.fboManager.getDehazeTex();
-      if (dehazeFbo && dehazeTex) {
-        this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, p1W, p1H, fullOutW, fullOutH, edits.dehaze);
-        this.fboManager.invalidateDehaze();
-        tilePass1Tex = dehazeTex;
-        skipTileDehaze = true;
+    if (needsDehazePingPong(edits, false)) {
+      const hdrBefore = this.fboManager.getHdrFboMode();
+      if (this.fboManager.ensureDehazeSize(gl, p1W, p1H)) {
+        if (hdrBefore === "rgba16f" && this.fboManager.getHdrFboMode() === "rgba8") {
+          if (!runTilePass1()) return false;
+        }
+        const dehazeFbo = this.fboManager.getDehazeFbo();
+        const dehazeTex = this.fboManager.getDehazeTex();
+        if (dehazeFbo && dehazeTex) {
+          if (!this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, p1W, p1H, fullOutW, fullOutH, edits.dehaze)) {
+            if (this.fboManager.getHdrFboMode() === "rgba16f") {
+              this.fboManager.downgradeHdrToRgba8(gl);
+              if (
+                !this.fboManager.ensurePass1Size(gl, p1W, p1H) ||
+                !this.fboManager.ensureDehazeSize(gl, p1W, p1H) ||
+                !runTilePass1() ||
+                !this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, p1W, p1H, fullOutW, fullOutH, edits.dehaze)
+              ) {
+                return false;
+              }
+            } else {
+              return false;
+            }
+          }
+          this.fboManager.invalidateDehaze();
+          tilePass1Tex = dehazeTex;
+          skipTileDehaze = true;
+        }
       }
     }
 
     let tilePass2Edits = edits;
     let skipTileDenoise = false;
     let forceTileDither = false;
-    if (needsDenoiseSharpPingPong(edits, false) && this.fboManager.ensureDenoiseSize(gl, p1W, p1H)) {
-      const denoiseFbo = this.fboManager.getDenoiseFbo();
-      const denoiseTex = this.fboManager.getDenoiseTex();
-      if (denoiseFbo && denoiseTex) {
-        this.executePreSharpenDenoisePass(
-          gl, tilePass1Tex, denoiseFbo, edits, true,
-          p1W, p1H, fullOutW, fullOutH, fullRotW, fullRotH, skipTileDehaze,
-          [p1NormX, p1NormY, p1NormW, p1NormH]
-        );
-        this.fboManager.invalidateDenoise();
-        tilePass1Tex = denoiseTex;
-        tilePass2Edits = buildPostDenoiseFinishEdits(edits);
-        skipTileDehaze = true;
-        skipTileDenoise = true;
-        forceTileDither = hasToneOrColorEditsForDither(edits);
+    if (needsDenoiseSharpPingPong(edits, false)) {
+      const hdrBefore = this.fboManager.getHdrFboMode();
+      if (this.fboManager.ensureDenoiseSize(gl, p1W, p1H)) {
+        if (hdrBefore === "rgba16f" && this.fboManager.getHdrFboMode() === "rgba8") {
+          if (!runTilePass1()) return false;
+          if (skipTileDehaze) {
+            const dehazeFbo = this.fboManager.getDehazeFbo();
+            if (dehazeFbo && !this.executeDehazePingPongPass(gl, pass1Tex, dehazeFbo, p1W, p1H, fullOutW, fullOutH, edits.dehaze)) {
+              return false;
+            }
+          }
+        }
+        const denoiseFbo = this.fboManager.getDenoiseFbo();
+        const denoiseTex = this.fboManager.getDenoiseTex();
+        if (denoiseFbo && denoiseTex) {
+          if (
+            !this.executePreSharpenDenoisePass(
+              gl, tilePass1Tex, denoiseFbo, edits, true,
+              p1W, p1H, fullOutW, fullOutH, fullRotW, fullRotH, skipTileDehaze,
+              [p1NormX, p1NormY, p1NormW, p1NormH]
+            )
+          ) {
+            return false;
+          }
+          this.fboManager.invalidateDenoise();
+          tilePass1Tex = denoiseTex;
+          tilePass2Edits = buildPostDenoiseFinishEdits(edits);
+          skipTileDehaze = true;
+          skipTileDenoise = true;
+          forceTileDither = hasToneOrColorEditsForDither(edits);
+        }
       }
     }
 
@@ -1700,8 +1870,6 @@ export class DevelopRenderer {
     const { activePass2, lut3dTexture, lut3dSize, lut3dIntensity, maskAtlasTexture } =
       this.resolvePass2Program(gl, tilePass2Edits, false, false, postCropAspect, skipTileDehaze, skipTileDenoise);
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, tileW, tileH);
     bindPass2Uniforms({
       gl,
       program: activePass2.program,
@@ -1747,6 +1915,8 @@ export class DevelopRenderer {
       gl.uniform4f(tileLocs.outRect, tileX / fullOutW, tileY / fullOutH, tileW / fullOutW, tileH / fullOutH);
     }
 
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, gl.drawingBufferWidth || tileW, gl.drawingBufferHeight || tileH);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     this.pass2RenderCount += 1;
 

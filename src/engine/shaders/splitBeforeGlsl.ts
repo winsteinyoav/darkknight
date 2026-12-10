@@ -5,7 +5,7 @@
  * strictly in Pass 2 (ZERO Pass-1 FBO invalidation or redraw!) while honoring
  * crop, perspective keystone, straighten, flip, and rotation on the Before pane.
  */
-export const SPLIT_BEFORE_UNIFORMS_GLSL = `uniform sampler2D u_sourceTex;
+export const SPLIT_BEFORE_UNIFORMS_GLSL = `uniform highp sampler2D u_sourceTex;
 uniform int u_splitOrientation; // 0 = vertical (x < u_splitX), 1 = horizontal (y < u_splitX)
 uniform float u_perspectiveVertical;
 uniform float u_perspectiveHorizontal;

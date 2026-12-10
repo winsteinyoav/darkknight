@@ -65,6 +65,7 @@ impl CatalogService {
                 e
             )
         })?;
+        let _ = crate::imaging::cache::ensure_preview_cache_version(&cache_dir);
         let db = CatalogDb::open(&db_path)?;
         Ok(Self { db, cache_dir })
     }

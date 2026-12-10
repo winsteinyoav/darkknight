@@ -149,6 +149,14 @@ pub(crate) fn convert_linear_rgb_samples(
         srgb_lut(),
         cam_to_srgb != IDENTITY_3X3,
     );
+    let inv = [0, 1, 2].map(|c| {
+        let span = wl[c] - bl[c];
+        if span.is_finite() && span > 1e-6 {
+            1.0 / span
+        } else {
+            0.0
+        }
+    });
     let mut bytes = vec![0u8; w * h * 3];
     bytes
         .par_chunks_mut(w * 3)
@@ -159,7 +167,7 @@ pub(crate) fn convert_linear_rgb_samples(
                 let cam = [0, 1, 2].map(|c| {
                     let v = samples[base + c];
                     if v.is_finite() {
-                        ((v - bl[c]) / (wl[c] - bl[c]).max(1.0)).max(0.0)
+                        ((v - bl[c]) * inv[c]).max(0.0)
                     } else {
                         0.0
                     }
@@ -206,6 +214,14 @@ pub(crate) fn convert_linear_rgb_samples_rgb16(
         srgb16_lut(),
         cam_to_srgb != IDENTITY_3X3,
     );
+    let inv = [0, 1, 2].map(|c| {
+        let span = wl[c] - bl[c];
+        if span.is_finite() && span > 1e-6 {
+            1.0 / span
+        } else {
+            0.0
+        }
+    });
     let mut out16 = vec![0u16; w * h * 3];
     out16
         .par_chunks_mut(w * 3)
@@ -216,7 +232,7 @@ pub(crate) fn convert_linear_rgb_samples_rgb16(
                 let cam = [0, 1, 2].map(|c| {
                     let v = samples[base + c];
                     if v.is_finite() {
-                        ((v - bl[c]) / (wl[c] - bl[c]).max(1.0)).max(0.0)
+                        ((v - bl[c]) * inv[c]).max(0.0)
                     } else {
                         0.0
                     }
@@ -260,6 +276,14 @@ pub(crate) fn convert_linear_rgb_samples_f32_linear(
         ));
     }
     let (wb, use_mat) = (normalize_wb_coeffs(wb_coeffs), cam_to_srgb != IDENTITY_3X3);
+    let inv = [0, 1, 2].map(|c| {
+        let span = wl[c] - bl[c];
+        if span.is_finite() && span > 1e-6 {
+            1.0 / span
+        } else {
+            0.0
+        }
+    });
     let mut out_f32 = vec![0.0_f32; w * h * 3];
     out_f32
         .par_chunks_mut(w * 3)
@@ -270,7 +294,7 @@ pub(crate) fn convert_linear_rgb_samples_f32_linear(
                 let cam = [0, 1, 2].map(|c| {
                     let v = samples[base + c];
                     if v.is_finite() {
-                        ((v - bl[c]) / (wl[c] - bl[c]).max(1.0)).max(0.0)
+                        ((v - bl[c]) * inv[c]).max(0.0)
                     } else {
                         0.0
                     }

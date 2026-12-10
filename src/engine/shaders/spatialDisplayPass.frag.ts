@@ -25,6 +25,8 @@ import { SPLIT_BEFORE_UNIFORMS_GLSL } from "./splitBeforeGlsl";
  */
 const SPATIAL_DISPLAY_PASS_BASE_SHADER_SOURCE = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 #define MAX_MASKS 8
 
@@ -250,7 +252,7 @@ void main() {
     float pivot = clamp(0.5 - (u_splitBalance / 100.0) * 0.35, 0.15, 0.85);
     float halfSpan = 0.05 + (u_splitBlending / 100.0) * 0.40;
     float lo = max(0.0, pivot - halfSpan);
-    float hi = pivot + halfSpan;
+    float hi = max(pivot + halfSpan, lo + 1e-5);
     float shadowWeight = 1.0 - smoothstep(lo, hi, lumS);
     float highlightWeight = 1.0 - shadowWeight;
     float midtoneWeight = clamp(4.0 * shadowWeight * highlightWeight, 0.0, 1.0);
@@ -313,7 +315,8 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
       float edgeMask = smoothstep(0.024, 0.068, abs(lumaDiff));
       if (u_nrLuminance > 0.001) {
         float nrFloor = (u_nrLuminance / 100.0) * 0.065;
-        edgeMask *= smoothstep(nrFloor * 0.6, nrFloor * 2.2, abs(lumaDiff));
+        float nrLo = nrFloor * 0.6;
+        edgeMask *= smoothstep(nrLo, max(nrFloor * 2.2, nrLo + 1e-5), abs(lumaDiff));
       }
       float rawDelta = lumaDiff * sharpGain * edgeMask;
       float lumCur = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -338,7 +341,8 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
         if (u_nrLuminance > 0.001) {
           float detailMag = length(detailRgb);
           float nrFloor = (u_nrLuminance / 100.0) * 0.085;
-          edgeGate = smoothstep(nrFloor * 0.6, nrFloor * 2.2, detailMag);
+          float nrLo = nrFloor * 0.6;
+          edgeGate = smoothstep(nrLo, max(nrFloor * 2.2, nrLo + 1e-5), detailMag);
         }
         rgb = clamp(rgb + vec3(detailLum * sharpGain * edgeGate), 0.0, 1.0);
       }
@@ -357,7 +361,9 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
       if (cell > 1.0001) {
         pxCoord = floor(pxCoord / cell);
       }
-      n = hashGrainCoord(uint(max(0.0, pxCoord.x)), uint(max(0.0, pxCoord.y)));
+      highp uint gx = uint(max(0.0, pxCoord.x));
+      highp uint gy = uint(max(0.0, pxCoord.y));
+      n = hashGrainCoord(gx, gy);
     }
     float lumG = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
     float lumMask = 0.35 + 0.65 * (4.0 * lumG * (1.0 - lumG));
@@ -367,12 +373,12 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
   // Stage F.6 — Deterministic Achromatic TPDF 8-Bit Output Dithering (processVersion >= 2 active edits ONLY)
   if (u_ditherEnabled == 1 && u_clippingThresholdMode == 0) {
     vec2 dPx = floor(outUv * u_outputSize);
-    uint dx = uint(max(0.0, dPx.x));
-    uint dy = uint(max(0.0, dPx.y));
-    uint h1 = dx * 374761393u + dy * 668265263u + 1442695041u;
+    highp uint dx = uint(max(0.0, dPx.x));
+    highp uint dy = uint(max(0.0, dPx.y));
+    highp uint h1 = dx * 374761393u + dy * 668265263u + 1442695041u;
     h1 = (h1 ^ (h1 >> 13u)) * 1274126177u;
     h1 = h1 ^ (h1 >> 16u);
-    uint h2 = dx * 374761393u + dy * 668265263u + 2885390082u;
+    highp uint h2 = dx * 374761393u + dy * 668265263u + 2885390082u;
     h2 = (h2 ^ (h2 >> 13u)) * 1274126177u;
     h2 = h2 ^ (h2 >> 16u);
     float tpdf = (float(h1 & 0x00FFFFFFu) - float(h2 & 0x00FFFFFFu)) / (16777216.0 * 255.0);

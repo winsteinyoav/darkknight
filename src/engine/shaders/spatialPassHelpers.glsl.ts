@@ -111,7 +111,8 @@ float evalMaskAlpha(vec4 meta, vec4 geom, vec2 uv, vec3 rgb, float subOp, int sl
     float ny = (uv.y - geom.y) / max(geom.w, 0.02);
     float dist = sqrt(nx * nx + ny * ny);
     float inner = clamp(1.0 - feather / 100.0, 0.0, 0.999);
-    rawAlpha = 1.0 - smoothstep(inner, 1.0, dist);
+    float outer = max(1.0, inner + 1e-5);
+    rawAlpha = 1.0 - smoothstep(inner, outer, dist);
   } else if (maskType < 2.5) {
     // Luminance Range: normalized Rec.709 luminance
     rawAlpha = evalLuminanceRangeAlpha(geom.x, geom.y, feather, rgb);
@@ -277,8 +278,8 @@ float sampleGaussian9Luma(vec2 uv, float radiusPx, float minTapX) {
 }
 
 // Bit-exact 32-bit integer hash matching TypeScript (Math.imul) and Rust (u32::wrapping_mul)
-float hashGrainCoord(uint gx, uint gy) {
-  uint h = gx * 374761393u + gy * 668265263u;
+float hashGrainCoord(highp uint gx, highp uint gy) {
+  highp uint h = gx * 374761393u + gy * 668265263u;
   h = (h ^ (h >> 13u)) * 1274126177u;
   h = h ^ (h >> 16u);
   return (float(h & 0x00FFFFFFu) / 16777216.0) * 2.0 - 1.0;
@@ -291,8 +292,8 @@ float sampleUvBilinearGrain(vec2 outUv, vec2 outputSize, float grainSize) {
   vec2 gPos = outUv * (outputSize / longEdge) * gridFreq;
   vec2 gBase = floor(gPos);
   vec2 gFrac = gPos - gBase;
-  uint gx0 = uint(max(0.0, gBase.x));
-  uint gy0 = uint(max(0.0, gBase.y));
+  highp uint gx0 = uint(max(0.0, gBase.x));
+  highp uint gy0 = uint(max(0.0, gBase.y));
   float n00 = hashGrainCoord(gx0, gy0);
   float n10 = hashGrainCoord(gx0 + 1u, gy0);
   float n01 = hashGrainCoord(gx0, gy0 + 1u);
