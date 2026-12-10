@@ -204,6 +204,13 @@ export const OutboxView: React.FC = () => {
     () => classifyTrashCandidates(stagedDeletePhotos, isDesktop),
     [stagedDeletePhotos, isDesktop]
   );
+  const isAndroidNative = isAndroidNativeRuntime();
+  const trashDestinationLabel =
+    isAndroidNative && trashPlan.diskCount > 0 && trashPlan.driveCount === 0
+      ? "Android Trash"
+      : isAndroidNative && trashPlan.diskCount > 0 && trashPlan.driveCount > 0
+        ? "Android Trash & Google Drive Trash"
+        : trashPlan.destinationLabel;
 
   useEffect(() => {
     prewarmReadyOutboxBlobs();
@@ -363,7 +370,7 @@ export const OutboxView: React.FC = () => {
     );
     showToast(
       ok ? "Delete list copied" : "Copy unavailable",
-      `${trashPlan.browserLocalPhotos.length} filenames ${ok ? "copied" : "listed"}`,
+      `${trashPlan.browserLocalPhotos.length} ${trashPlan.browserLocalPhotos.length === 1 ? "filename" : "filenames"} ${ok ? "copied" : "listed"}`,
       ok ? "success" : "info"
     );
   };
@@ -394,14 +401,15 @@ export const OutboxView: React.FC = () => {
       if (result.failed.length > 0) {
         showToast(
           result.trashedIds.length > 0
-            ? `Moved ${result.trashedIds.length} to ${trashPlan.destinationLabel} · ${result.failed.length} skipped`
+            ? `Moved ${result.trashedIds.length} to ${trashDestinationLabel} · ${result.failed.length} skipped`
             : "Could not delete source files",
           result.failed[0]?.error,
           result.trashedIds.length > 0 ? "info" : "error"
         );
       } else if (result.trashedIds.length > 0) {
+        const movedCount = result.trashedIds.length;
         showToast(
-          `Moved ${result.trashedIds.length} source files to ${trashPlan.destinationLabel}`,
+          `Moved ${movedCount} source ${movedCount === 1 ? "file" : "files"} to ${trashDestinationLabel}`,
           `Freed ${formatFileSize(result.freedBytes)} · Kept RAWs untouched`,
           "success"
         );
@@ -580,7 +588,8 @@ export const OutboxView: React.FC = () => {
           <div className="outbox-empty">
             <h3>No source files queued to delete</h3>
             <p>
-              Left-swiped RAW/source photos appear here for safe Recycle Bin / Drive Trash review.
+              Left-swiped RAW/source photos appear here for safe{" "}
+              {isAndroidNative ? "Android Trash" : "Recycle Bin / Drive Trash"} review.
               Kept photos always keep both their RAW original and delivered final.
             </p>
           </div>
@@ -622,7 +631,7 @@ export const OutboxView: React.FC = () => {
         open={trashConfirmOpen}
         busy={trashing}
         photos={trashPlan.deletablePhotos}
-        destinationLabel={trashPlan.destinationLabel}
+        destinationLabel={trashDestinationLabel}
         ariaLabel="Confirm Move Source Files to Trash"
         modalTestId="outbox-trash-confirm-modal"
         cancelTestId="btn-outbox-trash-cancel"
@@ -631,14 +640,18 @@ export const OutboxView: React.FC = () => {
           <>
             Move {trashPlan.deletablePhotos.length} rejected source{" "}
             {trashPlan.deletablePhotos.length === 1 ? "file" : "files"} to{" "}
-            {trashPlan.destinationLabel}?
+            {trashDestinationLabel}?
           </>
         }
         body={
           <>
-            This moves <strong>{trashPlan.deletablePhotos.length} rejected RAW/source files</strong>{" "}
+            This moves{" "}
+            <strong>
+              {trashPlan.deletablePhotos.length} rejected RAW/source{" "}
+              {trashPlan.deletablePhotos.length === 1 ? "file" : "files"}
+            </strong>{" "}
             (<strong>{formatFileSize(trashPlan.deletableBytes)}</strong>) to{" "}
-            <strong>{trashPlan.destinationLabel}</strong> (recoverable). All kept photos preserve
+            <strong>{trashDestinationLabel}</strong> (recoverable). All kept photos preserve
             both their original RAW files and delivered finals.
           </>
         }

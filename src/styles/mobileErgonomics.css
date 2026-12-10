@@ -168,12 +168,25 @@
   gap: 5px;
   flex: 1;
   min-width: 0;
+  padding-right: 16px;
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 .mobile-category-rail::-webkit-scrollbar { display: none; }
+.mobile-category-rail.has-fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
+}
+.mobile-category-rail.has-fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 18px, #000 100%);
+}
+.mobile-category-rail.has-fade-left.has-fade-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18px, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 18px, #000 calc(100% - 22px), transparent 100%);
+}
 
 .mobile-cat-pill {
   display: inline-flex;
@@ -227,14 +240,31 @@
   color: #9ec5ff;
 }
 
+.mobile-develop-sheet.is-half.has-mini-histogram {
+  flex: 0 0 48%;
+  max-height: 48%;
+}
+
 .mobile-mini-histogram-box {
-  padding: 6px 10px;
+  padding: 4px 10px 5px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   background: rgba(18, 18, 18, 0.65);
   flex-shrink: 0;
 }
+.mobile-mini-histogram-box .histogram-header-bar {
+  margin-bottom: 3px;
+}
+.mobile-mini-histogram-box .histogram-scope-switcher .histogram-scope-btn {
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+}
 .mobile-mini-histogram-box .histogram-canvas-stage {
-  height: 54px;
+  height: 44px;
+}
+.mobile-mini-histogram-box .histogram-zone-labels,
+.mobile-mini-histogram-box .histogram-cursor-readout {
+  display: none;
 }
 
 .mobile-category-body {
@@ -545,15 +575,6 @@
   .mobile-drawer-panel.is-left { padding-left: var(--sal, 0px); }
   .mobile-drawer-panel.is-right { padding-right: var(--sar, 0px); }
 
-  .dk-toast {
-    top: calc(54px + var(--sat, 0px)) !important;
-    bottom: auto !important;
-    left: 10px !important;
-    right: 10px !important;
-    transform: none !important;
-    max-width: none !important;
-  }
-
   .export-modal-body { max-height: none !important; flex: 1; min-height: 0; }
   .modal-footer { flex-wrap: wrap; padding-bottom: calc(12px + var(--sab, 0px)); }
   .cmd-palette-card {
@@ -565,15 +586,127 @@
   .cmd-palette-item { min-height: 46px; }
   .cmd-palette-shortcut { display: none !important; }
   .cmd-palette-mobile-close { display: inline-flex; }
-  .crop-toolbar { min-height: 46px; padding: 4px 8px; }
+
+  /* Compact 2-row 100vw Crop Toolbar on mobile — zero horizontal overflow, >=42px targets */
+  .crop-toolbar {
+    height: auto;
+    min-height: 0;
+    padding: 6px 8px;
+    gap: 6px 4px;
+    flex-wrap: wrap;
+    overflow-x: hidden;
+    overflow-y: visible;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .crop-toolbar .toolbar-divider,
+  .crop-toolbar .toolbar-spacer,
+  .crop-toolbar .crop-aspect-label,
+  .crop-toolbar .crop-flip-aspect-btn,
+  .crop-toolbar .crop-flip-btn,
+  .crop-toolbar .crop-horizon-btn,
+  .crop-toolbar .crop-reset-suffix {
+    display: none;
+  }
+  .crop-toolbar .crop-aspect-group {
+    order: 1;
+    gap: 4px;
+  }
+  .crop-toolbar .crop-transform-group {
+    order: 2;
+    gap: 4px;
+  }
+  .crop-toolbar .crop-transform-group .crop-rotate-btn {
+    order: 1;
+  }
+  .crop-toolbar .crop-transform-group .crop-guide-btn {
+    order: 2;
+  }
+  .crop-toolbar .crop-actions-group {
+    order: 3;
+    margin-left: auto;
+    gap: 4px;
+  }
+  .crop-toolbar .crop-straighten-group {
+    order: 4;
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
+    gap: 8px;
+  }
+  .crop-toolbar .crop-straighten-range {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    touch-action: none;
+  }
+  .crop-toolbar .crop-straighten-value {
+    min-width: 40px;
+    font-size: 11.5px;
+  }
+  .crop-toolbar .crop-aspect-select {
+    min-height: 42px;
+    height: 42px;
+    max-width: 86px;
+    min-width: 0;
+    padding: 0 6px;
+    font-size: 13px;
+  }
+  .crop-toolbar .dk-btn {
+    min-height: 42px;
+    height: 42px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .crop-toolbar .crop-icon-btn {
+    min-width: 40px;
+    width: 40px;
+    min-height: 42px;
+    height: 42px;
+    padding: 0;
+  }
+  .crop-toolbar .crop-done-btn {
+    padding: 0 10px;
+  }
 }
 
-/* Landscape coarse phone: prevent 7-btn HUD crushing inside 48px peek rail & double insets */
+@media (max-width: 390px) {
+  .crop-toolbar .crop-aspect-select {
+    max-width: 74px;
+    padding: 0 4px;
+  }
+  .crop-toolbar .crop-guide-btn span,
+  .crop-toolbar .crop-reset-btn span {
+    display: none;
+  }
+  .crop-toolbar .crop-guide-btn,
+  .crop-toolbar .crop-reset-btn {
+    min-width: 40px;
+    padding: 0;
+  }
+}
+
+/* Landscape coarse phone: fit all 7 HUD buttons cleanly without clipping & keep sheet scrollable */
 @media (max-height: 500px) and (pointer: coarse) {
   .mobile-develop-sheet.is-peek .mobile-develop-hud { display: none !important; }
-  .mobile-develop-hud { padding: 2px max(6px, var(--sar, 0px)) 5px 6px; }
-  .mobile-sheet-tab { padding: 6px 4px; font-size: 11px; gap: 3px; }
+  .mobile-develop-hud {
+    padding: 3px max(6px, var(--sar, 0px)) 4px 6px;
+    gap: 2px;
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+  .mobile-develop-hud .mobile-hud-btn {
+    min-width: 40px;
+    min-height: 40px;
+    flex: 1 1 40px;
+    padding: 3px 2px;
+    font-size: 9.5px;
+  }
+  .mobile-sheet-tabs { padding: 2px 6px 4px; gap: 3px; }
+  .mobile-sheet-tab { padding: 4px 4px; font-size: 11px; gap: 3px; min-height: 36px; }
   .mobile-sheet-tab span { overflow: hidden; text-overflow: ellipsis; }
+  .mobile-category-tray { height: 100%; min-height: 0; }
+  .mobile-category-body { flex: 1 1 0%; min-height: 0; overflow-y: auto; }
 }
 
 /* ============================================================================

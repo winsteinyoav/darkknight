@@ -184,6 +184,20 @@
   gap: 8px;
 }
 
+.modal-card-export.is-android-native .form-field:has(.export-path-row) {
+  display: none;
+}
+
+.export-android-dest-readout {
+  padding: 9px 11px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
 .confirm-copy {
   margin: 0;
   font-size: 12.5px;

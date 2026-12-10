@@ -54,11 +54,15 @@ export const TrashConfirmModal: React.FC<TrashConfirmModalProps> = ({
           {photos.slice(0, 5).map((p) => (
             <li key={p.id}>
               <span>{p.fileName}</span>
-              <span className="tabular-nums">{formatFileSize(p.fileSize)}</span>
+              <span className="trash-confirm-file-size tabular-nums">
+                {formatFileSize(p.fileSize)}
+              </span>
             </li>
           ))}
           {photos.length > 5 && (
-            <li className="is-more">+ {photos.length - 5} more files…</li>
+            <li className="is-more">
+              + {photos.length - 5} more {photos.length - 5 === 1 ? "file" : "files"}…
+            </li>
           )}
         </ul>
         <div className="trash-confirm-actions">

@@ -9,6 +9,7 @@ import {
   signInForGoogleDriveTrash,
 } from "./googleWebAuth";
 import { getOutboxSnapshot, removeOutboxItem } from "./outboxStore";
+import { isAndroidNativeRuntime } from "./androidNativeBridge";
 
 export interface TrashCandidateClassification {
   demoCount: number;
@@ -24,6 +25,9 @@ export interface TrashCandidateClassification {
 }
 
 export function getOsTrashName(): string {
+  if (isAndroidNativeRuntime()) {
+    return "Android Trash";
+  }
   if (
     typeof navigator !== "undefined" &&
     /win/i.test(navigator.platform || navigator.userAgent)

@@ -32,6 +32,8 @@ import {
 } from "./services/pipelineConfig";
 import { configureOutboxWorkerContext, pumpOutboxWorker } from "./services/outboxStore";
 import { syncPipelineSources } from "./services/pipelineSync";
+import { isSyncInFlight } from "./services/syncStatusStore";
+import { wasImportFolderPickedRecently } from "./services/backend/tauriClient";
 import { getValidGoogleAccessToken, useGoogleWebAuth } from "./services/googleWebAuth";
 import { isSlowOrMeteredConnection } from "./services/driveFileMeta";
 import { requestPersistentOfflineStorage } from "./services/backend/browserCacheHygiene";
@@ -251,7 +253,16 @@ const DarkKnightWorkspace: React.FC = () => {
     setActiveModule,
     lightsOutMode,
     showToast,
+    exportModalOpen,
+    closeExportModal,
+    enhanceModalOpen,
+    closeEnhanceModal,
+    copySettingsModalOpen,
+    closeCopySettingsModal,
+    shortcutsModalOpen,
+    closeShortcutsModal,
   } = useUi();
+  const { publishModalOpen, closePublishModal } = useCloudPublish();
   const { isLoading, allPhotos, selectedPhotoId, importBrowserFiles } = useCatalog();
   const { backend, bridgeRef } = useStoreInternals();
   const { mode: viewportMode, isMobile } = useViewportMode();
@@ -278,10 +289,66 @@ const DarkKnightWorkspace: React.FC = () => {
   activeModuleRef.current = activeModule;
   const returnModuleRef = useRef(returnModule);
   returnModuleRef.current = returnModule;
+  const modalBackRef = useRef({
+    exportModalOpen,
+    closeExportModal,
+    enhanceModalOpen,
+    closeEnhanceModal,
+    copySettingsModalOpen,
+    closeCopySettingsModal,
+    shortcutsModalOpen,
+    closeShortcutsModal,
+    publishModalOpen,
+    closePublishModal,
+  });
+  modalBackRef.current = {
+    exportModalOpen,
+    closeExportModal,
+    enhanceModalOpen,
+    closeEnhanceModal,
+    copySettingsModalOpen,
+    closeCopySettingsModal,
+    shortcutsModalOpen,
+    closeShortcutsModal,
+    publishModalOpen,
+    closePublishModal,
+  };
 
   useEffect(() => {
     if (!isAndroidNativeRuntime()) return;
     const unregBack = registerAndroidBackHandler(() => {
+      const m = modalBackRef.current;
+      if (m.exportModalOpen) {
+        m.closeExportModal();
+        return true;
+      }
+      if (m.enhanceModalOpen) {
+        m.closeEnhanceModal();
+        return true;
+      }
+      if (m.copySettingsModalOpen) {
+        m.closeCopySettingsModal();
+        return true;
+      }
+      if (m.shortcutsModalOpen) {
+        m.closeShortcutsModal();
+        return true;
+      }
+      if (m.publishModalOpen) {
+        m.closePublishModal();
+        return true;
+      }
+      const openDialogDismiss = document.querySelector<HTMLElement>(
+        '[role="dialog"] button[aria-label*="Close" i], [role="dialog"] [data-testid*="cancel"], [data-testid="trash-confirm-cancel"]'
+      );
+      if (openDialogDismiss) {
+        openDialogDismiss.click();
+        return true;
+      }
+      if (document.querySelector('[role="dialog"]')) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        return true;
+      }
       if (activeModuleRef.current === "develop") {
         setActiveModule(returnModuleRef.current);
         return true;
@@ -350,7 +417,10 @@ const DarkKnightWorkspace: React.FC = () => {
 
   // Automatic background pipeline sync: runs on Google Sign-In transition, app resume/reconnect,
   // Wi-Fi transitions, and periodically while open & online (never fires redundant syncs on config edits!).
-  const hasAutoSource = hasAutoSyncPipelineSource(config.sources, isDesktop);
+  const hasAutoSource =
+    hasAutoSyncPipelineSource(config.sources, isDesktop) ||
+    (isAndroidNativeRuntime() &&
+      config.sources.some((s) => s.enabled && s.kind === "local_folder"));
 
   useEffect(() => {
     const justConnected = !prevConnectedRef.current && webAuth.connected;
@@ -358,6 +428,8 @@ const DarkKnightWorkspace: React.FC = () => {
     if (!isReady || isSandbox || !hasAutoSource) return;
 
     const tryQuietSync = (forceImmediate = false) => {
+      if (isSyncInFlight()) return;
+      if (!forceImmediate && wasImportFolderPickedRecently(5_000)) return;
       if (!isDesktop && !getValidGoogleAccessToken()) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       if (!forceImmediate && isSlowOrMeteredConnection()) return;

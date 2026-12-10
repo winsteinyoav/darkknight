@@ -57,7 +57,10 @@ import {
   PipelineSourcesStage,
 } from "./PipelineSetupSections";
 import { PipelineMaintenanceDrawer } from "./PipelineMaintenanceDrawer";
-import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
+import {
+  getFriendlyAndroidPathLabel,
+  isAndroidNativeRuntime,
+} from "../services/androidNativeBridge";
 import {
   PipelineStageHeader,
   PipelineStageId,
@@ -302,17 +305,37 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
         autoSaveLive(draftSources, nextDest, autoEnhanceOnIngest, driveFolderName);
       } else {
         const kind: PipelineSourceKind = target === "source_drive" ? "google_drive" : "local_folder";
+        const isAndroid = isAndroidNativeRuntime();
+        const friendlyLabel =
+          isAndroid && kind === "local_folder"
+            ? getFriendlyAndroidPathLabel(picked)
+            : undefined;
         const nextSources = draftSources.some((s) => s.kind === kind)
-          ? draftSources.map((s) => (s.kind === kind ? { ...s, enabled: true, localPath: picked } : s))
-          : [...draftSources, { ...defaultSourceForKind(kind, true), localPath: picked }];
+          ? draftSources.map((s) =>
+              s.kind === kind
+                ? { ...s, enabled: true, localPath: picked, ...(friendlyLabel ? { label: friendlyLabel } : {}) }
+                : s
+            )
+          : [
+              ...draftSources,
+              {
+                ...defaultSourceForKind(kind, true),
+                localPath: picked,
+                ...(friendlyLabel ? { label: friendlyLabel } : {}),
+              },
+            ];
         setDraftSources(nextSources);
-        autoSaveLive(nextSources, draftDest, autoEnhanceOnIngest, driveFolderName);
         if (target === "source_drive" && isDesktop && typeof backend.saveCloudSettings === "function") {
           const base = cloudSettings ?? {
             vaultFolder: null, autoSyncVaultOnStartup: true, autoWriteXmpOnPublish: true,
             googleClientId: null, defaultAlbumTitle: "DarkKnight", defaultPublishFormat: "ultraHdrJpeg" as const,
           };
           await backend.saveCloudSettings({ ...base, vaultFolder: picked }).catch(() => {});
+        }
+        if (isAndroid && target === "source_local" && !isGate) {
+          await executeSyncForSources(nextSources);
+        } else {
+          autoSaveLive(nextSources, draftDest, autoEnhanceOnIngest, driveFolderName);
         }
       }
     } catch (err) {
@@ -408,16 +431,39 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       const finalCfg = savePipelineConfig(
         buildConfig(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
       );
+      const isAndroid = isAndroidNativeRuntime();
+      const shouldAutoSync =
+        hasAutoSyncPipelineSource(finalCfg.sources, isDesktop) ||
+        (isAndroid && finalCfg.sources.some((s) => s.enabled && s.kind === "local_folder"));
       showToast("Pipeline active", `${sourcesSummary} → ${destSummary}`, "success");
-      if (hasAutoSyncPipelineSource(finalCfg.sources, isDesktop)) {
+      if (shouldAutoSync) {
         void syncPipelineSources({
-          config: finalCfg, isDesktop, backend, existingPhotos: allPhotos,
-          importBrowserFiles: async (files) => { await importBrowserFiles(files); },
+          config: finalCfg,
+          isDesktop,
+          backend,
+          existingPhotos: allPhotos,
+          importBrowserFiles: async (files) => {
+            await importBrowserFiles(files);
+          },
           refreshCatalog: () => bridgeRef.current.refreshCatalog(),
           triggerDevicePicker: () => onTriggerDevicePicker?.(),
           openGooglePhotosPicker: () => openPublishModal("publish"),
-          allowInteractiveAuth: false,
-        }).catch(() => {});
+          allowInteractiveAuth: isAndroid,
+        })
+          .then((res) => {
+            if (!res.joinedExistingSync && res.importedCount > 0) {
+              showToast(res.message, undefined, "success");
+            }
+          })
+          .catch((err) => {
+            if (isAndroid) {
+              showToast(
+                "Gallery scan paused",
+                err instanceof Error ? err.message : String(err),
+                "info"
+              );
+            }
+          });
       }
     } catch (err) {
       showToast("Could not start pipeline", err instanceof Error ? err.message : String(err), "error");
@@ -436,7 +482,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       return;
     }
 
-    const hasAuto = hasAutoSyncPipelineSource(enabledSources, isDesktop);
+    const hasAuto =
+      hasAutoSyncPipelineSource(enabledSources, isDesktop) ||
+      (isAndroidNativeRuntime() && enabledKinds.has("local_folder"));
 
     // Synchronous user-gesture fast path for mobile/web device picker (preserves iOS Safari activation!)
     if (!isDesktop && !hasAuto && enabledKinds.has("device_picker")) {
@@ -482,10 +530,17 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   };
 
   // Live 1-line summaries & health status dots for the interactive stage rail
+  const isAndroid = isAndroidNativeRuntime();
   const sourcesSummary =
     enabledSources.length === 0
       ? "None"
-      : enabledSources.map((s) => shortSourceLabel(s.kind)).join(" · ");
+      : enabledSources
+          .map((s) =>
+            isAndroid && s.kind === "local_folder"
+              ? "Android Gallery"
+              : shortSourceLabel(s.kind)
+          )
+          .join(" · ");
   const polishSummary = !autoEnhanceOnIngest
     ? "Manual"
     : `${defaultLook[0].toUpperCase()}${defaultLook.slice(1)}`;
@@ -494,7 +549,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       ? "Google Photos"
       : draftDest.kind === "local_folder"
         ? "Local Folder"
-        : "Save to Device";
+        : isAndroid
+          ? "Android Gallery"
+          : "Save to Device";
 
   const hasValidWebProxy =
     !cfProxyError && Boolean(normalizeCloudflareProxyUrl(cfProxyInput));

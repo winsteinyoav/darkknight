@@ -517,8 +517,8 @@ export const CropToolbar: React.FC<CropToolbarProps> = ({
 
   return (
     <div className="crop-toolbar" data-testid="crop-toolbar">
-      <div className="crop-toolbar-group">
-        <label htmlFor="dk-crop-aspect" className="crop-toolbar-label">
+      <div className="crop-toolbar-group crop-aspect-group">
+        <label htmlFor="dk-crop-aspect" className="crop-toolbar-label crop-aspect-label">
           Aspect
         </label>
         <select
@@ -616,7 +616,7 @@ export const CropToolbar: React.FC<CropToolbarProps> = ({
 
       <div className="toolbar-divider" />
 
-      <div className="crop-toolbar-group">
+      <div className="crop-toolbar-group crop-transform-group">
         <button
           type="button"
           data-testid="btn-crop-guide-cycle"
@@ -629,28 +629,28 @@ export const CropToolbar: React.FC<CropToolbarProps> = ({
           <Grid3X3 size={12} />
           <span>{CROP_GUIDE_SHORT_LABELS[guideMode]}</span>
         </button>
-        <button type="button" data-testid="btn-rotate-ccw" className="dk-btn dk-btn-subtle crop-icon-btn" onClick={rotate90CCW} title="Rotate 90° Counter-Clockwise ([)" aria-label="Rotate 90 degrees counter-clockwise">
+        <button type="button" data-testid="btn-rotate-ccw" className="dk-btn dk-btn-subtle crop-icon-btn crop-rotate-btn" onClick={rotate90CCW} title="Rotate 90° Counter-Clockwise ([)" aria-label="Rotate 90 degrees counter-clockwise">
           <RotateCcw size={13} />
         </button>
-        <button type="button" data-testid="btn-rotate-cw" className="dk-btn dk-btn-subtle crop-icon-btn" onClick={rotate90CW} title="Rotate 90° Clockwise (])" aria-label="Rotate 90 degrees clockwise">
+        <button type="button" data-testid="btn-rotate-cw" className="dk-btn dk-btn-subtle crop-icon-btn crop-rotate-btn" onClick={rotate90CW} title="Rotate 90° Clockwise (])" aria-label="Rotate 90 degrees clockwise">
           <RotateCw size={13} />
         </button>
-        <button type="button" data-testid="btn-flip-h" className={`dk-btn dk-btn-subtle crop-icon-btn ${edits.flipH ? "is-active" : ""}`} onClick={toggleFlipH} aria-pressed={edits.flipH} title="Flip Horizontal" aria-label="Flip horizontal">
+        <button type="button" data-testid="btn-flip-h" className={`dk-btn dk-btn-subtle crop-icon-btn crop-flip-btn ${edits.flipH ? "is-active" : ""}`} onClick={toggleFlipH} aria-pressed={edits.flipH} title="Flip Horizontal" aria-label="Flip horizontal">
           <FlipHorizontal2 size={13} />
         </button>
-        <button type="button" data-testid="btn-flip-v" className={`dk-btn dk-btn-subtle crop-icon-btn ${edits.flipV ? "is-active" : ""}`} onClick={toggleFlipV} aria-pressed={edits.flipV} title="Flip Vertical" aria-label="Flip vertical">
+        <button type="button" data-testid="btn-flip-v" className={`dk-btn dk-btn-subtle crop-icon-btn crop-flip-btn ${edits.flipV ? "is-active" : ""}`} onClick={toggleFlipV} aria-pressed={edits.flipV} title="Flip Vertical" aria-label="Flip vertical">
           <FlipVertical2 size={13} />
         </button>
       </div>
 
       <div className="toolbar-spacer" />
 
-      <div className="crop-toolbar-group">
-        <button type="button" data-testid="btn-reset-crop" className="dk-btn dk-btn-sm dk-btn-ghost" disabled={!cropDirty} onClick={handleResetCrop} title="Reset crop, straighten, rotation, and flip">
+      <div className="crop-toolbar-group crop-actions-group">
+        <button type="button" data-testid="btn-reset-crop" className="dk-btn dk-btn-sm dk-btn-ghost crop-reset-btn" disabled={!cropDirty} onClick={handleResetCrop} title="Reset crop, straighten, rotation, and flip">
           <Undo2 size={12} />
-          <span>Reset Crop</span>
+          <span>Reset<span className="crop-reset-suffix"> Crop</span></span>
         </button>
-        <button type="button" data-testid="btn-crop-done" className="dk-btn dk-btn-sm dk-btn-primary" onClick={exitCropMode} title="Apply crop and exit Crop Mode (Enter / R)">
+        <button type="button" data-testid="btn-crop-done" className="dk-btn dk-btn-sm dk-btn-primary crop-done-btn" onClick={exitCropMode} title="Apply crop and exit Crop Mode (Enter / R)">
           <Check size={13} />
           <span>Done</span>
         </button>

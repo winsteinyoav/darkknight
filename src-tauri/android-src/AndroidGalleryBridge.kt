@@ -2,6 +2,7 @@ package com.darkknight.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
@@ -18,6 +19,7 @@ import android.webkit.WebView
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -599,7 +601,9 @@ class AndroidGalleryBridge(
                             visited++
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                             val expectedSize = if (sizeIdx >= 0) c.getLong(sizeIdx) else -1L
-                            val destFile = File(treeDir, "${shortHash(docId)}_${sanitizeFileName(name)}")
+                            val itemDir = File(treeDir, shortHash(docId))
+                            if (!itemDir.exists()) itemDir.mkdirs()
+                            val destFile = File(itemDir, sanitizeFileName(name))
                             val ok = if (destFile.exists() && destFile.length() > 0 && (expectedSize <= 0 || destFile.length() == expectedSize)) {
                                 true
                             } else {
@@ -740,6 +744,95 @@ class AndroidGalleryBridge(
     }
 
     /**
+     * Shares an exported image file via Android's native system Sharesheet (`ACTION_SEND`)
+     * using `FileProvider` from `cacheDir/shared-exports`.
+     */
+    @JavascriptInterface
+    fun shareFileToSheet(
+        callId: String,
+        srcPath: String,
+        displayName: String,
+        mimeType: String,
+    ) {
+        ioExecutor.execute {
+            try {
+                val srcFile = File(srcPath).canonicalFile
+                val allowedFiles = activity.filesDir.canonicalPath
+                val allowedCache = activity.cacheDir.canonicalPath
+                if (!srcFile.path.startsWith(allowedFiles) && !srcFile.path.startsWith(allowedCache)) {
+                    failJs(callId, "Refused to share file outside app private storage")
+                    return@execute
+                }
+                if (!srcFile.isFile || srcFile.length() <= 0) {
+                    failJs(callId, "Share source file missing or empty: ${srcFile.name}")
+                    return@execute
+                }
+
+                val safeDisplay = sanitizeFileName(
+                    if (displayName.isBlank()) srcFile.name else displayName
+                )
+                val safeMime = if (mimeType.isBlank()) "image/jpeg" else mimeType.trim()
+                val shareDir = File(activity.cacheDir, "shared-exports")
+                if (!shareDir.exists()) shareDir.mkdirs()
+                val shareFile = File(shareDir, safeDisplay)
+
+                if (srcFile.canonicalPath != shareFile.canonicalPath) {
+                    val tmpFile = File(shareDir, "$safeDisplay.tmp")
+                    FileInputStream(srcFile).use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(256 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                            }
+                            output.flush()
+                        }
+                    }
+                    if (shareFile.exists()) shareFile.delete()
+                    if (!tmpFile.renameTo(shareFile)) {
+                        tmpFile.copyTo(shareFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                }
+
+                val authority = "${activity.packageName}.fileprovider"
+                val contentUri = FileProvider.getUriForFile(activity, authority, shareFile)
+
+                activity.runOnUiThread {
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = safeMime
+                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                            putExtra(Intent.EXTRA_TITLE, safeDisplay)
+                            clipData = ClipData.newRawUri(safeDisplay, contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "Share Photo").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        activity.startActivity(chooser)
+                        resolveJs(
+                            callId,
+                            true,
+                            JSONObject()
+                                .put("ok", true)
+                                .put("contentUri", contentUri.toString())
+                                .put("displayName", safeDisplay)
+                        )
+                    } catch (uiErr: Exception) {
+                        Log.e(TAG, "Failed to launch Android Sharesheet", uiErr)
+                        failJs(callId, "Failed to open Android Share sheet: ${uiErr.message}")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "shareFileToSheet failed", e)
+                failJs(callId, "Failed to prepare file for sharing: ${e.message}")
+            }
+        }
+    }
+
+    /**
      * Moves confirmed photos to Android's native 30-day recoverable Trash using
      * `MediaStore.createTrashRequest()` on Android 11+ (API 30+), then removes their
      * staged cache copies cleanly.
@@ -757,17 +850,30 @@ class AndroidGalleryBridge(
 
                 val mediaMap = loadMediaMap()
                 val mediaStoreUris = mutableListOf<Uri>()
+                val seenMediaUris = HashSet<String>()
                 val mediaStorePaths = mutableListOf<String>()
                 val privateOnlyPaths = mutableListOf<String>()
                 val missingPaths = mutableListOf<String>()
 
                 for (path in requestedPaths) {
                     val mappedUriStr = mediaMap[path]
+                    val file = File(path)
                     if (mappedUriStr != null && mappedUriStr.startsWith("content://media/")) {
-                        mediaStoreUris.add(Uri.parse(mappedUriStr))
+                        if (seenMediaUris.add(mappedUriStr)) {
+                            mediaStoreUris.add(Uri.parse(mappedUriStr))
+                        }
                         mediaStorePaths.add(path)
-                    } else if (File(path).exists()) {
-                        privateOnlyPaths.add(path)
+                    } else if (file.exists()) {
+                        val resolvedMediaUri = resolveMediaStoreUriForFile(file)
+                        if (resolvedMediaUri != null) {
+                            val uriStr = resolvedMediaUri.toString()
+                            if (seenMediaUris.add(uriStr)) {
+                                mediaStoreUris.add(resolvedMediaUri)
+                            }
+                            mediaStorePaths.add(path)
+                        } else {
+                            privateOnlyPaths.add(path)
+                        }
                     } else {
                         missingPaths.add(path)
                     }
@@ -845,13 +951,18 @@ class AndroidGalleryBridge(
         cancelled: Boolean,
     ) {
         val mediaMap = loadMediaMap()
-        val importsRoot = getImportsDir().canonicalPath
+        val importsRootFile = getImportsDir().canonicalFile
+        val importsRoot = importsRootFile.path
         val trashedArr = JSONArray()
         for (path in trashed) {
             try {
                 val f = File(path).canonicalFile
                 if (f.path.startsWith(importsRoot) && f.isFile) {
                     f.delete()
+                    val parent = f.parentFile
+                    if (parent != null && parent.canonicalPath != importsRoot && parent.listFiles()?.isEmpty() == true) {
+                        parent.delete()
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -871,6 +982,63 @@ class AndroidGalleryBridge(
                 .put("trashedPaths", trashedArr)
                 .put("failedPaths", failedArr)
         )
+    }
+
+    private fun resolveMediaStoreUriForFile(file: File): Uri? {
+        val fileSize = file.length()
+        if (fileSize <= 0L) return null
+        val candidateNames = mutableListOf(file.name)
+        val legacyPrefixMatch = Regex("^[0-9a-f]{12}_(.+)$").matchEntire(file.name)
+        if (legacyPrefixMatch != null) {
+            candidateNames.add(legacyPrefixMatch.groupValues[1])
+        }
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Files.getContentUri("external"),
+        )
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+            arrayOf(MediaStore.MediaColumns._ID)
+        }
+        val selection =
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ?"
+
+        for (displayName in candidateNames) {
+            val selectionArgs = arrayOf(displayName, fileSize.toString())
+            for (collectionUri in collections) {
+                try {
+                    activity.contentResolver.query(
+                        collectionUri,
+                        projection,
+                        selection,
+                        selectionArgs,
+                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                        val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        } else {
+                            -1
+                        }
+                        while (cursor.moveToNext()) {
+                            if (idCol < 0) continue
+                            val relPath = if (relCol >= 0) (cursor.getString(relCol) ?: "") else ""
+                            val relLower = relPath.lowercase()
+                            // Never match DarkKnight's own exported output folder when trashing an original
+                            if (relLower.contains("pictures/darkknight") || relLower.contains("darkknight/")) {
+                                continue
+                            }
+                            val id = cursor.getLong(idCol)
+                            return ContentUris.withAppendedId(collectionUri, id)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "MediaStore lookup failed for $displayName: ${e.message}")
+                }
+            }
+        }
+        return null
     }
 
     private fun copyUriToFile(uri: Uri, destFile: File): Boolean {

@@ -520,10 +520,11 @@
     display: none;
   }
 
-  /* Reposition floating Cache pill above mobile dock (toast positioning owned by controls.css) */
+  /* Reposition floating Cache pill above mobile dock, cleanly below toast container */
   .dk-cache-status-pill {
     bottom: calc(64px + var(--sab, 0px));
     right: 10px;
+    z-index: 135;
     max-width: calc(100vw - 20px);
   }
 
@@ -564,6 +565,13 @@
     gap: 8px;
   }
 
+  .modal-footer .dk-btn,
+  .dk-gp-footer .dk-btn {
+    min-height: 42px;
+    height: auto;
+    padding: 0 14px;
+  }
+
   .copy-groups-grid,
   .shortcuts-grid,
   .cs-modal-grid {
@@ -586,15 +594,46 @@
     flex-direction: row !important;
   }
 
-  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet {
+  .darkknight-shell[data-viewport-mode="mobile"] .center-stage {
+    flex: 1 1 0%;
+    width: auto;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet,
+  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-half,
+  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-tall,
+  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-half.has-mini-histogram {
     border-radius: 0;
     flex: 0 0 42% !important;
-    max-width: 340px;
-    height: 100%;
+    width: 42%;
+    min-width: 280px;
+    max-width: 360px;
+    height: 100% !important;
+    max-height: 100% !important;
+    min-height: 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet .mobile-sheet-grip-bar {
+    display: none;
+  }
+
+  .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet .mobile-sheet-content {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-peek {
     flex: 0 0 48px !important;
+    width: 48px;
+    min-width: 48px;
+    max-width: 48px;
+    height: 100% !important;
+    max-height: 100% !important;
   }
 
   .darkknight-shell[data-viewport-mode="mobile"] .mobile-develop-sheet.is-peek .mobile-sheet-tabs {
@@ -723,5 +762,25 @@
   .cmd-palette-input,
   .precision-slider-input {
     font-size: 16px;
+  }
+
+  /* Hide desktop scrollbar gutters cleanly on coarse-pointer touch screens */
+  .library-grid-scroll,
+  .mobile-sheet-content,
+  .mobile-category-body,
+  .mobile-drawer-body,
+  .modal-body,
+  .export-modal-body {
+    scrollbar-gutter: auto;
+    scrollbar-width: none;
+  }
+
+  .library-grid-scroll::-webkit-scrollbar,
+  .mobile-sheet-content::-webkit-scrollbar,
+  .mobile-category-body::-webkit-scrollbar,
+  .mobile-drawer-body::-webkit-scrollbar,
+  .modal-body::-webkit-scrollbar,
+  .export-modal-body::-webkit-scrollbar {
+    display: none;
   }
 }

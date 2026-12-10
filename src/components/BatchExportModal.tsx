@@ -41,8 +41,11 @@ import {
   ExportBorderSection,
 } from "./ExportBorderSection";
 import type { CreateExportPresetInput, ExportPresetRecord } from "../types/denoiseExportPresets";
-import { usePhotoThumbnail } from "../services/mediaCache";
+import { usePhotoPreview, usePhotoThumbnail } from "../services/mediaCache";
 import { useOptionalMediaCache } from "../store/UiContext";
+import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
+import { getBackend } from "../services/backend";
+import { isJsdomEnv } from "../engine/previewImageCache";
 
 export interface ExportTargetPhoto {
   id: string;
@@ -165,6 +168,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
 
   const primaryPhoto = photos[0] ?? null;
   const isBatch = photos.length > 1;
+  const isAndroidNative = isAndroidNativeRuntime();
   const useNativeMobileShareCta =
     !isDesktop &&
     !isBatch &&
@@ -182,6 +186,33 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
     usePhotoThumbnail(isOpen ? photos[1]?.id : null, cache),
     usePhotoThumbnail(isOpen ? photos[2]?.id : null, cache),
   ];
+  const cachedPreviews = [
+    usePhotoPreview(isOpen ? photos[0]?.id : null, cache),
+    usePhotoPreview(isOpen ? photos[1]?.id : null, cache),
+    usePhotoPreview(isOpen ? photos[2]?.id : null, cache),
+  ];
+
+  // Ensure preview thumbnails are populated on-demand when Export modal opens
+  // (e.g. from DevelopView/Review on Android Native where preview was loaded without thumbnail).
+  useEffect(() => {
+    if (!isOpen || isJsdomEnv()) return;
+    const targets = photos.slice(0, 3);
+    for (let idx = 0; idx < targets.length; idx++) {
+      const p = targets[idx];
+      if (!p) continue;
+      if (
+        resolveThumbUrl(thumbnails?.[p.id]) ||
+        cache.getThumbnail(p.id)?.dataUrl ||
+        cache.getPreview(p.id)?.dataUrl
+      ) {
+        continue;
+      }
+      const backend = getBackend();
+      void cache
+        .requestThumbnail(p.id, (id) => backend.getPhotoThumbnail(id))
+        .catch(() => {});
+    }
+  }, [isOpen, photoIdsKey, photos, thumbnails, cache]);
 
   useEffect(() => {
     if (!isOpen || !primaryPhoto) return;
@@ -227,7 +258,11 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
     .map((p, idx) => ({
       id: p.id,
       fileName: p.fileName,
-      url: resolveThumbUrl(thumbnails?.[p.id]) ?? cachedThumbs[idx]?.dataUrl ?? null,
+      url:
+        resolveThumbUrl(thumbnails?.[p.id]) ??
+        cachedThumbs[idx]?.dataUrl ??
+        cachedPreviews[idx]?.dataUrl ??
+        null,
     }))
     .filter((t) => t.url !== null);
 
@@ -335,7 +370,10 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
         if (e.target === e.currentTarget && !isExporting) onClose();
       }}
     >
-      <div className="modal-card modal-card-export" data-testid="export-modal">
+      <div
+        className={`modal-card modal-card-export ${isAndroidNative ? "is-android-native" : ""}`.trim()}
+        data-testid="export-modal"
+      >
         <div className="modal-header">
           <div className="export-header-title-row">
             <h2 id="export-modal-title" className="modal-title">
@@ -428,6 +466,18 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
 
             <ExportBorderSection border={border} disabled={isExporting} onChange={setBorder} />
 
+            {isAndroidNative && (
+              <div
+                className="form-field export-android-dest-field"
+                data-testid="export-android-destination"
+              >
+                <span className="form-label">Destination</span>
+                <div className="export-android-dest-readout">
+                  Destination: Android Gallery (Pictures/DarkKnight)
+                </div>
+              </div>
+            )}
+
             <ExportWatermarkSection
               isBatch={isBatch}
               isDesktop={isDesktop}
@@ -448,7 +498,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
               onOutputPathChange={setOutputPath}
               outputDir={outputDir}
               onOutputDirChange={setOutputDir}
-              canBrowse={Boolean(onBrowsePath)}
+              canBrowse={!isAndroidNative && Boolean(onBrowsePath)}
               onBrowse={() => void handleBrowse()}
               watermark={watermark}
               onWatermarkChange={setWatermark}

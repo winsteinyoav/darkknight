@@ -21,9 +21,31 @@ pub fn default_grain_size() -> f64 {
     25.0
 }
 
+/// Returns `true` when a 3-term Lensfun lateral TCA polynomial `[v, c, b]` is inactive
+/// (default `[0.0, 0.0, 0.0]` sentinel, non-finite, or identity `[1.0, 0.0, 0.0]`).
+/// Used both by serde `skip_serializing_if` (so inactive sentinels are omitted from JSON/SQLite)
+/// and by `clamp_tca_poly`.
+#[inline]
+pub fn is_inactive_tca_poly(poly: &[f64; 3]) -> bool {
+    !poly[0].is_finite()
+        || !poly[1].is_finite()
+        || !poly[2].is_finite()
+        || poly[0] <= 0.5
+        || ((poly[0] - 1.0).abs() + poly[1].abs() + poly[2].abs()) <= 1e-5
+}
+
+/// Returns `true` when a 3-term Lensfun vignette polynomial `[k1, k2, k3]` is inactive (`[0, 0, 0]`).
+#[inline]
+pub fn is_inactive_vignette_poly(poly: &[f64; 3]) -> bool {
+    !poly[0].is_finite()
+        || !poly[1].is_finite()
+        || !poly[2].is_finite()
+        || (poly[0].abs() + poly[1].abs() + poly[2].abs()) <= 1e-5
+}
+
 #[inline]
 fn clamp_tca_poly(poly: [f64; 3]) -> [f64; 3] {
-    if poly[0].is_finite() && poly[0] > 0.5 {
+    if !is_inactive_tca_poly(&poly) {
         [
             clamp_finite_or(poly[0], 0.95, 1.05, 1.0),
             clamp_finite(poly[1], -0.05, 0.05),

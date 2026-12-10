@@ -12,7 +12,10 @@ import {
   Sparkles,
 } from "lucide-react";
 import { GoogleAppSetupGuideModal } from "./GoogleAppSetupGuideModal";
-import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
+import {
+  getFriendlyAndroidPathLabel,
+  isAndroidNativeRuntime,
+} from "../services/androidNativeBridge";
 import type {
   PipelineDestinationConfig,
   PipelineDestinationKind,
@@ -226,8 +229,8 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
     (!isDesktop && enabledKinds.has("google_drive")) || enabledKinds.has("google_photos");
   const driveVaultPath =
     draftSources.find((s) => s.kind === "google_drive")?.localPath || vaultFolderFallback || "";
-  const localSourcePath =
-    draftSources.find((s) => s.kind === "local_folder")?.localPath || "";
+  const localSource = draftSources.find((s) => s.kind === "local_folder");
+  const localSourcePath = localSource?.localPath || "";
 
   return (
     <div className="pipeline-stage-panel" data-testid="pipeline-panel-sources">
@@ -274,7 +277,14 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
               <div className="pipeline-setting-meta">
                 <strong>Drive Vault Folder</strong>
                 {driveVaultPath ? (
-                  <code>{driveVaultPath}</code>
+                  isAndroid ? (
+                    <span className="pipeline-account-status is-ok">
+                      <Check size={12} strokeWidth={2.75} className="status-check" aria-hidden="true" />
+                      {getFriendlyAndroidPathLabel(driveVaultPath)}
+                    </span>
+                  ) : (
+                    <code>{driveVaultPath}</code>
+                  )
                 ) : (
                   <span className="pipeline-account-status is-warn">
                     <span className="status-dot" aria-hidden="true" />
@@ -318,7 +328,14 @@ export const PipelineSourcesStage: React.FC<SourcesStageProps> = ({
             <div className="pipeline-setting-meta">
               <strong>{isAndroid ? "Android Photos & SD Card" : "Local Source Folder"}</strong>
               {localSourcePath ? (
-                <code>{localSourcePath}</code>
+                isAndroid ? (
+                  <span className="pipeline-account-status is-ok">
+                    <Check size={12} strokeWidth={2.75} className="status-check" aria-hidden="true" />
+                    {getFriendlyAndroidPathLabel(localSourcePath, localSource?.label)}
+                  </span>
+                ) : (
+                  <code>{localSourcePath}</code>
+                )
               ) : isAndroid ? (
                 <span className="pipeline-account-status is-ok">
                   <Check size={12} strokeWidth={2.75} className="status-check" aria-hidden="true" />
@@ -392,7 +409,14 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
   onTogglePreferCr3,
   onToggleBlinkBlownHighlights,
   onOpenReview,
-}) => (
+}) => {
+  const isTouchMobile =
+    isAndroidNativeRuntime() ||
+    (typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches);
+
+  return (
   <div className="pipeline-stage-panel" data-testid="pipeline-panel-polish">
     <div className="pipeline-panel-head">
       <h2>Auto-Polish &amp; Review</h2>
@@ -474,7 +498,11 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
       <label className="pipeline-switch-row">
         <span className="pipeline-setting-meta">
           <strong>Blink blown highlights</strong>
-          <span>Flash clipped white highlights in Review like a camera screen (J).</span>
+          <span>
+            {isTouchMobile
+              ? "Flash clipped white highlights in Review like a camera screen."
+              : "Flash clipped white highlights in Review like a camera screen (J)."}
+          </span>
         </span>
         <input
           type="checkbox"
@@ -498,7 +526,8 @@ export const PipelineAutoPolishStage: React.FC<AutoPolishStageProps> = ({
       </div>
     )}
   </div>
-);
+  );
+};
 
 export interface DestinationStageProps {
   isDesktop: boolean;
@@ -715,12 +744,16 @@ export const PipelineDestinationStage: React.FC<DestinationStageProps> = ({
           <span className="pipeline-setting-meta">
             <strong>
               {draftDest.kind === "mobile_share"
-                ? "Background pre-render"
+                ? isAndroid
+                  ? "Auto-save to Android Gallery"
+                  : "Background pre-render"
                 : "Auto-deliver after 5s Undo window"}
             </strong>
             <span>
               {draftDest.kind === "mobile_share"
-                ? "Prepare approved shots immediately for 1-tap Camera Roll save."
+                ? isAndroid
+                  ? `Saves approved shots automatically into Pictures/${(draftDest.albumTitle || "DarkKnight").trim() || "DarkKnight"} — no share cap.`
+                  : "Prepare approved shots immediately for 1-tap Camera Roll save."
                 : "Send automatically once the brief undo grace timer finishes."}
             </span>
           </span>

@@ -100,6 +100,8 @@ export interface MobileDevelopCategoryTrayProps {
   onChangeCategory: (cat: MobileEditCategory) => void;
   onExpandAllControls: () => void;
   presetsPanel: React.ReactNode;
+  showMiniHistogram?: boolean;
+  onToggleMiniHistogram?: () => void;
 }
 
 export const MobileDevelopCategoryTray: React.FC<MobileDevelopCategoryTrayProps> = ({
@@ -107,6 +109,8 @@ export const MobileDevelopCategoryTray: React.FC<MobileDevelopCategoryTrayProps>
   onChangeCategory,
   onExpandAllControls,
   presetsPanel,
+  showMiniHistogram: controlledMiniHistogram,
+  onToggleMiniHistogram,
 }) => {
   const {
     selectedPhoto,
@@ -130,7 +134,37 @@ export const MobileDevelopCategoryTray: React.FC<MobileDevelopCategoryTrayProps>
     toggleMaskOverlay,
   } = useViewport();
 
-  const [showMiniHistogram, setShowMiniHistogram] = useState(false);
+  const [uncontrolledMiniHistogram, setUncontrolledMiniHistogram] = useState(false);
+  const showMiniHistogram = controlledMiniHistogram ?? uncontrolledMiniHistogram;
+  const handleToggleMiniHistogram = useCallback(() => {
+    if (onToggleMiniHistogram) onToggleMiniHistogram();
+    else setUncontrolledMiniHistogram((v) => !v);
+  }, [onToggleMiniHistogram]);
+
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const [railScrollState, setRailScrollState] = useState<{
+    canLeft: boolean;
+    canRight: boolean;
+  }>({ canLeft: false, canRight: true });
+
+  const syncRailScrollCue = useCallback(() => {
+    const el = railRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const canLeft = el.scrollLeft > 4;
+    const canRight = maxScroll > 4 && el.scrollLeft < maxScroll - 4;
+    setRailScrollState((prev) =>
+      prev.canLeft === canLeft && prev.canRight === canRight
+        ? prev
+        : { canLeft, canRight }
+    );
+  }, []);
+
+  useEffect(() => {
+    syncRailScrollCue();
+    window.addEventListener("resize", syncRailScrollCue);
+    return () => window.removeEventListener("resize", syncRailScrollCue);
+  }, [syncRailScrollCue]);
 
   const edits = selectedPhoto?.edits ?? DEFAULT_EDIT_SETTINGS;
   const disabled = !selectedPhoto;
@@ -153,10 +187,12 @@ export const MobileDevelopCategoryTray: React.FC<MobileDevelopCategoryTrayProps>
     <div className="mobile-category-tray" data-testid="mobile-category-tray" data-active-category={activeCategory}>
       <div className="mobile-category-header-bar">
         <div
-          className="mobile-category-rail"
+          ref={railRef}
+          className={`mobile-category-rail ${railScrollState.canLeft ? "has-fade-left" : ""} ${railScrollState.canRight ? "has-fade-right" : ""}`.trim()}
           data-testid="mobile-category-rail"
           role="tablist"
           aria-label="Mobile Edit Categories"
+          onScroll={syncRailScrollCue}
         >
           {MOBILE_EDIT_CATEGORIES.map((cat) => {
             const active = activeCategory === cat.key;
@@ -183,7 +219,7 @@ export const MobileDevelopCategoryTray: React.FC<MobileDevelopCategoryTrayProps>
             className={`mobile-mini-util-btn ${showMiniHistogram ? "is-active" : ""}`}
             data-testid="mobile-mini-histogram-pill"
             aria-pressed={showMiniHistogram}
-            onClick={() => setShowMiniHistogram((v) => !v)}
+            onClick={handleToggleMiniHistogram}
             title="Toggle compact histogram preview"
             aria-label="Toggle mini histogram"
           >
@@ -277,7 +313,18 @@ export const MobileWorkspaceDevelopSheet: React.FC<MobileWorkspaceDevelopSheetPr
   const [sheetHeight, setSheetHeight] = useState<MobileSheetHeight>("half");
   const [developTab, setDevelopTab] = useState<MobileDevelopTab>("edit");
   const [editCategory, setEditCategory] = useState<MobileEditCategory>("light");
+  const [showMiniHistogram, setShowMiniHistogram] = useState(false);
   const prevHeightBeforeCropRef = useRef<MobileSheetHeight | null>(null);
+
+  const handleOpenMasks = useCallback(() => {
+    setDevelopTab("edit");
+    setEditCategory("masks");
+    setSheetHeight("half");
+  }, []);
+
+  const handleToggleMiniHistogram = useCallback(() => {
+    setShowMiniHistogram((prev) => !prev);
+  }, []);
 
   // Auto-peek bottom sheet while Crop Mode is active so the crop frame gets max vertical space
   useEffect(() => {
@@ -306,12 +353,15 @@ export const MobileWorkspaceDevelopSheet: React.FC<MobileWorkspaceDevelopSheetPr
       onChangeHeight={setSheetHeight}
       onChangeTab={setDevelopTab}
       hud={<MobileDevelopHud />}
+      hasMiniHistogram={showMiniHistogram && developTab === "edit"}
       compactEditTray={
         <MobileDevelopCategoryTray
           activeCategory={editCategory}
           onChangeCategory={setEditCategory}
           onExpandAllControls={() => setSheetHeight("tall")}
           presetsPanel={<PresetsSidebarPanel />}
+          showMiniHistogram={showMiniHistogram}
+          onToggleMiniHistogram={handleToggleMiniHistogram}
         />
       }
       developPanel={
@@ -323,7 +373,7 @@ export const MobileWorkspaceDevelopSheet: React.FC<MobileWorkspaceDevelopSheetPr
           <DevelopPanel />
         </ErrorBoundary>
       }
-      toolsPanel={<MobileDevelopToolsTab />}
+      toolsPanel={<MobileDevelopToolsTab onOpenMasks={handleOpenMasks} />}
       presetsPanel={<PresetsSidebarPanel />}
     />
   );

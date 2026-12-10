@@ -18,6 +18,7 @@ import { usePhotoThumbnail } from "../services/mediaCache";
 import { useMediaCache } from "../store/useDarkKnightStore";
 import { SafeImage } from "./SafeImage";
 import { BrandLogo } from "./BrandLogo";
+import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
 
 export interface BurstSiblingThumbProps {
   photoId: string;
@@ -257,7 +258,11 @@ export const InboxActionDock: React.FC<InboxActionDockProps> = React.memo(({
         e.currentTarget.blur();
         onDiscard();
       }}
-      title="Delete source — stage RAW/source for Recycle Bin / Drive Trash; kept photos keep RAW + final (X / Delete)"
+      title={
+        isAndroidNativeRuntime()
+          ? "Delete source — stage RAW/source for Android Trash; kept photos keep RAW + final (X / Delete)"
+          : "Delete source — stage RAW/source for Recycle Bin / Drive Trash; kept photos keep RAW + final (X / Delete)"
+      }
     >
       <Trash2 size={17} />
       <span>Delete</span>

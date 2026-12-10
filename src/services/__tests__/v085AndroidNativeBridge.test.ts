@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureAndroidMediaPermission,
   getAndroidDeviceInfo,
+  getFriendlyAndroidPathLabel,
   isAndroidNativeRuntime,
   pickAndroidFolder,
   pickAndroidPhotos,
@@ -9,8 +10,11 @@ import {
   requestTrashAndroidPhotos,
   saveFileToAndroidGallery,
   scanAndroidGallery,
+  shareFileViaAndroidSheet,
 } from "../androidNativeBridge";
 import { defaultDestinationForPlatform, evaluatePipelineHealth } from "../pipelineConfig";
+import { getOsTrashName } from "../trashExecution";
+import { normalizeEditSettings } from "../../types/editSchema";
 
 function installMockAndroidBridge() {
   const calls: Array<{ method: string; args: unknown[] }> = [];
@@ -116,6 +120,25 @@ function installMockAndroidBridge() {
         );
       }
     ),
+    shareFileToSheet: vi.fn(
+      (callId: string, srcPath: string, displayName: string, mimeType: string) => {
+        calls.push({
+          method: "shareFileToSheet",
+          args: [srcPath, displayName, mimeType],
+        });
+        queueMicrotask(() =>
+          window.__DK_ANDROID_RESOLVE__?.(
+            callId,
+            true,
+            JSON.stringify({
+              ok: true,
+              contentUri: "content://com.darkknight.app.fileprovider/my_cache_images/shared-exports/" + displayName,
+              displayName,
+            })
+          )
+        );
+      }
+    ),
     requestTrashPhotos: vi.fn((callId: string, stagedPathsJson: string) => {
       calls.push({ method: "requestTrashPhotos", args: [stagedPathsJson] });
       const paths = JSON.parse(stagedPathsJson) as string[];
@@ -195,7 +218,53 @@ describe("v0.85 Android Native Bridge & Local-First Pipeline", () => {
     expect(trashed.ok).toBe(true);
     expect(trashed.cancelled).toBe(false);
     expect(trashed.trashedPaths).toHaveLength(1);
+
+    const shared = await shareFileViaAndroidSheet({
+      srcPath: "/data/user/0/com.darkknight.app/cache/android-exports/out.jpg",
+      displayName: "IMG_0001_edited.jpg",
+      mimeType: "image/jpeg",
+    });
+    expect(shared.ok).toBe(true);
+    expect(shared.contentUri).toContain("com.darkknight.app.fileprovider");
+    expect(shared.displayName).toBe("IMG_0001_edited.jpg");
+
     expect(calls.map((c) => c.method)).toContain("saveFileToGallery");
+    expect(calls.map((c) => c.method)).toContain("shareFileToSheet");
+
+    expect(getFriendlyAndroidPathLabel(folder.importsDir)).toBe("Android Gallery · DCIM/100CANON");
+    expect(
+      getFriendlyAndroidPathLabel("/data/user/0/com.darkknight.app/files/android-imports/tree_other")
+    ).not.toContain("/data/user/");
+    expect(getOsTrashName()).toBe("Android Trash");
+  });
+
+  it("P0-1 regression: treats Rust [0,0,0] inactive TCA & vignette polynomial sentinels as undefined (never 0.95 chromatic shift)", () => {
+    const normalized = normalizeEditSettings({
+      lensTcaRed: [0, 0, 0],
+      lensTcaBlue: [0, 0, 0],
+      lensVignettePoly: [0, 0, 0],
+    });
+    expect(normalized.lensTcaRed).toBeUndefined();
+    expect(normalized.lensTcaBlue).toBeUndefined();
+    expect(normalized.lensVignettePoly).toBeUndefined();
+
+    // Identity [1, 0, 0] is also treated as inactive/undefined
+    const identity = normalizeEditSettings({
+      lensTcaRed: [1, 0, 0],
+      lensTcaBlue: [1, 0, 0],
+    });
+    expect(identity.lensTcaRed).toBeUndefined();
+    expect(identity.lensTcaBlue).toBeUndefined();
+
+    // Real calibrated Lensfun polynomials are preserved and clamped
+    const calibrated = normalizeEditSettings({
+      lensTcaRed: [1.004, 0.002, 0],
+      lensTcaBlue: [0.996, -0.001, 0.001],
+      lensVignettePoly: [-0.4, 0.1, 0],
+    });
+    expect(calibrated.lensTcaRed).toEqual([1.004, 0.002, 0]);
+    expect(calibrated.lensTcaBlue).toEqual([0.996, -0.001, 0.001]);
+    expect(calibrated.lensVignettePoly).toEqual([-0.4, 0.1, 0]);
   });
 
   it("wires Android Back button handler cleanly and restores on cleanup", () => {

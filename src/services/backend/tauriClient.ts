@@ -96,11 +96,18 @@ export async function registerCloseFlushListener(
   }
 }
 
+let lastImportFolderPickAt = 0;
+
+export function wasImportFolderPickedRecently(withinMs = 5_000): boolean {
+  return Date.now() - lastImportFolderPickAt < withinMs;
+}
+
 export function createTauriClient(
   createBrowserFallback: (options?: BrowserBackendOptions) => BackendService
 ): BackendService {
   const demoFallback = createBrowserFallback({ autoSeed: false });
   const demoCopyIds = new Set<string>();
+  const inFlightFolderImports = new Map<string, Promise<ImportFolderResult>>();
   let demoEnabled = false;
 
   const isDemoOrDemoCopy = (photoId: string): boolean =>
@@ -130,8 +137,16 @@ export function createTauriClient(
     },
 
     async importFolder(folderPath: string): Promise<ImportFolderResult> {
-      const res = await invokeCmd<ImportFolderResult>("import_folder", { folderPath });
-      return { ...res, photos: res.photos.map(cloneRecord) };
+      const key = folderPath.trim();
+      const existing = inFlightFolderImports.get(key);
+      if (existing) return existing;
+      const run = invokeCmd<ImportFolderResult>("import_folder", { folderPath })
+        .then((res) => ({ ...res, photos: res.photos.map(cloneRecord) }))
+        .finally(() => {
+          inFlightFolderImports.delete(key);
+        });
+      inFlightFolderImports.set(key, run);
+      return run;
     },
 
     async importBrowserFiles(
@@ -363,7 +378,11 @@ export function createTauriClient(
     async pickImportFolder(): Promise<string | null> {
       if (isAndroidNativeRuntime()) {
         const picked = await pickAndroidFolder();
-        return !picked.cancelled && picked.importsDir ? picked.importsDir : null;
+        if (!picked.cancelled && picked.importsDir) {
+          lastImportFolderPickAt = Date.now();
+          return picked.importsDir;
+        }
+        return null;
       }
       const { open } = await import("@tauri-apps/plugin-dialog");
       const selected = await open({
@@ -371,7 +390,11 @@ export function createTauriClient(
         multiple: false,
         title: "Import Photo Folder",
       });
-      return typeof selected === "string" && selected.length > 0 ? selected : null;
+      if (typeof selected === "string" && selected.length > 0) {
+        lastImportFolderPickAt = Date.now();
+        return selected;
+      }
+      return null;
     },
 
     async pickExportPath(

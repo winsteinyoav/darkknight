@@ -18,6 +18,8 @@ import {
 import { updatePipelineSourceSyncCursor } from "./pipelineConfig";
 import {
   ensureAndroidMediaPermission,
+  getAndroidDeviceInfo,
+  getFriendlyAndroidPathLabel,
   isAndroidNativeRuntime,
   scanAndroidGallery,
 } from "./androidNativeBridge";
@@ -153,6 +155,9 @@ async function runPipelineSyncInternal(options: {
       } else if (src.kind === "local_folder" && isDesktop && (src.localPath || isAndroidNativeRuntime())) {
         let targetDir = src.localPath?.trim() || "";
         if (!targetDir && isAndroidNativeRuntime()) {
+          if (!allowInteractiveAuth && !getAndroidDeviceInfo()?.hasMediaReadPermission) {
+            continue;
+          }
           const permMsg = "Requesting Android Gallery access…";
           onStatus?.(permMsg);
           updateSyncStatus({ phase: "listing", message: permMsg });
@@ -190,7 +195,9 @@ async function runPipelineSyncInternal(options: {
     const hasAutoSource = enabled.some(
       (s) =>
         s.kind === "google_drive" ||
-        (isDesktop && s.kind === "local_folder" && Boolean(s.localPath))
+        (isDesktop &&
+          s.kind === "local_folder" &&
+          (Boolean(s.localPath) || isAndroidNativeRuntime()))
     );
     if (
       !triggeredDevicePicker &&
@@ -267,7 +274,10 @@ async function syncDriveSource(opts: {
 
   if (isDesktop) {
     if (src.localPath) {
-      onStatus?.(`Syncing Vault folder ${src.localPath}…`);
+      const displayFolder = isAndroidNativeRuntime()
+        ? getFriendlyAndroidPathLabel(src.localPath, src.label)
+        : src.localPath;
+      onStatus?.(`Syncing Vault folder ${displayFolder}…`);
       const res = await backend.importFolder(src.localPath);
       if (res.photos.length > 0) {
         await applyLedgerFlags(res.photos);

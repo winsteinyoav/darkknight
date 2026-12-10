@@ -52,6 +52,12 @@ export interface AndroidGallerySaveResult {
   bytesWritten: number;
 }
 
+export interface AndroidShareSheetResult {
+  ok: boolean;
+  contentUri: string;
+  displayName: string;
+}
+
 export interface AndroidTrashResult {
   ok: boolean;
   cancelled: boolean;
@@ -71,6 +77,12 @@ interface RawAndroidBridge {
     displayName: string,
     mimeType: string,
     albumSubdir: string
+  ): void;
+  shareFileToSheet(
+    callId: string,
+    srcPath: string,
+    displayName: string,
+    mimeType: string
   ): void;
   requestTrashPhotos(callId: string, stagedPathsJson: string): void;
 }
@@ -200,10 +212,88 @@ export function pickAndroidPhotos(): Promise<AndroidPickMediaResult> {
   );
 }
 
+const ANDROID_FOLDER_LABELS_KEY = "dk_android_folder_labels_v1";
+const androidFolderLabelsCache = new Map<string, string>();
+let folderLabelsHydrated = false;
+
+function hydrateAndroidFolderLabels(): void {
+  if (folderLabelsHydrated) return;
+  folderLabelsHydrated = true;
+  try {
+    if (typeof localStorage === "undefined") return;
+    const raw = localStorage.getItem(ANDROID_FOLDER_LABELS_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v.trim()) {
+          androidFolderLabelsCache.set(k, v.trim());
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function rememberAndroidFolderLabel(stagedDir: string, folderName?: string | null): void {
+  const cleanDir = stagedDir.trim();
+  const cleanName = folderName?.trim() ?? "";
+  if (!cleanDir || !cleanName) return;
+  hydrateAndroidFolderLabels();
+  androidFolderLabelsCache.set(cleanDir, cleanName);
+  try {
+    if (typeof localStorage !== "undefined") {
+      const obj: Record<string, string> = {};
+      for (const [k, v] of androidFolderLabelsCache.entries()) obj[k] = v;
+      localStorage.setItem(ANDROID_FOLDER_LABELS_KEY, JSON.stringify(obj));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Maps internal Android app sandbox staging paths (e.g. `/data/user/0/com.darkknight.app/...`)
+ * to user-friendly labels like `"Android Gallery · DCIM/Camera"`. Never leaks raw sandbox paths!
+ */
+export function getFriendlyAndroidPathLabel(
+  path: string | null | undefined,
+  fallbackLabel?: string | null
+): string {
+  const clean = path?.trim() ?? "";
+  if (!clean) return fallbackLabel?.trim() || "Android Gallery (DCIM & RAWs)";
+  hydrateAndroidFolderLabels();
+  const known = androidFolderLabelsCache.get(clean);
+  if (known) {
+    return known.toLowerCase().startsWith("android gallery")
+      ? known
+      : `Android Gallery · ${known}`;
+  }
+  const isInternalSandboxPath =
+    clean.startsWith("/data/user/") ||
+    clean.startsWith("/data/data/") ||
+    clean.includes("/android-imports") ||
+    clean.includes("com.darkknight.app/");
+  if (isInternalSandboxPath) {
+    const fb = fallbackLabel?.trim();
+    if (fb && !fb.includes("/data/") && !fb.includes("com.darkknight.app")) {
+      return fb;
+    }
+    return "Android Gallery · Device Folder";
+  }
+  return clean;
+}
+
 export function pickAndroidFolder(): Promise<AndroidPickMediaResult> {
   return invokeAndroidAsync<AndroidPickMediaResult>(300_000, (b, id) =>
     b.pickDeviceFolder(id)
-  );
+  ).then((res) => {
+    if (!res.cancelled && res.importsDir && res.folderName) {
+      rememberAndroidFolderLabel(res.importsDir, res.folderName);
+    }
+    return res;
+  });
 }
 
 export function saveFileToAndroidGallery(params: {
@@ -219,6 +309,21 @@ export function saveFileToAndroidGallery(params: {
       params.displayName,
       params.mimeType ?? "image/jpeg",
       params.albumSubdir ?? "DarkKnight"
+    )
+  );
+}
+
+export function shareFileViaAndroidSheet(params: {
+  srcPath: string;
+  displayName: string;
+  mimeType?: string;
+}): Promise<AndroidShareSheetResult> {
+  return invokeAndroidAsync<AndroidShareSheetResult>(60_000, (b, id) =>
+    b.shareFileToSheet(
+      id,
+      params.srcPath,
+      params.displayName,
+      params.mimeType ?? "image/jpeg"
     )
   );
 }

@@ -15,11 +15,18 @@ import {
 import { useDevelop, useUi, useViewport } from "../store/useDarkKnightStore";
 import type { ZoomLevel } from "../types/darkknight";
 
+export interface MobileDevelopToolsTabProps {
+  /** Switches the mobile darkroom sheet straight to the Masks editor panel. */
+  onOpenMasks?: () => void;
+}
+
 /**
  * Clean 2-column 44px touch grid inside the MobileDevelopSheet "Tools" tab
  * exposing all pro darkroom overlays & zoom tools without crowding the phone canvas.
  */
-export const MobileDevelopToolsTab: React.FC = () => {
+export const MobileDevelopToolsTab: React.FC<MobileDevelopToolsTabProps> = ({
+  onOpenMasks,
+}) => {
   const { selectedPhoto, previewEdits } = useDevelop();
   const { openEnhanceModal } = useUi();
   const vp = useViewport();
@@ -87,7 +94,14 @@ export const MobileDevelopToolsTab: React.FC = () => {
           data-testid="mobile-tool-mask"
           disabled={disabled}
           aria-pressed={vp.maskMode}
-          onClick={vp.toggleMaskMode}
+          onClick={() => {
+            if (onOpenMasks) {
+              if (!vp.maskMode) vp.toggleMaskMode();
+              onOpenMasks();
+            } else {
+              vp.toggleMaskMode();
+            }
+          }}
         >
           <CircleDot size={16} />
           <span>Masks{hasMasks ? ` (${edits?.masks.length})` : ""}</span>

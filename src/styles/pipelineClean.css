@@ -19,6 +19,7 @@
 }
 .pipeline-top-bar .nav-pending-badge.is-outbox { background: rgba(91, 140, 255, 0.25); color: #9ec0ff; }
 .pipeline-status-dot { width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; flex-shrink: 0; }
+.pipeline-status-dot.is-trash { background: #f87171; }
 .pipeline-sync-icon-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
   border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.12);
@@ -523,6 +524,14 @@
   .pipeline-back-cta,
   .pipeline-gate-actions .dk-btn-secondary,
   .pipeline-hero-cta { min-height: 44px; }
+  .pipeline-setting-row .dk-btn,
+  .pipeline-account-actions .dk-btn,
+  .outbox-header-actions .dk-btn,
+  .trash-confirm-actions .dk-btn {
+    min-height: 42px;
+    height: auto;
+    padding: 0 13px;
+  }
   .pipeline-sandbox-link { min-height: 44px; }
   .outbox-tab { min-height: 40px; }
   .outbox-mini-btn { min-height: 38px; padding: 6px 9px; }
@@ -546,7 +555,6 @@
   .outbox-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .inbox-action-dock.is-clean-swipe-dock { gap: 4px; padding: 6px 6px calc(8px + var(--sab, env(safe-area-inset-bottom, 0px))); }
   .inbox-action-dock.is-clean-swipe-dock .inbox-dock-btn { flex: 1; min-width: 0; padding: 4px 3px; font-size: 10.5px; }
-  .is-clean-pipeline .dk-toast { top: auto; bottom: calc(74px + var(--sab, env(safe-area-inset-bottom, 0px))); }
   .pipeline-view.is-live { padding: 10px 12px calc(24px + var(--sab, env(safe-area-inset-bottom, 0px))); }
   .pipeline-sandbox-banner {
     flex-direction: column;
@@ -680,6 +688,11 @@
   white-space: nowrap;
   color: #e2e8f0;
 }
+.trash-confirm-preview li span:last-child,
+.trash-confirm-file-size {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .trash-confirm-preview li.is-more {
   color: #94a3b8;
   font-style: italic;
@@ -700,5 +713,14 @@
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: rgba(12, 14, 18, 0.88);
+  }
+  .pipeline-view,
+  .outbox-grid-scroll {
+    scrollbar-gutter: auto;
+    scrollbar-width: none;
+  }
+  .pipeline-view::-webkit-scrollbar,
+  .outbox-grid-scroll::-webkit-scrollbar {
+    display: none;
   }
 }

@@ -21,6 +21,8 @@ export interface MobileDevelopSheetProps {
   developPanel: React.ReactNode;
   /** Compact focused category-rail tray rendered in `half` detent to keep >=65% of photo canvas visible. */
   compactEditTray?: React.ReactNode;
+  /** Expands `half` detent smoothly when the compact mini histogram is open so sliders remain visible. */
+  hasMiniHistogram?: boolean;
   toolsPanel?: React.ReactNode;
   presetsPanel: React.ReactNode;
 }
@@ -65,6 +67,7 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
   hud,
   developPanel,
   compactEditTray,
+  hasMiniHistogram = false,
   toolsPanel,
   presetsPanel,
 }) => {
@@ -181,10 +184,11 @@ export const MobileDevelopSheet: React.FC<MobileDevelopSheetProps> = ({
   return (
     <section
       ref={sheetRef}
-      className={`mobile-develop-sheet is-${height} ${useCompactTray ? "is-compact-tray" : ""} ${dragPx !== null ? "is-dragging" : ""}`.trim()}
+      className={`mobile-develop-sheet is-${height} ${useCompactTray ? "is-compact-tray" : ""} ${useCompactTray && hasMiniHistogram ? "has-mini-histogram" : ""} ${dragPx !== null ? "is-dragging" : ""}`.trim()}
       data-testid="mobile-develop-sheet"
       data-sheet-height={height}
       data-compact-tray={useCompactTray ? "true" : "false"}
+      data-mini-histogram={useCompactTray && hasMiniHistogram ? "true" : "false"}
       style={dragStyle}
       aria-label="Mobile Develop Adjustments"
     >

@@ -182,7 +182,12 @@ export function normalizeEditSettings(
   if (
     Array.isArray(src.lensTcaRed) &&
     src.lensTcaRed.length === 3 &&
-    src.lensTcaRed.every((v) => typeof v === "number" && Number.isFinite(v))
+    src.lensTcaRed.every((v) => typeof v === "number" && Number.isFinite(v)) &&
+    src.lensTcaRed[0] > 0.5 &&
+    Math.abs(src.lensTcaRed[0] - 1.0) +
+      Math.abs(src.lensTcaRed[1]) +
+      Math.abs(src.lensTcaRed[2]) >
+      1e-5
   ) {
     result.lensTcaRed = [
       clampNumber(src.lensTcaRed[0], 0.95, 1.05, 1.0),
@@ -193,7 +198,12 @@ export function normalizeEditSettings(
   if (
     Array.isArray(src.lensTcaBlue) &&
     src.lensTcaBlue.length === 3 &&
-    src.lensTcaBlue.every((v) => typeof v === "number" && Number.isFinite(v))
+    src.lensTcaBlue.every((v) => typeof v === "number" && Number.isFinite(v)) &&
+    src.lensTcaBlue[0] > 0.5 &&
+    Math.abs(src.lensTcaBlue[0] - 1.0) +
+      Math.abs(src.lensTcaBlue[1]) +
+      Math.abs(src.lensTcaBlue[2]) >
+      1e-5
   ) {
     result.lensTcaBlue = [
       clampNumber(src.lensTcaBlue[0], 0.95, 1.05, 1.0),
@@ -204,7 +214,11 @@ export function normalizeEditSettings(
   if (
     Array.isArray(src.lensVignettePoly) &&
     src.lensVignettePoly.length === 3 &&
-    src.lensVignettePoly.every((v) => typeof v === "number" && Number.isFinite(v))
+    src.lensVignettePoly.every((v) => typeof v === "number" && Number.isFinite(v)) &&
+    Math.abs(src.lensVignettePoly[0]) +
+      Math.abs(src.lensVignettePoly[1]) +
+      Math.abs(src.lensVignettePoly[2]) >
+      1e-5
   ) {
     result.lensVignettePoly = [
       clampNumber(src.lensVignettePoly[0], -2.0, 2.0, 0.0),

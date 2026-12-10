@@ -301,7 +301,7 @@
 @media (max-width: 768px), (max-height: 500px) and (pointer: coarse) {
   .dk-toast-container {
     top: auto;
-    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(108px + env(safe-area-inset-bottom, 0px));
     left: 50%;
     right: auto;
     transform: translateX(-50%);

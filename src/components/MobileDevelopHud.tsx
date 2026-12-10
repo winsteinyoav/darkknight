@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Crop,
   Eye,
+  Loader2,
   Redo2,
   RotateCcw,
   Share2,
@@ -11,6 +12,11 @@ import {
 } from "lucide-react";
 import { EditSettings, hasCropEdits, hasEdits } from "../types/darkknight";
 import { useDevelop, useUi, useViewport } from "../store/useDarkKnightStore";
+import { useStoreInternals } from "../store/UiContext";
+import {
+  isAndroidNativeRuntime,
+  shareFileViaAndroidSheet,
+} from "../services/androidNativeBridge";
 
 const UNDO_RESET_TIMEOUT_MS = 6000;
 
@@ -29,8 +35,12 @@ export const MobileDevelopHud: React.FC = () => {
     resetAllEdits,
     updateEditPatch,
   } = useDevelop();
-  const { openExportModal } = useUi();
+  const { openExportModal, showToast } = useUi();
+  const { backend, bridgeRef } = useStoreInternals();
   const vp = useViewport();
+
+  const [sharingNative, setSharingNative] = useState(false);
+  const sharingNativeRef = useRef(false);
 
   const [resetUndoGuard, setResetUndoGuard] = useState<{
     photoId: string;
@@ -80,6 +90,47 @@ export const MobileDevelopHud: React.FC = () => {
       if (res !== false) return;
     }
     updateEditPatch(guard.snapshot, "Undo Reset", true);
+  };
+
+  const handleShareClick = async () => {
+    if (!selectedPhoto) return;
+    if (!isAndroidNativeRuntime()) {
+      openExportModal();
+      return;
+    }
+    if (typeof backend.exportPhotoToTemp !== "function") {
+      openExportModal();
+      return;
+    }
+    if (sharingNativeRef.current) return;
+    sharingNativeRef.current = true;
+    setSharingNative(true);
+    try {
+      await bridgeRef.current.flushPendingEdits(selectedPhoto.id);
+      const tempRes = await backend.exportPhotoToTemp(selectedPhoto.id, {
+        format: "jpeg",
+        quality: 98,
+        includeExif: true,
+        colorSpace: "srgb",
+      });
+      const stem =
+        selectedPhoto.fileName.replace(/\.[^.]+$/, "").trim() ||
+        selectedPhoto.id.slice(0, 8);
+      await shareFileViaAndroidSheet({
+        srcPath: tempRes.outputPath,
+        displayName: `${stem}_edited.jpg`,
+        mimeType: "image/jpeg",
+      });
+    } catch (err) {
+      showToast(
+        "Share failed",
+        err instanceof Error ? err.message : String(err),
+        "error"
+      );
+    } finally {
+      sharingNativeRef.current = false;
+      setSharingNative(false);
+    }
   };
 
   return (
@@ -168,12 +219,12 @@ export const MobileDevelopHud: React.FC = () => {
           type="button"
           className="mobile-hud-btn is-accent"
           data-testid="mobile-hud-export"
-          disabled={!hasPhoto}
-          onClick={() => openExportModal()}
+          disabled={!hasPhoto || sharingNative}
+          onClick={() => void handleShareClick()}
           aria-label="Share or export photo"
         >
-          <Share2 size={16} />
-          <span>Share</span>
+          {sharingNative ? <Loader2 size={16} className="spin" /> : <Share2 size={16} />}
+          <span>{sharingNative ? "Sharing…" : "Share"}</span>
         </button>
       </div>
 

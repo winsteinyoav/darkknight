@@ -82,7 +82,7 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const [iosInstallOpen, setIosInstallOpen] = useState(false);
   const syncing = useIsSyncing();
 
-  const { pendingReviewCount, outboxCount } = useMemo(() => {
+  const { pendingReviewCount, outboxReadyCount, stagedTrashCount } = useMemo(() => {
     let pending = 0;
     let unenqueued = 0;
     const liveIds = new Set<string>();
@@ -107,7 +107,8 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
     }
     return {
       pendingReviewCount: pending,
-      outboxCount: livePending + unenqueued + stagedTrash,
+      outboxReadyCount: livePending + unenqueued,
+      stagedTrashCount: stagedTrash,
     };
   }, [allPhotos, outbox.items, outbox.byPhotoId, stagedTrashIds]);
 
@@ -349,9 +350,18 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
                 title="Approved keepers & output delivery status (G)"
               >
                 <span>Output</span>
-                {outboxCount > 0 && (
-                  <span className="nav-pending-badge is-outbox tabular-nums">{outboxCount}</span>
-                )}
+                {outboxReadyCount > 0 ? (
+                  <span className="nav-pending-badge is-outbox tabular-nums">
+                    {outboxReadyCount}
+                  </span>
+                ) : stagedTrashCount > 0 ? (
+                  <span
+                    className="pipeline-status-dot is-trash"
+                    data-testid="outbox-trash-dot"
+                    title={`${stagedTrashCount} ${stagedTrashCount === 1 ? "photo" : "photos"} staged in To Delete`}
+                    aria-label={`${stagedTrashCount} ${stagedTrashCount === 1 ? "photo" : "photos"} staged to delete`}
+                  />
+                ) : null}
               </button>
               <button
                 type="button"

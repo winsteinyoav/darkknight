@@ -156,15 +156,15 @@ pub struct EditSettings {
     pub lens_chromatic_aberration: f64,
     #[serde(default)]
     pub lens_ca_blue: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "defaults::is_inactive_tca_poly")]
     pub lens_tca_red: [f64; 3],
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "defaults::is_inactive_tca_poly")]
     pub lens_tca_blue: [f64; 3],
     pub lens_defringe: f64,
     #[serde(default)]
     pub lens_defringe_green: f64,
     pub lens_vignette: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "defaults::is_inactive_vignette_poly")]
     pub lens_vignette_poly: [f64; 3],
 
     // --- Sprint 7 Pro Darkroom Mastery ---
