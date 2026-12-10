@@ -45,7 +45,13 @@ import {
 } from "../services/trashExecution";
 import { OutboxPhotoCard } from "./OutboxPhotoCard";
 import { TrashConfirmModal } from "./TrashConfirmModal";
-import { isAndroidNativeRuntime } from "../services/androidNativeBridge";
+import {
+  ensureRustGoogleSessionToken,
+  hasAndroidAuthBridge,
+  isAndroidNativeRuntime,
+  startAndroidOAuthFlow,
+  useAndroidAuthStatus,
+} from "../services/androidNativeBridge";
 
 export const OutboxView: React.FC = () => {
   const { isDesktop, setActiveModule, showToast } = useUi();
@@ -55,6 +61,7 @@ export const OutboxView: React.FC = () => {
   const { config } = usePipelineConfig(isDesktop);
   const stagedTrashIds = useCleanupTrashIds();
   const webAuth = useGoogleWebAuth();
+  const androidAuth = useAndroidAuthStatus();
 
   const [filter, setFilter] = useState<OutboxTabKind>(
     () => consumePendingOutboxTab() ?? "ready"
@@ -246,10 +253,11 @@ export const OutboxView: React.FC = () => {
           : "Save to Device";
 
   const needsGoogleReconnect =
-    !isDesktop &&
     config.destination?.kind === "google_photos" &&
-    !webAuth.connected &&
-    (outbox.waitingAuthCount > 0 || liveFailedCount > 0);
+    (outbox.waitingAuthCount > 0 || liveFailedCount > 0) &&
+    (isAndroidNative
+      ? hasAndroidAuthBridge() && !androidAuth?.connected
+      : !isDesktop && !webAuth.connected);
 
   const handleShareReady = async () => {
     if (sharingRef.current) return;
@@ -287,7 +295,15 @@ export const OutboxView: React.FC = () => {
     reconnectingRef.current = true;
     setReconnecting(true);
     try {
-      await signInWithGoogleWeb();
+      if (isAndroidNative && hasAndroidAuthBridge()) {
+        await startAndroidOAuthFlow();
+        const pushToken = backend.setGoogleSessionToken
+          ? (p: { accessToken: string; expiresInSec?: number }) => backend.setGoogleSessionToken!(p)
+          : undefined;
+        await ensureRustGoogleSessionToken(false, pushToken).catch(() => {});
+      } else {
+        await signInWithGoogleWeb();
+      }
       flushAllOutboxItems();
       showToast("Reconnected Google", "Resuming queued uploads…", "success");
     } catch (err) {
@@ -397,8 +413,14 @@ export const OutboxView: React.FC = () => {
         }
         return;
       }
-      const { result } = outcome;
-      if (result.failed.length > 0) {
+      const { result, queuedDriveTrashCount, statusMessage } = outcome;
+      if (queuedDriveTrashCount && queuedDriveTrashCount > 0) {
+        showToast(
+          statusMessage || "Queued for Drive Trash on Wi-Fi",
+          `${queuedDriveTrashCount} Drive ${queuedDriveTrashCount === 1 ? "photo" : "photos"} will move to Google Drive Trash automatically on Wi-Fi.`,
+          "info"
+        );
+      } else if (result.failed.length > 0) {
         showToast(
           result.trashedIds.length > 0
             ? `Moved ${result.trashedIds.length} to ${trashDestinationLabel} · ${result.failed.length} skipped`

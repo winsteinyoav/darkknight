@@ -248,6 +248,10 @@ impl CatalogService {
             iptc: source.iptc.clone(),
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: None,
+            remote_folder_name: None,
+            paired_source_uids_json: None,
         };
 
         let inserted = self.db.insert_photo_if_new(&new_record)?;

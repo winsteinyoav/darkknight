@@ -27,6 +27,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useKeyboardShortcuts } from "./components/KeyboardShortcuts";
 import { getBackend } from "./services/backend";
 import {
+  getEffectiveWifiOnlyBackgroundSync,
   hasAutoSyncPipelineSource,
   usePipelineConfig,
 } from "./services/pipelineConfig";
@@ -41,7 +42,11 @@ import {
   isAndroidNativeRuntime,
   pickAndroidPhotos,
   registerAndroidBackHandler,
+  scheduleAndroidUnmeteredWifiSync,
+  subscribeAndroidNetworkState,
+  subscribeAndroidWifiSyncTrigger,
 } from "./services/androidNativeBridge";
+import { runAndroidWifiBackgroundCycle } from "./services/androidWifiBackgroundOrchestrator";
 
 const LazyBatchExportModal = lazy(() =>
   import("./components/BatchExportModal").then((m) => ({
@@ -447,6 +452,7 @@ const DarkKnightWorkspace: React.FC = () => {
         refreshCatalog: () => bridgeRef.current.refreshCatalog(),
         triggerDevicePicker: () => {},
         allowInteractiveAuth: false,
+        reason: isAndroidNativeRuntime() ? "background-wifi" : "startup",
       }).catch(() => {});
     };
 
@@ -506,6 +512,51 @@ const DarkKnightWorkspace: React.FC = () => {
       navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
     };
   }, [isReady, isSandbox, hasAutoSource, isDesktop, backend, importBrowserFiles, bridgeRef, webAuth.connected]);
+
+  // Android Native: schedule periodic JobScheduler unmetered Wi-Fi wakeup & handle live Wi-Fi background triggers
+  const wifiOnlyBgSync = getEffectiveWifiOnlyBackgroundSync(config);
+  const hasAndroidCloudWorkConfigured =
+    config.sources.some((s) => s.enabled && s.kind === "google_drive") ||
+    config.destination?.kind === "google_photos";
+
+  useEffect(() => {
+    if (!isAndroidNativeRuntime()) return;
+    scheduleAndroidUnmeteredWifiSync(
+      Boolean(isReady && !isSandbox && wifiOnlyBgSync && hasAndroidCloudWorkConfigured),
+      30
+    );
+  }, [isReady, isSandbox, wifiOnlyBgSync, hasAndroidCloudWorkConfigured]);
+
+  useEffect(() => {
+    if (!isAndroidNativeRuntime() || !isReady || isSandbox) return;
+
+    const triggerCycle = (reason: string) => {
+      void runAndroidWifiBackgroundCycle({
+        backend,
+        getConfig: () => configRef.current,
+        getExistingPhotos: () => allPhotosRef.current,
+        importBrowserFiles: async (files) => {
+          await importBrowserFiles(files);
+        },
+        refreshCatalog: () => bridgeRef.current.refreshCatalog(),
+        reason,
+      }).catch(() => {});
+    };
+
+    const unsubTrigger = subscribeAndroidWifiSyncTrigger(({ reason }) => {
+      triggerCycle(reason);
+    });
+    const unsubNet = subscribeAndroidNetworkState((net) => {
+      if (net.isOnline && net.isUnmeteredWifi) {
+        triggerCycle("wifi-connected");
+      }
+    });
+
+    return () => {
+      unsubTrigger();
+      unsubNet();
+    };
+  }, [isReady, isSandbox, backend, importBrowserFiles, bridgeRef]);
 
   const showGate = !isReady && !isSandbox;
 

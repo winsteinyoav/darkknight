@@ -1,6 +1,7 @@
 package com.darkknight.app
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.webkit.WebView
@@ -14,6 +15,8 @@ import kotlin.math.roundToInt
 
 class MainActivity : TauriActivity() {
     private lateinit var galleryBridge: AndroidGalleryBridge
+    private lateinit var authVault: AndroidAuthVault
+    private lateinit var wifiSyncManager: AndroidWifiSyncManager
     private var attachedWebView: WebView? = null
     private var lastInsetsDp = IntArray(4)
 
@@ -54,6 +57,8 @@ class MainActivity : TauriActivity() {
             openTreeLauncher = openTreeLauncher,
             trashSenderLauncher = trashSenderLauncher,
         )
+        authVault = AndroidAuthVault(this)
+        wifiSyncManager = AndroidWifiSyncManager(this)
 
         super.onCreate(savedInstanceState)
 
@@ -101,11 +106,42 @@ class MainActivity : TauriActivity() {
         webView.settings.domStorageEnabled = true
         webView.settings.allowFileAccess = true
         galleryBridge.attachWebView(webView)
+        authVault.attachWebView(webView)
+        wifiSyncManager.attachWebView(webView)
         webView.addJavascriptInterface(galleryBridge, "DarkKnightAndroid")
-        // Re-apply safe-area CSS vars after initial load and layout settling
-        webView.post { pushSafeAreaInsetsToWebView() }
-        webView.postDelayed({ pushSafeAreaInsetsToWebView() }, 450)
-        webView.postDelayed({ pushSafeAreaInsetsToWebView() }, 1500)
+        webView.addJavascriptInterface(authVault, "DarkKnightAuth")
+        webView.addJavascriptInterface(wifiSyncManager, "DarkKnightWifiSync")
+        // Re-apply safe-area CSS vars & initial network state after initial load and layout settling
+        webView.post {
+            pushSafeAreaInsetsToWebView()
+            wifiSyncManager.pushInitialNetworkState()
+        }
+        webView.postDelayed({
+            pushSafeAreaInsetsToWebView()
+            wifiSyncManager.pushInitialNetworkState()
+        }, 450)
+        webView.postDelayed({
+            pushSafeAreaInsetsToWebView()
+            wifiSyncManager.pushInitialNetworkState()
+        }, 1500)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (::authVault.isInitialized) {
+            authVault.onOAuthRedirectIntent(intent.data)
+        }
+    }
+
+    override fun onDestroy() {
+        if (::wifiSyncManager.isInitialized) {
+            wifiSyncManager.destroy()
+        }
+        if (::authVault.isInitialized) {
+            authVault.destroy()
+        }
+        super.onDestroy()
     }
 
     private fun pushSafeAreaInsetsToWebView() {

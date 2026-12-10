@@ -180,6 +180,28 @@ export interface BackendService {
   importGooglePhotosPickerSession?: (
     sessionId: string
   ) => Promise<import("../../types/ipc").GooglePhotosPickerImportResult>;
+  // v0.86.0: Direct Rust Google Drive Sync, Trash, Session Token & Local RAW Cache
+  setGoogleSessionToken?: (params: {
+    accessToken: string;
+    expiresInSec?: number;
+  }) => Promise<void>;
+  importGoogleOAuthClientJson?: (
+    jsonContent: string
+  ) => Promise<import("../../types/ipc").GoogleOAuthClientImportResult>;
+  syncGoogleDriveSource?: (params: {
+    folderName: string;
+    accessToken: string;
+    maxFiles?: number;
+    maxCacheBytes?: number;
+  }) => Promise<import("../../types/ipc").DriveSyncResult>;
+  trashGoogleDrivePhotos?: (params: {
+    photoIds: string[];
+    accessToken: string;
+  }) => Promise<import("../../types/ipc").DriveTrashResult>;
+  getDriveCacheStats?: () => Promise<import("../../types/ipc").DriveCacheStats>;
+  evictDriveCache?: (
+    targetMaxBytes: number
+  ) => Promise<import("../../types/ipc").DriveCacheEvictResult>;
 }
 
 export interface BrowserBackendOptions {

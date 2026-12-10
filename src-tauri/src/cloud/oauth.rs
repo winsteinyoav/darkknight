@@ -9,11 +9,11 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -25,7 +25,124 @@ const KEYRING_SECRET_KEY: &str = "oauth_client_secret";
 const KEYRING_REFRESH_KEY: &str = "oauth_refresh_token";
 
 pub const GOOGLE_PHOTOS_SCOPES: &str =
-    "https://www.googleapis.com/auth/photoslibrary.appendonly https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata https://www.googleapis.com/auth/photospicker.mediaitems.readonly";
+    "https://www.googleapis.com/auth/photoslibrary.appendonly https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata https://www.googleapis.com/auth/photospicker.mediaitems.readonly https://www.googleapis.com/auth/drive";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthClientJsonImportResult {
+    pub client_id: String,
+    pub has_client_secret: bool,
+    pub client_type: String,
+}
+
+#[derive(Debug, Clone)]
+struct SessionAccessToken {
+    token: String,
+    expires_at_epoch_sec: u64,
+}
+
+static SESSION_ACCESS_TOKEN: OnceLock<Mutex<Option<SessionAccessToken>>> = OnceLock::new();
+
+fn session_token_slot() -> &'static Mutex<Option<SessionAccessToken>> {
+    SESSION_ACCESS_TOKEN.get_or_init(|| Mutex::new(None))
+}
+
+fn current_epoch_sec() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Injects or clears an in-memory Google OAuth session access token (used by Android native
+/// Google Sign-In / `GoogleAuthUtil` and session bridges).
+pub fn set_session_access_token(token: String, expires_in_sec: Option<u64>) {
+    let clean = token.trim().to_string();
+    let Ok(mut slot) = session_token_slot().lock() else {
+        return;
+    };
+    if clean.is_empty() {
+        *slot = None;
+        return;
+    }
+    let raw_ttl = expires_in_sec.unwrap_or(3500);
+    if raw_ttl == 0 {
+        *slot = None;
+        return;
+    }
+    let ttl = if raw_ttl > 120 { raw_ttl - 60 } else { raw_ttl };
+    *slot = Some(SessionAccessToken {
+        token: clean,
+        expires_at_epoch_sec: current_epoch_sec().saturating_add(ttl),
+    });
+}
+
+/// Returns the currently valid in-memory session access token if present and not expired.
+pub fn get_session_access_token() -> Option<String> {
+    let mut slot = session_token_slot().lock().ok()?;
+    let now = current_epoch_sec();
+    match slot.as_ref() {
+        Some(entry) if now < entry.expires_at_epoch_sec => Some(entry.token.clone()),
+        Some(_) => {
+            *slot = None;
+            None
+        }
+        None => None,
+    }
+}
+
+/// Pure parser for Google Cloud Console OAuth client JSON (`"installed"` or `"web"` format).
+pub fn parse_google_oauth_client_json(
+    json_content: &str,
+) -> Result<(OAuthClientJsonImportResult, Option<String>), String> {
+    let root: serde_json::Value = serde_json::from_str(json_content)
+        .map_err(|e| format!("Invalid Google OAuth client JSON: {}", e))?;
+
+    let (client_type, block) = if let Some(installed) = root.get("installed") {
+        ("installed", installed)
+    } else if let Some(web) = root.get("web") {
+        ("web", web)
+    } else {
+        return Err(
+            "Google OAuth JSON must contain an \"installed\" or \"web\" client object".to_string(),
+        );
+    };
+
+    let client_id = block
+        .get("client_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("Google OAuth JSON ({}) is missing client_id", client_type))?
+        .to_string();
+
+    let client_secret = block
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let result = OAuthClientJsonImportResult {
+        client_id,
+        has_client_secret: client_secret.is_some(),
+        client_type: client_type.to_string(),
+    };
+    Ok((result, client_secret))
+}
+
+/// Parses a Google Cloud Console OAuth client JSON file (supporting both `"installed"` Desktop
+/// and `"web"` client formats) and persists any `client_secret` via OS Keychain on Desktop
+/// (in-memory only on mobile).
+pub fn import_google_oauth_client_json(
+    json_content: &str,
+) -> Result<OAuthClientJsonImportResult, String> {
+    let (result, client_secret) = parse_google_oauth_client_json(json_content)?;
+    if let Some(sec) = client_secret {
+        let _ = store_client_secret(&sec);
+    }
+    Ok(result)
+}
 
 #[derive(Debug, Default)]
 struct CachedTokenState {
@@ -139,15 +256,18 @@ pub fn get_auth_status(saved_client_id: Option<&str>) -> GooglePhotosAuthStatus 
     let client_id = resolve_client_id(saved_client_id);
     let has_secret = load_client_secret().is_some();
     let has_refresh = load_refresh_token().is_some();
+    let has_session = get_session_access_token().is_some();
     let storage = if keyring_get(KEYRING_REFRESH_KEY).is_some() {
         "OS Keychain (Permanent)".to_string()
+    } else if has_session {
+        "Session Token".to_string()
     } else if has_refresh {
         "Session Memory".to_string()
     } else {
         "Not Connected".to_string()
     };
     GooglePhotosAuthStatus {
-        connected: has_refresh && client_id.is_some(),
+        connected: has_session || (has_refresh && client_id.is_some()),
         has_client_config: client_id.is_some() && has_secret,
         client_id,
         scopes: GOOGLE_PHOTOS_SCOPES
@@ -164,6 +284,9 @@ pub fn disconnect_google_photos() {
         st.access_token = None;
         st.expires_at = None;
         st.mem_refresh_token = None;
+    }
+    if let Ok(mut slot) = session_token_slot().lock() {
+        *slot = None;
     }
 }
 
@@ -355,9 +478,14 @@ pub fn connect_google_photos(
     Ok(get_auth_status(Some(cid)))
 }
 
-/// Returns a valid short-lived Bearer access token, silently refreshing via the OS Keychain
-/// refresh token whenever needed (zero user prompts once connected in Production mode!).
+/// Returns a valid short-lived Bearer access token, preferring an active injected session
+/// token (e.g. Android native Google Sign-In) and otherwise silently refreshing via the OS
+/// Keychain refresh token whenever needed.
 pub fn get_valid_access_token(saved_client_id: Option<&str>) -> Result<String, String> {
+    if let Some(session_tok) = get_session_access_token() {
+        return Ok(session_tok);
+    }
+
     if let Ok(st) = token_cache().lock() {
         if let (Some(tok), Some(exp)) = (&st.access_token, st.expires_at) {
             if Instant::now() < exp {
@@ -459,5 +587,38 @@ mod tests {
 
         let denied = parse_oauth_callback_request("GET /callback?error=access_denied HTTP/1.1");
         assert!(denied.is_err());
+    }
+
+    #[test]
+    fn test_session_access_token_and_oauth_client_json_import() {
+        set_session_access_token("ya29.test_android_token".to_string(), Some(1800));
+        assert_eq!(
+            get_session_access_token().as_deref(),
+            Some("ya29.test_android_token")
+        );
+        assert_eq!(
+            get_valid_access_token(None).expect("session token should satisfy get_valid_access_token"),
+            "ya29.test_android_token"
+        );
+        set_session_access_token(String::new(), None);
+        assert_eq!(get_session_access_token(), None);
+
+        let installed_json = r#"{"installed":{"client_id":"111-abc.apps.googleusercontent.com","client_secret":"GOCSPX-secret1"}}"#;
+        let (res_installed, sec_installed) =
+            parse_google_oauth_client_json(installed_json).expect("installed json");
+        assert_eq!(res_installed.client_id, "111-abc.apps.googleusercontent.com");
+        assert!(res_installed.has_client_secret);
+        assert_eq!(sec_installed.as_deref(), Some("GOCSPX-secret1"));
+        assert_eq!(res_installed.client_type, "installed");
+
+        let web_json = r#"{"web":{"client_id":"222-web.apps.googleusercontent.com"}}"#;
+        let (res_web, sec_web) = parse_google_oauth_client_json(web_json).expect("web json");
+        assert_eq!(res_web.client_id, "222-web.apps.googleusercontent.com");
+        assert!(!res_web.has_client_secret);
+        assert_eq!(sec_web, None);
+        assert_eq!(res_web.client_type, "web");
+
+        assert!(parse_google_oauth_client_json("{}").is_err());
+        assert!(GOOGLE_PHOTOS_SCOPES.contains("https://www.googleapis.com/auth/drive"));
     }
 }

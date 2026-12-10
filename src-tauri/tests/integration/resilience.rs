@@ -46,6 +46,10 @@ fn test_deepening_d4_ac_d4_4_sqlite_corruption_recovery_and_pragmas() {
             iptc: None,
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: None,
+            remote_folder_name: None,
+            paired_source_uids_json: None,
         };
         db.insert_photo_if_new(&photo)
             .expect("insert_photo_if_new must succeed");

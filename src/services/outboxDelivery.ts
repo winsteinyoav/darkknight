@@ -13,8 +13,21 @@ import { deleteOutboxBlobFromIdb, saveOutboxBlobToIdb } from "./backend/browserO
 import { getCloudflareProxyUrl, publishBlobViaCloudflareProxy } from "./cloudflareBridge";
 import { isSlowOrMeteredConnection } from "./driveFileMeta";
 import { getValidGoogleAccessToken, invalidateGoogleAccessTokenInRam } from "./googleWebAuth";
-import { isSampleSandboxActive, loadPipelineConfig } from "./pipelineConfig";
-import { isAndroidNativeRuntime, saveFileToAndroidGallery } from "./androidNativeBridge";
+import {
+  getEffectiveWifiOnlyBackgroundSync,
+  isSampleSandboxActive,
+  loadPipelineConfig,
+} from "./pipelineConfig";
+import {
+  ensureRustGoogleSessionToken,
+  getAndroidAuthStatus,
+  getAndroidNetworkState,
+  hasAndroidAuthBridge,
+  isAndroidNativeRuntime,
+  saveFileToAndroidGallery,
+  startAndroidForegroundSync,
+  stopAndroidForegroundSync,
+} from "./androidNativeBridge";
 import { recordProcessedPhoto } from "./processedLedger";
 import { normalizeMediaStem } from "./rawPairDedupe";
 import { removeOutboxItem } from "./outboxStore";
@@ -314,6 +327,18 @@ export function getCloudUploadHoldReason(
   force?: boolean
 ): "offline" | "metered" | "auth" | null {
   if (destKind !== "google_photos" || isSampleSandboxActive()) return null;
+  if (isAndroidNativeRuntime()) {
+    const net = getAndroidNetworkState();
+    if (!net.isOnline) return "offline";
+    const cfg = loadPipelineConfig(true);
+    if (!force && getEffectiveWifiOnlyBackgroundSync(cfg) && !net.isUnmeteredWifi) {
+      return "metered";
+    }
+    if (hasAndroidAuthBridge() && !getAndroidAuthStatus()?.connected) {
+      return "auth";
+    }
+    return null;
+  }
   if (typeof navigator !== "undefined" && navigator.onLine === false) return "offline";
   if (!force && isSlowOrMeteredConnection()) return "metered";
   if (!isDesktop && !getValidGoogleAccessToken()) return "auth";
@@ -397,34 +422,56 @@ export async function executeOutboxDelivery(
       if (typeof ctx.backend.publishPhotosToGooglePhotos !== "function") {
         throw new Error("Google Photos publisher unavailable");
       }
-      updateItem(item.photoId, { status: "uploading" });
-      const res = await ctx.backend.publishPhotosToGooglePhotos({
-        photoIds: [photo.id],
-        format: cfg.destination?.format ?? "ultraHdrJpeg",
-        quality: destQuality,
-        albumTitle: destAlbum,
-        writeXmpSidecars: cfg.destination?.writeXmpSidecar ?? true,
-        skipUnchanged: false,
-      });
-      if (!isStillActive(item.photoId, runId)) return;
-      const first = res.items?.[0];
-      if (!first?.ok) {
-        throw new Error(first?.error || "Google Photos upload failed");
+      const androidNative = isAndroidNativeRuntime();
+      if (androidNative) {
+        startAndroidForegroundSync(
+          "DarkKnight Wi-Fi Sync",
+          `Uploading ${photo.fileName}…`,
+          0,
+          1
+        );
       }
-      updateItem(item.photoId, {
-        status: "delivered",
-        deliveredAt: new Date().toISOString(),
-        editHash: renderedHash,
-        remoteMediaId: first.mediaItemId ?? null,
-        remoteUrl: first.productUrl ?? null,
-        lastError: null,
-      });
-      recordProcessedPhoto(photo, "delivered", {
-        destinationKind: "google_photos",
-        editHash: renderedHash,
-        sourceUid: photo.sourceUid ?? null,
-      });
-      return;
+      try {
+        if (androidNative && hasAndroidAuthBridge()) {
+          const pushToken = ctx.backend.setGoogleSessionToken
+            ? (p: { accessToken: string; expiresInSec?: number }) =>
+                ctx.backend.setGoogleSessionToken!(p)
+            : undefined;
+          await ensureRustGoogleSessionToken(false, pushToken);
+        }
+        updateItem(item.photoId, { status: "uploading" });
+        const res = await ctx.backend.publishPhotosToGooglePhotos({
+          photoIds: [photo.id],
+          format: cfg.destination?.format ?? "ultraHdrJpeg",
+          quality: destQuality,
+          albumTitle: destAlbum,
+          writeXmpSidecars: cfg.destination?.writeXmpSidecar ?? true,
+          skipUnchanged: false,
+        });
+        if (!isStillActive(item.photoId, runId)) return;
+        const first = res.items?.[0];
+        if (!first?.ok) {
+          throw new Error(first?.error || "Google Photos upload failed");
+        }
+        updateItem(item.photoId, {
+          status: "delivered",
+          deliveredAt: new Date().toISOString(),
+          editHash: renderedHash,
+          remoteMediaId: first.mediaItemId ?? null,
+          remoteUrl: first.productUrl ?? null,
+          lastError: null,
+        });
+        recordProcessedPhoto(photo, "delivered", {
+          destinationKind: "google_photos",
+          editHash: renderedHash,
+          sourceUid: photo.sourceUid ?? null,
+        });
+        return;
+      } finally {
+        if (androidNative) {
+          stopAndroidForegroundSync();
+        }
+      }
     }
 
     // Android Native Tauri path: render full-res 4:4:4 JPEG / Ultra HDR JPEG + full EXIF/GPS/XMP/ICC

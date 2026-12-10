@@ -63,6 +63,10 @@ camel_structs! {
         #[serde(default)] pub iptc: Option<IptcMetadata>,
         #[serde(default)] pub stack_id: Option<String>,
         #[serde(default)] pub stack_order: i32,
+        #[serde(default)] pub source_uid: Option<String>,
+        #[serde(default)] pub content_hash: Option<String>,
+        #[serde(default)] pub remote_folder_name: Option<String>,
+        #[serde(default)] pub paired_source_uids_json: Option<String>,
     }
     pub struct ImportFolderResult {
         pub imported_count: usize,

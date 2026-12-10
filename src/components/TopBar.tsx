@@ -26,6 +26,7 @@ import { syncPipelineSources } from "../services/pipelineSync";
 import { isSyncInFlight, useIsSyncing } from "../services/syncStatusStore";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { PwaInstallGuideModal } from "./PwaInstallGuideModal";
+import { isAndroidNativeRuntime, useAndroidAuthStatus } from "../services/androidNativeBridge";
 
 export interface TopBarProps {
   /** Tracks which non-Edit view the user drilled down from so `← Done` returns cleanly. */
@@ -48,8 +49,15 @@ export const TopBar: React.FC<TopBarProps> = ({ returnModule = "inbox" }) => {
   const { authStatus, cloudSettings, publishModalOpen, openPublishModal } = useCloudPublish();
   const { config, isReady, isSandbox } = usePipelineConfig(isDesktop);
   const webAuth = useGoogleWebAuth();
+  const androidAuth = useAndroidAuthStatus();
   const cfProxyUrl = useCloudflareProxyUrl();
-  const googleConnected = Boolean(isDesktop ? authStatus?.connected : webAuth.connected);
+  const googleConnected = Boolean(
+    isAndroidNativeRuntime()
+      ? androidAuth?.connected
+      : isDesktop
+        ? authStatus?.connected
+        : webAuth.connected
+  );
   const pipelineHealth = useMemo(
     () =>
       evaluatePipelineHealth({

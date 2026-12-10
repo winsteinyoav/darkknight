@@ -19,12 +19,24 @@ pub(super) const PHOTO_INSERT_OR_IGNORE_SQL: &str = "
         rating, flag, color_label,
         exif_json, edits_json,
         is_virtual_copy, parent_photo_id, copy_name, iptc_json,
-        stack_id, stack_order
+        stack_id, stack_order,
+        source_uid, content_hash, remote_folder_name, paired_source_uids_json
     ) VALUES (
         ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-        ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+        ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
+        ?22, ?23, ?24, ?25
     )
 ";
+
+#[derive(Debug, Clone)]
+pub struct DriveCachePhotoState {
+    pub photo_id: String,
+    pub file_path: String,
+    pub is_rejected: bool,
+    pub is_soft_deleted: bool,
+    pub is_delivered: bool,
+    pub imported_at: String,
+}
 
 pub(super) fn serialize_iptc_opt(iptc: Option<&IptcMetadata>) -> Result<Option<String>, String> {
     let Some(meta) = iptc else {
@@ -56,6 +68,10 @@ pub(super) fn execute_photo_insert(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let source_uid = non_empty_trimmed(photo.source_uid.as_deref());
+    let content_hash = non_empty_trimmed(photo.content_hash.as_deref());
+    let remote_folder_name = non_empty_trimmed(photo.remote_folder_name.as_deref());
+    let paired_source_uids_json = non_empty_trimmed(photo.paired_source_uids_json.as_deref());
 
     stmt.execute(params![
         photo.id,
@@ -79,6 +95,10 @@ pub(super) fn execute_photo_insert(
         iptc_json,
         stack_id,
         photo.stack_order.max(0) as i64,
+        source_uid,
+        content_hash,
+        remote_folder_name,
+        paired_source_uids_json,
     ])
     .map_err(|e| format!("Failed to insert photo '{}': {}", photo.file_path, e))
 }
@@ -432,6 +452,10 @@ impl CatalogDb {
             iptc: source.iptc.clone(),
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: source.content_hash,
+            remote_folder_name: source.remote_folder_name,
+            paired_source_uids_json: None,
         };
 
         let mut stmt = conn
@@ -518,5 +542,158 @@ impl CatalogDb {
             }
         }
         Ok(affected > 0)
+    }
+
+    /// Returns `(existing_source_uids, existing_content_hashes)` for all active catalog photos,
+    /// including shadowed twin Drive UIDs stored in `paired_source_uids_json` so subsequent syncs
+    /// skip both the imported RAW master and its paired JPEG twin.
+    pub fn list_existing_source_uids_and_hashes(
+        &self,
+    ) -> Result<(HashSet<String>, HashSet<String>), String> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT source_uid, content_hash, paired_source_uids_json \
+                 FROM photos \
+                 WHERE deleted_at IS NULL \
+                   AND (source_uid IS NOT NULL OR content_hash IS NOT NULL OR paired_source_uids_json IS NOT NULL)",
+            )
+            .map_err(|e| format!("Failed to prepare cloud dedupe index query: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| format!("Failed to execute cloud dedupe index query: {}", e))?;
+
+        let mut uids = HashSet::new();
+        let mut hashes = HashSet::new();
+        for row_res in rows {
+            let (uid_opt, hash_opt, paired_opt) =
+                row_res.map_err(|e| format!("Failed to decode cloud dedupe row: {}", e))?;
+            if let Some(uid) = uid_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                uids.insert(uid.to_string());
+            }
+            if let Some(hash) = hash_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                hashes.insert(hash.to_ascii_lowercase());
+            }
+            if let Some(paired_json) = paired_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(paired_list) = serde_json::from_str::<Vec<String>>(paired_json) {
+                    for p in paired_list {
+                        let trimmed = p.trim();
+                        if !trimmed.is_empty() {
+                            uids.insert(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Ok((uids, hashes))
+    }
+
+    /// Fetches active catalog photos matching `ids`, preserving the requested order.
+    pub fn get_photos_by_ids(&self, ids: &[String]) -> Result<Vec<PhotoRecord>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn()?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(photo) = Self::get_photo_with_conn(&conn, id)? {
+                out.push(photo);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Permanently removes a photo record from SQLite (with child cascade and singleton stack cleanup).
+    pub fn delete_photo_record_by_id(&self, id: &str) -> Result<bool, String> {
+        self.hard_delete_photo(id)
+    }
+
+    /// Counts active catalog entries referencing `file_path` (virtual-copy safety guard).
+    pub fn count_photos_by_file_path(&self, file_path: &str) -> Result<usize, String> {
+        let conn = self.lock_conn()?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM photos WHERE file_path = ?1 AND deleted_at IS NULL",
+                params![file_path],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to count photos for file_path: {}", e))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Updates v11 cloud sync provenance metadata on an existing catalog photo.
+    pub fn update_photo_cloud_metadata(
+        &self,
+        photo_id: &str,
+        source_uid: Option<&str>,
+        content_hash: Option<&str>,
+        remote_folder_name: Option<&str>,
+        paired_source_uids_json: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        let uid = non_empty_trimmed(source_uid);
+        let hash = non_empty_trimmed(content_hash);
+        let folder = non_empty_trimmed(remote_folder_name);
+        let paired = non_empty_trimmed(paired_source_uids_json);
+        let updated = conn
+            .execute(
+                "UPDATE photos \
+                 SET source_uid = ?1, content_hash = ?2, remote_folder_name = ?3, paired_source_uids_json = ?4 \
+                 WHERE id = ?5",
+                params![uid, hash, folder, paired, photo_id],
+            )
+            .map_err(|e| {
+                format!(
+                    "Failed to update cloud metadata for photo '{}': {}",
+                    photo_id, e
+                )
+            })?;
+        if updated == 0 {
+            return Err(format!("Photo '{}' not found in catalog", photo_id));
+        }
+        Ok(())
+    }
+
+    /// Lists photo eviction states (rejected / soft-deleted / delivered) for Drive local cache management.
+    pub fn list_drive_cache_photo_states(&self) -> Result<Vec<DriveCachePhotoState>, String> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.id, p.file_path, p.flag, p.deleted_at, p.imported_at, \
+                        (EXISTS (SELECT 1 FROM photo_publish_state pps WHERE pps.photo_id = p.id) \
+                         OR EXISTS (SELECT 1 FROM pipeline_outbox po WHERE po.photo_id = p.id AND po.status = 'delivered')) \
+                 FROM photos p",
+            )
+            .map_err(|e| format!("Failed to prepare drive cache photo state query: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let flag: String = row.get(2)?;
+                let deleted_at: Option<String> = row.get(3)?;
+                let delivered_raw: i64 = row.get(5)?;
+                Ok(DriveCachePhotoState {
+                    photo_id: row.get(0)?,
+                    file_path: row.get(1)?,
+                    is_rejected: flag.eq_ignore_ascii_case("reject"),
+                    is_soft_deleted: deleted_at.is_some(),
+                    is_delivered: delivered_raw != 0,
+                    imported_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| format!("Failed to execute drive cache photo state query: {}", e))?;
+        let mut out = Vec::new();
+        for row_res in rows {
+            out.push(row_res.map_err(|e| format!("Failed to decode cache state row: {}", e))?);
+        }
+        Ok(out)
     }
 }

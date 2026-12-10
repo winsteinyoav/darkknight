@@ -7,11 +7,21 @@
 //!   Photos via `photoslibrary.appendonly`, tracking `Published` / `Modified` state + `productUrl`
 //!   in SQLite v9 (`photo_publish_state`) and keeping OAuth secrets strictly in OS Keychain.
 
+pub mod drive;
+pub mod drive_trash;
 pub mod google_photos;
 pub mod oauth;
 pub mod picker;
 pub mod picker_helpers;
 pub mod relink;
+
+pub use drive::{
+    sweep_orphaned_drive_parts, DriveCacheEvictResult, DriveCacheStats, DriveSyncOptions,
+    DriveSyncProgressEvent, DriveSyncResult, DEFAULT_DRIVE_CACHE_MAX_BYTES,
+    DRIVE_SYNC_PROGRESS_EVENT,
+};
+pub use drive_trash::DriveTrashResult;
+pub use oauth::OAuthClientJsonImportResult;
 
 use std::ops::Deref;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

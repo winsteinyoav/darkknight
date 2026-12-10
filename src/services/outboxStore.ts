@@ -14,6 +14,7 @@ import {
   defaultDestinationForPlatform,
   loadPipelineConfig,
 } from "./pipelineConfig";
+import { subscribeAndroidNetworkState } from "./androidNativeBridge";
 import {
   classifyTransientOutboxError,
   executeOutboxDelivery,
@@ -260,6 +261,11 @@ function wireLifecycleResume(): void {
     }
   )?.connection;
   conn?.addEventListener?.("change", resume);
+  subscribeAndroidNetworkState((net) => {
+    if (net.isOnline) {
+      void pumpOutboxWorker();
+    }
+  });
 }
 
 export function configureOutboxWorkerContext(ctx: OutboxWorkerContext): void {

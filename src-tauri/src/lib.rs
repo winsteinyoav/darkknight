@@ -200,6 +200,10 @@ pub fn run() {
             let android_imports_dir = data_dir.join("android-imports");
             let _ = std::fs::create_dir_all(&android_imports_dir);
             let _ = app.asset_protocol_scope().allow_directory(&android_imports_dir, true);
+            let drive_sync_dir = data_dir.join(crate::cloud::drive::DRIVE_SYNC_SUBDIR);
+            let _ = std::fs::create_dir_all(&drive_sync_dir);
+            let _ = app.asset_protocol_scope().allow_directory(&drive_sync_dir, true);
+            let _ = crate::cloud::drive::sweep_orphaned_drive_parts(&data_dir);
 
             let service =
                 Arc::new(CatalogService::new(db_path, cache_dir).map_err(std::io::Error::other)?);
@@ -318,6 +322,12 @@ pub fn run() {
             commands::create_google_photos_picker_session,
             commands::poll_google_photos_picker_session,
             commands::import_google_photos_picker_session,
+            commands::set_google_session_token,
+            commands::import_google_oauth_client_json,
+            commands::sync_google_drive_source,
+            commands::trash_google_drive_photos,
+            commands::get_drive_cache_stats,
+            commands::evict_drive_cache,
             commands::merge_hdr_bracket,
         ])
         .build(tauri::generate_context!())

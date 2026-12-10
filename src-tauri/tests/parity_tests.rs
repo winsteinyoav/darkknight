@@ -560,6 +560,10 @@ fn test_s65_cache_path_asset_streaming_and_backward_compat() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     // Cold thumbnail generation populates both cachePath and dataUrl
@@ -1002,6 +1006,10 @@ fn test_s85_desktop_asset_fast_path_omits_base64_and_reduces_payload() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     // 1. Cold & warm fast thumbnail omit Base64 when cache_path succeeds

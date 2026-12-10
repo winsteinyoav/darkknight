@@ -1,12 +1,27 @@
 import React, { useState } from "react";
-import { ChevronDown, Database, Smartphone, Trash2 } from "lucide-react";
+import { ChevronDown, Database, HardDrive, Smartphone, Trash2 } from "lucide-react";
+import type { DriveCacheStats } from "../types/ipc";
+
+function formatCacheMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  const mb = bytes / (1024 * 1024);
+  return `${Math.max(1, Math.round(mb))} MB`;
+}
 
 export interface MaintenanceDrawerProps {
   isDesktop: boolean;
+  isAndroid?: boolean;
   ledgerCounts: { delivered: number; skipped: number };
   queueCounts: { pending: number; total: number; demo: number };
   cleaningQueue: boolean;
   showInstallApp: boolean;
+  driveCacheStats?: DriveCacheStats | null;
+  maxDriveCacheGb?: number;
+  freeingDriveCache?: boolean;
+  onChangeMaxDriveCacheGb?: (gb: number) => void;
+  onFreeDriveCache?: () => void;
   onRemoveDemoPhotos: () => void;
   onClearPendingQueue: () => void;
   onClearAllQueue: () => void;
@@ -16,10 +31,16 @@ export interface MaintenanceDrawerProps {
 
 export const PipelineMaintenanceDrawer: React.FC<MaintenanceDrawerProps> = ({
   isDesktop,
+  isAndroid = false,
   ledgerCounts,
   queueCounts,
   cleaningQueue,
   showInstallApp,
+  driveCacheStats = null,
+  maxDriveCacheGb = 4,
+  freeingDriveCache = false,
+  onChangeMaxDriveCacheGb,
+  onFreeDriveCache,
   onRemoveDemoPhotos,
   onClearPendingQueue,
   onClearAllQueue,
@@ -133,6 +154,58 @@ export const PipelineMaintenanceDrawer: React.FC<MaintenanceDrawerProps> = ({
               </div>
             )}
           </div>
+
+          {isAndroid && (
+            <div className="maintenance-block" data-testid="maintenance-drive-cache-block">
+              <div className="pipeline-setting-row">
+                <div className="pipeline-setting-meta">
+                  <strong>
+                    <HardDrive size={12} style={{ marginRight: 5, verticalAlign: "-1px" }} aria-hidden="true" />
+                    Offline RAW Cache: {formatCacheMb(driveCacheStats?.totalBytes ?? 0)} /{" "}
+                    {maxDriveCacheGb} GB
+                  </strong>
+                  <span>
+                    {driveCacheStats
+                      ? `${driveCacheStats.fileCount} cached RAWs · Drive originals and Pictures/DarkKnight exports are untouched.`
+                      : "Drive originals and Pictures/DarkKnight exports are untouched."}
+                  </span>
+                </div>
+                {onFreeDriveCache && (
+                  <button
+                    type="button"
+                    className="dk-btn dk-btn-secondary"
+                    data-testid="btn-maintenance-free-drive-cache"
+                    disabled={freeingDriveCache}
+                    onClick={onFreeDriveCache}
+                  >
+                    <Trash2 size={13} />
+                    <span>{freeingDriveCache ? "Freeing…" : "Free Space"}</span>
+                  </button>
+                )}
+              </div>
+              {onChangeMaxDriveCacheGb && (
+                <div
+                  className="pipeline-look-segmented is-three-col"
+                  style={{ marginTop: 8 }}
+                  role="radiogroup"
+                  aria-label="Offline RAW Cache Limit"
+                >
+                  {[2, 4, 8].map((gb) => (
+                    <button
+                      key={gb}
+                      type="button"
+                      role="radio"
+                      aria-checked={maxDriveCacheGb === gb}
+                      className={`pipeline-seg-btn ${maxDriveCacheGb === gb ? "is-active" : ""}`}
+                      onClick={() => onChangeMaxDriveCacheGb(gb)}
+                    >
+                      {gb} GB
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="maintenance-block pipeline-setting-row">
             <div className="pipeline-setting-meta">

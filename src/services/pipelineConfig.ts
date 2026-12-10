@@ -37,13 +37,37 @@ export function hasAutoSyncPipelineSource(
   );
 }
 
+export const DEFAULT_ANDROID_DRIVE_CACHE_GB = 4;
+
+export function getEffectiveWifiOnlyBackgroundSync(
+  config?: Pick<PipelineConfig, "wifiOnlyBackgroundSync"> | null
+): boolean {
+  return config?.wifiOnlyBackgroundSync ?? true;
+}
+
+export function getEffectiveMaxDriveCacheGb(
+  config?: Pick<PipelineConfig, "maxDriveCacheGb"> | null
+): number {
+  const v = config?.maxDriveCacheGb;
+  return typeof v === "number" && Number.isFinite(v) && v >= 1 && v <= 64
+    ? Math.round(v)
+    : DEFAULT_ANDROID_DRIVE_CACHE_GB;
+}
+
 export function createDefaultPipelineConfig(isDesktop: boolean): PipelineConfig {
+  const isAndroid = isAndroidNativeRuntime();
   return {
     schemaVersion: 1,
     setupCompleted: false,
     sources: [],
     destination: defaultDestinationForPlatform(isDesktop),
     autoEnhanceOnIngest: true,
+    ...(isAndroid
+      ? {
+          wifiOnlyBackgroundSync: true,
+          maxDriveCacheGb: DEFAULT_ANDROID_DRIVE_CACHE_GB,
+        }
+      : {}),
   };
 }
 
@@ -165,7 +189,7 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
     enabledSources.length > 0 &&
     enabledSources.every((src) => {
       if (src.kind === "google_drive") {
-        if (isDesktop) {
+        if (isDesktop && !isAndroidNativeRuntime()) {
           return Boolean(src.localPath?.trim() || vaultFolderFallback?.trim());
         }
         const folderName = (driveFolderNameOverride ?? src.driveFolderName ?? "").trim();

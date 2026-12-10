@@ -60,6 +60,10 @@ fn test_camelcase_json_serialization_and_edit_clamping() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     let json_val = serde_json::to_value(&record).expect("serialize PhotoRecord");
@@ -1302,6 +1306,10 @@ fn test_deepening_d6_ac_d6_1_atomic_batch_develop_sync_100_photos() {
             iptc: None,
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: None,
+            remote_folder_name: None,
+            paired_source_uids_json: None,
         })
         .collect();
     let inserted = db.insert_photos_batch(&seed_records).unwrap();

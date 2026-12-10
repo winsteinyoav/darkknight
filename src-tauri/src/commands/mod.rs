@@ -73,6 +73,20 @@ impl CatalogService {
         &self.cache_dir
     }
 
+    pub fn db(&self) -> &CatalogDb {
+        &self.db
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.db
+            .db_path()
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| self.cache_dir.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| self.cache_dir.clone())
+    }
+
     fn get_photo_or_err(&self, photo_id: &str) -> Result<PhotoRecord, String> {
         self.db
             .get_photo(photo_id)?

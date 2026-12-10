@@ -918,6 +918,10 @@ fn test_d14_ac1_sqlite_exif_facet_filters() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     let seed = vec![
@@ -1091,6 +1095,10 @@ fn sprint27_perceptual_hash_dhash_clustering_and_integrity() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
     let p1 = make_photo("p1", Flag::None, 3, 2000, 1500);
     let p2 = make_photo("p2", Flag::Pick, 2, 1000, 800); // Pick beats higher rating & resolution
@@ -1211,6 +1219,10 @@ fn test_d18_ac2_shift_capture_time_batch_leap_year_midnight_and_exif_export() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
     db.insert_photos_batch(&[
         make_rec("dt-1", &p1_path, "leap_a.png", "2024-02-28T22:45:00Z"),
@@ -1294,6 +1306,10 @@ fn test_d18_ac3_photo_stacks_sqlite_v6_unstack_and_auto_stack_burst() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
     db.insert_photos_batch(&[
         // Burst A: 3 frames within <= 3 s (00, 01, 04)
@@ -1692,6 +1708,10 @@ fn test_v041_desktop_cache_worldwide_raw_fast_path_thumbnails_and_previews() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     let cases = [

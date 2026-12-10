@@ -1,5 +1,10 @@
 import type {
   CloudVaultSettings,
+  DriveCacheEvictResult,
+  DriveCacheStats,
+  DriveSyncResult,
+  DriveTrashResult,
+  GoogleOAuthClientImportResult,
   GooglePhotosAuthStatus,
   GooglePhotosPickerImportResult,
   GooglePhotosPickerSession,
@@ -153,6 +158,59 @@ export function createTauriCloudMethods(
         "import_google_photos_picker_session",
         { sessionId }
       );
+    },
+
+    async setGoogleSessionToken(params: {
+      accessToken: string;
+      expiresInSec?: number;
+    }): Promise<void> {
+      await invokeCmd<void>("set_google_session_token", {
+        accessToken: params.accessToken,
+        expiresInSec: params.expiresInSec ?? 3600,
+      });
+    },
+
+    async importGoogleOAuthClientJson(
+      jsonContent: string
+    ): Promise<GoogleOAuthClientImportResult> {
+      return invokeCmd<GoogleOAuthClientImportResult>(
+        "import_google_oauth_client_json",
+        { jsonContent }
+      );
+    },
+
+    async syncGoogleDriveSource(params: {
+      folderName: string;
+      accessToken: string;
+      maxFiles?: number;
+      maxCacheBytes?: number;
+    }): Promise<DriveSyncResult> {
+      return invokeCmd<DriveSyncResult>("sync_google_drive_source", {
+        folderName: params.folderName,
+        accessToken: params.accessToken,
+        maxFiles: params.maxFiles ?? null,
+        maxCacheBytes: params.maxCacheBytes ?? null,
+      });
+    },
+
+    async trashGoogleDrivePhotos(params: {
+      photoIds: string[];
+      accessToken: string;
+    }): Promise<DriveTrashResult> {
+      return invokeCmd<DriveTrashResult>("trash_google_drive_photos", {
+        photoIds: params.photoIds,
+        accessToken: params.accessToken,
+      });
+    },
+
+    async getDriveCacheStats(): Promise<DriveCacheStats> {
+      return invokeCmd<DriveCacheStats>("get_drive_cache_stats");
+    },
+
+    async evictDriveCache(targetMaxBytes: number): Promise<DriveCacheEvictResult> {
+      return invokeCmd<DriveCacheEvictResult>("evict_drive_cache", {
+        targetMaxBytes: Math.max(0, Math.floor(targetMaxBytes)),
+      });
     },
   };
 }

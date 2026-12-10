@@ -16,10 +16,19 @@ export function buildPipelineConfigFromDraft(
   sources: PipelineSourceConfig[],
   dest: PipelineDestinationConfig,
   autoEnhance: boolean,
-  folder: string
+  folder: string,
+  extra?: {
+    wifiOnlyBackgroundSync?: boolean;
+    maxDriveCacheGb?: number;
+  }
 ): PipelineConfig {
-  const persisted = loadPipelineConfig(isDesktop).sources;
+  const persistedConfig = loadPipelineConfig(isDesktop);
+  const persisted = persistedConfig.sources;
   const cleanFolder = folder.trim();
+  const wifiOnlyBackgroundSync =
+    extra?.wifiOnlyBackgroundSync ?? persistedConfig.wifiOnlyBackgroundSync;
+  const maxDriveCacheGb =
+    extra?.maxDriveCacheGb ?? persistedConfig.maxDriveCacheGb;
   return {
     schemaVersion: 1,
     setupCompleted: true,
@@ -42,6 +51,8 @@ export function buildPipelineConfigFromDraft(
     }),
     destination: dest,
     autoEnhanceOnIngest: autoEnhance,
+    ...(wifiOnlyBackgroundSync !== undefined ? { wifiOnlyBackgroundSync } : {}),
+    ...(maxDriveCacheGb !== undefined ? { maxDriveCacheGb } : {}),
   };
 }
 
@@ -51,7 +62,7 @@ export function defaultSourceForKind(kind: PipelineSourceKind, isDesktop: boolea
       id: "src-google-drive",
       kind: "google_drive",
       enabled: true,
-      label: "image.canon / Drive",
+      label: "image.canon (Google Drive)",
       preferCr3: true,
       driveFolderName: "image.canon",
       localPath: null,

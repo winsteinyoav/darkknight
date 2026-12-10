@@ -719,6 +719,10 @@ fn test_deepening_d7_ac_d7_5_exported_exif_roundtrip_and_canon_rfs_lens_fallback
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     let targets = [
@@ -1660,6 +1664,10 @@ fn test_desktop_jpeg_exif_orientation_and_cr3_portrait_thumbnail_orientation() {
         keywords: vec![],
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
     let thumb = darkknight_lib::imaging::get_or_generate_thumbnail(&rec, &cache_dir).unwrap();
     assert!(

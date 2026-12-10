@@ -40,6 +40,10 @@ export interface PipelineConfig {
   sources: PipelineSourceConfig[];
   destination: PipelineDestinationConfig | null;
   autoEnhanceOnIngest: boolean;
+  /** Android Wi-Fi-only background sync for Drive downloads, cloud uploads, and Drive Trash (default true on Android). */
+  wifiOnlyBackgroundSync?: boolean;
+  /** Maximum local disk cache in GB for downloaded full-detail Drive RAWs (default 4 GB on Android). */
+  maxDriveCacheGb?: number;
 }
 
 export type OutboxItemStatus =

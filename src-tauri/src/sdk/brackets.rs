@@ -422,6 +422,10 @@ pub(crate) fn merge_hdr_bracket_to_db(
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     let db = CatalogDb::open(db_path)?;

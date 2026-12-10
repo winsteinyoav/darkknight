@@ -466,3 +466,61 @@ export interface TrashPhotosResult {
   failed: TrashPhotoFailure[];
   freedBytes: number;
 }
+
+// --- Sprint v0.86.0: Direct Rust Google Drive Sync, Trash & Local RAW Cache ---
+
+export interface GoogleOAuthClientImportResult {
+  clientId: string;
+  hasClientSecret: boolean;
+  clientType: string;
+}
+
+export interface DriveSyncResult {
+  folderId: string;
+  folderName: string;
+  subfoldersScanned: number;
+  remoteFilesSeen: number;
+  downloadedCount: number;
+  skippedDuplicateCount: number;
+  failedCount: number;
+  bytesDownloaded: number;
+  cacheBytesTotal: number;
+  importedPhotoIds: string[];
+  warnings: string[];
+}
+
+export interface DriveSyncProgressEvent {
+  stage: string;
+  folderName: string;
+  current: number;
+  total: number;
+  currentFileName?: string | null;
+  bytesDownloaded: number;
+  importedCount: number;
+}
+
+export interface DriveTrashResult {
+  requestedCount: number;
+  trashedCount: number;
+  trashedTwinCount: number;
+  failedCount: number;
+  freedBytes: number;
+  trashedPhotoIds: string[];
+  failedPhotoIds: string[];
+  errors: string[];
+}
+
+export interface DriveCacheStats {
+  totalBytes: number;
+  fileCount: number;
+  evictableBytes: number;
+  evictableCount: number;
+  maxCacheBytes: number;
+}
+
+export interface DriveCacheEvictResult {
+  evictedFiles: number;
+  freedBytes: number;
+  remainingBytes: number;
+  remainingFiles: number;
+}

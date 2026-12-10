@@ -15,14 +15,29 @@ import {
   invalidateGoogleAccessTokenInRam,
   signInWithGoogleWeb,
 } from "./googleWebAuth";
-import { updatePipelineSourceSyncCursor } from "./pipelineConfig";
+import {
+  getEffectiveMaxDriveCacheGb,
+  getEffectiveWifiOnlyBackgroundSync,
+  updatePipelineSourceSyncCursor,
+} from "./pipelineConfig";
 import {
   ensureAndroidMediaPermission,
+  ensureRustGoogleSessionToken,
+  getAndroidAuthStatus,
   getAndroidDeviceInfo,
-  getFriendlyAndroidPathLabel,
+  getAndroidNetworkState,
+  hasAndroidAuthBridge,
   isAndroidNativeRuntime,
   scanAndroidGallery,
+  startAndroidForegroundSync,
+  startAndroidOAuthFlow,
+  stopAndroidForegroundSync,
+  updateAndroidForegroundSync,
 } from "./androidNativeBridge";
+import {
+  listenDriveSyncProgress,
+  syncGoogleDriveSource,
+} from "./backend/tauriClient";
 import { filterUnprocessedCloudItems, lookupProcessedPhoto } from "./processedLedger";
 import { getMediaFormatRank, normalizeMediaStem } from "./rawPairDedupe";
 import {
@@ -63,6 +78,7 @@ export async function syncPipelineSources(options: {
   openGooglePhotosPicker?: () => void;
   onStatus?: (status: string) => void;
   allowInteractiveAuth?: boolean;
+  reason?: "manual" | "background-wifi" | "startup";
 }): Promise<PipelineSyncSummary> {
   const existing = getInFlightSyncPromise<PipelineSyncSummary>();
   if (existing) {
@@ -88,6 +104,7 @@ async function runPipelineSyncInternal(options: {
   openGooglePhotosPicker?: () => void;
   onStatus?: (status: string) => void;
   allowInteractiveAuth?: boolean;
+  reason?: "manual" | "background-wifi" | "startup";
 }): Promise<PipelineSyncSummary> {
   const {
     config,
@@ -98,6 +115,7 @@ async function runPipelineSyncInternal(options: {
     openGooglePhotosPicker,
     onStatus,
     allowInteractiveAuth = true,
+    reason = "manual",
   } = options;
 
   const enabled = config.sources.filter((s) => s.enabled);
@@ -140,6 +158,7 @@ async function runPipelineSyncInternal(options: {
       if (src.kind === "google_drive") {
         const res = await syncDriveSource({
           src,
+          config,
           isDesktop,
           backend,
           liveCatalog,
@@ -147,6 +166,7 @@ async function runPipelineSyncInternal(options: {
           applyLedgerFlags,
           onStatus,
           allowInteractiveAuth,
+          reason,
         });
         importedCount += res.imported;
         skippedProcessedCount += res.skipped;
@@ -253,6 +273,7 @@ async function runPipelineSyncInternal(options: {
 
 async function syncDriveSource(opts: {
   src: PipelineSourceConfig;
+  config: PipelineConfig;
   isDesktop: boolean;
   backend: BackendService;
   liveCatalog: readonly PhotoRecord[];
@@ -260,9 +281,11 @@ async function syncDriveSource(opts: {
   applyLedgerFlags: (photos: readonly PhotoRecord[]) => Promise<void>;
   onStatus?: (status: string) => void;
   allowInteractiveAuth: boolean;
+  reason: "manual" | "background-wifi" | "startup";
 }): Promise<{ imported: number; skipped: number; upgraded: number; fastPreviews: number }> {
   const {
     src,
+    config,
     isDesktop,
     backend,
     liveCatalog,
@@ -270,13 +293,118 @@ async function syncDriveSource(opts: {
     applyLedgerFlags,
     onStatus,
     allowInteractiveAuth,
+    reason,
   } = opts;
 
-  if (isDesktop) {
+  // Android Native: Full-detail original RAW download from Google Drive via native Rust + Wi-Fi background sync
+  if (isAndroidNativeRuntime()) {
+    const wifiOnly = getEffectiveWifiOnlyBackgroundSync(config);
+    const net = getAndroidNetworkState();
+    if (!net.isOnline) {
+      if (reason === "background-wifi" || !allowInteractiveAuth) {
+        return { imported: 0, skipped: 0, upgraded: 0, fastPreviews: 0 };
+      }
+      throw new Error("Offline — connect to Wi-Fi to sync image.canon from Google Drive");
+    }
+    if (reason === "background-wifi" && wifiOnly && !net.isUnmeteredWifi) {
+      return { imported: 0, skipped: 0, upgraded: 0, fastPreviews: 0 };
+    }
+
+    const folderName = src.driveFolderName?.trim() || "image.canon";
+    const maxCacheBytes = getEffectiveMaxDriveCacheGb(config) * 1024 * 1024 * 1024;
+    const pushToken = backend.setGoogleSessionToken
+      ? (p: { accessToken: string; expiresInSec?: number }) => backend.setGoogleSessionToken!(p)
+      : undefined;
+
+    let accessToken = "";
+    try {
+      const authStatus = getAndroidAuthStatus();
+      if (hasAndroidAuthBridge() && !authStatus?.connected) {
+        if (!allowInteractiveAuth) {
+          return { imported: 0, skipped: 0, upgraded: 0, fastPreviews: 0 };
+        }
+        onStatus?.("Signing in to Google Drive…");
+        updateSyncStatus({ phase: "listing", sourceLabel: folderName, message: "Signing in to Google Drive…" });
+        await startAndroidOAuthFlow();
+      }
+      accessToken = await ensureRustGoogleSessionToken(false, pushToken);
+    } catch (err) {
+      if (!allowInteractiveAuth) {
+        return { imported: 0, skipped: 0, upgraded: 0, fastPreviews: 0 };
+      }
+      throw err;
+    }
+
+    const startMsg = `Checking ${folderName} on Google Drive…`;
+    onStatus?.(startMsg);
+    updateSyncStatus({ phase: "listing", sourceLabel: folderName, message: startMsg });
+    startAndroidForegroundSync("DarkKnight Wi-Fi Sync", startMsg, 0, 0);
+
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listenDriveSyncProgress((ev) => {
+        const filePart = ev.currentFileName ? `: ${ev.currentFileName}` : "";
+        const detail =
+          ev.total > 0
+            ? `Downloading ${ev.current}/${ev.total}${filePart}`
+            : `Scanning ${ev.folderName || folderName}…`;
+        onStatus?.(detail);
+        updateSyncStatus({
+          phase: ev.total > 0 ? "downloading" : "listing",
+          sourceLabel: ev.folderName || folderName,
+          completed: ev.current,
+          total: ev.total,
+          imported: ev.importedCount,
+          currentFileName: ev.currentFileName ?? null,
+          message: detail,
+        });
+        updateAndroidForegroundSync("DarkKnight Wi-Fi Sync", detail, ev.current, ev.total);
+      });
+
+      const syncFn = backend.syncGoogleDriveSource ?? syncGoogleDriveSource;
+      const res = await syncFn({
+        folderName,
+        accessToken,
+        maxCacheBytes,
+      });
+
+      if (res.downloadedCount > 0 || res.importedPhotoIds.length > 0) {
+        const refreshedCatalog = await backend.listPhotos().catch(() => []);
+        if (res.importedPhotoIds.length > 0 && refreshedCatalog.length > 0) {
+          const importedSet = new Set(res.importedPhotoIds);
+          const importedRecords = refreshedCatalog.filter((p) => importedSet.has(p.id));
+          if (importedRecords.length > 0) {
+            await applyLedgerFlags(importedRecords);
+          }
+        }
+        await refreshCatalog();
+      }
+
+      if (res.failedCount === 0) {
+        updatePipelineSourceSyncCursor(src.id, new Date().toISOString(), folderName);
+      }
+
+      return {
+        imported: res.downloadedCount,
+        skipped: res.skippedDuplicateCount,
+        upgraded: 0,
+        fastPreviews: 0,
+      };
+    } finally {
+      if (unlisten) {
+        try {
+          unlisten();
+        } catch {
+          // ignore
+        }
+      }
+      stopAndroidForegroundSync();
+    }
+  }
+
+  if (isDesktop && !isAndroidNativeRuntime()) {
     if (src.localPath) {
-      const displayFolder = isAndroidNativeRuntime()
-        ? getFriendlyAndroidPathLabel(src.localPath, src.label)
-        : src.localPath;
+      const displayFolder = src.localPath;
       onStatus?.(`Syncing Vault folder ${displayFolder}…`);
       const res = await backend.importFolder(src.localPath);
       if (res.photos.length > 0) {

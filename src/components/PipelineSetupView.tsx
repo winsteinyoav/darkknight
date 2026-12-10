@@ -30,10 +30,14 @@ import {
   enterSampleSandbox,
   evaluatePipelineHealth,
   exitSampleSandbox,
+  getEffectiveMaxDriveCacheGb,
+  getEffectiveWifiOnlyBackgroundSync,
   hasAutoSyncPipelineSource,
   savePipelineConfig,
   usePipelineConfig,
 } from "../services/pipelineConfig";
+import { evictDriveCache, getDriveCacheStats } from "../services/backend/tauriClient";
+import type { DriveCacheStats } from "../types/ipc";
 import { clearDiscardMemory } from "../services/discardMemory";
 import { removeOutboxItem } from "../services/outboxStore";
 import { clearProcessedLedger, getProcessedLedgerCounts } from "../services/processedLedger";
@@ -58,8 +62,16 @@ import {
 } from "./PipelineSetupSections";
 import { PipelineMaintenanceDrawer } from "./PipelineMaintenanceDrawer";
 import {
+  ensureRustGoogleSessionToken,
   getFriendlyAndroidPathLabel,
+  hasAndroidAuthBridge,
+  importAndroidClientSecretJson,
   isAndroidNativeRuntime,
+  saveAndroidClientConfig,
+  scheduleAndroidUnmeteredWifiSync,
+  signOutAndroidAuth,
+  startAndroidOAuthFlow,
+  useAndroidAuthStatus,
 } from "../services/androidNativeBridge";
 import {
   PipelineStageHeader,
@@ -86,7 +98,9 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   const { authStatus, cloudSettings, openPublishModal } = useCloudPublish();
   const { config, isSandbox } = usePipelineConfig(isDesktop);
   const webAuth = useGoogleWebAuth();
+  const androidAuth = useAndroidAuthStatus();
   const { installMode } = usePwaInstall();
+  const isAndroid = isAndroidNativeRuntime();
 
   const [activeStage, setActiveStage] = useState<PipelineStageId>("sources");
   const [visitedStages, setVisitedStages] = useState<ReadonlySet<PipelineStageId>>(
@@ -122,10 +136,21 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     })
   );
   const [autoEnhanceOnIngest, setAutoEnhanceOnIngest] = useState(() => config.autoEnhanceOnIngest);
+  const [wifiOnlyBackgroundSync, setWifiOnlyBackgroundSync] = useState(() =>
+    getEffectiveWifiOnlyBackgroundSync(config)
+  );
+  const [maxDriveCacheGb, setMaxDriveCacheGb] = useState(() =>
+    getEffectiveMaxDriveCacheGb(config)
+  );
+  const [driveCacheStats, setDriveCacheStats] = useState<DriveCacheStats | null>(null);
+  const [freeingDriveCache, setFreeingDriveCache] = useState(false);
   const [driveFolderName, setDriveFolderName] = useState(
     () => config.sources.find((s) => s.kind === "google_drive")?.driveFolderName ?? "image.canon"
   );
-  const [googleClientId, setGoogleClientId] = useState(() => getGoogleWebClientId());
+  const [googleClientId, setGoogleClientId] = useState(() =>
+    isAndroid ? (androidAuth?.clientId ?? "") : getGoogleWebClientId()
+  );
+  const [googleClientSecret, setGoogleClientSecret] = useState("");
   const [cfProxyInput, setCfProxyInput] = useState(() => getCloudflareProxyUrl());
   const [cfProxyError, setCfProxyError] = useState<string | null>(null);
   const defaultLook = usePreferredAutoLook();
@@ -150,6 +175,29 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       if (saveFlashRef.current !== null) window.clearTimeout(saveFlashRef.current);
     };
   }, [isDesktop]);
+
+  useEffect(() => {
+    if (isAndroid && androidAuth?.clientId && !googleClientId) {
+      setGoogleClientId(androidAuth.clientId);
+    }
+  }, [isAndroid, androidAuth?.clientId, googleClientId]);
+
+  const refreshDriveCacheStats = useCallback(async () => {
+    if (!isAndroid) return;
+    try {
+      const fn = backend.getDriveCacheStats ?? getDriveCacheStats;
+      const stats = await fn();
+      setDriveCacheStats(stats);
+    } catch {
+      // ignore when cache stats command unavailable in non-Tauri env
+    }
+  }, [isAndroid, backend]);
+
+  useEffect(() => {
+    if (isAndroid) {
+      void refreshDriveCacheStats();
+    }
+  }, [isAndroid, refreshDriveCacheStats]);
 
   const flashSaved = useCallback(() => {
     if (isGate) return;
@@ -182,16 +230,27 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     [enabledSources]
   );
   const preferCr3 = useMemo(() => draftSources.every((s) => s.preferCr3 !== false), [draftSources]);
-  const googleConnected = Boolean(isDesktop ? authStatus?.connected : webAuth.connected);
+  const googleConnected = Boolean(
+    isAndroid
+      ? androidAuth?.connected
+      : isDesktop
+        ? authStatus?.connected
+        : webAuth.connected
+  );
 
   const buildConfig = useCallback(
     (
       s: PipelineSourceConfig[],
       d: PipelineDestinationConfig,
       a: boolean,
-      f: string
-    ): PipelineConfig => buildPipelineConfigFromDraft(isDesktop, s, d, a, f),
-    [isDesktop]
+      f: string,
+      extra?: { wifiOnlyBackgroundSync?: boolean; maxDriveCacheGb?: number }
+    ): PipelineConfig =>
+      buildPipelineConfigFromDraft(isDesktop, s, d, a, f, {
+        wifiOnlyBackgroundSync: extra?.wifiOnlyBackgroundSync ?? wifiOnlyBackgroundSync,
+        maxDriveCacheGb: extra?.maxDriveCacheGb ?? maxDriveCacheGb,
+      }),
+    [isDesktop, wifiOnlyBackgroundSync, maxDriveCacheGb]
   );
 
   // Instant auto-save on live Pipeline tab (never locks user back onto Gate if 0 sources momentarily unchecked)
@@ -200,11 +259,12 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       sources: PipelineSourceConfig[],
       dest: PipelineDestinationConfig,
       autoEnhance: boolean,
-      folder: string
+      folder: string,
+      extra?: { wifiOnlyBackgroundSync?: boolean; maxDriveCacheGb?: number }
     ) => {
       if (isGate || isSandbox) return;
       if (!sources.some((s) => s.enabled)) return;
-      savePipelineConfig(buildConfig(sources, dest, autoEnhance, folder));
+      savePipelineConfig(buildConfig(sources, dest, autoEnhance, folder, extra));
       flashSaved();
     },
     [isGate, isSandbox, buildConfig, flashSaved]
@@ -272,7 +332,125 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
     autoSaveLive(draftSources, draftDest, enabled, driveFolderName);
   };
 
+  const handleToggleWifiOnlyBackgroundSync = (enabled: boolean) => {
+    setWifiOnlyBackgroundSync(enabled);
+    if (isAndroid) {
+      scheduleAndroidUnmeteredWifiSync(enabled, 30);
+    }
+    autoSaveLive(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, {
+      wifiOnlyBackgroundSync: enabled,
+    });
+  };
+
+  const handleChangeMaxDriveCacheGb = (gb: number) => {
+    setMaxDriveCacheGb(gb);
+    autoSaveLive(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName, {
+      maxDriveCacheGb: gb,
+    });
+  };
+
+  const handleFreeDriveCache = async () => {
+    if (freeingDriveCache) return;
+    setFreeingDriveCache(true);
+    try {
+      const fn = backend.evictDriveCache ?? evictDriveCache;
+      const res = await fn(0);
+      await refreshDriveCacheStats();
+      const freedMb = Math.round(res.freedBytes / (1024 * 1024));
+      showToast(
+        res.evictedFiles > 0
+          ? `Freed ${freedMb > 0 ? `${freedMb} MB` : `${res.evictedFiles} cached files`}`
+          : "RAW cache is already clean",
+        "Drive originals and Pictures/DarkKnight exports were not touched.",
+        "success"
+      );
+    } catch (err) {
+      showToast("Cache cleanup failed", err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setFreeingDriveCache(false);
+    }
+  };
+
+  const handleSaveAndroidClientConfig = () => {
+    if (!isAndroid) return;
+    const cid = googleClientId.trim();
+    if (!cid) {
+      showToast("Google Client ID needed", "Import client_secret.json or paste your Client ID.", "info");
+      return;
+    }
+    const res = saveAndroidClientConfig(cid, googleClientSecret);
+    if (res.ok) {
+      flashSaved();
+      showToast("Google OAuth config saved", "Stored securely in Android Keystore.", "success");
+    } else {
+      showToast("Couldn't save OAuth config", res.error || "Check your Client ID", "error");
+    }
+  };
+
+  const handleImportClientSecretJson = async (jsonContent: string) => {
+    if (!isAndroid) return;
+    try {
+      const res = importAndroidClientSecretJson(jsonContent);
+      if (!res.ok) {
+        showToast("Invalid client_secret.json", res.error || "Could not parse Google OAuth JSON", "error");
+        return;
+      }
+      if (res.clientId) {
+        setGoogleClientId(res.clientId);
+      }
+      if (typeof backend.importGoogleOAuthClientJson === "function") {
+        await backend.importGoogleOAuthClientJson(jsonContent).catch(() => null);
+      }
+      flashSaved();
+      showToast(
+        "Imported client_secret.json",
+        res.clientId ? `Client ID saved (${res.clientId.slice(0, 20)}…)` : "Ready to sign in with Google",
+        "success"
+      );
+    } catch (err) {
+      showToast("Import failed", err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
   const handleGoogleSignIn = async () => {
+    if (isAndroid) {
+      if (locksRef.current.auth) return;
+      if (!hasAndroidAuthBridge()) {
+        showToast("Android Auth unavailable", "Update DarkKnight APK to enable native Google Sign-In.", "error");
+        return;
+      }
+      if (!androidAuth?.hasClientConfig && !googleClientId.trim()) {
+        showToast(
+          "Google OAuth config needed",
+          "Tap Import client_secret.json first, then tap Sign in.",
+          "info"
+        );
+        return;
+      }
+      if (!androidAuth?.hasClientConfig && googleClientId.trim()) {
+        saveAndroidClientConfig(googleClientId.trim(), googleClientSecret);
+      }
+      locksRef.current.auth = true;
+      setAuthBusy(true);
+      try {
+        await startAndroidOAuthFlow();
+        const pushToken = backend.setGoogleSessionToken
+          ? (p: { accessToken: string; expiresInSec?: number }) => backend.setGoogleSessionToken!(p)
+          : undefined;
+        await ensureRustGoogleSessionToken(false, pushToken).catch(() => {});
+        showToast(
+          "Signed in with Google",
+          "Connected · Permanently encrypted in Android Keystore",
+          "success"
+        );
+      } catch (err) {
+        showToast("Couldn't sign in", err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        locksRef.current.auth = false;
+        setAuthBusy(false);
+      }
+      return;
+    }
     if (isDesktop) { openPublishModal("setup"); return; }
     if (locksRef.current.auth) return;
     if (!googleClientId.trim()) {
@@ -290,6 +468,15 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
       locksRef.current.auth = false;
       setAuthBusy(false);
     }
+  };
+
+  const handleGoogleSignOut = () => {
+    if (isAndroid) {
+      signOutAndroidAuth();
+      showToast("Signed out of Google", "Tokens removed from Android Keystore.", "info");
+      return;
+    }
+    signOutGoogleWeb();
   };
 
   const handlePickDesktopFolder = async (target: "source_drive" | "source_local" | "dest_local") => {
@@ -530,7 +717,6 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
   };
 
   // Live 1-line summaries & health status dots for the interactive stage rail
-  const isAndroid = isAndroidNativeRuntime();
   const sourcesSummary =
     enabledSources.length === 0
       ? "None"
@@ -602,23 +788,40 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                       vaultFolderFallback={cloudSettings?.vaultFolder}
                       googleConnected={googleConnected}
                       googleClientId={googleClientId}
+                      googleClientSecret={googleClientSecret}
+                      hasAndroidClientConfig={Boolean(androidAuth?.hasClientConfig)}
                       hasValidWebProxy={hasValidWebProxy}
                       authBusy={authBusy}
+                      wifiOnlyBackgroundSync={wifiOnlyBackgroundSync}
+                      maxDriveCacheGb={maxDriveCacheGb}
+                      driveCacheStats={driveCacheStats}
+                      freeingDriveCache={freeingDriveCache}
                       onToggleSource={handleToggleSource}
                       onChangeDriveFolderName={setDriveFolderName}
                       onBlurDriveFolderName={() =>
                         autoSaveLive(draftSources, draftDest, autoEnhanceOnIngest, driveFolderName)
                       }
+                      onToggleWifiOnlyBackgroundSync={handleToggleWifiOnlyBackgroundSync}
+                      onChangeMaxDriveCacheGb={handleChangeMaxDriveCacheGb}
+                      onFreeDriveCache={() => void handleFreeDriveCache()}
                       onPickDesktopFolder={(t) => void handlePickDesktopFolder(t)}
                       onChangeClientId={setGoogleClientId}
                       onBlurClientId={() => {
-                        if (!isDesktop) {
+                        if (isAndroid) {
+                          if (googleClientId.trim()) {
+                            saveAndroidClientConfig(googleClientId.trim(), googleClientSecret);
+                            flashSaved();
+                          }
+                        } else if (!isDesktop) {
                           setGoogleWebClientId(googleClientId);
                           flashSaved();
                         }
                       }}
+                      onChangeClientSecret={setGoogleClientSecret}
+                      onSaveAndroidClientConfig={handleSaveAndroidClientConfig}
+                      onImportClientSecretJson={(json) => void handleImportClientSecretJson(json)}
                       onSignIn={() => void handleGoogleSignIn()}
-                      onSignOut={signOutGoogleWeb}
+                      onSignOut={handleGoogleSignOut}
                     />
                   )}
 
@@ -678,6 +881,8 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                       cfProxyError={cfProxyError}
                       googleConnected={googleConnected}
                       googleClientId={googleClientId}
+                      googleClientSecret={googleClientSecret}
+                      hasAndroidClientConfig={Boolean(androidAuth?.hasClientConfig)}
                       authBusy={authBusy}
                       onSelectDestKind={handleSelectDestKind}
                       onUpdateDest={handleUpdateDest}
@@ -692,23 +897,37 @@ export const PipelineSetupView: React.FC<PipelineSetupViewProps> = ({
                       onPickDestFolder={() => void handlePickDesktopFolder("dest_local")}
                       onChangeClientId={setGoogleClientId}
                       onBlurClientId={() => {
-                        if (!isDesktop) {
+                        if (isAndroid) {
+                          if (googleClientId.trim()) {
+                            saveAndroidClientConfig(googleClientId.trim(), googleClientSecret);
+                            flashSaved();
+                          }
+                        } else if (!isDesktop) {
                           setGoogleWebClientId(googleClientId);
                           flashSaved();
                         }
                       }}
+                      onChangeClientSecret={setGoogleClientSecret}
+                      onSaveAndroidClientConfig={handleSaveAndroidClientConfig}
+                      onImportClientSecretJson={(json) => void handleImportClientSecretJson(json)}
                       onSignIn={() => void handleGoogleSignIn()}
-                      onSignOut={signOutGoogleWeb}
+                      onSignOut={handleGoogleSignOut}
                     />
                   )}
 
               {!isGate && (
                 <PipelineMaintenanceDrawer
                   isDesktop={isDesktop}
+                  isAndroid={isAndroid}
                   ledgerCounts={ledgerCounts}
                   queueCounts={queueCounts}
                   cleaningQueue={cleaningQueue}
                   showInstallApp={installMode !== "hidden"}
+                  driveCacheStats={driveCacheStats}
+                  maxDriveCacheGb={maxDriveCacheGb}
+                  freeingDriveCache={freeingDriveCache}
+                  onChangeMaxDriveCacheGb={handleChangeMaxDriveCacheGb}
+                  onFreeDriveCache={() => void handleFreeDriveCache()}
                   onRemoveDemoPhotos={() =>
                     void purgePhotoSubset(
                       (p) => p.filePath.startsWith("demo://"),

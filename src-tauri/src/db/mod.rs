@@ -21,13 +21,15 @@ use crate::models::{ColorLabel, EditSettings, ExifData, Flag, IptcMetadata, Phot
 
 pub use analysis_cache::{file_mtime_and_size, CachedPhotoAnalysis, CULL_ANALYZER_VERSION};
 pub use datetime::{parse_timestamp_epoch_seconds, shift_timestamp_by_seconds};
+pub use photos::DriveCachePhotoState;
 pub use presets::load_builtin_presets;
 pub use publish_state::{CloudVaultSettings, PhotoPublishRecord};
 
 pub(super) const PHOTO_SELECT_COLS: &str =
     "id, file_path, file_name, folder_path, width, height, file_size, format, \
      captured_at, imported_at, rating, flag, color_label, exif_json, edits_json, \
-     is_virtual_copy, parent_photo_id, copy_name, iptc_json, stack_id, stack_order";
+     is_virtual_copy, parent_photo_id, copy_name, iptc_json, stack_id, stack_order, \
+     source_uid, content_hash, remote_folder_name, paired_source_uids_json";
 
 fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut os = db_path.as_os_str().to_os_string();
@@ -423,6 +425,22 @@ pub(super) fn row_to_photo_record(row: &Row<'_>) -> rusqlite::Result<PhotoRecord
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let stack_order = row.get::<_, i64>(20)?.max(0) as i32;
+    let source_uid = row
+        .get::<_, Option<String>>(21)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let content_hash = row
+        .get::<_, Option<String>>(22)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let remote_folder_name = row
+        .get::<_, Option<String>>(23)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let paired_source_uids_json = row
+        .get::<_, Option<String>>(24)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     Ok(PhotoRecord {
         id: row.get(0)?,
@@ -447,5 +465,9 @@ pub(super) fn row_to_photo_record(row: &Row<'_>) -> rusqlite::Result<PhotoRecord
         iptc,
         stack_id,
         stack_order,
+        source_uid,
+        content_hash,
+        remote_folder_name,
+        paired_source_uids_json,
     })
 }

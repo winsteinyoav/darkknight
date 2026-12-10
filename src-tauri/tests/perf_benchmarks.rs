@@ -222,6 +222,10 @@ fn bench_1000_photo_batched_sqlite_import_and_query() {
             iptc: None,
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: None,
+            remote_folder_name: None,
+            paired_source_uids_json: None,
         });
     }
 
@@ -373,6 +377,10 @@ fn test_disk_cache_lru_eviction_and_mtime_invalidation() {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
 
     let first_resp = get_or_generate_thumbnail(&photo, &cache_dir).unwrap();

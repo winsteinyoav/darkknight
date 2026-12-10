@@ -251,6 +251,10 @@ fn sdk_auto_adjust_lens_profile_dry_run_commit_and_reopen_persist() {
             iptc: None,
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: None,
+            remote_folder_name: None,
+            paired_source_uids_json: None,
         };
         assert!(db.insert_photo_if_new(&rec).expect("insert seeded photo"));
     }
@@ -652,6 +656,10 @@ fn seed_photo_record(
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
     assert!(db.insert_photo_if_new(&rec).expect("insert seeded photo"));
 }
@@ -1261,6 +1269,10 @@ fn sdk_v34_exif_accessors_and_cull_summary_display() {
             iptc: None,
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: None,
+            remote_folder_name: None,
+            paired_source_uids_json: None,
         };
         assert!(db.insert_photo_if_new(&rec).expect("insert exif-1"));
         let p2_path = dir.path().join("p2.png");
@@ -1355,6 +1367,10 @@ fn seed_exif_photo(db: &CatalogDb, id: &str, path: &Path, exif: ExifData) {
         iptc: None,
         stack_id: None,
         stack_order: 0,
+        source_uid: None,
+        content_hash: None,
+        remote_folder_name: None,
+        paired_source_uids_json: None,
     };
     assert!(db.insert_photo_if_new(&rec).expect("insert exif photo"));
 }

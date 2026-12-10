@@ -9,7 +9,9 @@
  * - Android hardware / gesture Back button navigation hook
  */
 
+import { useSyncExternalStore } from "react";
 import { detectTauriRuntime } from "./backend/types";
+import { setGoogleSessionToken } from "./backend/tauriClient";
 
 export interface AndroidDeviceInfo {
   platform: "android";
@@ -65,6 +67,72 @@ export interface AndroidTrashResult {
   failedPaths: string[];
 }
 
+export interface AndroidAuthStatus {
+  hasClientConfig: boolean;
+  clientId: string | null;
+  connected: boolean;
+  scopes: string[];
+  tokenStorage: string;
+  expiresAtMs?: number | null;
+}
+
+export interface AndroidSaveClientConfigResult {
+  ok: boolean;
+  clientId: string;
+  hasClientSecret: boolean;
+  error?: string;
+}
+
+export interface AndroidImportClientJsonResult {
+  ok: boolean;
+  clientId?: string;
+  hasClientSecret?: boolean;
+  clientType?: string;
+  error?: string;
+}
+
+export interface AndroidOAuthFlowResult {
+  ok: boolean;
+  connected: boolean;
+  clientId?: string;
+  scopes?: string[];
+  expiresAtMs?: number | null;
+  error?: string;
+}
+
+export interface AndroidFreshTokenResult {
+  ok: boolean;
+  accessToken?: string;
+  expiresInSec?: number;
+  error?: string;
+}
+
+export interface AndroidNetworkState {
+  isOnline: boolean;
+  isUnmeteredWifi: boolean;
+  isMetered: boolean;
+  transport: string;
+  isCharging: boolean;
+}
+
+export interface AndroidForegroundSyncResult {
+  ok: boolean;
+  active: boolean;
+  warning?: string;
+}
+
+export interface AndroidScheduleWifiSyncResult {
+  ok: boolean;
+  scheduled: boolean;
+}
+
+export const ANDROID_DEFAULT_OAUTH_SCOPES = [
+  "https://www.googleapis.com/auth/drive",
+  "https://www.googleapis.com/auth/photoslibrary.appendonly",
+  "https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata",
+  "https://www.googleapis.com/auth/photospicker.mediaitems.readonly",
+].join(",");
+
 interface RawAndroidBridge {
   getDeviceInfo(): string;
   ensureMediaPermission(callId: string): void;
@@ -87,11 +155,33 @@ interface RawAndroidBridge {
   requestTrashPhotos(callId: string, stagedPathsJson: string): void;
 }
 
+interface RawAndroidAuthBridge {
+  getAuthStatus(): string;
+  saveClientConfig(clientId: string, clientSecret: string): string;
+  importClientSecretJson(jsonStr: string): string;
+  startOAuthFlow(reqId: string, scopesCsv: string): void;
+  getFreshAccessToken(reqId: string, forceRefresh: boolean): void;
+  signOut(): string;
+  clearAll(): string;
+}
+
+interface RawAndroidWifiSyncBridge {
+  getNetworkState(): string;
+  startForegroundSync(title: string, detail: string, progress: number, max: number): string;
+  updateForegroundSync(title: string, detail: string, progress: number, max: number): void;
+  stopForegroundSync(): void;
+  scheduleUnmeteredWifiSync(enabled: boolean, intervalMinutes: number): string;
+}
+
 declare global {
   interface Window {
     DarkKnightAndroid?: RawAndroidBridge;
+    DarkKnightAuth?: RawAndroidAuthBridge;
+    DarkKnightWifiSync?: RawAndroidWifiSyncBridge;
     __DK_ANDROID_RESOLVE__?: (callId: string, ok: boolean, jsonPayload: string) => void;
+    __DK_ANDROID_AUTH_CB__?: (reqId: string, jsonPayload: string) => void;
     __DK_ANDROID_ON_BACK__?: () => "consumed" | "exit";
+    __DK_ANDROID_NETWORK__?: AndroidNetworkState;
   }
 }
 
@@ -349,4 +439,449 @@ export function registerAndroidBackHandler(handler: () => boolean): () => void {
       delete window.__DK_ANDROID_ON_BACK__;
     }
   };
+}
+
+// ---------------------------------------------------------------------------
+// Android Native OAuth Vault (`window.DarkKnightAuth`) — Encrypted Keystore
+// ---------------------------------------------------------------------------
+
+const pendingAuthCalls = new Map<string, PendingCall>();
+let authCallSeq = 1;
+let authDispatcherInstalled = false;
+
+const authStatusListeners = new Set<() => void>();
+let cachedAuthSnapshotRaw: string | null = null;
+let cachedAuthSnapshot: AndroidAuthStatus | null = null;
+
+function getRawAuthBridge(): RawAndroidAuthBridge | null {
+  if (typeof window === "undefined") return null;
+  const b = window.DarkKnightAuth;
+  return b && typeof b.getAuthStatus === "function" ? b : null;
+}
+
+export function hasAndroidAuthBridge(): boolean {
+  return getRawAuthBridge() !== null;
+}
+
+function ensureAuthCallbackDispatcher(): void {
+  if (authDispatcherInstalled || typeof window === "undefined") return;
+  authDispatcherInstalled = true;
+  window.__DK_ANDROID_AUTH_CB__ = (reqId: string, jsonPayload: string) => {
+    const entry = pendingAuthCalls.get(reqId);
+    if (!entry) return;
+    pendingAuthCalls.delete(reqId);
+    clearTimeout(entry.timer);
+    try {
+      const parsed: unknown = jsonPayload ? JSON.parse(jsonPayload) : {};
+      entry.resolve(parsed);
+    } catch (err) {
+      entry.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+}
+
+function notifyAndroidAuthChanged(): void {
+  cachedAuthSnapshotRaw = null;
+  for (const fn of authStatusListeners) fn();
+}
+
+export function getAndroidAuthStatus(): AndroidAuthStatus | null {
+  const bridge = getRawAuthBridge();
+  if (!bridge) {
+    cachedAuthSnapshotRaw = null;
+    cachedAuthSnapshot = null;
+    return null;
+  }
+  try {
+    const raw = bridge.getAuthStatus();
+    if (raw === cachedAuthSnapshotRaw && cachedAuthSnapshot !== null) {
+      return cachedAuthSnapshot;
+    }
+    const parsed = JSON.parse(raw) as Partial<AndroidAuthStatus>;
+    const normalized: AndroidAuthStatus = {
+      hasClientConfig: Boolean(parsed.hasClientConfig),
+      clientId: typeof parsed.clientId === "string" && parsed.clientId.trim() ? parsed.clientId.trim() : null,
+      connected: Boolean(parsed.connected),
+      scopes: Array.isArray(parsed.scopes) ? parsed.scopes.map(String) : [],
+      tokenStorage: typeof parsed.tokenStorage === "string" ? parsed.tokenStorage : "Android Keystore",
+      expiresAtMs: typeof parsed.expiresAtMs === "number" ? parsed.expiresAtMs : null,
+    };
+    cachedAuthSnapshotRaw = raw;
+    cachedAuthSnapshot = normalized;
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAndroidAuthStatus(cb: () => void): () => void {
+  authStatusListeners.add(cb);
+  return () => {
+    authStatusListeners.delete(cb);
+  };
+}
+
+export function useAndroidAuthStatus(): AndroidAuthStatus | null {
+  return useSyncExternalStore(
+    subscribeAndroidAuthStatus,
+    getAndroidAuthStatus,
+    () => null
+  );
+}
+
+export function saveAndroidClientConfig(
+  clientId: string,
+  clientSecret = ""
+): AndroidSaveClientConfigResult {
+  const bridge = getRawAuthBridge();
+  if (!bridge) {
+    return {
+      ok: false,
+      clientId: clientId.trim(),
+      hasClientSecret: Boolean(clientSecret.trim()),
+      error: "Android native auth bridge is unavailable",
+    };
+  }
+  try {
+    const res = JSON.parse(
+      bridge.saveClientConfig(clientId.trim(), clientSecret.trim())
+    ) as AndroidSaveClientConfigResult;
+    notifyAndroidAuthChanged();
+    return res;
+  } catch (err) {
+    return {
+      ok: false,
+      clientId: clientId.trim(),
+      hasClientSecret: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function importAndroidClientSecretJson(
+  jsonStr: string
+): AndroidImportClientJsonResult {
+  const bridge = getRawAuthBridge();
+  if (!bridge) {
+    return {
+      ok: false,
+      error: "Android native auth bridge is unavailable",
+    };
+  }
+  try {
+    const res = JSON.parse(
+      bridge.importClientSecretJson(jsonStr)
+    ) as AndroidImportClientJsonResult;
+    notifyAndroidAuthChanged();
+    return res;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function invokeAndroidAuthAsync<T>(
+  timeoutMs: number,
+  dispatch: (bridge: RawAndroidAuthBridge, reqId: string) => void
+): Promise<T> {
+  const bridge = getRawAuthBridge();
+  if (!bridge) {
+    return Promise.reject(new Error("Android native auth bridge is unavailable"));
+  }
+  ensureAuthCallbackDispatcher();
+  const reqId = `dk_auth_${Date.now().toString(36)}_${authCallSeq++}`;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingAuthCalls.delete(reqId);
+      reject(new Error("Android Google Sign-In request timed out"));
+    }, timeoutMs);
+    pendingAuthCalls.set(reqId, {
+      resolve: (v) => resolve(v as T),
+      reject,
+      timer,
+    });
+    try {
+      dispatch(bridge, reqId);
+    } catch (err) {
+      pendingAuthCalls.delete(reqId);
+      clearTimeout(timer);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+}
+
+export async function startAndroidOAuthFlow(
+  scopesCsv: string = ANDROID_DEFAULT_OAUTH_SCOPES
+): Promise<AndroidOAuthFlowResult> {
+  const res = await invokeAndroidAuthAsync<AndroidOAuthFlowResult>(300_000, (b, reqId) =>
+    b.startOAuthFlow(reqId, scopesCsv)
+  );
+  notifyAndroidAuthChanged();
+  if (!res.ok) {
+    throw new Error(res.error || "Google Sign-In was cancelled or failed");
+  }
+  return res;
+}
+
+export async function getAndroidFreshAccessToken(
+  forceRefresh = false
+): Promise<AndroidFreshTokenResult> {
+  const res = await invokeAndroidAuthAsync<AndroidFreshTokenResult>(60_000, (b, reqId) =>
+    b.getFreshAccessToken(reqId, forceRefresh)
+  );
+  notifyAndroidAuthChanged();
+  return res;
+}
+
+export function signOutAndroidAuth(): { ok: boolean } {
+  const bridge = getRawAuthBridge();
+  if (!bridge) return { ok: false };
+  try {
+    const res = JSON.parse(bridge.signOut()) as { ok: boolean };
+    notifyAndroidAuthChanged();
+    return res;
+  } catch {
+    notifyAndroidAuthChanged();
+    return { ok: false };
+  }
+}
+
+export function clearAllAndroidAuth(): { ok: boolean } {
+  const bridge = getRawAuthBridge();
+  if (!bridge) return { ok: false };
+  try {
+    const res = JSON.parse(bridge.clearAll()) as { ok: boolean };
+    notifyAndroidAuthChanged();
+    return res;
+  } catch {
+    notifyAndroidAuthChanged();
+    return { ok: false };
+  }
+}
+
+/**
+ * Fetches a fresh Google OAuth access token from Android's encrypted Keystore (`DarkKnightAuth`),
+ * pushes it into the Rust backend via `set_google_session_token`, and returns the access token.
+ */
+export async function ensureRustGoogleSessionToken(
+  forceRefresh = false,
+  pushTokenFn?: (params: { accessToken: string; expiresInSec?: number }) => Promise<void>
+): Promise<string> {
+  const tokenRes = await getAndroidFreshAccessToken(forceRefresh);
+  const accessToken = tokenRes.accessToken?.trim() ?? "";
+  if (!tokenRes.ok || !accessToken) {
+    throw new Error(
+      tokenRes.error || "Google sign-in required — reconnect in Pipeline to sync"
+    );
+  }
+  const expiresInSec =
+    typeof tokenRes.expiresInSec === "number" && tokenRes.expiresInSec > 0
+      ? tokenRes.expiresInSec
+      : 3600;
+  if (pushTokenFn) {
+    await pushTokenFn({ accessToken, expiresInSec });
+  } else if (detectTauriRuntime()) {
+    await setGoogleSessionToken({ accessToken, expiresInSec });
+  }
+  return accessToken;
+}
+
+// ---------------------------------------------------------------------------
+// Android Native Unmetered Wi-Fi & Foreground Sync (`window.DarkKnightWifiSync`)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_FALLBACK_NETWORK_STATE: AndroidNetworkState = {
+  isOnline: true,
+  isUnmeteredWifi: true,
+  isMetered: false,
+  transport: "wifi",
+  isCharging: false,
+};
+
+let cachedNetworkKey = "";
+let cachedNetworkState: AndroidNetworkState = DEFAULT_FALLBACK_NETWORK_STATE;
+
+function getRawWifiSyncBridge(): RawAndroidWifiSyncBridge | null {
+  if (typeof window === "undefined") return null;
+  const b = window.DarkKnightWifiSync;
+  return b && typeof b.getNetworkState === "function" ? b : null;
+}
+
+export function hasAndroidWifiSyncBridge(): boolean {
+  return getRawWifiSyncBridge() !== null;
+}
+
+function normalizeAndroidNetworkState(
+  raw: Partial<AndroidNetworkState> | null | undefined
+): AndroidNetworkState {
+  const isOnline =
+    typeof raw?.isOnline === "boolean"
+      ? raw.isOnline
+      : typeof navigator === "undefined" || navigator.onLine !== false;
+  const isUnmeteredWifi =
+    typeof raw?.isUnmeteredWifi === "boolean" ? raw.isUnmeteredWifi : isOnline;
+  const isMetered =
+    typeof raw?.isMetered === "boolean" ? raw.isMetered : isOnline && !isUnmeteredWifi;
+  const transport =
+    typeof raw?.transport === "string" && raw.transport.trim()
+      ? raw.transport.trim()
+      : !isOnline
+        ? "none"
+        : isUnmeteredWifi
+          ? "wifi"
+          : "cellular";
+  const isCharging = Boolean(raw?.isCharging);
+  const key = `${isOnline}|${isUnmeteredWifi}|${isMetered}|${transport}|${isCharging}`;
+  if (key === cachedNetworkKey) return cachedNetworkState;
+  cachedNetworkKey = key;
+  cachedNetworkState = { isOnline, isUnmeteredWifi, isMetered, transport, isCharging };
+  return cachedNetworkState;
+}
+
+export function getAndroidNetworkState(): AndroidNetworkState {
+  if (typeof window === "undefined") return DEFAULT_FALLBACK_NETWORK_STATE;
+  const bridge = getRawWifiSyncBridge();
+  if (bridge) {
+    try {
+      const parsed = JSON.parse(bridge.getNetworkState()) as Partial<AndroidNetworkState>;
+      return normalizeAndroidNetworkState(parsed);
+    } catch {
+      // Fall back to window.__DK_ANDROID_NETWORK__
+    }
+  }
+  if (window.__DK_ANDROID_NETWORK__) {
+    return normalizeAndroidNetworkState(window.__DK_ANDROID_NETWORK__);
+  }
+  const online = typeof navigator === "undefined" || navigator.onLine !== false;
+  return normalizeAndroidNetworkState({
+    isOnline: online,
+    isUnmeteredWifi: online,
+    isMetered: false,
+    transport: online ? "wifi" : "none",
+    isCharging: false,
+  });
+}
+
+export function subscribeAndroidNetworkState(
+  cb: (state: AndroidNetworkState) => void
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleCustom = (ev: Event) => {
+    const detail = (ev as CustomEvent<Partial<AndroidNetworkState> | undefined>).detail;
+    const next = detail
+      ? normalizeAndroidNetworkState(detail)
+      : getAndroidNetworkState();
+    cb(next);
+  };
+  const handleBrowserNet = () => {
+    cb(getAndroidNetworkState());
+  };
+  window.addEventListener("dk-android-network-change", handleCustom);
+  window.addEventListener("online", handleBrowserNet);
+  window.addEventListener("offline", handleBrowserNet);
+  return () => {
+    window.removeEventListener("dk-android-network-change", handleCustom);
+    window.removeEventListener("online", handleBrowserNet);
+    window.removeEventListener("offline", handleBrowserNet);
+  };
+}
+
+export function useAndroidNetworkState(): AndroidNetworkState {
+  return useSyncExternalStore(
+    (onStoreChange) => subscribeAndroidNetworkState(() => onStoreChange()),
+    getAndroidNetworkState,
+    () => DEFAULT_FALLBACK_NETWORK_STATE
+  );
+}
+
+export function subscribeAndroidWifiSyncTrigger(
+  cb: (detail: { reason: string }) => void
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const listener = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ reason?: string } | undefined>).detail;
+    cb({ reason: detail?.reason || "wifi-trigger" });
+  };
+  window.addEventListener("dk-android-wifi-sync-trigger", listener);
+  return () => {
+    window.removeEventListener("dk-android-wifi-sync-trigger", listener);
+  };
+}
+
+export function startAndroidForegroundSync(
+  title: string,
+  detail: string,
+  progress = 0,
+  max = 0
+): AndroidForegroundSyncResult {
+  const bridge = getRawWifiSyncBridge();
+  if (!bridge) return { ok: false, active: false };
+  try {
+    return JSON.parse(
+      bridge.startForegroundSync(title, detail, Math.max(0, Math.round(progress)), Math.max(0, Math.round(max)))
+    ) as AndroidForegroundSyncResult;
+  } catch {
+    return { ok: false, active: false };
+  }
+}
+
+export function updateAndroidForegroundSync(
+  title: string,
+  detail: string,
+  progress = 0,
+  max = 0
+): void {
+  const bridge = getRawWifiSyncBridge();
+  if (!bridge) return;
+  try {
+    bridge.updateForegroundSync(
+      title,
+      detail,
+      Math.max(0, Math.round(progress)),
+      Math.max(0, Math.round(max))
+    );
+  } catch {
+    // ignore native notification update failure
+  }
+}
+
+export function stopAndroidForegroundSync(): void {
+  const bridge = getRawWifiSyncBridge();
+  if (!bridge) return;
+  try {
+    bridge.stopForegroundSync();
+  } catch {
+    // ignore
+  }
+}
+
+export function scheduleAndroidUnmeteredWifiSync(
+  enabled: boolean,
+  intervalMinutes = 30
+): AndroidScheduleWifiSyncResult {
+  const bridge = getRawWifiSyncBridge();
+  if (!bridge) return { ok: false, scheduled: false };
+  try {
+    return JSON.parse(
+      bridge.scheduleUnmeteredWifiSync(Boolean(enabled), Math.max(15, Math.round(intervalMinutes)))
+    ) as AndroidScheduleWifiSyncResult;
+  } catch {
+    return { ok: false, scheduled: false };
+  }
+}
+
+/** Resets module-level Android auth/network caches cleanly in unit tests. */
+export function resetAndroidNativeBridgeCachesForTests(): void {
+  cachedAuthSnapshotRaw = null;
+  cachedAuthSnapshot = null;
+  cachedNetworkKey = "";
+  cachedNetworkState = DEFAULT_FALLBACK_NETWORK_STATE;
+  authDispatcherInstalled = false;
+  resolverInstalled = false;
+  for (const [, p] of pendingAuthCalls) clearTimeout(p.timer);
+  pendingAuthCalls.clear();
+  for (const [, p] of pendingCalls) clearTimeout(p.timer);
+  pendingCalls.clear();
 }

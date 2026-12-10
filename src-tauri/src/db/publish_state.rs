@@ -82,6 +82,25 @@ impl CatalogDb {
         Ok(rows.flatten().collect())
     }
 
+    pub fn list_delivered_photo_ids(&self) -> Result<std::collections::HashSet<String>, String> {
+        let conn = self.lock_conn()?;
+        let mut ids = std::collections::HashSet::new();
+        let mut stmt = conn
+            .prepare(
+                "SELECT photo_id FROM photo_publish_state \
+                 UNION \
+                 SELECT photo_id FROM pipeline_outbox WHERE status = 'delivered'",
+            )
+            .map_err(|e| format!("Failed to prepare delivered photo ID query: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Failed to query delivered photo IDs: {}", e))?;
+        for id in rows.flatten() {
+            ids.insert(id);
+        }
+        Ok(ids)
+    }
+
     pub fn get_publish_state(&self, photo_id: &str) -> Result<Option<PhotoPublishRecord>, String> {
         let conn = self.lock_conn()?;
         let sql = format!(

@@ -142,6 +142,10 @@ impl CatalogService {
                     iptc: None,
                     stack_id: None,
                     stack_order: 0,
+                    source_uid: None,
+                    content_hash: None,
+                    remote_folder_name: None,
+                    paired_source_uids_json: None,
                 };
                 // v0.58.0: Auto-ingest adjacent `.xmp` sidecar on folder import when present
                 apply_xmp_sidecar_if_present(&mut record);
@@ -263,6 +267,10 @@ impl CatalogService {
             iptc: None,
             stack_id: None,
             stack_order: 0,
+            source_uid: None,
+            content_hash: None,
+            remote_folder_name: None,
+            paired_source_uids_json: None,
         };
         apply_xmp_sidecar_if_present(&mut record);
         let kws = record.keywords.clone();

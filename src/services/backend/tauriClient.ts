@@ -16,6 +16,14 @@ import {
   normalizeEditSettings,
   normalizeIptcMetadata,
 } from "../../types/darkknight";
+import type {
+  DriveCacheEvictResult,
+  DriveCacheStats,
+  DriveSyncProgressEvent,
+  DriveSyncResult,
+  DriveTrashResult,
+  GoogleOAuthClientImportResult,
+} from "../../types/ipc";
 import { applyFilterAndSort } from "./browserCatalog";
 import { createTauriCloudMethods } from "./cloudMethods";
 import { createTauriClientStudioMethods } from "./tauriClientStudio";
@@ -100,6 +108,90 @@ let lastImportFolderPickAt = 0;
 
 export function wasImportFolderPickedRecently(withinMs = 5_000): boolean {
   return Date.now() - lastImportFolderPickAt < withinMs;
+}
+
+async function invokeTauriCommand<T>(
+  cmd: string,
+  args?: Record<string, unknown>
+): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+/** Pushes a freshly obtained Google OAuth access token into Rust session state. */
+export async function setGoogleSessionToken(params: {
+  accessToken: string;
+  expiresInSec?: number;
+}): Promise<void> {
+  await invokeTauriCommand<void>("set_google_session_token", {
+    accessToken: params.accessToken,
+    expiresInSec: params.expiresInSec ?? 3600,
+  });
+}
+
+/** Imports a Google Cloud OAuth `client_secret*.json` payload into Rust credentials storage. */
+export async function importGoogleOAuthClientJson(
+  jsonContent: string
+): Promise<GoogleOAuthClientImportResult> {
+  return invokeTauriCommand<GoogleOAuthClientImportResult>(
+    "import_google_oauth_client_json",
+    { jsonContent }
+  );
+}
+
+/** Downloads full-detail original RAW/image files from a Google Drive folder (including YYYY-MM-DD subfolders). */
+export async function syncGoogleDriveSource(params: {
+  folderName: string;
+  accessToken: string;
+  maxFiles?: number;
+  maxCacheBytes?: number;
+}): Promise<DriveSyncResult> {
+  return invokeTauriCommand<DriveSyncResult>("sync_google_drive_source", {
+    folderName: params.folderName,
+    accessToken: params.accessToken,
+    maxFiles: params.maxFiles ?? null,
+    maxCacheBytes: params.maxCacheBytes ?? null,
+  });
+}
+
+/** Moves rejected Drive-backed photos (and RAW/JPEG twins) to 30-day recoverable Google Drive Trash. */
+export async function trashGoogleDrivePhotos(params: {
+  photoIds: string[];
+  accessToken: string;
+}): Promise<DriveTrashResult> {
+  return invokeTauriCommand<DriveTrashResult>("trash_google_drive_photos", {
+    photoIds: params.photoIds,
+    accessToken: params.accessToken,
+  });
+}
+
+/** Returns local offline RAW cache byte/file usage statistics. */
+export async function getDriveCacheStats(): Promise<DriveCacheStats> {
+  return invokeTauriCommand<DriveCacheStats>("get_drive_cache_stats");
+}
+
+/** Evicts evictable local cached copies (already delivered or rejected) down to `targetMaxBytes`. */
+export async function evictDriveCache(
+  targetMaxBytes: number
+): Promise<DriveCacheEvictResult> {
+  return invokeTauriCommand<DriveCacheEvictResult>("evict_drive_cache", {
+    targetMaxBytes: Math.max(0, Math.floor(targetMaxBytes)),
+  });
+}
+
+/** Subscribes to live `"dk://drive-sync-progress"` events emitted by Rust during Google Drive sync. */
+export async function listenDriveSyncProgress(
+  onProgress: (ev: DriveSyncProgressEvent) => void
+): Promise<() => void> {
+  if (!detectTauriRuntime()) return () => {};
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    return await listen<DriveSyncProgressEvent>("dk://drive-sync-progress", (event) => {
+      if (event?.payload) onProgress(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
 }
 
 export function createTauriClient(

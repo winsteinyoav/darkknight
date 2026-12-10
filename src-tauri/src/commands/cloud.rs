@@ -5,11 +5,19 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::CatalogService;
+use crate::cloud::drive::{
+    evict_drive_cache as run_evict_drive_cache, get_drive_cache_stats as run_get_drive_cache_stats,
+    sync_google_drive_source as run_sync_google_drive_source, DEFAULT_DRIVE_CACHE_MAX_BYTES,
+    DRIVE_SYNC_PROGRESS_EVENT,
+};
+use crate::cloud::drive_trash::trash_google_drive_photos as run_trash_google_drive_photos;
 use crate::cloud::google_photos::publish_photos_to_google_photos as run_google_photos_publish;
 use crate::cloud::oauth::{
     connect_google_photos as run_google_oauth_connect,
     disconnect_google_photos as run_google_oauth_disconnect,
-    get_auth_status as get_google_oauth_status, store_client_secret,
+    get_auth_status as get_google_oauth_status,
+    import_google_oauth_client_json as run_import_google_oauth_client_json,
+    set_session_access_token, store_client_secret,
 };
 use crate::cloud::picker::{
     create_picker_session as run_create_picker_session,
@@ -19,9 +27,10 @@ use crate::cloud::picker::{
 };
 use crate::cloud::relink::relink_exported_file_to_master;
 use crate::cloud::{
-    compute_edit_hash, open_google_url_in_browser, GooglePhotosAuthStatus,
-    GooglePhotosPublishOptions, GooglePhotosPublishResult, PhotoPublishStatusItem,
-    SmartRelinkResult,
+    compute_edit_hash, open_google_url_in_browser, DriveCacheEvictResult, DriveCacheStats,
+    DriveSyncOptions, DriveSyncProgressEvent, DriveSyncResult, DriveTrashResult,
+    GooglePhotosAuthStatus, GooglePhotosPublishOptions, GooglePhotosPublishResult,
+    OAuthClientJsonImportResult, PhotoPublishStatusItem, SmartRelinkResult,
 };
 use crate::db::{CloudVaultSettings, PhotoPublishRecord};
 use crate::models::{ImportFolderResult, PhotoRecord};
@@ -183,6 +192,109 @@ impl CatalogService {
     ) -> Result<GooglePhotosPickerImportResult, String> {
         run_import_picker_session(self, session_id)
     }
+
+    pub fn set_google_session_token(
+        &self,
+        token: String,
+        expires_in_sec: Option<u64>,
+    ) -> Result<GooglePhotosAuthStatus, String> {
+        set_session_access_token(token, expires_in_sec);
+        let cfg = self.db.get_cloud_settings()?;
+        Ok(get_google_oauth_status(cfg.google_client_id.as_deref()))
+    }
+
+    pub fn import_google_oauth_client_json(
+        &self,
+        json_content: &str,
+    ) -> Result<OAuthClientJsonImportResult, String> {
+        let imported = run_import_google_oauth_client_json(json_content)?;
+        let mut cfg = self.db.get_cloud_settings()?;
+        if cfg.google_client_id.as_deref() != Some(imported.client_id.as_str()) {
+            run_google_oauth_disconnect();
+        }
+        cfg.google_client_id = Some(imported.client_id.clone());
+        self.db.save_cloud_settings(&cfg)?;
+        Ok(imported)
+    }
+
+    pub fn sync_google_drive_source_with_progress<F>(
+        &self,
+        options: DriveSyncOptions,
+        on_progress: F,
+    ) -> Result<DriveSyncResult, String>
+    where
+        F: Fn(DriveSyncProgressEvent) + Send + Sync,
+    {
+        run_sync_google_drive_source(self, options, on_progress)
+    }
+
+    pub fn sync_google_drive_source(
+        &self,
+        options: DriveSyncOptions,
+    ) -> Result<DriveSyncResult, String> {
+        run_sync_google_drive_source(self, options, |_| {})
+    }
+
+    pub fn trash_google_drive_photos(
+        &self,
+        photo_ids: Vec<String>,
+        access_token: Option<String>,
+    ) -> Result<DriveTrashResult, String> {
+        run_trash_google_drive_photos(self, photo_ids, access_token.as_deref())
+    }
+
+    pub fn get_drive_cache_stats(
+        &self,
+        max_cache_bytes: Option<u64>,
+    ) -> Result<DriveCacheStats, String> {
+        let data_dir = self.data_dir();
+        let limit = max_cache_bytes.unwrap_or(DEFAULT_DRIVE_CACHE_MAX_BYTES);
+        run_get_drive_cache_stats(&self.db, &data_dir, limit)
+    }
+
+    pub fn evict_drive_cache(
+        &self,
+        target_max_bytes: Option<u64>,
+    ) -> Result<DriveCacheEvictResult, String> {
+        let data_dir = self.data_dir();
+        let limit = target_max_bytes.unwrap_or(DEFAULT_DRIVE_CACHE_MAX_BYTES);
+        run_evict_drive_cache(&self.db, &data_dir, limit)
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn sync_google_drive_source(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::commands::AppState>,
+    folder_name: Option<String>,
+    access_token: Option<String>,
+    max_cache_bytes: Option<u64>,
+    max_files: Option<usize>,
+    options: Option<DriveSyncOptions>,
+) -> Result<DriveSyncResult, String> {
+    use tauri::Emitter as _;
+
+    let mut merged = options.unwrap_or_default();
+    if folder_name.is_some() {
+        merged.folder_name = folder_name;
+    }
+    if access_token.is_some() {
+        merged.access_token = access_token;
+    }
+    if max_cache_bytes.is_some() {
+        merged.max_cache_bytes = max_cache_bytes;
+    }
+    if max_files.is_some() {
+        merged.max_files = max_files;
+    }
+
+    crate::commands::run_blocking(state, "Sync Google Drive source", move |svc| {
+        svc.sync_google_drive_source_with_progress(merged, move |evt| {
+            let _ = app.emit(DRIVE_SYNC_PROGRESS_EVENT, &evt);
+        })
+    })
+    .await
 }
 
 #[cfg(feature = "desktop")]
@@ -201,4 +313,9 @@ super::tauri_blocking_commands! {
     create_google_photos_picker_session(open_browser: bool) -> GooglePhotosPickerSession, "Create Google Photos Picker session" => |s| s.create_google_photos_picker_session(open_browser);
     poll_google_photos_picker_session(session_id: String) -> GooglePhotosPickerSession, "Poll Google Photos Picker session" => |s| s.poll_google_photos_picker_session(&session_id);
     import_google_photos_picker_session(session_id: String) -> GooglePhotosPickerImportResult, "Import Google Photos Picker session" => |s| s.import_google_photos_picker_session(&session_id);
+    set_google_session_token(token: Option<String>, access_token: Option<String>, expires_in_sec: Option<u64>) -> GooglePhotosAuthStatus, "Set Google session token" => |s| s.set_google_session_token(token.or(access_token).unwrap_or_default(), expires_in_sec);
+    import_google_oauth_client_json(json_content: String) -> OAuthClientJsonImportResult, "Import Google OAuth client JSON" => |s| s.import_google_oauth_client_json(&json_content);
+    trash_google_drive_photos(photo_ids: Vec<String>, access_token: Option<String>) -> DriveTrashResult, "Trash Google Drive photos" => |s| s.trash_google_drive_photos(photo_ids, access_token);
+    get_drive_cache_stats(max_cache_bytes: Option<u64>) -> DriveCacheStats, "Get Drive cache stats" => |s| s.get_drive_cache_stats(max_cache_bytes);
+    evict_drive_cache(target_max_bytes: Option<u64>) -> DriveCacheEvictResult, "Evict Drive cache" => |s| s.evict_drive_cache(target_max_bytes);
 }
