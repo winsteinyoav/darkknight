@@ -7,14 +7,17 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { areEditsEqual, type EditSettings, type PhotoRecord } from "../types/darkknight";
+import { areEditsEqual, hasEdits, type EditSettings, type PhotoRecord } from "../types/darkknight";
 import type { DuplicatePhotoAssessment } from "../types/ipc";
+import type { HistogramData } from "../engine/colorPipeline";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
 import { peekCachedPreviewImage } from "../engine/previewImageCache";
 import {
+  MOBILE_FIT_MAX_DPR,
   computeFullResUploadMaxDim,
   computeHiDpiUploadMaxDim,
   getEffectiveDpr,
+  getFitEffectiveDpr,
 } from "../engine/hidpi";
 import * as mediaCacheModule from "../services/mediaCache";
 import { usePhotoPreview } from "../services/mediaCache";
@@ -79,6 +82,15 @@ const usePhotoThumbnailHook: typeof mediaCacheModule.usePhotoThumbnail = (() => 
   };
 })();
 
+function histogramHasHardWhiteClip(hist: HistogramData | null | undefined): boolean {
+  if (!hist) return true;
+  const rHi = (hist.r[254] ?? 0) + (hist.r[255] ?? 0);
+  const gHi = (hist.g[254] ?? 0) + (hist.g[255] ?? 0);
+  const bHi = (hist.b[254] ?? 0) + (hist.b[255] ?? 0);
+  const lHi = (hist.luma[254] ?? 0) + (hist.luma[255] ?? 0);
+  return rHi > 0 && gHi > 0 && bHi > 0 && lHi > 0;
+}
+
 function computeFitUploadMaxDim(
   vp: ViewportBox | null | undefined,
   photoW: number,
@@ -89,12 +101,22 @@ function computeFitUploadMaxDim(
   isMobile: boolean,
   dpr: number
 ): number {
-  const hiDpiCap = computeHiDpiUploadMaxDim(dpr);
-  if (!vp || vp.width <= 40 || vp.height <= 40) return hiDpiCap;
+  const fitDpr = isMobile ? Math.min(dpr, MOBILE_FIT_MAX_DPR) : Math.min(dpr, 3);
+  const hiDpiCap = computeHiDpiUploadMaxDim(fitDpr, isMobile);
+  const effectiveVp =
+    vp && vp.width > 40 && vp.height > 40
+      ? vp
+      : typeof window !== "undefined" && window.innerWidth > 40 && window.innerHeight > 40
+        ? {
+            width: window.innerWidth,
+            height: Math.max(41, window.innerHeight - (isMobile ? 160 : 120)),
+          }
+        : null;
+  if (!effectiveVp) return hiDpiCap;
   const padX = isMobile ? 12 : 36;
   const padY = isMobile ? 12 : 82;
-  const availW = Math.max(40, vp.width - padX);
-  const availH = Math.max(40, vp.height - padY);
+  const availW = Math.max(40, effectiveVp.width - padX);
+  const availH = Math.max(40, effectiveVp.height - padY);
   let fitMaxSide: number;
   if (photoW > 0 && photoH > 0) {
     const rotSwapped = rotation === 90 || rotation === 270;
@@ -109,7 +131,8 @@ function computeFitUploadMaxDim(
   } else {
     fitMaxSide = Math.max(availW, availH);
   }
-  const physicalMax = Math.max(960, Math.ceil(fitMaxSide * Math.min(dpr, 3)));
+  const minPhysical = isMobile ? 768 : 960;
+  const physicalMax = Math.max(minPhysical, Math.ceil(fitMaxSide * fitDpr));
   const bucketed = Math.ceil(physicalMax / 64) * 64;
   return Math.min(hiDpiCap, bucketed);
 }
@@ -150,6 +173,7 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
     const preview = usePhotoPreview(photo.id, cache);
     const thumbnail = usePhotoThumbnailHook(photo.id, cache);
     const dpr = getEffectiveDpr();
+    const fitDpr = getFitEffectiveDpr(isMobile);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const rendererRef = useRef<DevelopRenderer | null>(null);
     const loadedKeyRef = useRef<string>("");
@@ -159,6 +183,8 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
     const lastPhotoIdRef = useRef<string>("");
     const lastRenderedEditsRef = useRef<EditSettings | null>(null);
     const lastRenderedShowBeforeRef = useRef<boolean | null>(null);
+    // null = unknown (probe lazily on first blink tick); false = proven 0 hard-clipped whites (skip 650ms GPU redraws!)
+    const hasClippedHighlightsRef = useRef<boolean | null>(null);
 
     const stableEditsRef = useRef<EditSettings>(photo.edits);
     if (!areEditsEqual(stableEditsRef.current, photo.edits)) {
@@ -186,7 +212,7 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
     const uploadMaxDim = isZoomed
       ? fullResUrl?.trim()
         ? computeFullResUploadMaxDim()
-        : computeHiDpiUploadMaxDim(dpr)
+        : computeHiDpiUploadMaxDim(dpr, isMobile)
       : computeFitUploadMaxDim(
           viewportBoxRef?.current,
           photo.width || preview?.width || 0,
@@ -195,7 +221,7 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
           stableEdits.cropW,
           stableEdits.cropH,
           isMobile,
-          dpr
+          fitDpr
         );
 
     useEffect(() => {
@@ -223,22 +249,44 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
       };
     }, []);
 
-    // Imperative 650ms highlight blink subscription — ZERO React re-renders per tick and
-    // ZERO WebGL draws while ZoomRetinaTileOverlay covers the zoomed stage!
+    // Imperative 650ms highlight blink subscription — ZERO React re-renders per tick,
+    // ZERO WebGL draws while ZoomRetinaTileOverlay covers the zoomed stage, and ZERO idle
+    // GPU re-renders on photos proven to have 0 hard-clipped white pixels (>= 254 all 3 channels)!
     useEffect(() => {
       if (!blinkBus) return;
       return blinkBus.subscribe((phaseOn) => {
         if (suppressBlinkRef.current) return;
-        const effectiveOn = Boolean(blinkActiveRef.current && phaseOn);
+        const renderer = rendererRef.current;
         const canvas = canvasRef.current;
+        if (!renderer || !loadedKeyRef.current) return;
+
+        // Lazily probe clipped highlights ONCE on the first blink tick (never during rapid swipe!)
+        if (
+          blinkActiveRef.current &&
+          hasClippedHighlightsRef.current === null &&
+          typeof renderer.computeHistogram === "function"
+        ) {
+          const hist = renderer.computeHistogram();
+          if (hist) {
+            hasClippedHighlightsRef.current = histogramHasHardWhiteClip(hist);
+          }
+        }
+
+        if (hasClippedHighlightsRef.current === false) {
+          if (canvas && canvas.dataset.highlightBlinkPhase !== "off") {
+            canvas.dataset.highlightBlinkPhase = "off";
+          }
+          lastRenderedBlinkRef.current = false;
+          return;
+        }
+
+        const effectiveOn = Boolean(blinkActiveRef.current && phaseOn);
         if (canvas) {
           const nextAttr = effectiveOn ? "on" : "off";
           if (canvas.dataset.highlightBlinkPhase !== nextAttr) {
             canvas.dataset.highlightBlinkPhase = nextAttr;
           }
         }
-        const renderer = rendererRef.current;
-        if (!renderer || !loadedKeyRef.current) return;
         lastRenderedBlinkRef.current = effectiveOn;
         renderer.render(latestEditsRef.current, latestShowBeforeRef.current, -1, {
           highlightBlinkOverlay: effectiveOn,
@@ -249,6 +297,14 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
     // Keep DOM attribute & WebGL buffer synced when blinkActive or suppressBlink flips
     useEffect(() => {
       if (suppressBlink) return;
+      if (hasClippedHighlightsRef.current === false) {
+        const canvas = canvasRef.current;
+        if (canvas && canvas.dataset.highlightBlinkPhase !== "off") {
+          canvas.dataset.highlightBlinkPhase = "off";
+        }
+        lastRenderedBlinkRef.current = false;
+        return;
+      }
       const effectiveOn = Boolean(
         blinkActive && (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipping)
       );
@@ -281,12 +337,19 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
         loadedSourceRef.current = null;
         lastRenderedEditsRef.current = null;
         lastRenderedShowBeforeRef.current = null;
+        hasClippedHighlightsRef.current = null;
       }
       if (!renderer || !canvas) return;
 
-      const renderSync = () => {
+      const renderSync = (knownSourceHist?: HistogramData | null) => {
+        if (knownSourceHist && (showBefore || !hasEdits(stableEdits))) {
+          hasClippedHighlightsRef.current = histogramHasHardWhiteClip(knownSourceHist);
+        } else {
+          hasClippedHighlightsRef.current = null;
+        }
         const effectiveOn = Boolean(
-          blinkActiveRef.current &&
+          hasClippedHighlightsRef.current !== false &&
+            blinkActiveRef.current &&
             !suppressBlinkRef.current &&
             (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipRef.current)
         );
@@ -329,7 +392,7 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
         renderer.setImage(syncHit.img, uploadMaxDim, null);
         loadedSourceRef.current = { photoId: photo.id, url, uploadMaxDim };
         loadedKeyRef.current = `${photo.id}|${url}|${uploadMaxDim}`;
-        renderSync();
+        renderSync(syncHit.sourceHistogram);
         return;
       }
 
@@ -340,7 +403,7 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
           renderer.setImage(syncThumb.img, uploadMaxDim, null);
           loadedSourceRef.current = { photoId: photo.id, url: thumbUrl, uploadMaxDim };
           loadedKeyRef.current = `${photo.id}|${thumbUrl}|${uploadMaxDim}`;
-          renderSync();
+          renderSync(syncThumb.sourceHistogram);
           return;
         }
       }
@@ -373,16 +436,26 @@ const LivePhotoCanvas = React.memo<LivePhotoCanvasProps>(
             curLoaded.photoId !== photo.id ||
             curLoaded.url !== url ||
             uploadMaxDim > curLoaded.uploadMaxDim;
+          let knownSourceHist: HistogramData | null = null;
           if (needsUpload) {
-            const { img } = await loadCachedPreviewImage(url, { computeHistogram: false });
+            const { img, sourceHistogram } = await loadCachedPreviewImage(url, {
+              computeHistogram: false,
+            });
             if (cancelled || rendererRef.current !== renderer) return;
+            knownSourceHist = sourceHistogram;
             renderer.setImage(img, uploadMaxDim, null);
             loadedSourceRef.current = { photoId: photo.id, url, uploadMaxDim };
             loadedKeyRef.current = `${photo.id}|${url}|${uploadMaxDim}`;
           }
           if (cancelled || rendererRef.current !== renderer) return;
+          if (knownSourceHist && (showBefore || !hasEdits(stableEdits))) {
+            hasClippedHighlightsRef.current = histogramHasHardWhiteClip(knownSourceHist);
+          } else {
+            hasClippedHighlightsRef.current = null;
+          }
           const effectiveOn = Boolean(
-            blinkActiveRef.current &&
+            hasClippedHighlightsRef.current !== false &&
+              blinkActiveRef.current &&
               !suppressBlinkRef.current &&
               (blinkBusRef.current ? blinkBusRef.current.getPhase() : showHighlightClipRef.current)
           );

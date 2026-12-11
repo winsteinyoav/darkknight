@@ -249,7 +249,7 @@ export function computeRegionFetchPlan(params: {
   const desiredEdgeForCanvas = Math.ceil(
     Math.max(canvasPxW * overfetchRatioX, canvasPxH * overfetchRatioY)
   );
-  const texCap = Math.min(Math.max(256, maxTextureSize), isMobile ? 3072 : 4096);
+  const texCap = Math.min(Math.max(256, maxTextureSize), isMobile ? 2048 : 4096);
   const targetMaxEdge = Math.max(256, Math.min(texCap, nativeCropMax, desiredEdgeForCanvas));
   return { reqSrc, targetMaxEdge };
 }
@@ -280,7 +280,7 @@ export function isFetchedRegionCacheHit(
   const fetchedDensity = Math.min(1, fetchedMaxEdge / fetchedNativeMax);
 
   const neededNativeMax = Math.max(1, neededSrc.w * cached.fullW, neededSrc.h * cached.fullH);
-  const texCap = Math.min(Math.max(256, maxTextureSize), isMobile ? 3072 : 4096);
+  const texCap = Math.min(Math.max(256, maxTextureSize), isMobile ? 2048 : 4096);
   const maxAchievableDensity = Math.min(1, texCap / neededNativeMax);
   const neededDensity = Math.min(
     maxAchievableDensity,
@@ -625,7 +625,7 @@ export const NativeZoomTileOverlay = React.memo<NativeZoomTileOverlayProps>(
       }
 
       const maxTex = renderer.getMaxTextureSize() ?? 4096;
-      const canvasCap = Math.min(maxTex, isMobile ? 2560 : 3840);
+      const canvasCap = Math.min(maxTex, isMobile ? 2048 : 3840);
       const canvasPxW = Math.max(2, Math.min(canvasCap, Math.round(layout.visCssW * dpr)));
       const canvasPxH = Math.max(2, Math.min(canvasCap, Math.round(layout.visCssH * dpr)));
 
@@ -779,9 +779,10 @@ export const NativeZoomTileOverlay = React.memo<NativeZoomTileOverlayProps>(
       softProofMode,
     ]);
 
-    // Imperative 650ms Review highlight blink subscription (ZERO React re-renders per tick!)
+    // Imperative 650ms Review highlight blink subscription (ZERO React re-renders per tick,
+    // and ZERO subscription overhead while in Fit mode!)
     useEffect(() => {
-      if (!blinkBus) return;
+      if (!blinkBus || !eligible) return;
       return blinkBus.subscribe((phaseOn) => {
         const p = latestParamsRef.current;
         const effectiveOn = Boolean(p.blinkActive && phaseOn);
@@ -805,7 +806,7 @@ export const NativeZoomTileOverlay = React.memo<NativeZoomTileOverlayProps>(
         );
       });
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [blinkBus]);
+    }, [blinkBus, eligible]);
 
     const visible = eligible && overlayMeta.ready && overlayMeta.photoId === photoId;
     useLayoutEffect(() => {

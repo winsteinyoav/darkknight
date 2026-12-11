@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { DevelopRenderer, loadCachedPreviewImage } from "../engine/webglRenderer";
+import { computeSourceHistogramFromImage } from "../engine/previewImageCache";
 import {
+  MOBILE_MAX_UPLOAD_DIM,
   computeFullResUploadMaxDim,
   computeHiDpiUploadMaxDim,
   computeTrue1to1CssSize,
   getEffectiveDpr,
+  getFitEffectiveDpr,
+  scheduleCancellableIdle,
 } from "../engine/hidpi";
 import { ClippingThresholdMode, CropAspectPreset, HdrFboMode, ZoomLevel } from "../types/darkknight";
 import { usePhotoPreview, usePhotoPreviewError } from "../services/mediaCache";
@@ -50,6 +54,56 @@ import {
 } from "./developStageHelpers";
 
 const MASK_PICK_FLASH_MS = 700;
+
+function computeDevelopFitUploadMaxDim(
+  vpBox: { width: number; height: number } | null,
+  photoW: number,
+  photoH: number,
+  rotation: number,
+  cropW: number,
+  cropH: number,
+  isMobile: boolean,
+  dpr: number
+): number {
+  if (!isMobile) {
+    return computeHiDpiUploadMaxDim(dpr, false);
+  }
+  const fitDpr = getFitEffectiveDpr(true);
+  const effectiveVp =
+    vpBox && vpBox.width > 40 && vpBox.height > 40
+      ? vpBox
+      : typeof window !== "undefined" && window.innerWidth > 40 && window.innerHeight > 40
+        ? {
+            width: window.innerWidth,
+            height: Math.max(240, Math.round(window.innerHeight * 0.56)),
+          }
+        : null;
+  if (!effectiveVp) return MOBILE_MAX_UPLOAD_DIM;
+  const availW = Math.max(40, effectiveVp.width - 12);
+  const availH = Math.max(40, effectiveVp.height - 12);
+  let fitMaxSide: number;
+  if (photoW > 0 && photoH > 0) {
+    const rotSwapped = rotation === 90 || rotation === 270;
+    const cw = Math.max(0.05, cropW || 1);
+    const ch = Math.max(0.05, cropH || 1);
+    const ar =
+      ((rotSwapped ? photoH : photoW) * cw) /
+      Math.max(1e-4, (rotSwapped ? photoW : photoH) * ch);
+    const fitW = availW / availH > ar ? availH * ar : availW;
+    const fitH = availW / availH > ar ? availH : availW / ar;
+    fitMaxSide = Math.max(fitW, fitH);
+  } else {
+    fitMaxSide = Math.max(availW, availH);
+  }
+  const physicalMax = Math.max(1024, Math.ceil(fitMaxSide * fitDpr));
+  const bucketed = Math.ceil(physicalMax / 64) * 64;
+  return Math.min(MOBILE_MAX_UPLOAD_DIM, bucketed);
+}
+
+function isMobileHistogramVisible(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[data-testid="develop-histogram"], .point-curve-svg'));
+}
 
 /**
  * Anchors `sourceDims` to true native sensor dimensions (`photo.width × photo.height`)
@@ -202,6 +256,8 @@ const DevelopStageInner: React.FC = () => {
   const [prefetchCount, setPrefetchCount] = useState(0);
   const [holdBeforePreview, setHoldBeforePreview] = useState(false);
   const [developViewportBox, setDevelopViewportBox] = useState<{ width: number; height: number } | null>(null);
+  const [nativeRegionReady, setNativeRegionReady] = useState(false);
+  const baseCanvasDirtyWhileZoomedRef = useRef(false);
 
   const showReferenceSplit = Boolean(vp.referenceViewActive && !vp.cropMode && selectedPhoto);
   const showSideBySide = Boolean(sideBySideActive && !vp.cropMode && selectedPhoto && !showReferenceSplit);
@@ -223,6 +279,9 @@ const DevelopStageInner: React.FC = () => {
   const { backend } = useStoreInternals();
   const hasNativeRegionZoom = typeof backend?.getPhotoFullResRegion === "function";
   const isZoomed = vp.zoomLevel !== "fit";
+  const baseCanvasHiddenByNativeZoom = Boolean(
+    hasNativeRegionZoom && nativeRegionReady && isZoomed && !vp.cropMode
+  );
   const { fullResUrl } = useFullResZoomUrl({
     photoId: selectedPhoto?.id ?? null,
     isZoomed: isZoomed && !hasNativeRegionZoom,
@@ -371,9 +430,17 @@ const DevelopStageInner: React.FC = () => {
     setWbLoupe(null);
     setTatHud(null);
     setHoldBeforePreview(false);
+    setNativeRegionReady(false);
+    baseCanvasDirtyWhileZoomedRef.current = false;
     setPrefetchCount(0);
     publishCursorRgb(null);
   }, [cancelPendingRenderWork, clearMaskFlashTimer, selectedPhoto?.id]);
+
+  useEffect(() => {
+    if (!isZoomed || vp.cropMode) {
+      setNativeRegionReady(false);
+    }
+  }, [isZoomed, vp.cropMode]);
 
   useEffect(() => { if (vp.cropMode) setHoldBeforePreview(false); }, [vp.cropMode]);
 
@@ -455,26 +522,38 @@ const DevelopStageInner: React.FC = () => {
     const uploadMaxDim =
       isZoomed && !hasNativeRegionZoom
         ? computeFullResUploadMaxDim()
-        : computeHiDpiUploadMaxDim(dpr);
+        : computeDevelopFitUploadMaxDim(
+            developViewportBox,
+            selectedPhoto.width || preview.width || 0,
+            selectedPhoto.height || preview.height || 0,
+            selectedPhoto.edits.rotation,
+            selectedPhoto.edits.cropW,
+            selectedPhoto.edits.cropH,
+            isMobile,
+            dpr
+          );
     if (
       loadedPhotoIdRef.current === selectedPhoto.id &&
       loadedDataUrlRef.current === effectiveUrl &&
-      loadedUploadMaxDimRef.current === uploadMaxDim &&
+      loadedUploadMaxDimRef.current >= uploadMaxDim &&
       retryCounter === 0
     ) {
       return;
     }
     const isSamePhotoUpgrade = loadedPhotoIdRef.current === selectedPhoto.id && retryCounter === 0;
     let cancelled = false;
+    let cancelIdleSourceHist: (() => void) | null = null;
+    let cancelIdleInitialHist: (() => void) | null = null;
     if (!isSamePhotoUpgrade) {
       setImageReady(false);
       setPreviewError(null);
       cancelPendingRenderWork();
     }
 
-    loadCachedPreviewImage(effectiveUrl)
-      .then(({ img, sourceHistogram }) => {
+    loadCachedPreviewImage(effectiveUrl, { computeHistogram: false })
+      .then((cached) => {
         if (cancelled || !rendererRef.current) return;
+        const { img, sourceHistogram } = cached;
         const renderer = rendererRef.current;
         renderer.setImage(img, uploadMaxDim, sourceHistogram);
         registerSourceAnalysisProvider(selectedPhoto.id, () =>
@@ -490,13 +569,33 @@ const DevelopStageInner: React.FC = () => {
         loadedPhotoIdRef.current = selectedPhoto.id;
         loadedDataUrlRef.current = effectiveUrl;
         loadedUploadMaxDimRef.current = uploadMaxDim;
-        setSourceHistogram(renderer.getSourceHistogram());
+        const initialSourceHist = renderer.getSourceHistogram();
+        setSourceHistogram(initialSourceHist);
         const latest = latestRenderParamsRef.current;
+        const deferInitialHistOnMobile = isMobile && !isMobileHistogramVisible();
         schedulerRef.current?.renderImmediate(
           () => renderFromSnapshot(renderer, latest.edits ?? selectedPhoto.edits, latest),
-          () => setHistogram(renderer.computeHistogram())
+          deferInitialHistOnMobile ? undefined : () => setHistogram(renderer.computeHistogram())
         );
         setImageReady(true);
+        if (deferInitialHistOnMobile) {
+          cancelIdleInitialHist = scheduleCancellableIdle(() => {
+            if (cancelled || !rendererRef.current || loadedPhotoIdRef.current !== selectedPhoto.id) {
+              return;
+            }
+            setHistogram(rendererRef.current.computeHistogram());
+          }, 120);
+        }
+        if (!initialSourceHist) {
+          cancelIdleSourceHist = scheduleCancellableIdle(() => {
+            if (cancelled || loadedPhotoIdRef.current !== selectedPhoto.id) return;
+            const deferredHist = computeSourceHistogramFromImage(img);
+            if (deferredHist) {
+              cached.sourceHistogram = deferredHist;
+              setSourceHistogram(deferredHist);
+            }
+          }, 80);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -505,7 +604,11 @@ const DevelopStageInner: React.FC = () => {
         setPreviewError("Source File Offline / Missing");
         setImageReady(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      cancelIdleSourceHist?.();
+      cancelIdleInitialHist?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPhoto?.id, preview?.dataUrl, fullResUrl, isZoomed, retryCounter]);
 
@@ -543,6 +646,13 @@ const DevelopStageInner: React.FC = () => {
     const renderer = rendererRef.current;
     if (!renderer || !selectedPhoto || !effectiveEdits || !imageReady) return;
     if (loadedPhotoIdRef.current !== selectedPhoto.id) return;
+    // While Tier-2 1:1 NativeZoomTileOverlay covers the zoomed stage, pause the hidden base
+    // canvas completely (cuts zoomed GPU load by 50%); re-render cleanly when exiting zoom!
+    if (baseCanvasHiddenByNativeZoom) {
+      baseCanvasDirtyWhileZoomedRef.current = true;
+      return;
+    }
+    baseCanvasDirtyWhileZoomedRef.current = false;
     const photoId = selectedPhoto.id;
     const prevHist = lastHistInputsRef.current;
     const histInputsChanged =
@@ -557,7 +667,9 @@ const DevelopStageInner: React.FC = () => {
       prevHist.thresholdMode !== effectiveThresholdMode ||
       prevHist.softProof !== effectiveSoftProof;
 
-    const shouldRunHistogram = histInputsChanged && !vp.isMaskDragging;
+    const isScrubbing = previewEdits !== null;
+    const skipHiddenMobileScrubHist = isMobile && isScrubbing && !isMobileHistogramVisible();
+    const shouldRunHistogram = histInputsChanged && !vp.isMaskDragging && !skipHiddenMobileScrubHist;
     if (shouldRunHistogram) {
       lastHistInputsRef.current = {
         photoId,
@@ -588,9 +700,11 @@ const DevelopStageInner: React.FC = () => {
         : undefined
     );
   }, [
-    selectedPhoto, effectiveEdits, effectiveShowBefore, isSplit, vp.splitPosition, vp.splitOrientation,
-    vp.cropMode, vp.showShadowClipping, vp.showHighlightClipping, effectiveThresholdMode,
-    effectiveMaskOverlay, maskOverlayMode, activeMask?.id, effectiveSoftProof, vp.isMaskDragging, imageReady, setHistogram,
+    selectedPhoto, effectiveEdits, previewEdits, effectiveShowBefore, isSplit, vp.splitPosition,
+    vp.splitOrientation, vp.cropMode, vp.showShadowClipping, vp.showHighlightClipping,
+    effectiveThresholdMode, effectiveMaskOverlay, maskOverlayMode, activeMask?.id,
+    effectiveSoftProof, vp.isMaskDragging, imageReady, baseCanvasHiddenByNativeZoom, isMobile,
+    setHistogram,
   ]);
 
   const isPhotoPixelsReady = Boolean(
@@ -1207,6 +1321,7 @@ const DevelopStageInner: React.FC = () => {
                   activeMaskId={activeMask?.id ?? null}
                   softProofMode={effectiveSoftProof}
                   visualizeSpotsFilter={effectiveVisualizeSpots}
+                  onActiveChange={setNativeRegionReady}
                   testId="develop-native-zoom-overlay"
                 />
               )}

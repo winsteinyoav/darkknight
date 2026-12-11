@@ -213,7 +213,8 @@ vec3 sampleCrossBlur(vec2 uv, vec2 stepXY, float minTapX) {
 }
 
 // v0.82.0: 13-tap edge-preserving bilateral Gaussian disc (Clarity & Texture outer)
-vec3 sampleBilateral13(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
+// Overload accepts already-sampled centerRgb to avoid redundant center texture fetches.
+vec3 sampleBilateral13(vec2 uv, vec3 centerRgb, float radiusPx, float sigmaR, float minTapX) {
   const vec3 disc12[12] = vec3[12](
     vec3(-0.5, 0.0, 0.77880078), vec3(0.5, 0.0, 0.77880078),
     vec3(0.0, -0.5, 0.77880078), vec3(0.0, 0.5, 0.77880078),
@@ -222,11 +223,10 @@ vec3 sampleBilateral13(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
     vec3(-1.0, 0.0, 0.36787944), vec3(1.0, 0.0, 0.36787944),
     vec3(0.0, -1.0, 0.36787944), vec3(0.0, 1.0, 0.36787944)
   );
-  vec3 c0 = texture(u_pass1Tex, uv).rgb;
-  float lumC = dot(c0, vec3(0.2126, 0.7152, 0.0722));
+  float lumC = dot(centerRgb, vec3(0.2126, 0.7152, 0.0722));
   float invSigSq = 1.0 / (sigmaR * sigmaR);
   vec2 stepXY = radiusPx * u_fboTexelSize;
-  vec3 sumC = c0;
+  vec3 sumC = centerRgb;
   float sumW = 1.0;
   for (int k = 0; k < 12; k++) {
     vec2 qUv = vec2(clamp(uv.x + disc12[k].x * stepXY.x, minTapX, 1.0), clamp(uv.y + disc12[k].y * stepXY.y, 0.0, 1.0));
@@ -239,17 +239,21 @@ vec3 sampleBilateral13(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
   return sumC / sumW;
 }
 
+vec3 sampleBilateral13(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
+  return sampleBilateral13(uv, texture(u_pass1Tex, uv).rgb, radiusPx, sigmaR, minTapX);
+}
+
 // v0.82.0: 9-tap (3x3) bilateral inner Gaussian (Texture inner)
-vec3 sampleBilateral9(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
+// Overload accepts already-sampled centerRgb to avoid redundant center texture fetches.
+vec3 sampleBilateral9(vec2 uv, vec3 centerRgb, float radiusPx, float sigmaR, float minTapX) {
   const vec3 k8[8] = vec3[8](
     vec3(-1.0, 0.0, 0.5), vec3(1.0, 0.0, 0.5), vec3(0.0, -1.0, 0.5), vec3(0.0, 1.0, 0.5),
     vec3(-1.0, -1.0, 0.25), vec3(1.0, -1.0, 0.25), vec3(-1.0, 1.0, 0.25), vec3(1.0, 1.0, 0.25)
   );
-  vec3 c0 = texture(u_pass1Tex, uv).rgb;
-  float lumC = dot(c0, vec3(0.2126, 0.7152, 0.0722));
+  float lumC = dot(centerRgb, vec3(0.2126, 0.7152, 0.0722));
   float invSigSq = 1.0 / (sigmaR * sigmaR);
   vec2 stepXY = radiusPx * u_fboTexelSize;
-  vec3 sumC = c0;
+  vec3 sumC = centerRgb;
   float sumW = 1.0;
   for (int k = 0; k < 8; k++) {
     vec2 qUv = vec2(clamp(uv.x + k8[k].x * stepXY.x, minTapX, 1.0), clamp(uv.y + k8[k].y * stepXY.y, 0.0, 1.0));
@@ -262,19 +266,28 @@ vec3 sampleBilateral9(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
   return sumC / sumW;
 }
 
+vec3 sampleBilateral9(vec2 uv, float radiusPx, float sigmaR, float minTapX) {
+  return sampleBilateral9(uv, texture(u_pass1Tex, uv).rgb, radiusPx, sigmaR, minTapX);
+}
+
 // v0.82.0: 9-tap (3x3 Gaussian) Rec.709 luminance blur for edge-masked sharpening
-float sampleGaussian9Luma(vec2 uv, float radiusPx, float minTapX) {
+// Overload accepts already-computed centerLum to avoid redundant center texture fetches.
+float sampleGaussian9Luma(vec2 uv, float centerLum, float radiusPx, float minTapX) {
   const vec3 k8[8] = vec3[8](
     vec3(-1.0, 0.0, 0.125), vec3(1.0, 0.0, 0.125), vec3(0.0, -1.0, 0.125), vec3(0.0, 1.0, 0.125),
     vec3(-1.0, -1.0, 0.0625), vec3(1.0, -1.0, 0.0625), vec3(-1.0, 1.0, 0.0625), vec3(1.0, 1.0, 0.0625)
   );
   vec2 stepXY = radiusPx * u_fboTexelSize;
-  float sum = 0.25 * dot(texture(u_pass1Tex, uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+  float sum = 0.25 * centerLum;
   for (int k = 0; k < 8; k++) {
     vec2 qUv = vec2(clamp(uv.x + k8[k].x * stepXY.x, minTapX, 1.0), clamp(uv.y + k8[k].y * stepXY.y, 0.0, 1.0));
     sum += k8[k].z * dot(texture(u_pass1Tex, qUv).rgb, vec3(0.2126, 0.7152, 0.0722));
   }
   return sum;
+}
+
+float sampleGaussian9Luma(vec2 uv, float radiusPx, float minTapX) {
+  return sampleGaussian9Luma(uv, dot(texture(u_pass1Tex, uv).rgb, vec3(0.2126, 0.7152, 0.0722)), radiusPx, minTapX);
 }
 
 // Bit-exact 32-bit integer hash matching TypeScript (Math.imul) and Rust (u32::wrapping_mul)

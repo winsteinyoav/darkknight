@@ -97,8 +97,8 @@ export function runDcpDehazeStage(
   const negDh65 = -dh * 0.65;
   const directPack = dstRgba !== null;
   const checkClip = showShadowClipping || showHighlightClipping;
-  const hiClip = 254.0 / 255.0;
-  const shClip = 1.0 / 255.0;
+  const hiClip = 254.0 / 255.0 - 1e-6;
+  const shClip = 1.0 / 255.0 + 1e-6;
   const tmpTap = new Float32Array(3);
 
   for (let y = 0; y < outH; y++) {
@@ -220,11 +220,11 @@ export function runDcpDehazeStage(
           unclippedDst[d4 + 1] = g8;
           unclippedDst[d4 + 2] = b8;
         }
-        if (checkClip && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
+        if (checkClip && showHighlightClipping && r >= hiClip && g >= hiClip && b >= hiClip) {
           dstRgba[d4] = 255;
           dstRgba[d4 + 1] = 36;
           dstRgba[d4 + 2] = 36;
-        } else if (checkClip && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
+        } else if (checkClip && showShadowClipping && r <= shClip && g <= shClip && b <= shClip) {
           dstRgba[d4] = 36;
           dstRgba[d4 + 1] = 110;
           dstRgba[d4 + 2] = 255;

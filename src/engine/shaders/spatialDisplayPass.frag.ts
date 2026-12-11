@@ -370,6 +370,9 @@ ${SPATIAL_PASS_MASK_STAGE_GLSL.replace(/\bv_fboUv\b/g, "fboUv")}
     rgb = clamp(rgb + vec3(n * (u_grainAmount / 100.0) * 0.14 * lumMask), 0.0, 1.0);
   }
 
+  // Pre-dither post-edit snapshot for display-only clipping overlays & Alt-drag threshold masks
+  vec3 preDitherRgb = clamp(rgb, 0.0, 1.0);
+
   // Stage F.6 — Deterministic Achromatic TPDF 8-Bit Output Dithering (processVersion >= 2 active edits ONLY)
   if (u_ditherEnabled == 1 && u_clippingThresholdMode == 0) {
     vec2 dPx = floor(outUv * u_outputSize);
@@ -406,22 +409,18 @@ ${SPATIAL_PASS_MASK_OVERLAY_GLSL}
 
   // Stage G.2 — Display-Only Clipping Overlays & Alt-Drag Threshold Mask (Preview ONLY; 0 during Histogram FBO & export)
   if (u_clippingThresholdMode == 1) {
-    rgb = step(254.0 / 255.0, rgb);
+    rgb = step(254.0 / 255.0, preDitherRgb);
   } else if (u_clippingThresholdMode == 2) {
-    rgb = step(1.5 / 255.0, rgb);
+    rgb = step(1.5 / 255.0, preDitherRgb);
   } else if (u_showHighlightClipping == 2) {
-    // Camera-style Review blinkies: detect blown highlights in BOTH the original captured photo
-    // (even if Auto-Polish pulled highlights down) AND post-edit pixels, flashing high-contrast black.
-    vec3 srcClipRgb = texture(u_sourceTex, mapSplitBeforeUv(outUv)).rgb;
-    float srcMin = min(srcClipRgb.r, min(srcClipRgb.g, srcClipRgb.b));
-    float srcLuma = dot(srcClipRgb, vec3(0.2126, 0.7152, 0.0722));
-    float postMax = max(rgb.r, max(rgb.g, rgb.b));
-    if (srcMin >= (248.0 / 255.0) || srcLuma >= (248.0 / 255.0) || postMax >= (253.0 / 255.0)) {
+    // Camera-style Review blinkies: flash ONLY genuine hard-clipped white highlights
+    // (all 3 RGB channels >= 254/255 on the displayed/edited image, pre-dither).
+    if (min(preDitherRgb.r, min(preDitherRgb.g, preDitherRgb.b)) >= (254.0 / 255.0)) {
       rgb = vec3(0.05, 0.05, 0.07);
     }
-  } else if (u_showHighlightClipping == 1 && max(rgb.r, max(rgb.g, rgb.b)) >= (254.0 / 255.0)) {
+  } else if (u_showHighlightClipping == 1 && min(preDitherRgb.r, min(preDitherRgb.g, preDitherRgb.b)) >= (254.0 / 255.0)) {
     rgb = vec3(1.0, 36.0 / 255.0, 36.0 / 255.0);
-  } else if (u_showShadowClipping == 1 && min(rgb.r, min(rgb.g, rgb.b)) <= (1.0 / 255.0)) {
+  } else if (u_showShadowClipping == 1 && max(preDitherRgb.r, max(preDitherRgb.g, preDitherRgb.b)) <= (1.0 / 255.0)) {
     rgb = vec3(36.0 / 255.0, 110.0 / 255.0, 1.0);
   }
 
@@ -482,8 +481,8 @@ export function applySoftProofOverlay2d(
     for (let x = startX; x < width; x++) {
       const i = (row + x) << 2;
       if (
-        (showHighlightClipping && Math.max(unclipped[i], unclipped[i + 1], unclipped[i + 2]) >= 254) ||
-        (showShadowClipping && Math.min(unclipped[i], unclipped[i + 1], unclipped[i + 2]) <= 1)
+        (showHighlightClipping && Math.min(unclipped[i], unclipped[i + 1], unclipped[i + 2]) >= 254) ||
+        (showShadowClipping && Math.max(unclipped[i], unclipped[i + 1], unclipped[i + 2]) <= 1)
       ) continue;
       const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
       const maxC = Math.max(r, g, b), chroma = maxC - Math.min(r, g, b);

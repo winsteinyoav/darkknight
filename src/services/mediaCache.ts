@@ -115,7 +115,7 @@ export const DEFAULT_MAX_CONCURRENT_PREVIEWS = 3;
 export const MOBILE_MAX_THUMBNAILS = 96;
 export const MOBILE_MAX_PREVIEWS = 8;
 export const MOBILE_MAX_CONCURRENT_THUMBNAILS = 4;
-export const MOBILE_MAX_CONCURRENT_PREVIEWS = 1;
+export const MOBILE_MAX_CONCURRENT_PREVIEWS = 2;
 
 export class MediaCache {
   private readonly thumbnails: BoundedLru<string, ImageDataResponse>;

@@ -463,7 +463,7 @@ export function runDirectBasicCurveDehazePass(
   const dhLift = dh * 0.04, dhSat = 1.0 + dh * 0.22;
   const u8Lut = U8_TO_F32, curveLut = CURVE_LUT;
   const checkClip = showShadowClipping || showHighlightClipping;
-  const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
+  const hiClip = 254.0 / 255.0 - 1e-6, shClip = 1.0 / 255.0 + 1e-6;
 
   for (let y = 0; y < outH; y++) {
     const rowOff = y * outW;
@@ -568,22 +568,29 @@ export function runDirectBasicCurveDehazePass(
         if (b > 1) b = 1; else if (b < 0) b = 0;
       }
 
+      const preR = r, preG = g, preB = b;
       if (ditherEnabled) {
         const tpdf = computeTpdfDitherOffset(x, y);
-        r = applyTpdfDitherChannel(r, tpdf);
-        g = applyTpdfDitherChannel(g, tpdf);
-        b = applyTpdfDitherChannel(b, tpdf);
+        r = applyTpdfDitherChannel(preR, tpdf);
+        g = applyTpdfDitherChannel(preG, tpdf);
+        b = applyTpdfDitherChannel(preB, tpdf);
       }
 
       const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
       const a8 = src[d4 + 3];
       if (unclippedDst) {
-        unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8;
-        unclippedDst[d4 + 2] = b8; unclippedDst[d4 + 3] = a8;
+        if (ditherEnabled) {
+          unclippedDst[d4] = (preR * 255 + 0.5) | 0;
+          unclippedDst[d4 + 1] = (preG * 255 + 0.5) | 0;
+          unclippedDst[d4 + 2] = (preB * 255 + 0.5) | 0;
+        } else {
+          unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8;
+        }
+        unclippedDst[d4 + 3] = a8;
       }
-      if (checkClip && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
+      if (checkClip && showHighlightClipping && preR >= hiClip && preG >= hiClip && preB >= hiClip) {
         dst[d4] = 255; dst[d4 + 1] = 36; dst[d4 + 2] = 36;
-      } else if (checkClip && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
+      } else if (checkClip && showShadowClipping && preR <= shClip && preG <= shClip && preB <= shClip) {
         dst[d4] = 36; dst[d4 + 1] = 110; dst[d4 + 2] = 255;
       } else {
         dst[d4] = r8; dst[d4 + 1] = g8; dst[d4 + 2] = b8;

@@ -20,11 +20,27 @@ use crate::raw;
 
 pub const THUMBNAIL_MAX_EDGE: u32 = 400;
 pub const THUMBNAIL_JPEG_QUALITY: u8 = 82;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub const PREVIEW_MAX_EDGE: u32 = 1600;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const PREVIEW_MAX_EDGE: u32 = 3072;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub const PREVIEW_JPEG_QUALITY: u8 = 86;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const PREVIEW_JPEG_QUALITY: u8 = 95;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const PREVIEW_RESIZE_FILTER: FilterType = FilterType::Triangle;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const PREVIEW_RESIZE_FILTER: FilterType = FilterType::CatmullRom;
 
 /// Preview cache format version. Bumping this invalidates stale `<cache_dir>/previews/*`
 /// entries once on upgrade while leaving `thumbs/`, `drive-sync/`, and user originals untouched.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub const PREVIEW_CACHE_VERSION: &str = "4-mobile";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const PREVIEW_CACHE_VERSION: &str = "3";
 const PREVIEW_CACHE_VERSION_FILE: &str = ".cache_version";
 
@@ -55,7 +71,7 @@ fn read_file_dimensions(path: &Path) -> Result<(u32, u32), String> {
         .map_err(|e| format!("Failed to read cached image dimensions: {}", e))
 }
 
-pub fn write_bytes_atomically(dest: &Path, data: &[u8]) -> Result<(), String> {
+fn write_bytes_atomically_impl(dest: &Path, data: &[u8], sync: bool) -> Result<(), String> {
     let parent = dest
         .parent()
         .ok_or_else(|| format!("Invalid destination path '{}'", dest.display()))?;
@@ -84,8 +100,10 @@ pub fn write_bytes_atomically(dest: &Path, data: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Failed to write file data: {}", e))?;
         file.flush()
             .map_err(|e| format!("Failed to flush file data: {}", e))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed to sync file data: {}", e))?;
+        if sync {
+            file.sync_all()
+                .map_err(|e| format!("Failed to sync file data: {}", e))?;
+        }
         Ok(())
     })();
 
@@ -104,6 +122,17 @@ pub fn write_bytes_atomically(dest: &Path, data: &[u8]) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Durable atomic write with `sync_all()` (`fsync`) for user exports, sidecars, and backups.
+pub fn write_bytes_atomically(dest: &Path, data: &[u8]) -> Result<(), String> {
+    write_bytes_atomically_impl(dest, data, true)
+}
+
+/// Fast atomic write (`.part` write + flush + `fs::rename`, NO `sync_all()`) for ephemeral
+/// regeneratable cache files (`thumbs/`, `previews/`, `regions/`).
+pub(crate) fn write_bytes_atomically_no_sync(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_bytes_atomically_impl(path, bytes, false)
 }
 
 pub fn thumbnail_cache_path(cache_dir: &Path, photo_id: &str) -> PathBuf {
@@ -161,7 +190,7 @@ pub fn ensure_preview_cache_version(cache_dir: &Path) -> Result<usize, String> {
         })?;
     }
 
-    write_bytes_atomically(&version_file, PREVIEW_CACHE_VERSION.as_bytes())?;
+    write_bytes_atomically_no_sync(&version_file, PREVIEW_CACHE_VERSION.as_bytes())?;
     Ok(purged)
 }
 
@@ -516,6 +545,18 @@ fn open_preview_source_image(source_path: &Path) -> Result<DynamicImage, String>
             PREVIEW_MAX_EDGE,
         );
     }
+    // 2-Speed Mobile RAW Browsing: extract camera-baked embedded `PRVW` / worldwide RAW preview
+    // JPEG FIRST (~15 ms, ~12 MB RAM) for instant Tier-1 swiping, falling back to full 14-bit
+    // `raw::decode_raw_image` ONLY if no usable embedded preview exists.
+    // Tier-2 1:1 zoom (`get_photo_fullres_region`) and Export still call `open_fullres_source_image`
+    // directly for full 14-bit native sensor pixels.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if raw::is_raw_path(source_path) {
+        if let Some(embedded) = load_embedded_raw_preview(source_path) {
+            return Ok(embedded);
+        }
+        return open_fullres_source_image(source_path);
+    }
     open_fullres_source_image(source_path)
 }
 
@@ -544,7 +585,7 @@ pub fn get_or_generate_thumbnail_with_options(
     let width = resized.width();
     let height = resized.height();
     let bytes = encode_jpeg_bytes(&resized, THUMBNAIL_JPEG_QUALITY)?;
-    let resolved_cache_path = if write_bytes_atomically(&cache_path, &bytes).is_ok() {
+    let resolved_cache_path = if write_bytes_atomically_no_sync(&cache_path, &bytes).is_ok() {
         maybe_sweep_disk_cache(cache_dir);
         Some(normalize_path(&cache_path))
     } else {
@@ -620,14 +661,18 @@ pub fn get_or_generate_preview_with_cache(
             if cached_arc.width().max(cached_arc.height()) <= PREVIEW_MAX_EDGE {
                 cached_arc.as_ref()
             } else {
-                resized_owned =
-                    cached_arc.resize(PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE, FilterType::CatmullRom);
+                resized_owned = cached_arc.resize(
+                    PREVIEW_MAX_EDGE,
+                    PREVIEW_MAX_EDGE,
+                    PREVIEW_RESIZE_FILTER,
+                );
                 &resized_owned
             }
         }
         _ => {
             let img = open_preview_source_image(source_path)?;
-            resized_owned = resize_down_only_owned(img, PREVIEW_MAX_EDGE, FilterType::CatmullRom);
+            resized_owned =
+                resize_down_only_owned(img, PREVIEW_MAX_EDGE, PREVIEW_RESIZE_FILTER);
             &resized_owned
         }
     };
@@ -636,7 +681,7 @@ pub fn get_or_generate_preview_with_cache(
 
     if target.color().has_alpha() {
         let bytes = encode_png_bytes(target)?;
-        let resolved_cache_path = if write_bytes_atomically(&png_path, &bytes).is_ok() {
+        let resolved_cache_path = if write_bytes_atomically_no_sync(&png_path, &bytes).is_ok() {
             let _ = fs::remove_file(&jpg_path);
             maybe_sweep_disk_cache(cache_dir);
             Some(normalize_path(&png_path))
@@ -654,7 +699,7 @@ pub fn get_or_generate_preview_with_cache(
         ))
     } else {
         let bytes = encode_jpeg_bytes(target, PREVIEW_JPEG_QUALITY)?;
-        let resolved_cache_path = if write_bytes_atomically(&jpg_path, &bytes).is_ok() {
+        let resolved_cache_path = if write_bytes_atomically_no_sync(&jpg_path, &bytes).is_ok() {
             let _ = fs::remove_file(&png_path);
             maybe_sweep_disk_cache(cache_dir);
             Some(normalize_path(&jpg_path))
@@ -832,9 +877,18 @@ mod tests {
         fs::write(&thumb_a, b"thumb-ok").unwrap();
         fs::write(&drive_file, b"drive-ok").unwrap();
 
-        assert_eq!(PREVIEW_CACHE_VERSION, "3");
-        assert_eq!(PREVIEW_MAX_EDGE, 3072);
-        assert_eq!(PREVIEW_JPEG_QUALITY, 95);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            assert_eq!(PREVIEW_CACHE_VERSION, "3");
+            assert_eq!(PREVIEW_MAX_EDGE, 3072);
+            assert_eq!(PREVIEW_JPEG_QUALITY, 95);
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            assert_eq!(PREVIEW_CACHE_VERSION, "4-mobile");
+            assert_eq!(PREVIEW_MAX_EDGE, 1600);
+            assert_eq!(PREVIEW_JPEG_QUALITY, 86);
+        }
 
         // First call purges stale unversioned preview JPEGs and writes version "3"
         let purged = ensure_preview_cache_version(cache_dir).expect("version migration");
@@ -874,7 +928,47 @@ mod tests {
             fs::read_to_string(previews_dir.join(PREVIEW_CACHE_VERSION_FILE))
                 .unwrap()
                 .trim(),
-            "3"
+            PREVIEW_CACHE_VERSION
         );
+    }
+
+    #[test]
+    fn test_write_bytes_atomically_no_sync_creates_overwrites_and_cleans_part_files() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("nested").join("cache_entry.jpg");
+
+        write_bytes_atomically_no_sync(&target, b"first-payload").expect("initial no-sync write");
+        assert_eq!(fs::read(&target).unwrap(), b"first-payload");
+
+        write_bytes_atomically_no_sync(&target, b"updated-payload")
+            .expect("overwrite no-sync write");
+        assert_eq!(fs::read(&target).unwrap(), b"updated-payload");
+
+        let leftover_parts: Vec<_> = fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("part"))
+            .collect();
+        assert!(
+            leftover_parts.is_empty(),
+            "no .part temporary files should remain after atomic rename"
+        );
+    }
+
+    #[test]
+    fn test_load_embedded_raw_preview_extracts_cr3_prvw_jpeg() {
+        let tmp = TempDir::new().unwrap();
+        let cr3_path = tmp.path().join("fast_browse.cr3");
+
+        let prvw_img = DynamicImage::ImageRgb8(RgbImage::from_pixel(320, 200, Rgb([42, 120, 210])));
+        let prvw_jpeg = encode_jpeg_bytes(&prvw_img, 86).expect("encode PRVW JPEG");
+        let thmb_img = DynamicImage::ImageRgb8(RgbImage::from_pixel(160, 120, Rgb([10, 20, 30])));
+        let thmb_jpeg = encode_jpeg_bytes(&thmb_img, 80).expect("encode THMB JPEG");
+        let cr3_bytes = cr3::build_synthetic_cr3_fixture(true, &prvw_jpeg, &thmb_jpeg, 6000, 4000);
+        fs::write(&cr3_path, &cr3_bytes).unwrap();
+
+        let extracted = load_embedded_raw_preview(&cr3_path)
+            .expect("embedded CR3 PRVW JPEG must be extracted without full demosaic");
+        assert_eq!(extracted.dimensions(), (320, 200));
     }
 }

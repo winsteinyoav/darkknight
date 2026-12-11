@@ -310,21 +310,29 @@ impl CatalogService {
 
     pub fn get_photo_preview(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
         let photo = self.get_photo_or_err(photo_id)?;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let fullres_cache = None;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let fullres_cache = Some(&self.fullres_cache);
         imaging::get_or_generate_preview_with_cache(
             &photo,
             &self.cache_dir,
             true,
-            Some(&self.fullres_cache),
+            fullres_cache,
         )
     }
 
     pub fn get_photo_preview_fast(&self, photo_id: &str) -> Result<ImageDataResponse, String> {
         let photo = self.get_photo_or_err(photo_id)?;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let fullres_cache = None;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let fullres_cache = Some(&self.fullres_cache);
         imaging::get_or_generate_preview_with_cache(
             &photo,
             &self.cache_dir,
             false,
-            Some(&self.fullres_cache),
+            fullres_cache,
         )
     }
 

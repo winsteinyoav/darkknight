@@ -6,9 +6,10 @@
 import { isMobileMemoryConstrained } from "./deviceProfile";
 
 export const MAX_EFFECTIVE_DPR = 3;
+export const MOBILE_FIT_MAX_DPR = 2;
 export const BASE_UPLOAD_MAX_DIM = 1600;
 export const MAX_HIDPI_UPLOAD_DIM = 3200;
-export const MOBILE_MAX_UPLOAD_DIM = 2560;
+export const MOBILE_MAX_UPLOAD_DIM = 1600;
 export const FULL_RES_MOBILE_UPLOAD_DIM = 4096;
 export const FULL_RES_DESKTOP_UPLOAD_DIM = 8192;
 
@@ -27,6 +28,15 @@ export function getEffectiveDpr(): number {
       ? window.devicePixelRatio
       : 1;
   return Math.min(MAX_EFFECTIVE_DPR, Math.max(1, raw));
+}
+
+/**
+ * Effective DPR for Fit-view canvases: caps mobile Fit view at 2x (cutting fragment shader
+ * pixel work by 2.25x on 3x OLED phones) while keeping Desktop & 1:1 native zoom at up to 3x.
+ */
+export function getFitEffectiveDpr(isMobile = isMobileMemoryConstrained()): number {
+  const dpr = getEffectiveDpr();
+  return isMobile ? Math.min(MOBILE_FIT_MAX_DPR, dpr) : dpr;
 }
 
 export function computePhysicalCanvasSize(

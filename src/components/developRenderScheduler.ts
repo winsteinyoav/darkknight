@@ -1,5 +1,9 @@
+import { isMobileMemoryConstrained } from "../engine/deviceProfile";
+
 export const HISTOGRAM_SCRUB_THROTTLE_MS = 60;
+export const MOBILE_HISTOGRAM_SCRUB_THROTTLE_MS = 180;
 export const HISTOGRAM_TRAILING_IDLE_MS = 60;
+export const MOBILE_HISTOGRAM_TRAILING_IDLE_MS = 180;
 
 export interface RenderSchedulerTimers {
   now?: () => number;
@@ -7,6 +11,8 @@ export interface RenderSchedulerTimers {
   cancelRaf?: (id: number) => void;
   setTimeoutFn?: (cb: () => void, ms: number) => number;
   clearTimeoutFn?: (id: number) => void;
+  histogramThrottleMs?: number;
+  histogramTrailingIdleMs?: number;
 }
 
 export interface DevelopRenderScheduler {
@@ -18,7 +24,7 @@ export interface DevelopRenderScheduler {
 
 /**
  * Coalesces rapid Develop edits to at most 1 WebGL2 render per rAF and
- * throttles active-scrub Histogram readbacks to 60 ms (+60 ms trailing flush, ~16 fps).
+ * throttles active-scrub Histogram readbacks to 60 ms desktop / 180 ms mobile.
  */
 export function createDevelopRenderScheduler(
   timers: RenderSchedulerTimers = {}
@@ -28,6 +34,13 @@ export function createDevelopRenderScheduler(
   const cancelRaf = timers.cancelRaf ?? ((id) => cancelAnimationFrame(id));
   const setTimeoutFn = timers.setTimeoutFn ?? ((cb, ms) => window.setTimeout(cb, ms));
   const clearTimeoutFn = timers.clearTimeoutFn ?? ((id) => window.clearTimeout(id));
+  const mobile = isMobileMemoryConstrained();
+  const throttleMs =
+    timers.histogramThrottleMs ??
+    (mobile ? MOBILE_HISTOGRAM_SCRUB_THROTTLE_MS : HISTOGRAM_SCRUB_THROTTLE_MS);
+  const trailingIdleMs =
+    timers.histogramTrailingIdleMs ??
+    (mobile ? MOBILE_HISTOGRAM_TRAILING_IDLE_MS : HISTOGRAM_TRAILING_IDLE_MS);
 
   let renderRafId: number | null = null;
   let histIdleTimerId: number | null = null;
@@ -43,7 +56,7 @@ export function createDevelopRenderScheduler(
 
   const scheduleHistogram = (histogramTask: () => void) => {
     clearIdleTimer();
-    if (now() - lastHistMs >= HISTOGRAM_SCRUB_THROTTLE_MS) {
+    if (now() - lastHistMs >= throttleMs) {
       latestHist = null;
       runHistogramNow(histogramTask);
       return;
@@ -54,7 +67,7 @@ export function createDevelopRenderScheduler(
       const task = latestHist;
       latestHist = null;
       if (task) runHistogramNow(task);
-    }, HISTOGRAM_TRAILING_IDLE_MS);
+    }, trailingIdleMs);
   };
 
   const scheduleRender = (renderTask: () => void, histogramTask?: () => void) => {

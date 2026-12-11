@@ -238,11 +238,11 @@ describe("v0.87.0 True 1:1 Native-Pixel Zoom & Full-Resolution Live Editing", ()
     expect(pass2Full).toContain("mapSplitBeforeUv(outUv)");
   });
 
-  it("2. HiDPI & Android OLED sharpness constants: MAX_EFFECTIVE_DPR=3, MOBILE_MAX_UPLOAD_DIM=2560, MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES=4", () => {
+  it("2. HiDPI & Android 2-speed constants: MAX_EFFECTIVE_DPR=3 (zoom), MOBILE_MAX_UPLOAD_DIM=1600 (fast Fit browse), MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES=8", () => {
     expect(MAX_EFFECTIVE_DPR).toBe(3);
-    expect(MOBILE_MAX_UPLOAD_DIM).toBe(2560);
-    expect(MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES).toBe(4);
-    expect(computeHiDpiUploadMaxDim(3, true)).toBe(2560);
+    expect(MOBILE_MAX_UPLOAD_DIM).toBe(1600);
+    expect(MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES).toBe(8);
+    expect(computeHiDpiUploadMaxDim(3, true)).toBe(1600);
     expect(computeHiDpiUploadMaxDim(3, false)).toBe(3200);
   });
 

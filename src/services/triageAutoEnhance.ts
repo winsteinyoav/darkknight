@@ -16,6 +16,7 @@ import { applyFullPipelineToRgba } from "../engine/colorPipeline";
 import { computeAutoBwMix } from "../engine/autoBwMix";
 import { detectHorizonAngle } from "../engine/autoStraighten";
 import { isJsdomEnv } from "../engine/previewImageCache";
+import { isMobileMemoryConstrained } from "../engine/deviceProfile";
 import { decodeDataUrlToSmallRgba } from "./backend/browserExport";
 import type { BackendService } from "./backend/types";
 
@@ -521,25 +522,28 @@ interface ClipCrushStats {
   whiteLuma: number;
 }
 
+const GUARD_SAMPLE_TARGET_PX = 1024;
+const GUARD_MAX_ITERS = 14;
+
 function buildGuardSample(
   rgba: Uint8ClampedArray,
   width: number,
   height: number
 ): { buf: Uint8ClampedArray; w: number; h: number } {
   const total = width * height;
-  const step = total <= 4800 ? 1 : Math.max(2, Math.ceil(Math.sqrt(total / 4800)));
-  if (step === 1) {
+  if (total <= GUARD_SAMPLE_TARGET_PX) {
     return { buf: rgba, w: width, h: height };
   }
-  const sw = Math.max(8, Math.ceil(width / step));
-  const sh = Math.max(8, Math.ceil(height / step));
+  const scale = Math.sqrt(GUARD_SAMPLE_TARGET_PX / total);
+  const sw = Math.max(8, Math.round(width * scale));
+  const sh = Math.max(8, Math.round(height * scale));
   const buf = new Uint8ClampedArray(sw * sh * 4);
   for (let sy = 0; sy < sh; sy++) {
-    const srcY = Math.min(height - 1, sy * step);
+    const srcY = Math.min(height - 1, Math.floor(((sy + 0.5) * height) / sh));
     const srcRow = srcY * width;
     const dstRow = sy * sw;
     for (let sx = 0; sx < sw; sx++) {
-      const srcX = Math.min(width - 1, sx * step);
+      const srcX = Math.min(width - 1, Math.floor(((sx + 0.5) * width) / sw));
       const so = (srcRow + srcX) << 2;
       const doff = (dstRow + sx) << 2;
       buf[doff] = rgba[so];
@@ -619,9 +623,34 @@ export function guardAutoLookEditsAgainstClipAndCrush(
     flipV: d.flipV,
   };
   const dst = new Uint8ClampedArray(sample.buf.length);
+  // Evaluate clip/crush on a lightweight copy with spatial-only micro-contrast (clarity & texture)
+  // zeroed out: clarity is midtone-weighted (0 at black/white) and texture is edge-stopped, so
+  // skipping their 35-tap bilateral filters cuts per-iter JS cost ~5x while keeping dehaze guarded!
+  const evalWork: EditSettings = {
+    ...work,
+    clarity: 0,
+    texture: 0,
+  };
 
-  for (let iter = 0; iter < 40; iter++) {
-    applyFullPipelineToRgba(sample.buf, sample.w, sample.h, dst, sample.w, sample.h, work);
+  for (let iter = 0; iter < GUARD_MAX_ITERS; iter++) {
+    evalWork.exposure = work.exposure;
+    evalWork.contrast = work.contrast;
+    evalWork.highlights = work.highlights;
+    evalWork.shadows = work.shadows;
+    evalWork.whites = work.whites;
+    evalWork.blacks = work.blacks;
+    evalWork.curveHighlights = work.curveHighlights;
+    evalWork.curveLights = work.curveLights;
+    evalWork.curveDarks = work.curveDarks;
+    evalWork.curveShadows = work.curveShadows;
+    evalWork.dehaze = work.dehaze;
+    evalWork.vignette = work.vignette;
+    evalWork.vibrance = work.vibrance;
+    evalWork.saturation = work.saturation;
+    evalWork.temperature = work.temperature;
+    evalWork.tint = work.tint;
+
+    applyFullPipelineToRgba(sample.buf, sample.w, sample.h, dst, sample.w, sample.h, evalWork);
     const out = measureClipCrush(dst, pxCount);
 
     const newBlackChan = out.blackChan - base.blackChan;
@@ -650,50 +679,47 @@ export function guardAutoLookEditsAgainstClipAndCrush(
         (newBlackChan > blackBudget * 2.5 || (strictAnyBlack && newBlackAny > 0.018)) &&
         newBlackLuma <= blackBudget;
       if (chromaBlackCrush && work.dehaze > 0) {
-        work.dehaze = Math.max(0, work.dehaze - 3);
+        work.dehaze = Math.max(0, work.dehaze - 8);
         changed = true;
       } else if (chromaBlackCrush && work.saturation > 1) {
-        work.saturation = Math.max(1, work.saturation - 2);
+        work.saturation = Math.max(1, work.saturation - 4);
         changed = true;
       } else if (chromaBlackCrush && work.vibrance > 10) {
-        work.vibrance = Math.max(10, work.vibrance - 3);
+        work.vibrance = Math.max(10, work.vibrance - 6);
         changed = true;
       } else if (work.curveShadows < 0) {
-        work.curveShadows = Math.min(0, work.curveShadows + 2);
+        work.curveShadows = Math.min(0, work.curveShadows + 4);
         changed = true;
       } else if (work.blacks < 0) {
-        work.blacks = Math.min(0, work.blacks + 4);
+        work.blacks = Math.min(0, work.blacks + 8);
         changed = true;
       } else if (work.curveDarks < 0) {
-        work.curveDarks = Math.min(0, work.curveDarks + 3);
+        work.curveDarks = Math.min(0, work.curveDarks + 6);
         changed = true;
       } else if (work.dehaze > 0) {
-        work.dehaze = Math.max(0, work.dehaze - 3);
+        work.dehaze = Math.max(0, work.dehaze - 8);
         changed = true;
       } else if (work.vignette < 0) {
-        work.vignette = Math.min(0, work.vignette + 4);
+        work.vignette = Math.min(0, work.vignette + 8);
         changed = true;
       } else if (work.saturation > 0) {
-        work.saturation = Math.max(0, work.saturation - 2);
+        work.saturation = Math.max(0, work.saturation - 4);
         changed = true;
       } else if (work.contrast > 0) {
-        work.contrast = Math.max(0, work.contrast - 3);
-        changed = true;
-      } else if (work.clarity > 0) {
-        work.clarity = Math.max(0, work.clarity - 3);
+        work.contrast = Math.max(0, work.contrast - 6);
         changed = true;
       } else if (work.vibrance > 0 && newBlackLuma > blackBudget) {
-        work.vibrance = Math.max(0, work.vibrance - 4);
+        work.vibrance = Math.max(0, work.vibrance - 8);
         changed = true;
       } else if (work.exposure < 0) {
-        work.exposure = roundExposureStep(Math.min(0, work.exposure + 0.05));
+        work.exposure = roundExposureStep(Math.min(0, work.exposure + 0.1));
         changed = true;
       } else if (work.shadows < 0) {
-        work.shadows = Math.min(0, work.shadows + 4);
+        work.shadows = Math.min(0, work.shadows + 8);
         changed = true;
       } else if (!opts.isMono && (Math.abs(work.temperature) > 3 || Math.abs(work.tint) > 3)) {
-        work.temperature = Math.trunc(work.temperature * 0.75);
-        work.tint = Math.trunc(work.tint * 0.75);
+        work.temperature = Math.trunc(work.temperature * 0.65);
+        work.tint = Math.trunc(work.tint * 0.65);
         changed = true;
       }
     }
@@ -702,46 +728,43 @@ export function guardAutoLookEditsAgainstClipAndCrush(
       const chromaWhiteClip = newWhiteAny > newWhiteLuma + 0.003;
       if (chromaWhiteClip && !opts.isHighKey && work.highlights > -45) {
         // Recover bright sky/specular highlights BEFORE cannibalizing Vivid color punch
-        work.highlights = Math.max(-45, work.highlights - 6);
+        work.highlights = Math.max(-45, work.highlights - 10);
         changed = true;
       } else if (chromaWhiteClip && work.whites > 6) {
-        work.whites = Math.max(6, work.whites - 4);
+        work.whites = Math.max(6, work.whites - 8);
         changed = true;
       } else if (chromaWhiteClip && work.dehaze > 0) {
-        work.dehaze = Math.max(0, work.dehaze - 3);
+        work.dehaze = Math.max(0, work.dehaze - 8);
         changed = true;
       } else if (chromaWhiteClip && work.saturation > 1) {
-        work.saturation = Math.max(1, work.saturation - 2);
+        work.saturation = Math.max(1, work.saturation - 4);
         changed = true;
       } else if (chromaWhiteClip && work.vibrance > 0) {
-        work.vibrance = Math.max(0, work.vibrance - 4);
+        work.vibrance = Math.max(0, work.vibrance - 8);
         changed = true;
       } else if (work.curveLights > 0) {
-        work.curveLights = Math.max(0, work.curveLights - 3);
+        work.curveLights = Math.max(0, work.curveLights - 6);
         changed = true;
       } else if (work.whites > 0) {
-        work.whites = Math.max(0, work.whites - 4);
+        work.whites = Math.max(0, work.whites - 8);
         changed = true;
       } else if (work.saturation > 0) {
-        work.saturation = Math.max(0, work.saturation - 1);
-        changed = true;
-      } else if (work.clarity > 0) {
-        work.clarity = Math.max(0, work.clarity - 3);
+        work.saturation = Math.max(0, work.saturation - 3);
         changed = true;
       } else if (work.highlights > -85) {
-        work.highlights = Math.max(-85, work.highlights - 5);
+        work.highlights = Math.max(-85, work.highlights - 10);
         changed = true;
       } else if (work.curveHighlights > -25) {
-        work.curveHighlights = Math.max(-25, work.curveHighlights - 3);
+        work.curveHighlights = Math.max(-25, work.curveHighlights - 6);
         changed = true;
       } else if (work.contrast > 4) {
-        work.contrast = Math.max(4, work.contrast - 3);
+        work.contrast = Math.max(4, work.contrast - 6);
         changed = true;
       } else if (work.whites > -15) {
-        work.whites = Math.max(-15, work.whites - 4);
+        work.whites = Math.max(-15, work.whites - 8);
         changed = true;
       } else if (work.exposure > -1.5) {
-        work.exposure = roundExposureStep(work.exposure - 0.05);
+        work.exposure = roundExposureStep(work.exposure - 0.1);
         changed = true;
       }
     }
@@ -1165,13 +1188,14 @@ export async function computePhotoAutoEnhanceEdits(
     }
   }
   if (!dataUrl || /^data:image\/svg\+xml/i.test(dataUrl)) return null;
-  let decoded = await decodeDataUrlToSmallRgba(dataUrl, 320);
+  const decodeMaxDim = isMobileMemoryConstrained() ? 240 : 320;
+  let decoded = await decodeDataUrlToSmallRgba(dataUrl, decodeMaxDim);
   if (!decoded || decoded.width < 8 || decoded.height < 8) {
     // Fallback to preview URL if thumbnail failed transiently
     try {
       const prev = await backend.getPhotoPreview(photo.id);
       if (prev?.dataUrl && prev.dataUrl !== dataUrl) {
-        decoded = await decodeDataUrlToSmallRgba(prev.dataUrl, 320);
+        decoded = await decodeDataUrlToSmallRgba(prev.dataUrl, decodeMaxDim);
       }
     } catch {
       // ignore
@@ -1339,12 +1363,8 @@ export function enqueuePreFiltrationAutoEnhance(params: {
           }
           emit();
         }
-        // Yield to UI/WebGL main thread between background photos so swiping stays locked at 60fps
-        await new Promise<void>((r) => {
-          const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
-          if (typeof ric === "function") ric(() => r(), { timeout: 32 });
-          else setTimeout(r, 8);
-        });
+        // Yield back to the browser event loop between background photos so touch/swipe stays 60fps
+        await new Promise<void>((r) => setTimeout(r, 0));
       }
       params.signal?.removeEventListener("abort", onAbort);
       schedulePersistHandledSet();

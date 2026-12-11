@@ -17,7 +17,7 @@ use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncode
 use image::imageops::FilterType;
 use image::DynamicImage;
 
-use crate::imaging::cache::{open_fullres_source_image, write_bytes_atomically};
+use crate::imaging::cache::{open_fullres_source_image, write_bytes_atomically_no_sync};
 use crate::imaging::normalize_path;
 use crate::models::FullResRegionResponse;
 
@@ -273,7 +273,7 @@ impl FullResDecodeCache {
         let regions_dir = cache_dir.join(FULLRES_REGIONS_SUBDIR);
         let dest_path = regions_dir.join(format!("r_{}.png", seq));
 
-        let (cache_path, data_url) = if write_bytes_atomically(&dest_path, &png_bytes).is_ok() {
+        let (cache_path, data_url) = if write_bytes_atomically_no_sync(&dest_path, &png_bytes).is_ok() {
             let _guard = self.region_dir_lock.lock().unwrap_or_else(|e| e.into_inner());
             prune_region_ring_buffer(&regions_dir, &dest_path, FULLRES_REGION_RING_MAX_FILES);
             (Some(normalize_path(&dest_path)), String::new())
@@ -313,7 +313,7 @@ fn normalize_fullres_image(img: DynamicImage) -> Arc<DynamicImage> {
 fn encode_fast_png_bytes(img: &DynamicImage, preserve_alpha: bool) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let encoder =
-        PngEncoder::new_with_quality(&mut buf, CompressionType::Fast, PngFilterType::Sub);
+        PngEncoder::new_with_quality(&mut buf, CompressionType::Fast, PngFilterType::NoFilter);
     if preserve_alpha {
         match img {
             DynamicImage::ImageRgba8(rgba) => rgba

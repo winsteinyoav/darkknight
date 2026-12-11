@@ -434,7 +434,7 @@ export function bindPass2Uniforms(args: Pass2BindArgs): void {
   if (u2.u_splitOrientation) {
     gl.uniform1i(u2.u_splitOrientation, splitOrientation === "horizontal" ? 1 : 0);
   }
-  if ((activeSplit >= 0 || highlightBlinkOverlay) && sourceTexture && u2.u_sourceTex) {
+  if (activeSplit >= 0 && sourceTexture && u2.u_sourceTex) {
     gl.activeTexture(gl.TEXTURE0 + 1);
     gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
     gl.uniform1i(u2.u_sourceTex, 1);

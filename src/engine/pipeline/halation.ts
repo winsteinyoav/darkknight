@@ -102,7 +102,7 @@ export function runHalationStage(
   const maxX = outW - 1, maxY = outH - 1, minX = Math.max(0, startX);
   const directPack = dstRgba !== null;
   const checkClip = showShadowClipping || showHighlightClipping;
-  const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
+  const hiClip = 254.0 / 255.0 - 1e-6, shClip = 1.0 / 255.0 + 1e-6;
   const glowFactor = amt * 0.85, coreFactor = amt * 0.20;
   const tmpTap = new Float32Array(3);
 
@@ -178,9 +178,9 @@ export function runHalationStage(
         const d4 = pxIdx << 2;
         const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
         if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
-        if (checkClip && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
+        if (checkClip && showHighlightClipping && r >= hiClip && g >= hiClip && b >= hiClip) {
           dstRgba[d4] = 255; dstRgba[d4 + 1] = 36; dstRgba[d4 + 2] = 36;
-        } else if (checkClip && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
+        } else if (checkClip && showShadowClipping && r <= shClip && g <= shClip && b <= shClip) {
           dstRgba[d4] = 36; dstRgba[d4 + 1] = 110; dstRgba[d4 + 2] = 255;
         } else {
           dstRgba[d4] = r8; dstRgba[d4 + 1] = g8; dstRgba[d4 + 2] = b8;

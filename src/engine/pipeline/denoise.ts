@@ -160,8 +160,8 @@ export function runDenoiseStage(
   const invChromaLumSq = 1.0 / (0.11 * 0.11);
   const directPack = dstRgba !== null;
   const checkClip = showShadowClipping || showHighlightClipping;
-  const hiClip = 254.0 / 255.0;
-  const shClip = 1.0 / 255.0;
+  const hiClip = 254.0 / 255.0 - 1e-6;
+  const shClip = 1.0 / 255.0 + 1e-6;
 
   // Precompute Rec.709 luminance plane once when Night Denoise luminance NLM is active
   let lumBuf: Float32Array | null = null;
@@ -381,7 +381,7 @@ export function runDenoiseStage(
         if (
           checkClip &&
           showHighlightClipping &&
-          (r >= hiClip || g >= hiClip || b >= hiClip)
+          r >= hiClip && g >= hiClip && b >= hiClip
         ) {
           dstRgba[d4] = 255;
           dstRgba[d4 + 1] = 36;
@@ -389,7 +389,7 @@ export function runDenoiseStage(
         } else if (
           checkClip &&
           showShadowClipping &&
-          (r <= shClip || g <= shClip || b <= shClip)
+          r <= shClip && g <= shClip && b <= shClip
         ) {
           dstRgba[d4] = 36;
           dstRgba[d4 + 1] = 110;

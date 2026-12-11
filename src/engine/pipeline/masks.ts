@@ -694,8 +694,8 @@ export function runMaskPostPass(
   const postCropAspect = applyCrop
     ? outW / Math.max(outH, 1)
     : (outW * Math.max(edits.cropW, 1e-4)) / Math.max(outH * Math.max(edits.cropH, 1e-4), 1);
-  const hiClipThresh = 254.0 / 255.0;
-  const shClipThresh = 1.0 / 255.0;
+  const hiClipThresh = 254.0 / 255.0 - 1e-6;
+  const shClipThresh = 1.0 / 255.0 + 1e-6;
 
   for (let y = 0; y < outH; y++) {
     const vOut = outH > 1 ? y * invOutH : 0.5;
@@ -816,20 +816,27 @@ export function runMaskPostPass(
         continue;
       }
 
+      const preR = clamp01(r);
+      const preG = clamp01(g);
+      const preB = clamp01(b);
       if (ditherEnabled) {
         const tpdf = computeTpdfDitherOffset(x, y);
-        r = applyTpdfDitherChannel(r, tpdf);
-        g = applyTpdfDitherChannel(g, tpdf);
-        b = applyTpdfDitherChannel(b, tpdf);
+        r = applyTpdfDitherChannel(preR, tpdf);
+        g = applyTpdfDitherChannel(preG, tpdf);
+        b = applyTpdfDitherChannel(preB, tpdf);
+      } else {
+        r = preR;
+        g = preG;
+        b = preB;
       }
 
-      const unclippedR8 = (clamp01(r) * 255 + 0.5) | 0;
-      const unclippedG8 = (clamp01(g) * 255 + 0.5) | 0;
-      const unclippedB8 = (clamp01(b) * 255 + 0.5) | 0;
+      const ditheredR8 = (clamp01(r) * 255 + 0.5) | 0;
+      const ditheredG8 = (clamp01(g) * 255 + 0.5) | 0;
+      const ditheredB8 = (clamp01(b) * 255 + 0.5) | 0;
       if (unclippedDst) {
-        unclippedDst[dstIdx] = unclippedR8;
-        unclippedDst[dstIdx + 1] = unclippedG8;
-        unclippedDst[dstIdx + 2] = unclippedB8;
+        unclippedDst[dstIdx] = ditheredR8;
+        unclippedDst[dstIdx + 1] = ditheredG8;
+        unclippedDst[dstIdx + 2] = ditheredB8;
       }
 
       if (showMaskOverlay && overlayAlpha > 0.001) {
@@ -842,7 +849,7 @@ export function runMaskPostPass(
       if (
         checkClipping &&
         showHighlightClipping &&
-        (r >= hiClipThresh || g >= hiClipThresh || b >= hiClipThresh)
+        preR >= hiClipThresh && preG >= hiClipThresh && preB >= hiClipThresh
       ) {
         dst[dstIdx] = 255;
         dst[dstIdx + 1] = 36;
@@ -850,7 +857,7 @@ export function runMaskPostPass(
       } else if (
         checkClipping &&
         showShadowClipping &&
-        (r <= shClipThresh || g <= shClipThresh || b <= shClipThresh)
+        preR <= shClipThresh && preG <= shClipThresh && preB <= shClipThresh
       ) {
         dst[dstIdx] = 36;
         dst[dstIdx + 1] = 110;
@@ -860,9 +867,9 @@ export function runMaskPostPass(
         dst[dstIdx + 1] = (clamp01(g) * 255 + 0.5) | 0;
         dst[dstIdx + 2] = (clamp01(b) * 255 + 0.5) | 0;
       } else {
-        dst[dstIdx] = unclippedR8;
-        dst[dstIdx + 1] = unclippedG8;
-        dst[dstIdx + 2] = unclippedB8;
+        dst[dstIdx] = ditheredR8;
+        dst[dstIdx + 1] = ditheredG8;
+        dst[dstIdx + 2] = ditheredB8;
       }
     }
   }

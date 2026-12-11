@@ -3,7 +3,7 @@ import { isMobileMemoryConstrained } from "./deviceProfile";
 
 export const DECODED_IMAGE_CACHE_MAX_ENTRIES = 8;
 export const DESKTOP_DECODED_IMAGE_CACHE_MAX_ENTRIES = 16;
-export const MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES = 4;
+export const MOBILE_DECODED_IMAGE_CACHE_MAX_ENTRIES = 8;
 
 export interface CachedDecodedImage {
   img: HTMLImageElement;
@@ -217,7 +217,7 @@ export function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement>
 
 /**
  * Loads & caches decoded `HTMLImageElement` + optional precomputed `sourceHistogram`
- * inside a bounded LRU map (max 8 entries desktop / 3 mobile) with in-flight promise
+ * inside a bounded LRU map (max 16 entries desktop / 8 mobile) with in-flight promise
  * deduplication so concurrent callers share a single decode and switching back to a
  * recently viewed photo skips decode & 512px source histogram recomputation.
  */

@@ -1,6 +1,6 @@
 [package]
 name = "darkknight"
-version = "0.87.0"
+version = "0.87.1"
 description = "DarkKnight — Fast, hands-free on-the-fly photo pipeline (Desktop + PWA) and headless Rust catalog SDK"
 authors = ["DarkKnight Team"]
 edition = "2021"

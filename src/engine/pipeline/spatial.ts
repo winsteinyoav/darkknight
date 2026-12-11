@@ -89,7 +89,7 @@ export function runClarityVigSplitStage(
   const invCropH = 1.0 / Math.max(edits.cropH, 1e-4);
   const directPack = dstRgba !== null;
   const checkClip = showShadowClipping || showHighlightClipping;
-  const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
+  const hiClip = 254.0 / 255.0 - 1e-6, shClip = 1.0 / 255.0 + 1e-6;
 
   for (let y = 0; y < outH; y++) {
     const vOut = outH > 1 ? y * invOutH : 0.5;
@@ -254,18 +254,27 @@ export function runClarityVigSplitStage(
       }
 
       if (directPack) {
+        const preR = r, preG = g, preB = b;
         if (ditherEnabled) {
           const tpdf = computeTpdfDitherOffset(x, y);
-          r = applyTpdfDitherChannel(r, tpdf);
-          g = applyTpdfDitherChannel(g, tpdf);
-          b = applyTpdfDitherChannel(b, tpdf);
+          r = applyTpdfDitherChannel(preR, tpdf);
+          g = applyTpdfDitherChannel(preG, tpdf);
+          b = applyTpdfDitherChannel(preB, tpdf);
         }
         const d4 = pxIdx << 2;
         const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
-        if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
-        if (checkClip && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
+        if (unclippedDst) {
+          if (ditherEnabled) {
+            unclippedDst[d4] = (preR * 255 + 0.5) | 0;
+            unclippedDst[d4 + 1] = (preG * 255 + 0.5) | 0;
+            unclippedDst[d4 + 2] = (preB * 255 + 0.5) | 0;
+          } else {
+            unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8;
+          }
+        }
+        if (checkClip && showHighlightClipping && preR >= hiClip && preG >= hiClip && preB >= hiClip) {
           dstRgba[d4] = 255; dstRgba[d4 + 1] = 36; dstRgba[d4 + 2] = 36;
-        } else if (checkClip && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
+        } else if (checkClip && showShadowClipping && preR <= shClip && preG <= shClip && preB <= shClip) {
           dstRgba[d4] = 36; dstRgba[d4 + 1] = 110; dstRgba[d4 + 2] = 255;
         } else {
           dstRgba[d4] = r8; dstRgba[d4 + 1] = g8; dstRgba[d4 + 2] = b8;
@@ -310,7 +319,7 @@ export function runSharpnessGrainStage(
   const grainFactor = (grainAmount / 100.0) * 0.14;
   const directPack = dstRgba !== null;
   const checkClip = showShadowClipping || showHighlightClipping;
-  const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
+  const hiClip = 254.0 / 255.0 - 1e-6, shClip = 1.0 / 255.0 + 1e-6;
   const tmpTap = isV2 && hasSharpness ? new Float32Array(3) : null;
   const nrFloor = nrLuminance > 0.001 ? (nrLuminance / 100.0) * 0.065 : 0.0;
 
@@ -398,18 +407,27 @@ export function runSharpnessGrainStage(
       }
 
       if (directPack) {
+        const preR = r, preG = g, preB = b;
         if (ditherEnabled) {
           const tpdf = computeTpdfDitherOffset(x, y);
-          r = applyTpdfDitherChannel(r, tpdf);
-          g = applyTpdfDitherChannel(g, tpdf);
-          b = applyTpdfDitherChannel(b, tpdf);
+          r = applyTpdfDitherChannel(preR, tpdf);
+          g = applyTpdfDitherChannel(preG, tpdf);
+          b = applyTpdfDitherChannel(preB, tpdf);
         }
         const d4 = pxIdx << 2;
         const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
-        if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
-        if (checkClip && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
+        if (unclippedDst) {
+          if (ditherEnabled) {
+            unclippedDst[d4] = (preR * 255 + 0.5) | 0;
+            unclippedDst[d4 + 1] = (preG * 255 + 0.5) | 0;
+            unclippedDst[d4 + 2] = (preB * 255 + 0.5) | 0;
+          } else {
+            unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8;
+          }
+        }
+        if (checkClip && showHighlightClipping && preR >= hiClip && preG >= hiClip && preB >= hiClip) {
           dstRgba[d4] = 255; dstRgba[d4 + 1] = 36; dstRgba[d4 + 2] = 36;
-        } else if (checkClip && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
+        } else if (checkClip && showShadowClipping && preR <= shClip && preG <= shClip && preB <= shClip) {
           dstRgba[d4] = 36; dstRgba[d4 + 1] = 110; dstRgba[d4 + 2] = 255;
         } else {
           dstRgba[d4] = r8; dstRgba[d4 + 1] = g8; dstRgba[d4 + 2] = b8;
@@ -433,7 +451,7 @@ export function packRgbToRgbaOutput(
   ditherEnabled = false
 ): void {
   const checkClip = showShadowClipping || showHighlightClipping;
-  const hiClip = 254.0 / 255.0, shClip = 1.0 / 255.0;
+  const hiClip = 254.0 / 255.0 - 1e-6, shClip = 1.0 / 255.0 + 1e-6;
   if (!checkClip && !ditherEnabled) {
     const total = outW * outH;
     for (let i = 0; i < total; i++) {
@@ -450,18 +468,28 @@ export function packRgbToRgbaOutput(
     const rowOff = y * outW;
     for (let x = 0; x < outW; x++) {
       const pxIdx = rowOff + x, c3 = pxIdx * 3, d4 = pxIdx << 2;
-      let r = rgbBuf[c3], g = rgbBuf[c3 + 1], b = rgbBuf[c3 + 2];
-      if (ditherEnabled && x >= startX) {
+      const preR = rgbBuf[c3], preG = rgbBuf[c3 + 1], preB = rgbBuf[c3 + 2];
+      let r = preR, g = preG, b = preB;
+      const applyDither = ditherEnabled && x >= startX;
+      if (applyDither) {
         const tpdf = computeTpdfDitherOffset(x, y);
-        r = applyTpdfDitherChannel(r, tpdf);
-        g = applyTpdfDitherChannel(g, tpdf);
-        b = applyTpdfDitherChannel(b, tpdf);
+        r = applyTpdfDitherChannel(preR, tpdf);
+        g = applyTpdfDitherChannel(preG, tpdf);
+        b = applyTpdfDitherChannel(preB, tpdf);
       }
       const r8 = (r * 255 + 0.5) | 0, g8 = (g * 255 + 0.5) | 0, b8 = (b * 255 + 0.5) | 0;
-      if (unclippedDst) { unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8; }
-      if (checkClip && x >= startX && showHighlightClipping && (r >= hiClip || g >= hiClip || b >= hiClip)) {
+      if (unclippedDst) {
+        if (applyDither) {
+          unclippedDst[d4] = (preR * 255 + 0.5) | 0;
+          unclippedDst[d4 + 1] = (preG * 255 + 0.5) | 0;
+          unclippedDst[d4 + 2] = (preB * 255 + 0.5) | 0;
+        } else {
+          unclippedDst[d4] = r8; unclippedDst[d4 + 1] = g8; unclippedDst[d4 + 2] = b8;
+        }
+      }
+      if (checkClip && x >= startX && showHighlightClipping && preR >= hiClip && preG >= hiClip && preB >= hiClip) {
         dst[d4] = 255; dst[d4 + 1] = 36; dst[d4 + 2] = 36;
-      } else if (checkClip && x >= startX && showShadowClipping && (r <= shClip || g <= shClip || b <= shClip)) {
+      } else if (checkClip && x >= startX && showShadowClipping && preR <= shClip && preG <= shClip && preB <= shClip) {
         dst[d4] = 36; dst[d4 + 1] = 110; dst[d4 + 2] = 255;
       } else {
         dst[d4] = r8; dst[d4 + 1] = g8; dst[d4 + 2] = b8;
